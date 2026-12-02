@@ -1764,6 +1764,11 @@
 .fitWidth .questionCardPinned {
   max-width: none;
 }
+/* In a panel shorter than the window, half the window would leave the conversation no room: it
+   keeps a share of the panel, and the card scrolls in what is left (#7359). */
+.conversation:has(.questionCardPinned) .streamArea {
+  min-height: min(35%, 200px);
+}
 .questionTabCheck {
   flex: none;
   color: var(--accent);

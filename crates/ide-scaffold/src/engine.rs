@@ -48,6 +48,9 @@ fn search_path() -> OsString {
 fn with_defaults(def: &Def, name: &str, values: &Values) -> Values {
     let mut out = values.clone();
     out.entry("name".into()).or_insert_with(|| name.to_owned());
+    if let Some(platform) = def.platforms.first() {
+        out.entry("platform".into()).or_insert_with(|| platform.clone());
+    }
     for f in &def.fields {
         if !out.contains_key(&f.id) {
             let v = render(&f.default, &out);
@@ -409,6 +412,12 @@ pub(crate) fn create_with(
         return Err(IdeError::invalid(e));
     }
     let values = with_defaults(def, name, &req.values);
+    if let Some(platform) = values.get("platform")
+        && !def.platforms.is_empty()
+        && !def.platforms.contains(platform)
+    {
+        return Err(IdeError::invalid(format!("`{}` has no {platform} template", def.id)));
+    }
     let folder = project_folder(def, name, &values);
     if let Some(e) = name_error(&folder) {
         return Err(IdeError::invalid(e));

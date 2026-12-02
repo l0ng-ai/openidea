@@ -1746,6 +1746,31 @@ impl PluginApi {
 }
 
 impl HostApi for PluginApi {
+    fn database_table_schema(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        table: &ide_plugin::PluginDatabaseTableRef,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginDatabaseTableSchema, HostError> {
+        self.require_api("database table schema", 20)?;
+        let (host, fallback) = self.database_host(root)?;
+        // Connections belong to windows, even when several windows open the same root.
+        // Prefer the invoking window; background calls may use any connected instance.
+        let db = client
+            .and_then(|client| host.project(client).ok())
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+            .or_else(|| {
+                host.projects()
+                    .into_iter()
+                    .find(|project| project.root == root && project.db.is_connected(&table.source_id))
+                    .map(|project| project.db.clone())
+            })
+            .unwrap_or(fallback);
+        host.runtime.block_on(super::database::table_schema(&db, table, cancel, timeout))
+    }
     fn database_upsert(&self, root: &Path, source: ide_plugin::PluginDataSource) -> Result<(), HostError> {
         let (host, db) = self.database_host(root)?;
         let id = source.id.clone();

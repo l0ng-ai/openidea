@@ -212,6 +212,42 @@ export function BranchesPanel() {
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
   // While searching every match is shown expanded.
   const searchExpanded = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
+  const defaultExpanded = useMemo(
+    () => [
+      ...branchGroupKeys(allRoots),
+      "g:local",
+      "g:remote",
+      "f:branches",
+      "f:tags",
+      ...roots.flatMap((r) => r.children?.filter((c) => c.kind === "remote").map((c) => c.key) ?? []),
+      ...(current ? branchFolderKeys(roots, current) : []),
+    ],
+    [allRoots, roots, current],
+  );
+  // Expand All / Collapse All own the expansion; the tree's own identity (repository, grouping,
+  // reload) puts back the default set, as the `key` prop used to do on its own.
+  const treeId = JSON.stringify([root, branchesLoaded, grouped, repositories]);
+  const [shownTree, setShownTree] = useState(treeId);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set(defaultExpanded));
+  if (shownTree !== treeId) {
+    setShownTree(treeId);
+    setExpandedKeys(new Set(defaultExpanded));
+  }
+  const expandable = useMemo(() => {
+    const keys: string[] = [];
+    const parents = new Map<string, string>();
+    const walk = (nodes: readonly BranchTreeNode[], parent?: string) => {
+      for (const n of nodes) {
+        if (parent) parents.set(n.key, parent);
+        if (n.children) {
+          keys.push(n.key);
+          walk(n.children, n.key);
+        }
+      }
+    };
+    walk(roots);
+    return { keys, parents };
+  }, [roots]);
   // Highlighted rows: a click only selects (IDEA), and only a double click or
   // Enter switches the log, so the selection is the pane's own state. It still
   // follows the filter when something else changes it (Show Log, the filter bar).
@@ -265,7 +301,32 @@ export function BranchesPanel() {
   // The selected branch in each repository it was picked in (a merged branch: all of them).
   const favoriteTargets = targets.filter((t) => t.branch && t.ref === target?.ref);
   const favorite = favoriteTargets.some((t) => isFavoriteBranch(t.branch!, favoritesOf(t.repo)));
+  const expandAll = () => setExpandedKeys(new Set(expandable.keys));
+  // Collapse All keeps the selected rows reachable: their ancestors stay open, so the selection
+  // does not end up inside a collapsed group.
+  const collapseAll = () => {
+    const keep = new Set<string>();
+    for (const key of selected) {
+      for (let parent = expandable.parents.get(key); parent; parent = expandable.parents.get(parent)) keep.add(parent);
+    }
+    setExpandedKeys(keep);
+  };
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and
+    // Linux also Ctrl+= and the numeric keypad, as IDEA binds them. Not while typing a filter.
+    if (
+      hasPrimaryModifier(e) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !(e.target as HTMLElement).closest("input, textarea") &&
+      (e.key === "+" || e.key === "=" || e.key === "-")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "-") collapseAll();
+      else expandAll();
+      return;
+    }
     if ((e.key !== "c" && e.key !== "C") || !hasPrimaryModifier(e) || e.altKey || e.shiftKey) return;
     // The branch search keeps the browser's own copy.
     if ((e.target as HTMLElement).closest("input, textarea")) return;
@@ -339,6 +400,8 @@ export function BranchesPanel() {
           size="small"
           onClick={() => (readOnly ? void reloadLog({ preserve: true }) : void loadBranches())}
         />
+        <IconButton icon="expand-all" title="Expand All" size="small" onClick={expandAll} />
+        <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={collapseAll} />
       </div>
       <div className={styles.branchesMain}>
         <div className={styles.branchesBar}>
@@ -357,16 +420,9 @@ export function BranchesPanel() {
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}
           getChildren={(n) => n.children}
           isExpandable={(n) => !!n.children}
-          defaultExpanded={[
-            ...branchGroupKeys(allRoots),
-            "g:local",
-            "g:remote",
-            "f:branches",
-            "f:tags",
-            ...roots.flatMap((r) => r.children?.filter((c) => c.kind === "remote").map((c) => c.key) ?? []),
-            ...(current ? branchFolderKeys(roots, current) : []),
-          ]}
-          expanded={searchExpanded}
+          defaultExpanded={defaultExpanded}
+          expanded={searchExpanded ?? expandedKeys}
+          onExpandedChange={(next) => setExpandedKeys(next)}
           getIcon={(n) =>
             n.kind === "head"
               ? "commit"

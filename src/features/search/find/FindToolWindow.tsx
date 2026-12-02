@@ -210,7 +210,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
       const summary = await run.result;
       notifications().notify({
         group: "search",
-        level: summary.failed ? "warning" : "info",
+        level: summary.failed || summary.unsaved ? "warning" : "info",
         title: summaryText(summary),
         key: "search.replace",
       });

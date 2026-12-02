@@ -932,6 +932,14 @@
   inset-block-start: var(--space-1);
   inset-inline-end: var(--space-1);
 }
+.compactTextarea > textarea {
+  height: var(--h-field, 28px);
+  min-height: 0;
+  line-height: calc(var(--h-field, 28px) - 2px);
+  padding-block: 1px;
+  resize: none;
+  overflow: hidden;
+}
 .expandedEditor {
   width: 512px;
   height: 272px;
@@ -1180,8 +1188,8 @@
   justify-content: flex-end;
 }
 .runMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formParams, withParams } from "@/features/run/types";
 import { hostOs } from "@/platform/remote";
-import { dockerfileType, dockerImageType, typedConfig } from "./runTypes";
+import { dockerComposeType, dockerfileType, dockerImageType, startedContainer, typedConfig } from "./runTypes";
 
 vi.mock("@/platform/remote", async (original) => ({
   ...(await original<typeof import("@/platform/remote")>()),
@@ -30,7 +30,9 @@ const imageParams = {
   containerEnv: "APP_NAME=Local database",
 };
 
-const foregroundSettings: Record<string, string>[] = [{}, { detach: "false" }];
+// Runs start the container detached unless the option is turned off (IDEA: the container
+// outlives the Run window), so only an explicit `false` gives the attached command line.
+const foregroundSettings: Record<string, string>[] = [{ detach: "false" }];
 
 describe.each([
   {
@@ -72,18 +74,18 @@ describe.each([
     });
   });
 
-  it("runs the built image in the background and follows its logs", () => {
+  it("runs the built image in the background", () => {
     expect(dockerfileType.commandLine({ ...dockerfileParams, detach: "true" })).toEqual({
-      command: `${build} && (docker rm -f sample-app ${remove} docker run -d --name sample-app ${appArgs} serve --title "Sample app") && docker logs --tail 500 -f sample-app`,
+      command: `${build} && (docker rm -f sample-app ${remove} docker run -d --name sample-app ${appArgs} serve --title "Sample app")`,
       args: [],
       cwd: null,
       stop: null,
     });
   });
 
-  it("runs a Docker Image in the background and follows logs using its derived name", () => {
+  it("runs a Docker Image in the background using its derived name", () => {
     expect(dockerImageType.commandLine({ ...imageParams, containerName: " ", detach: "true" })).toEqual({
-      command: `(docker rm -f postgres ${remove} docker run -d --name postgres ${imageArgs}) && docker logs --tail 500 -f postgres`,
+      command: `(docker rm -f postgres ${remove} docker run -d --name postgres ${imageArgs})`,
       args: [],
       cwd: null,
       stop: null,
@@ -103,6 +105,14 @@ describe.each([
 
 describe("Docker detach setting", () => {
   beforeEach(() => vi.mocked(hostOs).mockReturnValue("linux"));
+
+  it("starts containers in the background by default, so they outlive the Run window", () => {
+    expect(dockerfileType.defaults).toMatchObject({ detach: "true" });
+    expect(dockerImageType.defaults).toMatchObject({ detach: "true" });
+    expect(dockerfileType.commandLine({ ...dockerfileParams, ...dockerfileType.defaults })).toMatchObject({
+      stop: null,
+    });
+  });
 
   it("offers the checkbox only when the configuration starts a container", () => {
     const dockerfile = dockerfileType.fields.find((field) => field.key === "detach");
@@ -133,5 +143,42 @@ describe("Docker detach setting", () => {
       ...foreground,
       params: { ...params, detach: "false" },
     });
+  });
+});
+
+describe("Docker run containers in the Services tool window", () => {
+  it("names the container a Dockerfile run starts, as docker run --name does", () => {
+    expect(startedContainer(typedConfig(dockerfileType, "c", "c", { ...dockerfileParams, detach: "true" }))).toEqual({
+      conn: "default",
+      name: "sample-app",
+    });
+  });
+
+  it("names the image run's container, derived from the image when none is given", () => {
+    expect(
+      startedContainer(
+        typedConfig(dockerImageType, "c", "c", { image: "registry.example.com/team/postgres:16", detach: "true" }),
+      ),
+    ).toEqual({ conn: "default", name: "postgres" });
+  });
+
+  it("names no container for a build-only or attached run, whose output stays in the console", () => {
+    expect(
+      startedContainer(
+        typedConfig(dockerfileType, "c", "c", { ...dockerfileParams, runImage: "false", detach: "true" }),
+      ),
+    ).toBeNull();
+    expect(
+      startedContainer(typedConfig(dockerfileType, "c", "c", { ...dockerfileParams, detach: "false" })),
+    ).toBeNull();
+    expect(
+      startedContainer(typedConfig(dockerImageType, "c", "c", { image: "postgres:16", detach: "false" })),
+    ).toBeNull();
+  });
+
+  it("registers the hook that opens the started container", () => {
+    expect(dockerfileType.exited).toBeTypeOf("function");
+    expect(dockerImageType.exited).toBeTypeOf("function");
+    expect(dockerComposeType.exited).toBeUndefined();
   });
 });

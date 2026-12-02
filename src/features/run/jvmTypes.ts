@@ -126,7 +126,7 @@ function jvmApplicationType(spring: boolean): RunConfigTypeContribution {
         suggestions: mainClasses,
       },
       vmOptionsField(),
-      { key: "programArgs", label: "Program arguments", mono: true },
+      { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },
       ...(spring ? [profilesField("Comma separated; passed as --spring.profiles.active")] : []),
       ...(spring ? updatePolicyFields(false) : []),
       jreField,
@@ -199,7 +199,7 @@ export const jarApplicationType: RunConfigTypeContribution = {
   fields: [
     { key: "jarPath", label: "Path to JAR", mono: true, required: true, browse: "file" },
     vmOptionsField(),
-    { key: "programArgs", label: "Program arguments", mono: true },
+    { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },
     { ...jreField, options: [{ value: "", label: "Default (the project's JDK)" }] },
   ],
   commandLine(p) {

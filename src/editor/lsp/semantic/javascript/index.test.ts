@@ -86,6 +86,24 @@ describe("JavaScript and TypeScript semantic tokens (#4059)", () => {
     expect(at(1, "Math")).toBe("cm-sem-builtin");
     expect(at(1, "parseInt")).toBe("cm-sem-function cm-sem-builtin");
   });
+
+  it("colours a module's top-level bindings as variables, not globals", () => {
+    const lines = [
+      "import { FETCH_ITEMS } from './actions';",
+      "const initialState = { items: [] };",
+      "export function itemsReducer(state = initialState, action: any) {",
+      "  return action.type === FETCH_ITEMS ? state : state;",
+      "}",
+    ];
+    const at = classes("typescript", lines, [
+      [0, "FETCH_ITEMS", "variable", ["readonly"]],
+      [1, "initialState", "variable", ["declaration", "readonly"]],
+      [2, "itemsReducer", "function", ["declaration"]],
+    ]);
+    expect(at(0, "FETCH_ITEMS")).toBeUndefined();
+    expect(at(1, "initialState")).toBe("cm-sem-declaration");
+    expect(at(2, "itemsReducer")).toBe("cm-sem-function cm-sem-declaration");
+  });
 });
 
 describe("decorator names after an edit", () => {
