@@ -225,6 +225,11 @@ export function allRepos(): Array<string | null> {
   return roots.length ? roots : [null];
 }
 
+/** [`allRepos`] that are Git repositories: fetch, push and stash are Git's (a working copy has none). */
+export function gitRepos(): Array<string | null> {
+  return allRepos().filter((repo) => vcsKindOf(repo) === "git");
+}
+
 /**
  * Runs fetch / pull / push with progress in the status bar and output in the console,
  * in each of `repos` (default: the selected repository) in turn.

@@ -186,6 +186,10 @@ async fn a_working_copy_through_the_shared_commands() {
     let names: Vec<(&str, bool)> = branches.iter().map(|b| (b.name.as_str(), b.current)).collect();
     assert_eq!(names, [("trunk", false), ("branches/feature", true)]);
     vcs::vcs_checkout(&host, "main", None, "trunk".into(), false, None, None).await.unwrap();
+    // Review #3 Medium-9: a tag is made on the server; the working copy stays on its line.
+    vcs::vcs_checkout(&host, "main", None, "tags/v1".into(), true, None, None).await.unwrap();
+    assert_eq!(vcs::vcs_branch_info(&host, "main", None).await.unwrap().head.as_deref(), Some("trunk"));
+    assert!(fx.svn(&fx.base, &["list", &format!("{}/tags", fx.url)]).contains("v1/"));
 
     // Update Project with a conflict, resolved in the merge editor (which stages the result).
     let other = fx.checkout("other");
@@ -219,6 +223,23 @@ async fn a_working_copy_through_the_shared_commands() {
     checkout(&host, format!("{}/trunk", fx.url), fresh.clone()).await.unwrap();
     assert_eq!(std::fs::read_to_string(fresh.join("a.txt")).unwrap(), "merged\n");
     let _ = CancellationToken::new();
+}
+
+/// Review #2 P1-11: the image diff of a working copy's file reads it at the revision through
+/// Subversion (the command read Git only).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_image_at_a_revision() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let (host, _project) = open(&fx.base, &root).await;
+    let png = root.join("pic.png");
+    std::fs::write(&png, b"\x89PNG first").unwrap();
+    vcs::vcs_stage(&host, "main", vec![png.clone()]).await.unwrap();
+    let rev =
+        vcs::vcs_commit(&host, "main", None, "pic".into(), commit_options(std::slice::from_ref(&png))).await.unwrap();
+    std::fs::write(&png, b"\x89PNG second").unwrap();
+    let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
+    assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -555,6 +576,51 @@ async fn a_working_copy_inside_a_git_project() {
     assert_eq!(project.backends()[0].root(), root.join("parts"));
 }
 
+/// Review #3 Medium-10: a Git project in an unversioned folder of a checkout is the Git
+/// repository's alone; the whole checkout was a root of it too, its files the project's changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_git_project_in_an_unversioned_folder_of_a_checkout() {
+    let Some(fx) = fixture() else { return };
+    let wc = fx.checkout("wc");
+    std::fs::write(wc.join("main.txt"), "m\n").unwrap();
+    fx.svn(&wc, &["add", "-q", "main.txt"]);
+    let root = wc.join("mygit");
+    std::fs::create_dir(&root).unwrap();
+    git_init(&root);
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&root, true, false).unwrap();
+    let project = host.open_project("main", &root).unwrap();
+    until("the Git repository", || !project.repos().is_empty()).await;
+    project.refresh_backends();
+    assert!(
+        project.backends().is_empty(),
+        "{:?}",
+        project.backends().iter().map(|b| b.root().to_owned()).collect::<Vec<_>>()
+    );
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(!status.iter().any(|f| f.path.0.ends_with("main.txt")), "{status:?}");
+}
+
+/// Review of #7266: a refresh of a folder with a checkout of its own below it refreshes that
+/// checkout's rows too (they dropped out: no path was its own).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_refresh_includes_a_nested_working_copy() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::create_dir(root.join("sub")).unwrap();
+    std::fs::write(root.join("sub/s.txt"), "s\n").unwrap();
+    fx.svn(&root, &["add", "-q", "sub"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a folder"]);
+    let inner = root.join("sub/inner");
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/trunk", fx.url), inner.to_str().unwrap()]);
+    fx.svn(&root, &["propset", "-q", "svn:ignore", "inner", "sub"]);
+    std::fs::write(inner.join("sub/s.txt"), "s\nchanged\n").unwrap();
+    let (host, project) = open(&fx.base, &root).await;
+    until("both working copies", || project.backends().len() == 2).await;
+    let rows = vcs::vcs_status_paths(&host, "main", vec![root.join("sub")]).await.unwrap();
+    assert!(rows.iter().any(|f| f.path.0 == inner.join("sub/s.txt")), "{rows:?}");
+}
+
 /// The project tree's Delete schedules a file for deletion; its Undo brings the file back and
 /// takes the deletion back, keeping the restored content. (Review A4.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -597,6 +663,22 @@ async fn undo_of_a_delete_takes_the_deletion_back() {
     ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
     assert_eq!(std::fs::read_to_string(root.join("docs/b.txt")).unwrap(), "b\n");
     assert_eq!(fx.svn(&root, &["status", "docs"]), "", "the folder is as committed");
+
+    // Review #3 High-4: a file just added and one just moved keep their schedule; the Undo used to
+    // leave them unversioned and the move's source deleted (a commit would delete it on the server).
+    let added = root.join("added.txt");
+    std::fs::write(&added, "new\n").unwrap();
+    fx.svn(&root, &["add", "-q", "added.txt"]);
+    fx.svn(&root, &["move", "-q", "docs/a.txt", "moved.txt"]);
+    let before = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    for path in [added.clone(), root.join("moved.txt")] {
+        let undo = delete(&path);
+        ide_host::ops::fs::fs_undo_delete(&host, "main", undo).await.unwrap();
+        assert!(path.is_file());
+    }
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), before);
+    let status = fx.svn(&root, &["status"]);
+    assert!(status.contains("A       added.txt") && status.contains("A  +    moved.txt"), "{status}");
 }
 
 /// In a project with a Git repository and a working copy, a working copy that cannot report
@@ -645,13 +727,31 @@ async fn a_working_copy_that_cannot_report_is_told() {
     until("the working copy", || !project.backends().is_empty()).await;
     until("the Git repository", || !project.repos().is_empty()).await;
 
+    // A change of the working copy, read while it still answers.
+    std::fs::write(root.join("w.txt"), "w\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "g\n").unwrap();
+    let status = vcs::vcs_status(&host, "main").await.unwrap();
+    assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
+    // A row a refresh of its path then drops (the file went) does not come back below.
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    let scoped = vcs::vcs_status_paths(&host, "main", vec![root.join("gone.txt")]).await.unwrap();
+    assert!(scoped.is_empty(), "{scoped:?}");
     std::fs::write(&broken, "").unwrap();
     for _ in 0..3 {
         let status = vcs::vcs_status(&host, "main").await.unwrap();
         assert!(status.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{status:?}");
+        // Review of #7266: its rows stay while it cannot answer (they vanished).
+        assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
+        assert!(!status.iter().any(|f| f.path.0.ends_with("gone.txt")), "{status:?}");
     }
     let told = told.lock().clone();
     assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");
+    // Review #2 P1-17: a refresh of the working copy's own paths fails (its rows stay), one of
+    // the Git repository's paths alone does not.
+    let err = vcs::vcs_status_paths(&host, "main", vec![root.join("a.txt")]).await.unwrap_err();
+    assert!(err.message.contains("E155036"), "{err:?}");
+    let git = vcs::vcs_status_paths(&host, "main", vec![root.join("tool/g.txt")]).await.unwrap();
+    assert!(git.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{git:?}");
 }
 
 /// Get from Version Control › Subversion reports svn's progress line by line, and its Cancel
@@ -699,7 +799,9 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
             .spawn()
             .unwrap(),
     );
+    let started = std::time::Instant::now();
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(started.elapsed() < Duration::from_secs(10), "svnserve did not start");
         std::thread::sleep(Duration::from_millis(50));
     }
     let pid = server.0.id().to_string();
@@ -790,4 +892,50 @@ async fn a_working_copy_through_the_server_protocol() {
     let log = invoke("vcs_log", json!({ "repo": null, "query": query })).await.unwrap();
     let summaries: Vec<&str> = log.as_array().unwrap().iter().filter_map(|c| c["summary"].as_str()).collect();
     assert_eq!(summaries, ["Add notes", "layout"]);
+}
+
+/// Review #2 asked: Lock and Unlock of files in two working copies (a checkout nested in the
+/// project's), run in the first file's working copy, lock both (svn takes targets of several
+/// working copies in one command).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lock_and_unlock_across_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt", "b.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a and b"]);
+    let nested = root.join("nested");
+    fx.svn(&fx.base, &["checkout", "-q", &format!("{}/trunk", fx.url), nested.to_str().unwrap()]);
+    fx.svn(&root, &["propset", "-q", "svn:ignore", "nested", "."]);
+    let (host, project) = open(&fx.base, &root).await;
+    until("both working copies", || project.backends().len() == 2).await;
+    let (a, b) = (root.join("a.txt"), nested.join("b.txt"));
+    svn::svn_lock(&host, "main", vec![a.clone(), b.clone()], "both".into(), false).await.unwrap();
+    let locked = |wc: &Path, name: &str| fx.svn(wc, &["status", name]);
+    assert!(locked(&root, "a.txt").starts_with("     K"), "{}", locked(&root, "a.txt"));
+    assert!(locked(&nested, "b.txt").starts_with("     K"), "{}", locked(&nested, "b.txt"));
+    svn::svn_unlock(&host, "main", vec![a, b], false).await.unwrap();
+    assert_eq!((locked(&root, "a.txt"), locked(&nested, "b.txt")), (String::new(), String::new()));
+}
+
+/// Review #3 Medium-6: a rename or move in the project tree (`refactor_move_files`) and its Undo
+/// reach the working copy, as `fs_rename` does: svn records the move, so history follows the file
+/// (it saw a missing file and an unversioned one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_tree_move_and_its_undo_reach_the_working_copy() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "a\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "a"]);
+    let (host, _project) = open(&fx.base, &root).await;
+    let moves = vec![ide_core::FileMove { from: root.join("a.txt").into(), to: root.join("b.txt").into() }];
+    let id = ide_host::ops::refactor::refactor_move_files(&host, "main", moves, Default::default(), "Rename".into())
+        .await
+        .unwrap();
+    assert_eq!(kinds(&vcs::vcs_status(&host, "main").await.unwrap()), [("b.txt".into(), ChangeKind::Renamed)]);
+    ide_host::ops::refactor::refactor_undo_file_move(&host, "main", id).await.unwrap();
+    assert!(root.join("a.txt").is_file());
+    assert_eq!(fx.svn(&root, &["status"]), "", "back as committed");
 }

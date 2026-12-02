@@ -757,11 +757,25 @@ fn commits_of_new_and_deleted_folders_and_ignored_files() {
     let options = CommitOptions { stage: vec![wc.root().join("new/a.txt").into()], ..Default::default() };
     let err = wc.commit("one file of it", &options, &|_: &Path| Ok(utf8())).unwrap_err();
     assert!(err.message.contains("no changes") || err.message.contains("deleted folder"), "{err:?}");
+    // A refused commit takes back what it scheduled (review #2): a new file stays unversioned.
+    let fresh = write(&wc, "fresh.txt", "f\n");
+    let options = CommitOptions {
+        stage: vec![fresh.clone().into(), wc.root().join("new").into()],
+        exclude: vec![wc.root().join("new/a.txt").into()],
+        ..Default::default()
+    };
+    let err = wc.commit("fresh and part of a deletion", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("cannot be left out of the deletion"), "{err:?}");
+    assert_eq!(wc.status_paths(std::slice::from_ref(&fresh)).unwrap()[0].unstaged, Some(ChangeKind::Untracked));
+    std::fs::remove_file(&fresh).unwrap();
     // Git-only commit options are refused, not ignored.
-    let options = CommitOptions { sign_off: true, ..Default::default() };
-    assert!(wc.commit("signed", &options, &|_: &Path| Ok(utf8())).is_err());
-    let options = CommitOptions { author: Some("Ann <ann@example.com>".into()), ..Default::default() };
-    assert!(wc.commit("as ann", &options, &|_: &Path| Ok(utf8())).is_err());
+    let some = vec![wc.root().join("new").into()];
+    let options = CommitOptions { sign_off: true, stage: some.clone(), ..Default::default() };
+    let err = wc.commit("signed", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("Sign-off"), "{err:?}");
+    let options = CommitOptions { author: Some("Ann <ann@example.com>".into()), stage: some, ..Default::default() };
+    let err = wc.commit("as ann", &options, &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("Another author"), "{err:?}");
     commit(&wc, &[], "delete the folder");
     assert!(wc.status().unwrap().is_empty());
 }
@@ -929,4 +943,202 @@ fn the_line_is_read_again_only_when_the_working_copy_changed() {
     // Switched in a terminal: seen.
     repo.svn(wc.root(), &["switch", "-q", &feature]);
     assert_eq!(wc.head_label().as_deref(), Some("branches/feature"));
+}
+
+/// Review #2 P1-16: while one of the IDE's commands writes to a working copy, another is refused
+/// at once without running svn (as svn refuses it), so the Cleanup after a stopped one never
+/// takes the lock of another still running, and nothing waits for a slow writer. svn as a
+/// wrapper that notes when each writer starts and ends, slowly.
+#[cfg(unix)]
+#[test]
+fn a_second_writer_to_one_working_copy_is_refused_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    let b = write(&wc, "b.txt", "b\n");
+    commit(&wc, &[a.clone(), b.clone()], "base");
+    let log = repo.base.join("writers.log");
+    let wrapper = repo.base.join("svn-wrapper");
+    let real = which("svn").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = propset ]; then echo start >> '{log}'; sleep 1; fi\n'{real}' \"$@\"; s=$?\nif [ \"$1\" = propset ]; then echo end >> '{log}'; fi\nexit $s\n",
+            log = log.display(),
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let one = WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().unwrap();
+    let two = WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| one.set_property(&a, "x", Some("1")));
+        while !std::fs::read_to_string(&log).is_ok_and(|l| l.contains("start")) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let started = std::time::Instant::now();
+        let err = two.set_property(&b, "y", Some("2")).unwrap_err();
+        assert!(err.message.starts_with("the working copy is locked"), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "it did not wait");
+        first.join().unwrap().unwrap();
+    });
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "start\nend\n", "the second never ran svn");
+    two.set_property(&b, "y", Some("2")).unwrap();
+}
+
+/// Review #2: after a switch outside the IDE, the log of the whole working copy and the
+/// repository info follow the line it is on now, not the one read when it was opened.
+#[test]
+fn a_switch_outside_the_ide_is_followed() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    commit(&wc, &[write(&wc, "a.txt", "a\n")], "on trunk");
+    assert!(wc.current_repository().url.ends_with("/trunk"));
+    let branch = format!("{}/branches/b", repo.url);
+    repo.svn(wc.root(), &["copy", "-q", "-m", "branch", &format!("{}/trunk", repo.url), &branch]);
+    let other = repo.base.join("other");
+    repo.svn(&repo.base, &["checkout", "-q", &branch, other.to_str().unwrap()]);
+    std::fs::write(other.join("b.txt"), "b\n").unwrap();
+    repo.svn(&other, &["add", "-q", "b.txt"]);
+    repo.svn(&other, &["commit", "-q", "-m", "only on the branch"]);
+    // A terminal's svn, a second after the IDE last read the working copy.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    repo.svn(wc.root(), &["switch", "-q", &branch]);
+    let summaries: Vec<String> = wc
+        .log(&LogQuery { limit: 10, ..Default::default() }, &CancellationToken::new())
+        .unwrap()
+        .into_iter()
+        .map(|c| c.summary)
+        .collect();
+    assert!(summaries.iter().any(|s| s == "only on the branch"), "{summaries:?}");
+    assert!(p("b.txt").is_file());
+}
+
+/// Review #2: the branch list of a project whose folder needs escaping in a URL (a folder named
+/// `my%20project` was listed as `my project`: W160013), and new line names that would copy
+/// elsewhere are refused.
+#[test]
+fn lines_of_a_project_in_a_folder_that_needs_escaping() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let project = format!("{}/my%2520project", repo.url);
+    let (trunk, branches) = (format!("{project}/trunk"), format!("{project}/branches"));
+    repo.svn(&repo.base, &["mkdir", "-q", "--parents", "-m", "layout", &trunk, &branches]);
+    let dest = repo.base.join("p");
+    repo.svn(&repo.base, &["checkout", "-q", &trunk, dest.to_str().unwrap()]);
+    let wc = WorkingCopy::discover(&dest, ctx()).unwrap().unwrap();
+    wc.create_line("branches/side", "branch", &cancel).unwrap();
+    let names: Vec<String> = wc.lines(&cancel).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(names, ["trunk", "branches/side"]);
+    for bad in ["branches/", "tags/", "branches/./x", "tags/..", "branches//x", "trunk2"] {
+        assert!(wc.create_line(bad, "no", &cancel).is_err(), "{bad}");
+    }
+    assert_eq!(wc.lines(&cancel).unwrap().len(), 2);
+    // Review #3 Medium-8: a name that exists is refused (svn copied into it: branches/side/trunk).
+    let err = wc.create_line("branches/side", "again", &cancel).unwrap_err();
+    assert!(err.message.contains("already exists"), "{err:?}");
+    let listed = repo.svn(&repo.base, &["list", &format!("{project}/branches/side")]);
+    assert!(!listed.contains("trunk"), "{listed}");
+}
+
+/// Review of #7266: an operation that reads, parks files, reverts and puts them back (Rollback)
+/// is one write: another of the IDE's writes is refused also between its svn commands. svn as
+/// a wrapper whose `status` is slow (Rollback reads the status first).
+#[cfg(unix)]
+#[test]
+fn a_rollback_holds_the_working_copy_between_its_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.txt", "a\n");
+    let b = write(&wc, "b.txt", "b\n");
+    commit(&wc, &[a.clone(), b.clone()], "base");
+    std::fs::write(&a, "a\nedited\n").unwrap();
+    let slow = repo.base.join("slow");
+    let wrapper = repo.base.join("svn-wrapper");
+    let real = which("svn").unwrap();
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = status ] && [ -e '{slow}' ]; then touch '{slow}.started'; sleep 1; fi\nexec '{real}' \"$@\"\n",
+            slow = slow.display(),
+            real = real.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let ctx = Arc::new(ide_svn::SvnContext::new(ide_svn::Settings {
+        executable: Some(wrapper),
+        config_dir: Some(config_dir().to_path_buf()),
+        ..ide_svn::Settings::default()
+    }));
+    let one = WorkingCopy::discover(wc.root(), ctx.clone()).unwrap().unwrap();
+    let two = WorkingCopy::discover(wc.root(), ctx).unwrap().unwrap();
+    std::fs::write(&slow, "").unwrap();
+    std::thread::scope(|s| {
+        let rollback = s.spawn(|| one.discard(std::slice::from_ref(&a)));
+        while !repo.base.join("slow.started").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let err = two.set_property(&b, "y", Some("2")).unwrap_err();
+        assert!(err.message.starts_with("the working copy is locked"), "{err:?}");
+        rollback.join().unwrap().unwrap();
+    });
+    std::fs::remove_file(&slow).unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "a\n");
+    two.set_property(&b, "y", Some("2")).unwrap();
+}
+
+/// Review of #7266, point 4: a file's size at a revision without reading it (the image preview
+/// refuses one too large before buffering it): on disk, its pristine copy, another revision.
+#[test]
+fn file_sizes_without_reading_the_files() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.bin", "12345");
+    let rev = commit(&wc, std::slice::from_ref(&a), "five");
+    std::fs::write(&a, "1234567890").unwrap();
+    commit(&wc, std::slice::from_ref(&a), "ten");
+    std::fs::write(&a, "123").unwrap();
+    assert_eq!(wc.file_size_at(&a, Some("WT")).unwrap(), Some(3));
+    assert_eq!(wc.file_size_at(&a, Some("HEAD")).unwrap(), Some(10));
+    assert_eq!(wc.file_size_at(&a, Some(&rev)).unwrap(), Some(5));
+    assert_eq!(wc.file_size_at(&wc.root().join("none.bin"), Some("HEAD")).unwrap(), None);
+}
+
+/// Review of #7266, point 5: without pristine copies (svn 1.15's `--store-pristine=no`) the size
+/// at BASE still comes before reading the file (from the server); it was unknown, and a large
+/// image was read whole before being refused.
+#[test]
+fn a_base_size_without_pristine_copies() {
+    let Some(repo) = repo() else { return };
+    let version = std::process::Command::new("svn").args(["--version", "--quiet"]).output().unwrap();
+    let version = String::from_utf8_lossy(&version.stdout).trim().to_owned();
+    let minor: u32 = version.split('.').nth(1).and_then(|m| m.parse().ok()).unwrap_or(0);
+    if minor < 15 {
+        return; // `--store-pristine` is svn 1.15's.
+    }
+    let wc = repo.checkout("wc");
+    let a = write(&wc, "a.bin", "1234567");
+    commit(&wc, std::slice::from_ref(&a), "seven");
+    let bare = repo.base.join("bare");
+    repo.svn(
+        &repo.base,
+        &["checkout", "-q", "--store-pristine=no", &format!("{}/trunk", repo.url), bare.to_str().unwrap()],
+    );
+    let bare = WorkingCopy::discover(&bare, ctx()).unwrap().unwrap();
+    let a = bare.root().join("a.bin");
+    std::fs::write(&a, "12").unwrap();
+    assert_eq!(bare.file_size_at(&a, Some("HEAD")).unwrap(), Some(7));
+    // Moved and not committed: its base is the source's (second review of #7266, item 5).
+    repo.svn(bare.root(), &["move", "-q", "a.bin", "moved.bin"]);
+    assert_eq!(bare.file_size_at(&bare.root().join("moved.bin"), Some("HEAD")).unwrap(), Some(7));
 }

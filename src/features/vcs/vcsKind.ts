@@ -94,6 +94,17 @@ const GIT_ONLY = new Set([
   "vcs.log.changes.drop",
   "vcs.log.changes.extract",
   "vcs.log.changes.revert",
+  // Git patches and Git's branches; `git log -L` (Subversion has no history of a selection yet).
+  "vcs.createPatch",
+  "vcs.copyPatch",
+  "vcs.applyPatch",
+  "vcs.applyPatchFromClipboard",
+  "vcs.log.createPatch",
+  "vcs.log.changes.createPatch",
+  "vcs.log.changes.copyPatch",
+  "vcs.log.changes.apply",
+  "vcs.compareWithBranch",
+  "vcs.showHistoryForSelection",
 ]);
 
 /** Git features that span the project's repositories. */

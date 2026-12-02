@@ -780,7 +780,22 @@ pub async fn vcs_image_at(host: &Host, window: &str, path: PathBuf, rev: String)
             {
                 return Err(ide_core::IdeError::invalid("image is not on a local drive or an opened share"));
             }
-            project.with_log_repo_of(&path, read)?
+            match project.backend_of(&path) {
+                // Another system's working copy (Subversion): its own reading at that revision.
+                Some(backend) => {
+                    // Its size first: an image too large to preview is never read into memory.
+                    let size = backend.file_size_at(&path, Some(&rev))?;
+                    if size.is_some_and(|n| n > ide_vfs::MAX_IMAGE_SIZE) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    let bytes = backend.file_bytes_at(&path, Some(&rev))?;
+                    if bytes.as_ref().is_some_and(|b| b.len() > ide_vfs::MAX_IMAGE_SIZE as usize) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    bytes
+                }
+                None => project.with_log_repo_of(&path, read)?,
+            }
         } else {
             read(external.as_deref().ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?)?
         };
@@ -1452,6 +1467,10 @@ pub async fn vcs_checkout(
                             format!("branches/{branch}")
                         };
                         wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        // A tag is a snapshot to keep, not a line to work on: the working copy stays.
+                        if line.starts_with("tags/") {
+                            return Ok(CheckoutOutcome::Done);
+                        }
                         return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
                     }
                     b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
@@ -1960,10 +1979,14 @@ pub async fn vcs_remote(
         if matches!(op, RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. })
             && project.backend_at(repo.as_deref()).is_some()
         {
-            return with_shelf_batch(&project, shelf_batch, || {
+            let result = with_shelf_batch(&project, shelf_batch, || {
                 project
                     .with_backend_recorded(repo.as_deref(), Some("Update"), |b| b.update(&cancel, &out).map(|()| None))
             });
+            // An update brings or takes away externals (working copies of their own): the roots
+            // are known when it returns, not only once a later scan runs.
+            project.refresh_backends();
+            return result;
         }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {

@@ -93,6 +93,11 @@ pub trait Backend: Send + Sync + Any {
     /// is not on disk reads them); `None` when absent there.
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>>;
 
+    /// The size of `path` at `rev` without reading it, for a bounded read; `None` when unknown.
+    fn file_size_at(&self, _path: &Path, _rev: Option<&str>) -> IdeResult<Option<u64>> {
+        Ok(None)
+    }
+
     /// Text of `path` at `rev`; `None` when absent there.
     fn file_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>>;
 
@@ -312,6 +317,12 @@ pub trait Backend: Send + Sync + Any {
     /// index. Called after they are gone from disk.
     fn files_deleted(&self, _paths: &[PathBuf]) -> IdeResult<()> {
         Ok(())
+    }
+
+    /// Working copies of their own inside this one that the nested-folder search may not reach
+    /// (Subversion's externals, also in skipped or deep folders). None by default.
+    fn nested_roots(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     /// A file or folder the IDE moved or renamed (project tree Rename/Move,
