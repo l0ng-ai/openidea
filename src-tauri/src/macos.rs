@@ -282,7 +282,13 @@ pub fn sync_tab_group(
         let windowed: Vec<_> = if fullscreen(anchor_window)
             || anchor_window.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| fullscreen(&w))
         {
-            members.iter().filter_map(native).filter(|w| !fullscreen(w)).map(|w| (w, w.frame())).collect()
+            // Only tabs already in the group: a joining window may become the shown full-screen tab.
+            members
+                .iter()
+                .filter_map(native)
+                .filter(|w| same_group(anchor_window, w) && !fullscreen(w))
+                .map(|w| (w, w.frame()))
+                .collect()
         } else {
             Vec::new()
         };
@@ -294,7 +300,7 @@ pub fn sync_tab_group(
                 anchor_window.addTabbedWindow_ordered(window, NSWindowOrderingMode::Above);
             }
         }
-        for (window, frame) in windowed {
+        for (window, frame) in windowed.into_iter().filter(|(w, _)| !fullscreen(w)) {
             window.setFrame_display(frame, false);
         }
         attach(&target);
