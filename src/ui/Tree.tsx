@@ -116,6 +116,8 @@ export interface TreeProps<T> {
   getDetail?: (node: T) => ReactNode;
   /** Native tooltip and accessible description for a row. */
   getTooltip?: (node: T) => string | undefined;
+  /** Accessible label for a row when custom row content includes inline action buttons. */
+  getAriaLabel?: (node: T) => string | undefined;
   /** Label colour, e.g. VCS status. */
   getColor?: (node: T) => string | undefined;
   /** Filesystem directory for actions on the focused selection; groups return null. */
@@ -911,6 +913,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 data-row={v.index}
                 data-tree-key={row.key}
                 role="treeitem"
+                aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}

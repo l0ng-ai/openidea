@@ -278,6 +278,7 @@ export function ServicesTreeView() {
                 roots={roots}
                 getKey={(n) => n.key}
                 getLabel={(n) => n.label}
+                getAriaLabel={(n) => (n.detail ? `${n.label} ${n.detail}` : n.label)}
                 getChildren={(n) => n.children}
                 isExpandable={(n) => !!n.children?.length || !!n.expandable}
                 expanded={expanded}
