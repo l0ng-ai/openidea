@@ -151,6 +151,11 @@ const FLUSH_DELAY: Duration = Duration::from_millis(40);
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 /// Updates that arrive this late after `session/load` returns are still replayed history.
 const REPLAY_GRACE: Duration = Duration::from_millis(300);
+/// A session open that lands while the agent is still activating its plugins is retried:
+/// the first wait, doubled up to [`SESSION_OPEN_MAX_DELAY`], [`SESSION_OPEN_ATTEMPTS`] times.
+const SESSION_OPEN_DELAY: Duration = Duration::from_millis(500);
+const SESSION_OPEN_MAX_DELAY: Duration = Duration::from_secs(4);
+const SESSION_OPEN_ATTEMPTS: u32 = 8;
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
@@ -5183,6 +5188,38 @@ impl Task {
         first
     }
 
+    /// [`Self::request_with_auth`] for `session/new`, `session/load` and `session/fork`. An ACP
+    /// agent rejects those with `ServiceUnavailableError` until its location's plugins (MCP
+    /// servers) finish activating, which takes seconds on a cold start; retrying waits that out
+    /// instead of dropping the conversation. Other errors, a cancelled request and a closed
+    /// connection fail at once.
+    async fn request_session_open(
+        &self,
+        peer: &acp::Conn,
+        init: &acp::Negotiated,
+        tried_auth: &mut bool,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let mut delay = SESSION_OPEN_DELAY;
+        for attempt in 1..=SESSION_OPEN_ATTEMPTS {
+            match self.request_with_auth(peer, init, tried_auth, method, params.clone()).await {
+                Err(error) if attempt < SESSION_OPEN_ATTEMPTS && is_service_unavailable(&error) => {
+                    tracing::debug!(
+                        task = %self.id,
+                        method,
+                        attempt,
+                        "agent is still activating its plugins; retrying the session open"
+                    );
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(SESSION_OPEN_MAX_DELAY);
+                }
+                other => return other,
+            }
+        }
+        unreachable!("the loop returns on its last attempt")
+    }
+
     async fn ensure_session(self: &Arc<Self>, epoch: u64) -> Result<Live, String> {
         let _guard = self.connecting.lock().await;
         if self.shared.shut_down_since(epoch) {
@@ -5384,7 +5421,7 @@ impl Task {
                 }
             }
             let reply = self
-                .request_with_auth(&peer, &init, &mut tried_auth, "session/fork", params)
+                .request_session_open(&peer, &init, &mut tried_auth, "session/fork", params)
                 .await
                 .map_err(|e| SessionOpenError { message: self.describe(e), allow_acp_fallback: false })?;
             let id = reply
@@ -5410,7 +5447,7 @@ impl Task {
                 self.replaying.store(true, Ordering::Release);
                 let mut params = opening_params.clone();
                 params["sessionId"] = json!(&id);
-                let loaded = self.request_with_auth(&peer, &init, &mut tried_auth, "session/load", params).await;
+                let loaded = self.request_session_open(&peer, &init, &mut tried_auth, "session/load", params).await;
                 tokio::time::sleep(REPLAY_GRACE).await;
                 self.replaying.store(false, Ordering::Release);
                 if let Some(shown) = shown {
@@ -5485,7 +5522,7 @@ impl Task {
                 if self.state.lock().ephemeral {
                     mark_ephemeral(&mut params);
                 }
-                let v = self.request_with_auth(&peer, &init, &mut tried_auth, "session/new", params).await.map_err(
+                let v = self.request_session_open(&peer, &init, &mut tried_auth, "session/new", params).await.map_err(
                     |e| match self.sign_in_error(&e, Some(&sign_in_message)) {
                         Some(msg) => SessionOpenError { message: msg, allow_acp_fallback: false },
                         None => SessionOpenError { message: self.describe(e), allow_acp_fallback: true },
@@ -6831,6 +6868,17 @@ fn mark_ephemeral(params: &mut Value) {
         params["_meta"]["openidea"] = json!({});
     }
     params["_meta"]["openidea"]["ephemeral"] = json!(true);
+}
+
+/// The JSON-RPC error an ACP agent returns while it is still activating its plugins:
+/// `-32603 Internal error: Internal service failure` with `data.errorName`
+/// `ServiceUnavailableError` (the server's cause is "Location plugins did not finish activating").
+fn is_service_unavailable(error: &RpcError) -> bool {
+    matches!(
+        error,
+        RpcError::Server { data: Some(data), .. }
+            if data.get("errorName").and_then(Value::as_str) == Some("ServiceUnavailableError")
+    )
 }
 
 fn is_false(b: &bool) -> bool {

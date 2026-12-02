@@ -4,6 +4,26 @@ use super::*;
 use tokio::io::duplex;
 
 #[test]
+fn only_the_plugin_activation_error_is_retried() {
+    let unavailable = RpcError::Server {
+        code: -32603,
+        message: "Internal error: Internal service failure".into(),
+        data: Some(json!({ "errorName": "ServiceUnavailableError" })),
+    };
+    assert!(is_service_unavailable(&unavailable));
+
+    let internal = RpcError::Server {
+        code: -32603,
+        message: "Internal error".into(),
+        data: Some(json!({ "errorName": "InternalError" })),
+    };
+    assert!(!is_service_unavailable(&internal));
+    assert!(!is_service_unavailable(&RpcError::Server { code: -32603, message: "Internal error".into(), data: None }));
+    assert!(!is_service_unavailable(&RpcError::Timeout));
+    assert!(!is_service_unavailable(&RpcError::Closed));
+}
+
+#[test]
 fn permission_uses_its_own_command_payload() {
     let command = "python3 -c 'import pathlib\npathlib.Path(\"a.txt\").touch()'";
     let mut request = json!({"toolCall": {"toolCallId": "write", "kind": "execute",
