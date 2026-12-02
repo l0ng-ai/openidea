@@ -304,7 +304,7 @@ pub fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> 
     host.project(window)?.agents.save_custom_agent(input)
 }
 
-/// Removes a custom agent's file (registry installs go through `registry_remove`).
+/// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
 #[command(trust = trusted)]
 pub fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
