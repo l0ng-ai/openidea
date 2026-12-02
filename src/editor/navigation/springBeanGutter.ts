@@ -12,10 +12,19 @@ import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppea
 import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { debounce, lspRequest } from "@/editor/lsp/lsp";
 import { onLspRefresh, onServerSettled } from "@/editor/lsp/availability";
+import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { locationItems } from "@/editor/lsp/navigation";
-import { commands, isCancelled, nextRequestId, type RequestId, type SpringBeanMarker } from "@/platform/ipc";
+import {
+  commands,
+  isCancelled,
+  nextRequestId,
+  onIdeEvent,
+  type RequestId,
+  type SpringBeanMarker,
+} from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { editorPrefs } from "@/platform/editorSettings";
+import { useProject } from "@/platform/project";
 import { gutterIconMarkup } from "@/ui";
 import { openTargets } from "./implementationGutter";
 import styles from "./LineMarkers.module.css";
@@ -65,12 +74,22 @@ export async function openBeanTargets(marker: SpringBeanMarker, anchor: { x: num
     marker.direction === "toBean"
       ? tx`Choose Bean for ${marker.name} (${n} found)`
       : tx`Choose Injection Point of ${marker.name} (${n} found)`;
-  await openTargets(targets, anchor, title, marker.name, async (locs) => {
-    const items = await locationItems(locs);
-    return items.map((item, i) =>
-      marker.targets[i]!.resolution === "candidate" ? { ...item, detail: tx("candidate") } : item,
-    );
-  });
+  const candidates = marker.targets.some((t) => t.resolution === "candidate");
+  // Pinned to Find, candidates must not read as certain usages.
+  const note = candidates ? tx("Some results are candidates: several beans match the injection point") : undefined;
+  await openTargets(
+    targets,
+    anchor,
+    title,
+    marker.name,
+    async (locs) => {
+      const items = await locationItems(locs);
+      return items.map((item, i) =>
+        marker.targets[i]!.resolution === "candidate" ? { ...item, detail: tx("candidate") } : item,
+      );
+    },
+    note,
+  );
 }
 
 class BeanMarker extends GutterMarker {
@@ -139,6 +158,18 @@ function watchChanges() {
   onLspRefresh("springBeanMarkers", refreshAll);
   // Answers given while a server was importing may be incomplete.
   onServerSettled(refreshAll);
+  // A stopped or removed source must not leave icons that navigate to old targets.
+  onIdeEvent("languageServer", (e) => {
+    if (e.status === "stopped" || e.status === "crashed") refreshAll();
+  });
+  onIdeEvent("languageServerRemoved", refreshAll);
+  // Requests the user waits for go first (Go to Declaration, a refactoring), as for the inheritance icons.
+  onForeground((foreground) => {
+    for (const plugin of live) {
+      if (foreground) plugin.yieldToNavigation();
+      else plugin.resumeAfterNavigation();
+    }
+  });
 }
 
 class BeansPlugin {
@@ -146,6 +177,9 @@ class BeansPlugin {
   private generation = 0;
   private skipped = false;
   private request: RequestId | null = null;
+  /** A pass was cancelled or held back by a navigation: run again once it is done. */
+  private yielded = false;
+  private offSettings: () => void;
 
   constructor(
     private view: EditorView,
@@ -154,9 +188,29 @@ class BeansPlugin {
     live.add(this);
     watchChanges();
     this.refresh();
+    // Turning Gutter Icons back on asks again.
+    this.offSettings = useProject.subscribe((s, prev) => {
+      if (s.settings !== prev.settings) this.refresh();
+    });
   }
 
+  /** The markers on screen may be stale: an answer already on its way is dropped. */
   refreshSoon() {
+    this.generation++;
+    this.cancelRequest();
+    this.refresh();
+  }
+
+  yieldToNavigation() {
+    if (this.request === null) return;
+    this.generation++;
+    this.cancelRequest();
+    this.yielded = true;
+  }
+
+  resumeAfterNavigation() {
+    if (!this.yielded) return;
+    this.yielded = false;
     this.refresh();
   }
 
@@ -186,6 +240,10 @@ class BeansPlugin {
     const view = this.view;
     this.skipped = !view.dom.isConnected;
     if (this.skipped) return;
+    if (inForeground()) {
+      this.yielded = true;
+      return;
+    }
     const gen = ++this.generation;
     this.cancelRequest();
     if (!gutterIconsOn(view.state, undefined, editorPrefs())) {
@@ -215,6 +273,7 @@ class BeansPlugin {
   destroy() {
     this.refresh.cancel();
     this.cancelRequest();
+    this.offSettings();
     this.generation++;
     live.delete(this);
   }

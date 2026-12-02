@@ -3199,6 +3199,7 @@
   "Navigate to the beans injected into {name}": "Navigate to the beans injected into {name}",
   "Navigate to the injection points of {name}": "Navigate to the injection points of {name}",
   "candidate": "candidate",
+  "Some results are candidates: several beans match the injection point": "Some results are candidates: several beans match the injection point",
   "Choose Bean for {name} ({count} found)": "Choose Bean for {name} ({count} found)",
   "Choose Injection Point of {name} ({count} found)": "Choose Injection Point of {name} ({count} found)",
   "Choose Target": "Choose Target",

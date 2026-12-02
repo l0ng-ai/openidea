@@ -2,13 +2,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 
 const ipc = vi.hoisted(() => ({ lspSpringBeanMarkers: vi.fn(), cancelRequest: vi.fn(async () => ({ status: "ok" })) }));
-const nav = vi.hoisted(() => ({ navigateTo: vi.fn(), openPopup: vi.fn() }));
-const refresh = vi.hoisted(() => ({ listeners: [] as (() => void)[] }));
+const nav = vi.hoisted(() => ({
+  navigateTo: vi.fn(),
+  openPopup: vi.fn(),
+  pinToFind: vi.fn((symbol: string) => ({ label: "Open in Find Tool Window", run: () => symbol })),
+}));
+const refresh = vi.hoisted(() => ({
+  listeners: [] as (() => void)[],
+  ide: [] as { event: string; fn: (e: { status?: string }) => void }[],
+}));
 
 vi.mock("@/platform/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/platform/ipc")>()),
   isTauri: () => true,
   nextRequestId: () => 7,
+  onIdeEvent: (event: string, fn: (e: { status?: string }) => void) => {
+    refresh.ide.push({ event, fn });
+    return () => {};
+  },
   commands: ipc,
 }));
 vi.mock("@/editor/api", async (importOriginal) => ({
@@ -24,6 +35,7 @@ vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
 vi.mock("@/editor/lsp/navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/navigation")>()),
   navigateTo: nav.navigateTo,
+  pinToFind: nav.pinToFind,
   locationItems: async (locs: { name?: string; path: string }[]) =>
     locs.map((l, i) => ({ id: `${i}`, label: l.name ?? l.path })),
 }));
@@ -36,6 +48,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { iconAreaExtension } from "@/editor/core/cm/iconArea";
 import type { SpringBeanMarker, SpringBeanTarget } from "@/platform/ipc";
+import { foregroundStarted } from "@/editor/lsp/foreground";
+import { useProject } from "@/platform/project";
 import { beanTooltip, springBeanGutter } from "./springBeanGutter";
 
 // The acceptance fixture: one interface with two implementations and `@Qualifier`, constructor
@@ -196,8 +210,76 @@ describe("spring bean gutter", () => {
     expect(ipc.cancelRequest).toHaveBeenCalled();
   });
 
-  it("asks nothing for other languages", () => {
+  it("drops an answer already on its way when the server says markers changed", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    let late!: (v: unknown) => void;
+    ipc.lspSpringBeanMarkers.mockReturnValueOnce(new Promise((r) => (late = r)));
+    refresh.listeners.forEach((l) => l());
+    await vi.waitFor(() => expect(ipc.lspSpringBeanMarkers).toHaveBeenCalledTimes(2), { timeout: 2000 });
+    // `@Component` removed from SmsNotifier meanwhile: the answer in flight is stale.
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer([MARKERS[0]!]));
+    refresh.listeners.forEach((l) => l());
+    late(answer(MARKERS.slice(0, 2)));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(buttons()).toHaveLength(5);
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1), { timeout: 2000 });
+  });
+
+  it("asks again when the source server stops, clearing its icons", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(null));
+    for (const { event, fn } of refresh.ide) if (event === "languageServer") fn({ status: "stopped" });
+    await vi.waitFor(() => expect(buttons()).toHaveLength(0), { timeout: 2000 });
+  });
+
+  it("asks again when Gutter Icons are turned back on", async () => {
+    const settings = useProject.getState().settings;
+    const withIcons = (on: boolean) =>
+      useProject.setState({ settings: { ...(settings as object), editor: { showGutterIcons: on } } as never });
+    try {
+      withIcons(false);
+      ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+      open();
+      await new Promise((r) => setTimeout(r, 700));
+      expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
+      withIcons(true);
+      await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    } finally {
+      useProject.setState({ settings });
+    }
+  });
+
+  it("waits for a navigation the user started before asking", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    const done = foregroundStarted();
+    open();
+    await new Promise((r) => setTimeout(r, 700));
+    expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
+    done();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+  });
+
+  it("marks candidates when the chooser's results are pinned to Find", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    open();
+    await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+    fireEvent.click(button("any"));
+    await vi.waitFor(() => expect(nav.openPopup).toHaveBeenCalledOnce());
+    expect(nav.openPopup.mock.calls[0]![0].pin.label).toBe("Open in Find Tool Window");
+    expect(nav.pinToFind).toHaveBeenCalledWith(
+      "any",
+      expect.any(Array),
+      "Some results are candidates: several beans match the injection point",
+    );
+  });
+
+  it("asks nothing for other languages", async () => {
     open("kotlin");
+    await new Promise((r) => setTimeout(r, 700));
     expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
   });
 });

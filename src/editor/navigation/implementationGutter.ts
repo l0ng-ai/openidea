@@ -706,12 +706,13 @@ export async function openTargets(
   title: string,
   symbol: string,
   items: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]> = locationItems,
+  note?: string,
 ) {
   if (targets.length === 1) {
     await navigateTo(targets[0]!);
     return;
   }
-  openPopup({ kind: "list", anchor, title, items: await items(targets), pin: pinToFind(symbol, targets) });
+  openPopup({ kind: "list", anchor, title, items: await items(targets), pin: pinToFind(symbol, targets, note) });
 }
 
 // ---------------------------------------------------------------------------
