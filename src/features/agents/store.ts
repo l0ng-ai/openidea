@@ -77,6 +77,7 @@ import {
   SESSION_KIND,
   TOOL_WINDOW,
   appendEntry,
+  changesKey,
   entriesKey,
   isBusy,
   isInterrupted,
@@ -745,6 +746,15 @@ function dropTaskCache(taskId: string) {
   useAgents.setState((s) => withoutTaskCache(s, taskId) ?? s);
 }
 
+function closeTaskTabs(taskId: string) {
+  const editors = editorService();
+  const close = editors.closeInput;
+  if (!close) return;
+  const closeChanges = editors.openTabs?.().some((t) => t.input.key === changesKey(taskId));
+  const first = close(sessionKey(taskId));
+  if (closeChanges) void Promise.resolve(first).then(() => close(changesKey(taskId)));
+}
+
 function isTaskOpenInUi(taskId: string): boolean {
   if (useAgents.getState().docked === taskId) return true;
   return (editorService().openTabs?.() ?? []).some(
@@ -832,6 +842,14 @@ function onEvent(e: AgentEvent) {
       else if (prev?.unread && !e.task.unread && isBusy(e.task.status)) setUnread(e.task.id, false, false);
       if (e.task.status === "archived") {
         setUnread(e.task.id, false, false);
+        if (prev && prev.status !== "archived") {
+          const patch: Partial<AgentsState> = {};
+          if (s.docked === e.task.id) patch.docked = null;
+          if (s.lastTask === e.task.id) patch.lastTask = null;
+          if (s.lastComposer === e.task.id) patch.lastComposer = HOME;
+          if (Object.keys(patch).length) useAgents.setState(patch);
+          closeTaskTabs(e.task.id);
+        }
         if (prev?.status !== "archived" && !isTaskOpenInUi(e.task.id)) dropTaskCache(e.task.id);
       }
       if (prev?.status !== e.task.status && !isBusy(e.task.status) && e.task.status !== "archived") {
@@ -864,10 +882,12 @@ function onEvent(e: AgentEvent) {
         ...withoutTaskCache(s, e.id),
         organize,
         ...(s.docked === e.id ? { docked: null } : {}),
+        ...(s.lastTask === e.id ? { lastTask: null } : {}),
+        ...(s.lastComposer === e.id ? { lastComposer: HOME } : {}),
       });
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
-      void editorService().closeInput?.(sessionKey(e.id));
+      closeTaskTabs(e.id);
       break;
     }
     case "truncated": {
@@ -1242,10 +1262,11 @@ export function setSessionLocation(location: SessionLocation) {
   const active = editorService().activeInput?.();
   const activeTask = active?.kind === SESSION_KIND ? (active.data as { task: string }).task : null;
   const home = s.homeOpen || active?.kind === HOME_KIND;
+  const lastTask = s.lastTask ? s.tasks.get(s.lastTask) : undefined;
   const task =
     s.docked ??
     activeTask ??
-    (s.lastTask && s.tasks.has(s.lastTask) ? s.lastTask : null) ??
+    (lastTask && lastTask.status !== "archived" ? lastTask.id : null) ??
     [...s.tasks.values()]
       .filter((t) => t.status !== "archived")
       .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0))[0]?.id;
@@ -1968,26 +1989,31 @@ export async function setTaskMemoryOverrides(task: string, overrides: AgentMemor
 /** The composer the user is looking at: the Agents surface on show, else the one typed in last. */
 function activeComposerKey(): string {
   const s = useAgents.getState();
+  const editableTask = (id: unknown): id is string => {
+    if (typeof id !== "string") return false;
+    const task = s.tasks.get(id);
+    return !!task && task.status !== "archived";
+  };
   // The tool window shows one conversation at a time; its inline New Task page wins.
   if (s.sessionLocation === "toolWindow") {
     if (s.homeOpen) return HOME;
-    if (s.docked && s.tasks.has(s.docked)) return s.docked;
+    if (editableTask(s.docked)) return s.docked;
   }
   const active = editorService().activeInput?.();
   if (active?.kind === HOME_KIND) return HOME;
   if (active?.kind === SESSION_KIND) {
     const task = (active.data as { task?: unknown } | undefined)?.task;
-    if (typeof task === "string" && s.tasks.has(task)) return task;
+    if (editableTask(task)) return task;
   }
   // No agent tab has focus (the Project view has it): the one used last wins.
   for (const tab of editorService().openTabs?.() ?? []) {
     if (tab.input.kind === HOME_KIND) return HOME;
     if (tab.input.kind === SESSION_KIND) {
       const task = (tab.input.data as { task?: unknown } | undefined)?.task;
-      if (typeof task === "string" && s.tasks.has(task)) return task;
+      if (editableTask(task)) return task;
     }
   }
-  return s.lastComposer !== HOME && s.tasks.has(s.lastComposer) ? s.lastComposer : HOME;
+  return s.lastComposer !== HOME && editableTask(s.lastComposer) ? s.lastComposer : HOME;
 }
 
 /** The project a New Task started now would run in (the New Task page's project picker). */
