@@ -1885,6 +1885,48 @@ async fn phoxite_serves_the_twig_templates_of_the_project_it_serves_php_in() {
     mgr.shutdown_all().await;
 }
 
+/// Intelephense serves a Blade view as the PHP document it knows: it starts for one opened
+/// before any PHP file, and answers there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires intelephense on PATH"]
+async fn intelephense_reads_a_blade_view_as_php() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let root = dunce::simplified(&root).to_path_buf();
+    std::fs::create_dir_all(root.join("resources/views")).unwrap();
+    std::fs::write(root.join("composer.json"), "{}").unwrap();
+    let path = root.join("resources").join("views").join("home.blade.php");
+    let source = "<?php function greet(string $name): string { return $name; } ?>
+<p><?= greet('a') ?></p>
+";
+    std::fs::write(&path, source).unwrap();
+    let registry = LanguageRegistry::load(None).unwrap();
+    let blade = registry.detect(&path, None);
+    assert_eq!(blade.as_str(), "blade");
+    let mut language = registry.get(&blade).unwrap();
+    language.language_servers.retain(|s| s.name == "intelephense");
+    assert_eq!(language.language_servers[0].language_id.as_deref(), Some("php"));
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![language]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &blade, 1, source);
+    retry("intelephense ready", Duration::from_secs(30), || {
+        let status = last_status(&events, "intelephense");
+        if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &status {
+            panic!("intelephense failed: {msg:?}");
+        }
+        async move { matches!(status, Some((ServerStatus::Ready | ServerStatus::Busy, _))).then_some(()) }
+    })
+    .await;
+    // On the `greet` call in the PHP echo tag: Blade's own `{{ }}` is markup to it.
+    let defs = retry("the function", Duration::from_secs(60), || {
+        let mgr = mgr.clone();
+        async move { mgr.goto(doc, Pos::new(1, 8), GotoKind::Definition).await.ok().filter(|d| !d.is_empty()) }
+    })
+    .await;
+    assert_eq!(defs[0].range.start.line, 0, "{defs:?}");
+    mgr.shutdown_all().await;
+}
+
 /// In a Drupal project Phoxite registers for the YAML files of its modules: it is sent a
 /// `*.services.yml`, and answers there, though no YAML server is asked to.
 #[tokio::test(flavor = "multi_thread")]
