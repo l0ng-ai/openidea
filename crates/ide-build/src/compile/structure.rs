@@ -823,12 +823,14 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
     let err = |e: &dyn std::fmt::Display| IdeError::internal(format!("cannot write {} ({e})", to.display()));
     let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| err(&e))?;
-    let mut temp = tempfile::Builder::new();
+    let temp = tempfile::Builder::new();
     #[cfg(unix)]
-    {
+    let temp = {
         use std::os::unix::fs::PermissionsExt;
+        let mut temp = temp;
         temp.permissions(fs::metadata(to).map_or_else(|_| fs::Permissions::from_mode(0o666), |m| m.permissions()));
-    }
+        temp
+    };
     let mut file = temp.tempfile_in(parent).map_err(|e| err(&e))?;
     let mut zip = zip::ZipWriter::new(file.as_file_mut());
     let options = zip::write::SimpleFileOptions::default();
