@@ -1,7 +1,7 @@
 /* Editor gutter inheritance icons (implemented / overridden / implementing / overriding). */
 .marker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -11,8 +11,8 @@
 
 /* Python stub / implementation icon (a button, so it also works from the keyboard). */
 .stubMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;

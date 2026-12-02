@@ -1874,11 +1874,28 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
-        let (method, cap, feature) = goto_method(GotoKind::Implementation);
+        self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
+    }
+
+    /// The same `kind` of go-to request at each of `positions`, with the answers of
+    /// [`Self::implementations`] (the ↑ gutter markers of languages without a type hierarchy).
+    pub async fn goto_each(
+        &self,
+        kind: GotoKind,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
         let requests = positions.iter().copied().map(|pos| {
             let (snap, targets, cancel) = (&snap, &targets, &cancel);
-            async move { self.goto_in(snap, targets, method, pos, Some(cancel), None).await }
+            async move {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                self.goto_in(snap, targets, method, pos, Some(cancel), None).await
+            }
         });
         let results: Vec<IdeResult<Vec<Location>>> =
             futures::stream::iter(requests).buffered(IMPLEMENTATION_CONCURRENCY).collect().await;

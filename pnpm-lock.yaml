@@ -11,6 +11,7 @@ patchedDependencies:
   '@codemirror/language@6.13.1': 749248c048d621c100ca4d4d8c59c6d826adfaa4913010d11406330a93682a2b
   '@codemirror/view': bcc394e0b3a7448b934ebb02620609bd95feb4ef66112bc6aad0a23ef0af3589
   '@lezer/lr': 1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8
+  '@replit/codemirror-vim-core@0.1.0': e502665b2969d19575a5671f9555ed0433a92fb42ae5f92121ef355c04b8f49c
 
 importers:
 
@@ -3743,7 +3744,7 @@ snapshots:
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11(patch_hash=1561ac9e9bbbc302f48ea274ae33602e598a7833edaadd7031559c893c7853b8)
 
-  '@replit/codemirror-vim-core@0.1.0': {}
+  '@replit/codemirror-vim-core@0.1.0(patch_hash=e502665b2969d19575a5671f9555ed0433a92fb42ae5f92121ef355c04b8f49c)': {}
 
   '@replit/codemirror-vim@6.4.0(@codemirror/commands@6.11.1)(@codemirror/language@6.13.1(patch_hash=749248c048d621c100ca4d4d8c59c6d826adfaa4913010d11406330a93682a2b))(@codemirror/search@6.7.2)(@codemirror/state@6.7.6)(@codemirror/view@6.44.2(patch_hash=bcc394e0b3a7448b934ebb02620609bd95feb4ef66112bc6aad0a23ef0af3589))':
     dependencies:
@@ -3752,7 +3753,7 @@ snapshots:
       '@codemirror/search': 6.7.2
       '@codemirror/state': 6.7.6
       '@codemirror/view': 6.44.2(patch_hash=bcc394e0b3a7448b934ebb02620609bd95feb4ef66112bc6aad0a23ef0af3589)
-      '@replit/codemirror-vim-core': 0.1.0
+      '@replit/codemirror-vim-core': 0.1.0(patch_hash=e502665b2969d19575a5671f9555ed0433a92fb42ae5f92121ef355c04b8f49c)
 
   '@rolldown/binding-android-arm-eabi@1.2.14':
     optional: true

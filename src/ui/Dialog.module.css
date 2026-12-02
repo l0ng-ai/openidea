@@ -49,6 +49,7 @@
   position: absolute;
   right: 0;
   bottom: 0;
+  z-index: 2;
   width: 16px;
   height: 16px;
   cursor: nwse-resize;
@@ -68,6 +69,60 @@
 }
 .resizeGrip:hover {
   opacity: 1;
+}
+.resizeEdge {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+}
+.resizeN {
+  top: 0;
+  left: 10px;
+  right: 10px;
+  height: 4px;
+  cursor: ns-resize;
+}
+.resizeS {
+  bottom: 0;
+  left: 10px;
+  right: 16px;
+  height: 4px;
+  cursor: ns-resize;
+}
+.resizeW {
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 4px;
+  cursor: ew-resize;
+}
+.resizeE {
+  right: 0;
+  top: 10px;
+  bottom: 16px;
+  width: 4px;
+  cursor: ew-resize;
+}
+.resizeNW {
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+}
+.resizeNE {
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
+}
+.resizeSW {
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
 }
 
 /* Title bar (drag handle). macOS: traffic lights then the title; else title + close. */

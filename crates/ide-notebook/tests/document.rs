@@ -43,6 +43,29 @@ fn two_code_cells() -> NotebookDocument {
     }).to_string())
 }
 
+/// New File named `x.ipynb` creates an empty file: it opens as an empty notebook, saving it
+/// unchanged leaves it empty, and an edit saves a real notebook.
+#[test]
+fn an_empty_file_opens_as_an_empty_notebook() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in ["", "\n", "\u{feff}"] {
+        let path = dir.path().join("new.ipynb");
+        std::fs::write(&path, text).unwrap();
+        let mut doc = NotebookDocument::load(&path).unwrap();
+        let snapshot = doc.snapshot();
+        assert!(snapshot.cells.is_empty() && !snapshot.dirty);
+        assert_eq!((snapshot.nbformat, snapshot.nbformat_minor), (4, 5));
+        doc.save().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+
+        apply(&mut doc, NotebookEdit::InsertCell { after: None, cell_type: "code".into() });
+        doc.save().unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((saved["nbformat"].clone(), saved["cells"].as_array().unwrap().len()), (json!(4), 1));
+        assert!(NotebookDocument::load(&path).is_ok());
+    }
+}
+
 #[test]
 fn noop_save_preserves_all_bytes_for_utf8_bom_crlf_and_no_final_newline() {
     let dir = tempfile::tempdir().unwrap();

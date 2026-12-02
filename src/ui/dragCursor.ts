@@ -1,4 +1,11 @@
-export type DragCursor = "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize";
+export type DragCursor =
+  | "move"
+  | "col-resize"
+  | "row-resize"
+  | "ew-resize"
+  | "ns-resize"
+  | "nwse-resize"
+  | "nesw-resize";
 
 const active = new Set<() => void>();
 let listening = false;
