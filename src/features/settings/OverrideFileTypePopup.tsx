@@ -2,7 +2,6 @@ import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { Popup, SelectListbox, type PopupAnchor, type SelectOption } from "@/ui";
-import { menuItemPoint } from "@/workbench/TabColorPicker";
 import styles from "./OverrideFileTypePopup.module.css";
 
 interface OverrideRequest {
@@ -16,16 +15,21 @@ interface OverrideRequest {
 const useOverridePopup = create<{ request: OverrideRequest | null }>(() => ({ request: null }));
 let seq = 0;
 
-/** IDEA's Override File Type list popup: typing filters the languages, Enter applies one. */
+/**
+ * IDEA's Override File Type list popup, opened from a menu row: typing filters the languages,
+ * Enter applies one.
+ */
 export function openOverrideFileTypePopup(
   path: string,
   current: string | null,
   languages: readonly { id: string; name: string }[],
 ): void {
   const options = languages.map((l) => ({ value: l.id, label: l.name, verbatim: true }));
-  useOverridePopup.setState({
-    request: { path, current, languages: options, anchor: menuItemPoint() ?? "center", seq: ++seq },
-  });
+  // Next to the chosen row, whether the pointer or the keyboard chose it.
+  const row = document.activeElement?.closest("[role='menuitem']")?.getBoundingClientRect();
+  const anchor: PopupAnchor = row ? { x: row.right, y: row.top } : "center";
+  // Open once the menu has closed and given focus back, so the popup returns focus there.
+  setTimeout(() => useOverridePopup.setState({ request: { path, current, languages: options, anchor, seq: ++seq } }));
 }
 
 const close = () => useOverridePopup.setState({ request: null });

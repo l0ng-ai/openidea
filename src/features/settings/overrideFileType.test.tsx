@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ settingsSet: vi.fn(), languages: vi.fn() }));
@@ -20,9 +20,9 @@ vi.mock("@/platform/project", async (original) => ({
   loadSettings: vi.fn(async () => {}),
 }));
 
-import { executeAction } from "@/platform/actions";
+import { onActionExecuted } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import type { MenuItem } from "@/ui";
+import { ContextMenuHost, showContextMenu } from "@/ui";
 import { menuGroupItems, prepareMenuGroups, useContributions } from "@/workbench/contributions";
 import { activateFileTypes } from "./fileTypesRuntime";
 
@@ -37,18 +37,14 @@ const LANGS = [
 ];
 
 let dispose: () => void;
+let stopRecording: () => void;
+const recorded: unknown[] = [];
 
-async function overrideItem(menu: "projectView" | "editorTab") {
-  const ctx = { paths: [PATH], dirs: [false] };
-  await prepareMenuGroups(menu, ctx);
-  return menuGroupItems(menu, ctx).find((i) => "label" in i && i.label === "Override File Type") as
-    | Extract<MenuItem, { kind: "action" }>
-    | undefined;
-}
-
-function Overlays() {
+function Workbench() {
   return (
     <>
+      <button type="button">notes.txt</button>
+      <ContextMenuHost />
       {[...useContributions.getState().overlays.values()].map(({ id, component: C }) => (
         <C key={id} />
       ))}
@@ -56,9 +52,25 @@ function Overlays() {
   );
 }
 
+/** Right-click the file, choose Override File Type: returns the popup's filter field. */
+async function openPopup(menu: "projectView" | "editorTab" = "projectView") {
+  render(<Workbench />);
+  const owner = screen.getByRole("button", { name: "notes.txt" });
+  owner.focus();
+  const ctx = { paths: [PATH], dirs: [false] };
+  await prepareMenuGroups(menu, ctx);
+  act(() => showContextMenu({ x: 10, y: 10 }, menuGroupItems(menu, ctx), { owner }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Override File Type" }));
+  return screen.findByLabelText("Filter languages");
+}
+
+const names = () => screen.getAllByRole("option").map((o) => o.textContent);
+
 beforeEach(async () => {
   api.languages.mockReset().mockResolvedValue(LANGS);
   api.settingsSet.mockReset().mockResolvedValue({ status: "ok", data: null });
+  recorded.length = 0;
+  stopRecording = onActionExecuted((id, arg) => recorded.push([id, arg]));
   useProject.setState({
     project: { root: "/p" } as never,
     settings: { files: { fileTypeOverrides: { "src/notes.txt": "plaintext" } } } as never,
@@ -68,21 +80,24 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  // The popup's state outlives the rendered tree: close one a test left open.
+  const open = screen.queryByLabelText("Filter languages");
+  if (open) fireEvent.keyDown(open, { key: "Escape" });
+  stopRecording();
   act(() => dispose());
   useProject.setState({ project: null, settings: null });
 });
 
 describe("Override File Type (#7553)", () => {
-  it.each(["projectView", "editorTab"] as const)("opens a filterable list from the %s menu", async (menu) => {
-    const item = await overrideItem(menu);
-    expect(item).toMatchObject({ kind: "action", action: "file.overrideFileType", arg: { path: PATH } });
-    render(<Overlays />);
-    await act(async () => void executeAction(item!.action, item!.arg));
-    const search = screen.getByLabelText("Filter languages");
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(LANGS.map((l) => l.name));
-    fireEvent.change(search, { target: { value: "typ" } });
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["TypeScript", "Typst"]);
-  });
+  it.each(["projectView", "editorTab"] as const)(
+    "opens a list from the %s menu that filters as you type",
+    async (menu) => {
+      const search = await openPopup(menu);
+      expect(names()).toEqual(LANGS.map((l) => l.name));
+      fireEvent.change(search, { target: { value: "typ" } });
+      expect(names()).toEqual(["TypeScript", "Typst"]);
+    },
+  );
 
   it("marks the current override and keeps Revert in the menu", async () => {
     const ctx = { paths: [PATH], dirs: [false] };
@@ -92,16 +107,13 @@ describe("Override File Type (#7553)", () => {
       "Revert File Type Override",
       "separator",
     ]);
-    render(<Overlays />);
-    await act(async () => void executeAction("file.overrideFileType", { path: PATH }));
+    await openPopup();
     const marked = screen.getAllByRole("option").filter((o) => o.querySelector("svg"));
     expect(marked.map((o) => o.textContent)).toEqual(["Plain Text"]);
   });
 
-  it("applies the highlighted language on Enter", async () => {
-    render(<Overlays />);
-    await act(async () => void executeAction("file.overrideFileType", { path: PATH }));
-    const search = screen.getByLabelText("Filter languages");
+  it("applies the highlighted language on Enter, records one macro step and gives focus back", async () => {
+    const search = await openPopup();
     fireEvent.change(search, { target: { value: "zeph" } });
     await act(async () => void fireEvent.keyDown(search, { key: "Enter" }));
     expect(screen.queryByLabelText("Filter languages")).not.toBeInTheDocument();
@@ -110,14 +122,16 @@ describe("Override File Type (#7553)", () => {
       "files.fileTypeOverrides",
       JSON.stringify({ "src/notes.txt": "my-plugin-lang" }),
     );
+    expect(recorded).toEqual([["file.overrideFileType", { path: PATH, language: "my-plugin-lang" }]]);
+    expect(screen.getByRole("button", { name: "notes.txt" })).toHaveFocus();
   });
 
-  it("closes on Escape without a change", async () => {
-    render(<Overlays />);
-    await act(async () => void executeAction("file.overrideFileType", { path: PATH }));
-    const dialog = screen.getByRole("dialog", { name: "Override File Type" });
-    fireEvent.keyDown(within(dialog).getByLabelText("Filter languages"), { key: "Escape" });
+  it("closes on Escape without a change and gives focus back", async () => {
+    const search = await openPopup();
+    fireEvent.keyDown(search, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Override File Type" })).not.toBeInTheDocument();
     expect(api.settingsSet).not.toHaveBeenCalled();
+    expect(recorded).toEqual([]);
+    expect(screen.getByRole("button", { name: "notes.txt" })).toHaveFocus();
   });
 });
