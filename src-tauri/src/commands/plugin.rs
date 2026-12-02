@@ -543,6 +543,27 @@ pub fn plugin_market_url(state: State<'_, AppState>) -> Option<String> {
     state.plugins.market_url()
 }
 
+/// Whether plugins without a trusted marketplace signature are blocked.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn plugin_trusted_only(state: State<'_, AppState>) -> bool {
+    state.plugins.trusted_only()
+}
+
+/// Sets the persisted trusted-publisher policy and applies it to loaded plugins immediately.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub async fn plugin_set_trusted_only(state: State<'_, AppState>, enabled: bool) -> IdeResult<()> {
+    let host = state.plugins.clone();
+    blocking(move || {
+        host.set_trusted_only(enabled);
+        Ok(())
+    })
+    .await
+}
+
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).
 #[desktop_command(trust = always)]
 #[tauri::command]
@@ -725,8 +746,10 @@ ide_command::desktop_domain!(
     plugin_set_secret,
     plugin_set_theme,
     plugin_set_theme_frame,
+    plugin_set_trusted_only,
     plugin_stage_package,
     plugin_subscribe,
+    plugin_trusted_only,
     plugin_uninstall,
     plugin_unlink,
     plugin_unpack_package,

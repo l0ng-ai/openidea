@@ -1696,6 +1696,8 @@ export const commands = {
 	 *  which new windows open in before their page loads.
 	 */
 	pluginSetThemeFrame: (color: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_theme_frame", { color })),
+	/**  Sets the persisted trusted-publisher policy and applies it to loaded plugins immediately. */
+	pluginSetTrustedOnly: (enabled: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_trusted_only", { enabled })),
 	/**  The UI language (BCP 47) that plugin code reads with `ui.locale()`. */
 	pluginSetUiLocale: (tag: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_set_ui_locale", { tag })),
 	/**  Writes a package the UI generated (an imported theme); returns the folder for the install page. */
@@ -1708,6 +1710,8 @@ export const commands = {
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
 	pluginTerminalSessionSpawn: (operation: string, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_terminal_session_spawn", { operation, cols, rows, onOutput })),
+	/**  Whether plugins without a trusted marketplace signature are blocked. */
+	pluginTrustedOnly: () => __TAURI_INVOKE<boolean>("plugin_trusted_only"),
 	pluginUninstall: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_uninstall", { id })),
 	pluginUnlink: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_unlink", { id })),
 	/**  Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page. */
