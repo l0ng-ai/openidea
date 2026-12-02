@@ -267,7 +267,7 @@ impl LspManager {
         if !run.caps.read().commands().iter().any(|command| command == COMMAND) {
             return Ok(if placeholder { local } else { None });
         }
-        let target = Target { server: server.clone(), run };
+        let target = Target::new(server.clone(), run);
         let position = snap.text.ide_to_lsp(Encoding::Utf16, pos);
         let response: Response = match self
             .call(

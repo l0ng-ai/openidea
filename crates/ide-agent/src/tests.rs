@@ -2805,7 +2805,12 @@ async fn subagents_get_their_own_conversation() {
 
 #[test]
 fn image_blocks_declare_the_type_of_their_bytes() {
-    let image = |mime: &str, data: &str| AgentImage { mime_type: mime.into(), data: data.into(), name: None };
+    let image = |mime: &str, data: &str| AgentImage {
+        mime_type: mime.into(),
+        data: data.into(),
+        name: None,
+        inline_number: None,
+    };
     let cases = [
         // A browser's JPEG pasted as PNG.
         (image("image/png", "/9j/4AAQSkZJRgABAQ"), "image/jpeg"),
@@ -2827,7 +2832,7 @@ fn prompts_become_acp_content_blocks() {
     let p = AgentPrompt {
         text: "look".into(),
         files: vec![IpcPath(PathBuf::from("/p/my file.rs"))],
-        images: vec![AgentImage { mime_type: "image/png".into(), data: "AAA".into(), name: None }],
+        images: vec![AgentImage { mime_type: "image/png".into(), data: "AAA".into(), name: None, inline_number: None }],
     };
     assert_eq!(
         blocks(&p, &[]),
@@ -2857,6 +2862,32 @@ fn prompts_become_acp_content_blocks() {
         AgentPrompt { text: "```txt\nlog line\n```\nWhy does this fail?".into(), ..AgentPrompt::default() };
     assert_eq!(title_of(&fenced_first), "Why does this fail?");
     assert!(clean(text(" ")).is_none());
+}
+
+#[test]
+fn inline_images_are_distinct_content_blocks_in_text_order() {
+    let older: AgentImage = serde_json::from_value(json!({"mimeType":"image/png", "data":"AAA", "name":null})).unwrap();
+    assert!(older.inline_number.is_none());
+    let image = |number, data: &str| AgentImage {
+        mime_type: "image/png".into(),
+        data: data.into(),
+        name: None,
+        inline_number: Some(number),
+    };
+    let prompt = AgentPrompt {
+        text: "😀 [Image #2] then [Image #1] and [Image #99]".into(),
+        images: vec![image(1, "AAA"), image(2, "BBB"), image(3, "CCC")],
+        ..Default::default()
+    };
+    let content = blocks(&prompt, &[]);
+    assert_eq!(content.len(), 5);
+    assert_eq!(content[0], json!({"type": "text", "text": "😀 "}));
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["data"], "BBB");
+    assert_eq!(content[2], json!({"type": "text", "text": " then "}));
+    assert_eq!(content[3]["type"], "image");
+    assert_eq!(content[3]["data"], "AAA");
+    assert_eq!(content[4], json!({"type": "text", "text": " and [Image #99]"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5129,7 +5160,7 @@ fn a_running_tools_output_is_sent_as_appends() {
     // An image the tool returned is not part of the appended text: it goes with the whole entry.
     let mut shown = titled.clone();
     if let AgentEntry::Tool { images, output, .. } = &mut shown {
-        images.push(AgentImage { mime_type: "image/png".into(), data: "AAAA".into(), name: None });
+        images.push(AgentImage { mime_type: "image/png".into(), data: "AAAA".into(), name: None, inline_number: None });
         output.as_mut().unwrap().push('!');
     }
     let imaged = event(&mut streamed, None, 2, &shown).unwrap();

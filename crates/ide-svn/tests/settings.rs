@@ -153,3 +153,65 @@ fn an_unknown_prompt_fails_the_command() {
     assert!(err.message.contains("GNOME keyring"), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+/// Cancels every prompt, counting them.
+#[derive(Default)]
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl PromptHandler for Counting {
+    fn answer(&self, _: &Prompt) -> Option<String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        None
+    }
+}
+
+/// After the user cancels a login, the next command the user starts asks again: opening the
+/// branch list (review of #7266: it was taken for a background read and refused at once) and a
+/// commit, which has no cancellation token. Refreshes never read a working copy's lines.
+#[test]
+fn a_cancelled_login_is_asked_again_by_the_next_command() {
+    if !common::have(&["svn", "svnadmin", "svnserve"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("config"), "[auth]\npassword-stores =\n").unwrap();
+    std::fs::write(config.join("servers"), "[global]\nstore-passwords = no\nstore-auth-creds = no\n").unwrap();
+    let repo = base.join("repo");
+    assert!(Command::new("svnadmin").arg("create").arg(&repo).status().unwrap().success());
+    let local = common::file_url(&repo);
+    let layout = Command::new("svn")
+        .args(["mkdir", "-q", "-m", "layout", &format!("{local}/trunk"), &format!("{local}/branches")])
+        .status()
+        .unwrap();
+    assert!(layout.success());
+    let (_server, url) = serve(&repo);
+    let ctx =
+        Arc::new(SvnContext::new(Settings { config_dir: Some(config), interactive: false, ..Settings::default() }));
+    let cancel = CancellationToken::new();
+    let wc = ide_svn::with_credentials("alice", "secret", || {
+        WorkingCopy::checkout(&format!("{url}/trunk"), None, &base.join("wc"), Depth::Infinity, ctx.clone(), &cancel)
+    })
+    .unwrap();
+    let asked = Arc::new(Counting::default());
+    ctx.set_prompt_handler(Some(asked.clone()));
+    let count = || asked.0.load(std::sync::atomic::Ordering::SeqCst);
+    use ide_vcs::Backend;
+    assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
+    let after_first = count();
+    assert!(after_first >= 1, "the user's own command asks");
+    assert!(wc.branches().is_err(), "the branch list needs the server");
+    assert!(count() > after_first, "opening the branch list asks again");
+    let after_first = count();
+    assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
+    assert!(count() > after_first, "a command the user starts asks again");
+    // A commit passes no cancellation token and is still the user's (review of #7266).
+    let before_commit = count();
+    let fresh = base.join("wc/fresh.txt");
+    std::fs::write(&fresh, "f\n").unwrap();
+    let options = ide_vcs::CommitOptions { stage: vec![fresh.into()], ..Default::default() };
+    assert!(wc.commit("fresh", &options, &|_: &Path| Ok(encoding_rs::UTF_8.into())).is_err());
+    assert!(count() > before_commit, "a commit asks");
+}

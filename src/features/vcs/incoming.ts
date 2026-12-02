@@ -3,7 +3,7 @@ import { useRemote } from "@/platform/remote";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
 import { cancelIncomingCheck, fetchIncomingRemotes, inspectIncomingRefs } from "./incomingRequest";
 import { errorMessage, logConsole } from "./ops";
-import { refreshNow, useVcs } from "./store";
+import { refreshNow, useVcs, type VcsState } from "./store";
 
 const FIRST_DELAY = 20_000;
 
@@ -87,6 +87,12 @@ async function checkIncoming(roots: readonly string[], stale: () => boolean) {
   }
 }
 
+/** The roots the incoming check fetches: Git's (a working copy of another system has no remote refs). */
+export function incomingRoots(s: Pick<VcsState, "roots" | "unavailableRoots" | "root" | "kinds">): string[] {
+  const roots = s.roots.length ? s.roots : s.unavailableRoots.length ? [] : s.root ? [s.root] : [];
+  return roots.filter((root) => (s.kinds[root] ?? "git") === "git");
+}
+
 export function installIncomingCheck(): () => void {
   if (!isTauri()) return () => undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +125,7 @@ export function installIncomingCheck(): () => void {
       const s = useVcs.getState();
       if (!s.available) return;
       const mode = workflowSettings().vcs.git.incomingCheck;
-      const roots = s.roots.length ? s.roots : s.unavailableRoots.length ? [] : s.root ? [s.root] : [];
+      const roots = incomingRoots(s);
       if (!roots.length) return;
       if (mode === "check") await checkIncoming(roots, stale);
       else if ((await fetchIncoming(roots, mode === "always" ? new Map() : deferred, stale)) && !stale())
