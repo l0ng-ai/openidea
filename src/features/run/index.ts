@@ -19,6 +19,7 @@ import {
   provideRunConfigurationChecks,
   provideRunConfigurationLookup,
   provideRunOutput,
+  registerDebugSessionExtension,
   registerMenuGroup,
   registerMenuSlotItem,
   registerOverlay,
@@ -70,6 +71,7 @@ import {
   runServiceProvider,
   watchServiceRunningCount,
 } from "./services";
+import { tomcatDebugExtension } from "./TomcatSessionPanel";
 import { liveServiceSession, serviceSessions } from "./serviceSessions";
 import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
@@ -571,6 +573,7 @@ export function activate(): () => void {
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
+    registerDebugSessionExtension("tomcat", tomcatDebugExtension),
     registerRunServiceActions(),
     watchServiceRunningCount(),
     registerRunningProcessesProvider({
