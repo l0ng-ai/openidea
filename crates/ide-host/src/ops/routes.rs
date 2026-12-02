@@ -65,7 +65,9 @@ pub(crate) const PHP: RouteFiles = RouteFiles {
 
 impl RouteFiles {
     fn declares_routes(&self, path: &Path) -> bool {
-        path.extension().and_then(|e| e.to_str()).is_some_and(|e| self.extensions.contains(&e))
+        path.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| self.extensions.iter().any(|ext| e.eq_ignore_ascii_case(ext)))
             && !path.components().any(|c| self.skipped.iter().any(|folder| c.as_os_str() == *folder))
     }
 }
@@ -77,7 +79,7 @@ pub(crate) fn sources_in(root: &Path, excludes: &[String], kind: RouteFiles) -> 
     let bytes = AtomicUsize::new(0);
     let truncated = AtomicBool::new(false);
     ide_vfs::walk_files(root, excludes, |path| {
-        if !kind.declares_routes(path) {
+        if !kind.declares_routes(path.strip_prefix(root).unwrap_or(path)) {
             return;
         }
         if bytes.load(Ordering::Relaxed) >= MAX_BYTES {
@@ -209,20 +211,21 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        write("routes/web.php", "<?php Route::get('/', fn () => 'home');");
-        write("src/Controller/BlogController.php", "<?php #[Route('/blog')] class BlogController {}");
-        write("config/routes.yaml", "home:\n  path: /\n  controller: App\\Controller\\Home::index\n");
-        write("config/services.yaml", "services:\n  _defaults: { autowire: true }\n");
-        write("src/Entity/Post.php", "<?php class Post {}");
-        write("vendor/laravel/framework/routes.php", "<?php Route::get('/x', fn () => 1);");
-        write("var/cache/dev/url_generating_routes.php", "<?php // #[Route('/blog')]");
-        write("storage/framework/views/a.php", "<?php Route::has('x');");
-        let files = sources_in(tmp.path(), &[], PHP);
+        write("var/site/routes/web.PHP", "<?php Route::get('/', fn () => 'home');");
+        write("var/site/src/Controller/BlogController.php", "<?php #[Route('/blog')] class BlogController {}");
+        write("var/site/config/routes.yaml", "home:\n  path: /\n  controller: App\\Controller\\Home::index\n");
+        write("var/site/config/services.yaml", "services:\n  _defaults: { autowire: true }\n");
+        write("var/site/src/Entity/Post.php", "<?php class Post {}");
+        write("var/site/vendor/laravel/framework/routes.php", "<?php Route::get('/x', fn () => 1);");
+        write("var/site/var/cache/dev/url_generating_routes.php", "<?php // #[Route('/blog')]");
+        write("var/site/storage/framework/views/a.php", "<?php Route::has('x');");
+        let root = tmp.path().join("var/site");
+        let files = sources_in(&root, &[], PHP);
         let found: Vec<String> = files
             .iter()
-            .map(|f| Path::new(&*f.path).strip_prefix(tmp.path()).unwrap().to_string_lossy().replace('\\', "/"))
+            .map(|f| Path::new(&*f.path).strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
             .collect();
-        assert_eq!(found, ["config/routes.yaml", "routes/web.php", "src/Controller/BlogController.php"]);
+        assert_eq!(found, ["config/routes.yaml", "routes/web.PHP", "src/Controller/BlogController.php"]);
         // A Java package of such a name is still a place for controllers.
         assert!(SPRING.declares_routes(Path::new("src/main/java/shop/storage/StorageController.java")));
         assert!(!PHP.declares_routes(Path::new("storage/framework/views/a.php")));

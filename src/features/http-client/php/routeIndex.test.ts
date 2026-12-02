@@ -85,6 +85,28 @@ describe("the Laravel / Symfony endpoint provider", () => {
     expect(reads).toHaveLength(2);
   });
 
+  it("waits for a change arriving during a read before publishing routes", async () => {
+    dispose = registerPhpEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/routes/web.php"), text: web("/a") }] });
+    expect(await urls()).toEqual(["Laravel GET /a"]);
+
+    const reads: ((data: string) => void)[] = [];
+    readText.mockImplementation(() => new Promise((resolve) => reads.push((data) => resolve(text(data)))));
+    changed("modified", "/p/routes/web.php");
+    const routes = urls();
+    await vi.waitFor(() => expect(reads).toHaveLength(1));
+    changed("modified", "/p/routes/web.php");
+    reads[0]!(web("/old"));
+    await vi.waitFor(() => expect(reads).toHaveLength(2));
+    reads[1]!(web("/new"));
+    expect(await routes).toEqual(["Laravel GET /new"]);
+  });
+
+  it("checks excluded folders relative to the project's root", () => {
+    expect(phpEndpointsOf("/var/site", "/var/site/routes/web.php", web("/ok"))).toHaveLength(1);
+    expect(phpEndpointsOf("/var/site", "/var/site/vendor/routes/web.php", web("/ignored"))).toEqual([]);
+  });
+
   it("ignores changes to other files, installed packages and generated ones", async () => {
     dispose = registerPhpEndpointProvider();
     scanSources.mockResolvedValue({ status: "ok", data: [{ path: ipcPath("/p/routes/web.php"), text: web("/a") }] });
