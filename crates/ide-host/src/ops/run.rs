@@ -551,6 +551,9 @@ async fn start_inner(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     }
+    if matches!(config.kind.as_str(), "xcode" | "xcode-test" | ide_run::xcode_clean::KIND) {
+        super::xcode_bsp::stop_index_build(&project.root).await;
+    }
     let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
