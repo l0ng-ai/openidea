@@ -10,9 +10,11 @@ package openidea:plugin@1.20.0;
 /// vocabulary across languages or parser implementations. Ranges use the
 /// shared UTF-16 `types.range` (0-based line, UTF-16 column).
 ///
-/// The host drops marks whose `token` is not one of `rainbow-1` … `rainbow-5`,
-/// which it maps onto the theme's existing `--syn-rainbow-1` … `--syn-rainbow-5`
-/// colours. A plugin cannot supply CSS, HTML, script or its own colours.
+/// The host keeps `rainbow-1` … `rainbow-5`, which it maps onto the theme's
+/// existing `--syn-rainbow-1` … `--syn-rainbow-5` colours. It also keeps a
+/// foreground pair `fg:RRGGBB/RRGGBB` (dark, then light, six hex digits, no
+/// `#`). Anything else is dropped, including CSS, HTML, script, a class name
+/// or a theme variable. The pair changes the foreground only.
 /// API 1.20.
 interface syntax-decorations-provider {
     use types.{range};
@@ -48,7 +50,8 @@ interface syntax-decorations-provider {
         nodes: list<syntax-node>,
     }
 
-    /// A foreground mark. `token` is `rainbow-1` … `rainbow-5`.
+    /// A foreground mark. `token` is `rainbow-1` … `rainbow-5` or
+    /// `fg:RRGGBB/RRGGBB`.
     record syntax-mark {
         range: range,
         token: string,

@@ -1974,15 +1974,18 @@ whose document changed before the call finished is discarded. The editor also
 discards a result when the viewport, the syntax tree or the document moved
 while the plugin was running, and it does not ask again for a selection change
 alone. Edits, scrolling, folding, syntax updates, enabling the plugin and
-plugin setting changes ask again. A theme change does not: the colour is a
-theme variable.
+plugin setting changes ask again. A theme change does not. Rainbow tokens
+are theme variables, and a foreground pair already carries both theme colours.
 
-The only tokens are `rainbow-1`, `rainbow-2`, `rainbow-3`, `rainbow-4` and
-`rainbow-5`. The host maps them onto the existing `--syn-rainbow-1` …
-`--syn-rainbow-5` colours of the light and dark themes. Any other token is
-dropped. A plugin cannot send CSS, HTML, a script, a hex colour or a new
-variable. The mark changes the foreground only; font weight and style stay as
-they are. The mark is drawn inside the syntax highlighter's span, so it overrides that
+The tokens `rainbow-1`, `rainbow-2`, `rainbow-3`, `rainbow-4` and `rainbow-5`
+stay. The host maps them onto the existing `--syn-rainbow-1` …
+`--syn-rainbow-5` colours of the light and dark themes. A plugin may also send
+`fg:RRGGBB/RRGGBB`: six hex digits for the dark theme, a slash, then six hex
+digits for the light theme, with no `#`. The host checks that shape and drops
+anything else, including CSS, HTML, a script, a URL, a class name, a theme
+variable, a short hex, or an extra character. The mark changes the foreground
+only; font weight and style stay as they are. The editor stylesheet, not the
+plugin, selects the dark or light half when the theme changes. The mark is drawn inside the syntax highlighter's span, so it overrides that
 span's foreground colour. Existing
 `decorations.set` and `decorations.set-styled` sets are unchanged and stay on
 their own layer. Where a syntax-decoration mark covers the same characters,

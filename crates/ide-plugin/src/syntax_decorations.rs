@@ -16,6 +16,18 @@ pub const MAX_SYNTAX_MARKS: usize = 10_000;
 /// Theme tokens the host maps onto `--syn-rainbow-1` … `--syn-rainbow-5`.
 pub const SYNTAX_TOKENS: [&str; 5] = ["rainbow-1", "rainbow-2", "rainbow-3", "rainbow-4", "rainbow-5"];
 
+/// `fg:RRGGBB/RRGGBB` is a dark/light pair. The token itself is the only
+/// colour channel: no CSS, class name, or extra property is accepted.
+fn foreground_pair(token: &str) -> bool {
+    let Some(rest) = token.strip_prefix("fg:") else { return false };
+    let Some((dark, light)) = rest.split_once('/') else { return false };
+    hex6(dark) && hex6(light)
+}
+
+fn hex6(value: &str) -> bool {
+    value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyntaxSnapshotError {
     TooManyRanges,
@@ -95,7 +107,7 @@ pub fn validate_syntax_snapshot(
 }
 
 pub fn syntax_token_allowed(token: &str) -> bool {
-    SYNTAX_TOKENS.contains(&token)
+    SYNTAX_TOKENS.contains(&token) || foreground_pair(token)
 }
 
 /// Keep marks the plugin may paint: an allowlisted token, a range inside the
@@ -172,5 +184,26 @@ mod tests {
         ];
         let kept = filter_syntax_marks("hello", &[asked], marks);
         assert_eq!(kept, vec![PluginSyntaxMark { range: asked, token: "rainbow-2".into() }]);
+    }
+
+    #[test]
+    fn a_foreground_pair_is_kept_and_css_is_rejected() {
+        let asked = range(0, 0, 2);
+        let good = "fg:80CBC4/23766F";
+        let marks = vec![
+            PluginSyntaxMark { range: asked, token: good.into() },
+            PluginSyntaxMark { range: asked, token: "fg:80cbc4/23766f".into() },
+            PluginSyntaxMark { range: asked, token: "fg:#80CBC4/#23766F".into() },
+            PluginSyntaxMark { range: asked, token: "fg:80CBC4/23766F;color:red".into() },
+            PluginSyntaxMark { range: asked, token: "fg:80CBC4/url(http://evil)".into() },
+            PluginSyntaxMark { range: asked, token: "red; color: expression(1)".into() },
+            PluginSyntaxMark { range: asked, token: "rainbow-6".into() },
+            PluginSyntaxMark { range: asked, token: "rainbow-1".into() },
+        ];
+        let kept = filter_syntax_marks("hello", &[asked], marks);
+        assert_eq!(
+            kept.iter().map(|mark| mark.token.as_str()).collect::<Vec<_>>(),
+            vec![good, "fg:80cbc4/23766f", "rainbow-1"]
+        );
     }
 }

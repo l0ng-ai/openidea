@@ -15,6 +15,8 @@ import {
   syntaxDecorationSet,
   syntaxDecorationSpans,
   syntaxDecorationsRefresh,
+  PLUGIN_FOREGROUND_CLASS,
+  foregroundStyle,
   syntaxTokenTheme,
   syntaxDecorationPluginsChanged,
   type SyntaxDecorationBatch,
@@ -147,6 +149,45 @@ describe("syntax decorations", () => {
       painted.push(deco.spec.class as string);
     });
     expect(painted).toEqual([SYNTAX_TOKEN_CLASS["rainbow-3"], SYNTAX_TOKEN_CLASS["rainbow-1"]]);
+  });
+
+  it("paints a validated foreground pair and rejects css", () => {
+    const doc = EditorState.create({ doc: "const value = 1;\n" }).doc;
+    const token = "fg:80CBC4/23766F";
+    const set = syntaxDecorationSet(doc, [
+      mark(token),
+      mark("fg:80CBC4/23766F;color:red"),
+      mark("fg:#80CBC4/#23766F"),
+      mark("cm-plugin-fg"),
+      mark("var(--syn-rainbow-1)"),
+    ]);
+    const painted: { className: string; style: string }[] = [];
+    set.between(0, doc.length, (_from, _to, deco) => {
+      painted.push({ className: deco.spec.class as string, style: (deco.spec.attributes?.style as string) ?? "" });
+    });
+    expect(painted).toEqual([
+      { className: PLUGIN_FOREGROUND_CLASS, style: "--plugin-fg-dark:#80CBC4;--plugin-fg-light:#23766F" },
+    ]);
+    expect(foregroundStyle(token)).not.toMatch(/font|url|expression|var\(/i);
+    expect(foregroundStyle("fg:80cbc4/23766f")).toBe("--plugin-fg-dark:#80CBC4;--plugin-fg-light:#23766F");
+    expect(foregroundStyle("rainbow-1")).toBeNull();
+  });
+
+  it("keeps both theme colours on the sticky line without changing typography", () => {
+    const doc = "function hello() {\n  return 1;\n}\n";
+    const set = syntaxDecorationSet(EditorState.create({ doc }).doc, [mark("fg:F0A6CA/A13C76", 0, 8)]);
+    const state = completedSyntaxState(
+      EditorState.create({
+        doc,
+        extensions: [javascript(), syntaxHighlighting(openideaHighlightStyle), previewHighlights.of(() => set)],
+      }),
+    );
+    const target = document.createElement("div");
+    renderLineContent(state, 1, target);
+    const painted = target.querySelector(`.${PLUGIN_FOREGROUND_CLASS}`);
+    expect(painted?.textContent).toBe("function");
+    expect(painted?.getAttribute("style")).toBe("--plugin-fg-dark:#F0A6CA;--plugin-fg-light:#A13C76");
+    expect(painted?.getAttribute("style") ?? "").not.toMatch(/font-weight|font-style|text-decoration/i);
   });
 
   it("uses only the existing rainbow variables and does not change typography", () => {

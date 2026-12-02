@@ -1,8 +1,10 @@
 /**
  * Theme-token foreground marks from plugins that implement
  * `syntax-decorations`. The editor builds one syntax snapshot per refresh and
- * the host asks every matching plugin. Colours are the theme's existing
- * `--syn-rainbow-*` variables, so a theme change does not ask the plugin again.
+ * the host asks every matching plugin. Rainbow tokens use the theme's
+ * `--syn-rainbow-*` variables. A validated `fg:RRGGBB/RRGGBB` token carries a
+ * dark and a light foreground, and the host stylesheet switches between them,
+ * so a theme change does not ask the plugin again.
  */
 import { syntaxTree } from "@codemirror/language";
 import {
@@ -36,6 +38,18 @@ export const SYNTAX_TOKEN_CLASS: Record<string, string> = {
   "rainbow-5": "cm-plugin-token-rainbow-5",
 };
 
+/** Host-owned class. A plugin cannot choose this name or any other class. */
+export const PLUGIN_FOREGROUND_CLASS = "cm-plugin-fg";
+
+const FOREGROUND_TOKEN = /^fg:([0-9A-Fa-f]{6})\/([0-9A-Fa-f]{6})$/;
+
+/** Colour variables only. `null` rejects every other token, including CSS. */
+export function foregroundStyle(token: string): string | null {
+  const match = FOREGROUND_TOKEN.exec(token);
+  if (!match) return null;
+  return `--plugin-fg-dark:#${match[1]!.toUpperCase()};--plugin-fg-light:#${match[2]!.toUpperCase()}`;
+}
+
 export function syntaxTokenTheme(): Record<string, { color: string }> {
   const spec: Record<string, { color: string }> = {};
   for (const [token, cls] of Object.entries(SYNTAX_TOKEN_CLASS)) spec[`.${cls}`] = { color: `var(--syn-${token})` };
@@ -65,7 +79,8 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
   const seen = new Set<string>();
   for (const mark of marks) {
     const cls = SYNTAX_TOKEN_CLASS[mark.token];
-    if (!cls || mark.plugin.length === 0 || mark.plugin.length > 200) continue;
+    const foreground = foregroundStyle(mark.token);
+    if ((!cls && !foreground) || mark.plugin.length === 0 || mark.plugin.length > 200) continue;
     let from: number;
     let to: number;
     try {
@@ -77,7 +92,13 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
     const key = `${mark.plugin}\0${from}\0${to}\0${mark.token}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    built.push(Decoration.mark({ class: cls }).range(from, to));
+    if (foreground) {
+      built.push(
+        Decoration.mark({ class: PLUGIN_FOREGROUND_CLASS, attributes: { style: foreground } }).range(from, to),
+      );
+    } else if (cls) {
+      built.push(Decoration.mark({ class: cls }).range(from, to));
+    }
   }
   built.sort((a, b) => a.from - b.from || a.to - b.to);
   try {

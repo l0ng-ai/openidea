@@ -3,7 +3,8 @@
 //! Register with `register_plugin!(MyPlugin, syntax_decorations)` and declare
 //! `kinds = ["syntax-decorations"]`. Node names belong to the editor's parser;
 //! they are not a contract shared by every language. Tokens are `rainbow-1` …
-//! `rainbow-5`. Ranges are UTF-16, the same as the rest of the API.
+//! `rainbow-5`, or a validated `fg:RRGGBB/RRGGBB` dark/light pair. Ranges are
+//! UTF-16, the same as the rest of the API.
 
 use crate::types::Range;
 
