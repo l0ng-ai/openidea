@@ -69,7 +69,7 @@ WebAssembly 组件运行；主题、图标主题和语言无需编写代码。
 
 ## 社区
 
-- [Discord](https://discord.gg/2Zy4yn7gP)：提问、反馈和版本发布消息。
+- [Discord](https://discord.gg/AsZqMgxZm)：提问、反馈和版本发布消息。
 - 微信群，扫码加入：
 
   <img src=".github/assets/wechat-group-4.png" alt="微信群二维码" width="200">

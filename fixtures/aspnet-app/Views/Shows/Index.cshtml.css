@@ -1,0 +1,11 @@
+/* Scoped to Shows/Index.cshtml. */
+.search {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 1.5rem;
+}
+
+.search input {
+    flex: 1;
+    max-width: 24rem;
+}

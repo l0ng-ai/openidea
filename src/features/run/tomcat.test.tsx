@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
+import { useState } from "react";
 import { render, screen, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
 import { newConfigOfType, missingParams } from "./types";
 import {
+  TOMCAT_BUILD_TASK,
   syncTomcatOutputs,
   tomcatBrowserUrl,
   tomcatDeploymentConfigs,
@@ -15,6 +17,7 @@ import { TomcatSettings } from "./TomcatSettings";
 import { typeRows } from "./AddConfigPopup";
 import { commands, type RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { registerActions } from "@/platform/actions";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -65,6 +68,59 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 afterEach(cleanup);
 
 describe("Tomcat Local", () => {
+  it("uses the shared list and keeps the default artifact build removable and reorderable", async () => {
+    const initial = newConfigOfType(tomcatType, []);
+    initial.params = { ...initial.params, tomcatHome: "/tomcat" };
+    const change = vi.fn();
+    function Form() {
+      const [config, setConfig] = useState(initial);
+      return (
+        <TomcatSettings
+          config={config}
+          onChange={(next) => {
+            change(next);
+            setConfig(next);
+          }}
+        />
+      );
+    }
+    render(<Form />);
+    await screen.findByText(/Apache Tomcat\/10\.1\.61/);
+    const list = within(screen.getByRole("list", { name: "Before launch tasks" }));
+    expect(list.getByRole("button", { name: /^1\.\s?Build$/ })).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: "Add task" }));
+    expect(screen.queryByRole("menuitem", { name: "Run Maven Goal" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Run Gradle Task" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Run Shell Command" }));
+    fireEvent.change(list.getByRole("textbox", { name: "Before launch command 1" }), {
+      target: { value: "make prep" },
+    });
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        beforeLaunch: [
+          { kind: "command", target: "make prep" },
+          { kind: TOMCAT_BUILD_TASK, target: "" },
+        ],
+        params: expect.objectContaining({ buildArtifact: "true" }),
+      }),
+    );
+    fireEvent.click(list.getByRole("button", { name: /^2\.\s?Build$/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move Up" }));
+    const build = list.getByRole("button", { name: /^1\.\s?Build$/ });
+    fireEvent.click(
+      within(build.closest('[role="listitem"]') as HTMLElement).getByRole("button", { name: "Remove Task" }),
+    );
+    expect(change).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        beforeLaunch: [{ kind: "command", target: "make prep" }],
+        params: expect.objectContaining({ buildArtifact: "false" }),
+      }),
+    );
+    fireEvent.click(list.getByRole("button", { name: "Add task" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Build" }));
+    expect(list.getByRole("button", { name: /^2\.\s?Build$/ })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Focus tool window" })).toBeTruthy();
+  });
   it("offers a Tomcat Server configuration grouped under Servers with build and browser defaults", () => {
     const config = newConfigOfType(tomcatType, []);
     expect(config.params).toMatchObject({
@@ -385,5 +441,38 @@ describe("several Tomcat deployments", () => {
     await waitFor(() => expect(change).toHaveBeenCalled());
     const next = change.mock.lastCall![0] as RunConfig;
     expect(tomcatDeployments(next).map((d) => d.artifact)).toEqual(["maven:web/pom.xml", "maven:pom.xml"]);
+  });
+
+  it("opens Project Structure › Artifacts from Fix when nothing can be deployed, then deploys the new artifact", async () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "file.projectStructure", title: "Project Structure…", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    const artifacts = vi.mocked(commands.runTomcatArtifacts);
+    artifacts.mockResolvedValueOnce({ status: "ok", data: [] });
+    try {
+      const change = vi.fn();
+      render(<TomcatSettings config={newConfigOfType(tomcatType, [])} onChange={change} />);
+      await waitFor(() => expect(artifacts).toHaveBeenCalledTimes(1));
+      await Promise.resolve();
+      fireEvent.click(screen.getByRole("button", { name: "Fix" }));
+      expect(opened).toEqual(["artifacts"]);
+      // Applying Project Structure lists the IDE-built artifact; it becomes the deployment.
+      artifacts.mockResolvedValueOnce({
+        status: "ok",
+        data: [{ id: "project:legacy:war exploded", name: "legacy", module: "", tool: "project" }],
+      });
+      useProject.setState((s) => ({
+        settings: {
+          ...(s.settings ?? {}),
+          projectStructure: { artifacts: [{ name: "legacy:war exploded", kind: "warExploded" }] },
+        } as never,
+      }));
+      await waitFor(() =>
+        expect(change.mock.calls.at(-1)?.[0].params).toMatchObject({ artifact: "project:legacy:war exploded" }),
+      );
+    } finally {
+      dispose();
+    }
   });
 });

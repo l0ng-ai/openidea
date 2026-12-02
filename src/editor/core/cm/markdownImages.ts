@@ -111,6 +111,29 @@ interface ImageOptions {
   pattern: string;
 }
 
+type ImageSource = () => Promise<{ blob: Blob | string; name: string }>;
+
+// OS paths belong to this client even in a remote project.
+const fileSource =
+  (path: string): ImageSource =>
+  async () => ({ blob: await invokeLocal<string>("fs_read_image", { path }), name: path.replace(/^.*[\\/]/, "") });
+
+const imageInserters = new WeakMap<EditorView, (sources: ImageSource[]) => void>();
+
+/**
+ * Saves and links images the menu Paste read natively, as a paste event would: image files by path, or a
+ * raw clipboard image as a PNG data URL. False when `view` does not take images (not Markdown, read-only,
+ * or not image files).
+ */
+export function pasteMarkdownImages(view: EditorView, images: string[] | string): boolean {
+  const insert = imageInserters.get(view);
+  if (!insert || view.state.readOnly) return false;
+  if (typeof images === "string") insert([async () => ({ blob: images, name: "" })]);
+  else if (images.length && images.every((p) => IMAGE_FILE.test(p))) insert(images.map(fileSource));
+  else return false;
+  return true;
+}
+
 export function markdownImages(options: ImageOptions): Extension {
   if (!isMarkdown(options.path)) return [];
   return ViewPlugin.fromClass(
@@ -118,7 +141,9 @@ export function markdownImages(options: ImageOptions): Extension {
       alive = true;
       pending = new Set<{ from: number; to: number }>();
       unregister: () => void;
+      readonly insertSources = (sources: ImageSource[]) => this.insert(sources);
       constructor(readonly view: EditorView) {
+        imageInserters.set(view, this.insertSources);
         this.unregister = registerFileDropHandler((paths, x, y) => {
           const rect = view.dom.getBoundingClientRect();
           if (
@@ -130,14 +155,7 @@ export function markdownImages(options: ImageOptions): Extension {
             view.state.readOnly
           )
             return false;
-          this.insert(
-            paths.map((path) => async () => {
-              // OS paths belong to this client even in a remote project.
-              const url = await invokeLocal<string>("fs_read_image", { path });
-              return { blob: url, name: path.replace(/^.*[\\/]/, "") };
-            }),
-            view.posAtCoords({ x, y }) ?? view.state.selection.main.head,
-          );
+          this.insert(paths.map(fileSource), view.posAtCoords({ x, y }) ?? view.state.selection.main.head);
           return true;
         });
       }
@@ -150,8 +168,9 @@ export function markdownImages(options: ImageOptions): Extension {
       destroy() {
         this.alive = false;
         this.unregister();
+        if (imageInserters.get(this.view) === this.insertSources) imageInserters.delete(this.view);
       }
-      insert(sources: Array<() => Promise<{ blob: Blob | string; name: string }>>, position?: number) {
+      insert(sources: ImageSource[], position?: number) {
         const selection = this.view.state.selection.main;
         const range = { from: position ?? selection.from, to: position ?? selection.to };
         this.pending.add(range);

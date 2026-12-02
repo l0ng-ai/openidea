@@ -11,6 +11,8 @@ const validatePort = (value: string) =>
 
 const validateOptionalPort = (value: string) => (!value.trim() ? null : validatePort(value.trim()));
 
+export const TOMCAT_BUILD_TASK = "tomcatBuild";
+
 export const tomcatType: RunConfigTypeContribution = {
   id: "tomcat",
   group: "Servers",
@@ -141,7 +143,11 @@ export const tomcatType: RunConfigTypeContribution = {
   async prepareLaunch(config) {
     if (config.target) throw new Error("Tomcat Local requires the local machine");
     await call(commands.runTomcatHome(config.params?.tomcatHome ?? ""));
-    if (config.params?.buildArtifact === "true") await buildTomcatArtifact(config);
+    if (
+      config.params?.buildArtifact === "true" &&
+      !config.beforeLaunch?.some((task) => task.kind === TOMCAT_BUILD_TASK)
+    )
+      await buildTomcatArtifact(config);
     return config;
   },
 };

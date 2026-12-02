@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import clsx from "clsx";
 import type { AgentForm, AgentFormField, AgentTask } from "@/bindings";
 import { Button, Checkbox, Input, Radio, T } from "@/ui";
 import type { PermissionEntry } from "./permission";
@@ -48,7 +49,7 @@ export function FormCard({ task, entry, form }: { task: AgentTask; entry: Permis
   };
   return (
     <form
-      className={styles.questionCard}
+      className={clsx(styles.questionCard, styles.questionCardPinned)}
       aria-label={entry.title}
       onSubmit={(event) => {
         event.preventDefault();

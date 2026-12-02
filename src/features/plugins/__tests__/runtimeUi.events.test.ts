@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import type { ProjectInfo, WorkbenchEvent } from "@/bindings";
+import type { PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
 import { _emitEditorEvent, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
+import { commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
+import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } from "../backend";
+import { providePluginEditorContext } from "../editorContext";
 import { startRuntimeUi } from "../runtimeUi";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
@@ -301,4 +303,45 @@ it("invalidates a matching document-close event independently of an active-edito
   _emitEditorEvent({ type: "docClosed", doc: 1, path: "/work/a.ts" });
   await vi.advanceTimersByTimeAsync(1000);
   expect(received).toEqual([{ kind: "fileClosed", value: "/work/a.ts" }]);
+});
+
+describe("tauriPluginsBackend window event ordering", () => {
+  it("serializes async focus and event IPC calls while snapshotting editor state at call time", async () => {
+    const calls: string[] = [];
+    let currentEditor: PluginEditor | null = { path: "/work/a.ts", language: "typescript", selections: [] };
+    const disposeContext = providePluginEditorContext(() => currentEditor);
+    let releaseFirst = () => {};
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const setActiveSpy = vi.spyOn(commands, "pluginSetActiveFile").mockImplementation(async (path, snap) => {
+      calls.push(`active:start:${path}:${snap?.path ?? "none"}`);
+      await firstGate;
+      calls.push(`active:done:${path}`);
+    });
+    const postSpy = vi.spyOn(commands, "pluginPostEvents").mockImplementation(async (events, snap) => {
+      calls.push(`post:${events.map((e) => e.kind).join(",")}:${snap?.path ?? "none"}`);
+    });
+
+    try {
+      const p1 = tauriPluginsBackend.setActiveFile("/work/a.ts");
+      const p2 = tauriPluginsBackend.postEvents([{ kind: "fileSaved", value: "/work/a.ts" }]);
+      // Mutate the active editor while p1 is still in flight; p2 must keep /work/a.ts.
+      currentEditor = { path: "/work/b.ts", language: "typescript", selections: [] };
+      await Promise.resolve();
+      expect(calls).toEqual(["active:start:/work/a.ts:/work/a.ts"]);
+
+      releaseFirst();
+      await Promise.all([p1, p2]);
+      expect(calls).toEqual([
+        "active:start:/work/a.ts:/work/a.ts",
+        "active:done:/work/a.ts",
+        "post:fileSaved:/work/a.ts",
+      ]);
+    } finally {
+      disposeContext();
+      setActiveSpy.mockRestore();
+      postSpy.mockRestore();
+    }
+  });
 });

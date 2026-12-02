@@ -8,6 +8,7 @@ import { useProject } from "@/platform/project";
 import {
   annotationsShown,
   blameSlot,
+  commitBackgrounds,
   readAnnotateColors,
   readAnnotateColumns,
   readAnnotateNames,
@@ -25,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   log: vi.fn(),
   action: vi.fn(),
   notify: vi.fn(),
-  commitFiles: vi.fn(),
+  commitFileChange: vi.fn(),
   openDiff: vi.fn(),
   menu: vi.fn(),
   settingsSet: vi.fn(),
@@ -46,7 +47,7 @@ vi.mock("@/platform/ipc", async (original) => {
       ...actual.commands,
       vcsBlame: mocks.blame,
       vcsLog: mocks.log,
-      vcsCommitFiles: mocks.commitFiles,
+      vcsCommitFileChange: mocks.commitFileChange,
       settingsSet: mocks.settingsSet,
     },
   };
@@ -164,9 +165,9 @@ describe("git blame gutter and commit popup", () => {
       status: "ok",
       data: lines.map((line) => ({ ...line, originPath })),
     });
-    mocks.commitFiles.mockResolvedValue({
+    mocks.commitFileChange.mockResolvedValue({
       status: "ok",
-      data: [{ path: origin.slice("/repo/".length), kind: "added", oldPath: null }],
+      data: { path: origin.slice("/repo/".length), kind: "added", oldPath: null },
     });
     view = new EditorView({
       parent: document.body,
@@ -193,7 +194,7 @@ describe("git blame gutter and commit popup", () => {
 
     items[1]!.run!();
     await vi.waitFor(() => expect(mocks.openDiff).toHaveBeenCalled());
-    expect(mocks.commitFiles).toHaveBeenCalledWith("/repo", sha);
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, origin.slice("/repo/".length));
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({
         path: origin,
@@ -284,6 +285,26 @@ describe("git blame gutter and commit popup", () => {
     }
   });
 
+  it("offers no Ignore This Commit in a Subversion working copy, which has no list of revisions to skip (Review #2)", async () => {
+    useVcs.setState({ kinds: { "/repo": "subversion" } });
+    try {
+      view = new EditorView({
+        parent: document.body,
+        state: EditorState.create({ doc: "first\nsecond\nthird", extensions: [blameSlot()] }),
+      });
+      await toggleAnnotations(view, "/repo/src/main.py");
+      const firstLine = [...view.dom.querySelectorAll<HTMLElement>(".cm-vcs-blame .cm-gutterElement")].find((el) =>
+        el.querySelector(`[data-commit="${sha}"]`),
+      )!;
+      fireEvent.contextMenu(firstLine);
+      const labels = (mocks.menu.mock.calls[0]![1] as { label?: string }[]).map((i) => i.label);
+      expect(labels).toContain("Annotate Revision");
+      expect(labels).not.toContain("Ignore This Commit");
+    } finally {
+      useVcs.setState({ kinds: {} });
+    }
+  });
+
   it("offers no Show Diff on a line that is not committed yet", async () => {
     const zero = "0".repeat(40);
     mocks.blame.mockResolvedValue({
@@ -301,6 +322,38 @@ describe("git blame gutter and commit popup", () => {
     fireEvent.contextMenu(edited);
     const items = mocks.menu.mock.calls[0]![1] as { label?: string }[];
     expect(items.map((i) => i.label)).toEqual(["Close Annotations", "Options"]);
+  });
+});
+
+describe("commit tints", () => {
+  const at = (daysAgo: number) => Date.now() - daysAgo * 86_400_000;
+  // The outer blend is the tint strength; a hue between two palette colours has a `color-mix` of
+  // its own inside, so match the argument before `--bg-editor-gutter`, not the first percentage.
+  const strengthOf = (css: string) => Number(/(\d+)%, var\(--bg-editor-gutter\)/.exec(css)![1]);
+  const lines = (days: number[]) => days.map((d, i) => ({ commit: `${i + 1}`.padEnd(40, "a"), timeMs: at(d) }));
+
+  it("tints every commit at one strength, so the hue alone tells them apart", () => {
+    // Eleven commits put the old parity rule into its alternate branch (24%), which made
+    // neighbouring commits differ in weight as well as hue.
+    const bgs = commitBackgrounds(lines(Array.from({ length: 11 }, (_, i) => 400 - i * 30)));
+    expect(new Set([...bgs.values()].map(strengthOf)).size).toBe(1);
+    // The hues still differ, which is what makes a commit identifiable.
+    expect(new Set(bgs.values()).size).toBe(11);
+  });
+
+  it("gives a file with a single commit the same strength", () => {
+    const bgs = commitBackgrounds(lines([30]));
+    expect(bgs.size).toBe(1);
+    expect(strengthOf([...bgs.values()][0]!)).toBe(40);
+  });
+
+  it("leaves uncommitted lines out", () => {
+    const bgs = commitBackgrounds([
+      { commit: "0".repeat(40), timeMs: 0 },
+      { commit: "a".repeat(40), timeMs: at(10) },
+    ]);
+    expect(bgs.has("0".repeat(40))).toBe(false);
+    expect(bgs.size).toBe(1);
   });
 });
 

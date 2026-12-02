@@ -353,10 +353,23 @@ pub fn url_host(url: &str) -> Option<&str> {
 
 /// Runs `req`; returns the response body (JSON text, empty for `204 No Content`).
 pub fn api(root: &Path, req: &GhApiRequest) -> IdeResult<String> {
-    let args = api_args(req)?;
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = process::run_with_input(command(root, &refs)?, req.body.as_deref(), QUICK, None)?;
+    let mut args = api_args(req)?;
+    let run = |args: &[String]| {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        process::run_with_input(command(root, &refs)?, req.body.as_deref(), QUICK, None)
+    };
+    let mut out = run(&args)?;
+    // Recent gh refuses plain-text bodies with terminal escape sequences (coloured Actions job
+    // logs) unless allowed; older gh lacks the flag. Only a GET is safe to send twice.
+    if !out.success && req.method.eq_ignore_ascii_case("GET") && refused_escape_sequences(&out.stderr) {
+        args.insert(1, "--allow-escape-sequences".into());
+        out = run(&args)?;
+    }
     if out.success { Ok(out.stdout) } else { Err(failure(&out.stderr, &out.stdout)) }
+}
+
+fn refused_escape_sequences(stderr: &str) -> bool {
+    stderr.contains("--allow-escape-sequences")
 }
 
 /// Revisions to diff a pull request's files with, present in the local repository.
@@ -413,6 +426,15 @@ pub fn prepare_diff(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recognises_gh_refusing_escape_sequences() {
+        // gh 2.104's message for a coloured Actions job log.
+        assert!(super::refused_escape_sequences(
+            "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n"
+        ));
+        assert!(!super::refused_escape_sequences("gh: Not Found (HTTP 404)"));
+    }
+
     #[test]
     fn gh_executable_picks_up_newly_installed_binary_without_restart() {
         let dir = std::env::temp_dir().join(format!("openidea-gh-test-{}", std::process::id()));

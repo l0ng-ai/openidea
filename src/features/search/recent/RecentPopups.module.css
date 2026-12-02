@@ -1,7 +1,7 @@
 .dialog {
   --rp-bg-chrome: var(--bg-frame, var(--bg-app));
   container-type: inline-size;
-  max-height: 80vh;
+  max-height: 100%;
   background: var(--bg-popup, var(--bg-elev));
 }
 .dialog > :global([data-dialog-body]) {
@@ -21,12 +21,16 @@
   color: var(--fg);
 }
 .title {
-  flex: none;
+  flex: 1;
+  min-width: 0;
   color: var(--fg-strong);
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .speed {
-  flex: 1;
+  flex: 0 1 240px;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -43,6 +47,7 @@
 }
 .speedActive,
 .speedWide {
+  margin-left: auto;
   background: var(--bg-input);
   box-shadow: inset 0 0 0 1px var(--border);
 }
@@ -78,6 +83,7 @@
 }
 .columns {
   display: flex;
+  flex: 1 1 auto;
   height: 440px;
   min-height: 0;
   outline: none;
@@ -155,13 +161,6 @@
 .locationName {
   flex: 0 1 auto;
 }
-.dir {
-  flex: 0 1000 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--fg-subtle);
-}
 .shortcut {
   flex: none;
   color: var(--fg-subtle);
@@ -192,6 +191,13 @@
 }
 .locationName {
   font-weight: 600;
+}
+.dir {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-subtle);
 }
 .changed {
   flex: none;

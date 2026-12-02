@@ -8,6 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Exclude globs from settings (`files.exclude`), e.g. `**/node_modules`.
@@ -97,6 +98,11 @@ pub(crate) struct GitignoreStack {
     /// `.git/info/exclude` and the global excludes file, rooted at the repo root.
     repo_level: RwLock<Vec<Gitignore>>,
     cache: Mutex<HashMap<PathBuf, Option<Arc<Gitignore>>>>,
+    /// Bumped (under the `cache` lock) by every invalidation. A lookup that read the ignore
+    /// files before an invalidation doesn't store what it read: the watcher thread may be
+    /// matching a new file while a command rewrites `.gitignore` and invalidates, and its
+    /// older rules must not land in the cache after that.
+    generation: AtomicU64,
     nested: Mutex<NestedRepos>,
 }
 
@@ -127,7 +133,7 @@ impl GitignoreStack {
     pub fn new(near: &Path) -> Self {
         let repo_root = find_repo_root(near);
         let repo_level = RwLock::new(Self::load_repo_level(repo_root.as_deref()));
-        Self { repo_root, repo_level, cache: Mutex::default(), nested: Mutex::default() }
+        Self { repo_root, repo_level, cache: Mutex::default(), generation: AtomicU64::new(0), nested: Mutex::default() }
     }
 
     /// [`new`](Self::new) for listing a directory over and over (expanding a tree, a slow share):
@@ -163,6 +169,7 @@ impl GitignoreStack {
             repo_root: entry.repo_root.clone(),
             repo_level: RwLock::new(entry.rules.clone()),
             cache: Mutex::default(),
+            generation: AtomicU64::new(0),
             nested: Mutex::default(),
         }
     }
@@ -208,19 +215,20 @@ impl GitignoreStack {
         {
             let mut nested = self.nested.lock();
             let target = if dir.file_name().is_some_and(|n| n == ".git") { dir.parent().unwrap_or(dir) } else { dir };
-            if nested.by_dir.contains_key(target) || nested.by_root.contains_key(target) {
-                nested.by_dir.retain(|k, _| !k.starts_with(target));
-                nested.by_root.retain(|k, _| !k.starts_with(target));
-            }
+            // Always drop descendant keys. Requiring `target` itself to be a key
+            // misses a repository created after the watch started: lookups then
+            // stop at the new `.git`, so the filesystem root is never recorded,
+            // and `reload_ignore_rules` from that root would leave a stale
+            // "no rules" cache behind.
+            nested.by_dir.retain(|k, _| !k.starts_with(target));
+            nested.by_root.retain(|k, _| !k.starts_with(target));
             for stack in nested.by_root.values() {
                 stack.invalidate_tree(dir);
             }
         }
         let mut cache = self.cache.lock();
-        // Lookups always populate every ancestor, so no key below `dir` exists without `dir`.
-        if cache.contains_key(dir) {
-            cache.retain(|k, _| !k.starts_with(dir));
-        }
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        cache.retain(|k, _| !k.starts_with(dir));
     }
 
     pub fn repo_root(&self) -> Option<&Path> {
@@ -232,7 +240,9 @@ impl GitignoreStack {
         for stack in self.nested.lock().by_root.values() {
             stack.invalidate(dir);
         }
-        self.cache.lock().remove(dir);
+        let mut cache = self.cache.lock();
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        cache.remove(dir);
     }
 
     /// Returns the shared `GitignoreStack` of the nested repository enclosing `dir`, if any.
@@ -273,6 +283,7 @@ impl GitignoreStack {
                         repo_root: Some(root),
                         repo_level,
                         cache: Mutex::default(),
+                        generation: AtomicU64::new(0),
                         nested: Mutex::default(),
                     })
                 })
@@ -281,9 +292,13 @@ impl GitignoreStack {
     }
 
     fn matcher_for(&self, dir: &Path) -> Option<Arc<Gitignore>> {
-        if let Some(cached) = self.cache.lock().get(dir) {
-            return cached.clone();
-        }
+        let generation = {
+            let cache = self.cache.lock();
+            if let Some(cached) = cache.get(dir) {
+                return cached.clone();
+            }
+            self.generation.load(Ordering::Relaxed)
+        };
         let mut builder = GitignoreBuilder::new(dir);
         let mut any = false;
         for name in [".gitignore", ".ignore"] {
@@ -307,7 +322,10 @@ impl GitignoreStack {
         } else {
             None
         };
-        self.cache.lock().insert(dir.to_path_buf(), matcher.clone());
+        let mut cache = self.cache.lock();
+        if self.generation.load(Ordering::Relaxed) == generation {
+            cache.insert(dir.to_path_buf(), matcher.clone());
+        }
         matcher
     }
 
@@ -477,6 +495,38 @@ mod tests {
     }
 
     #[test]
+    fn a_lookup_racing_an_invalidation_does_not_cache_the_older_rules() {
+        // The watcher thread matches new files while a command rewrites `.gitignore` and
+        // invalidates; whatever it read before the rewrite must not outlive the invalidation.
+        // A long file keeps the reader busy building its matcher, widening the window.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let filler: String = (0..20_000).map(|n| format!("generated-{n}/\n")).collect();
+        let stack = Arc::new(GitignoreStack::new(&root));
+        for i in 0..20 {
+            let name = format!("f{i}.tmp-ignore");
+            std::fs::write(root.join(".gitignore"), &filler).unwrap();
+            stack.invalidate(&root);
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let reader = {
+                let (stack, stop, path) = (stack.clone(), stop.clone(), root.join(&name));
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        stack.is_ignored(&path, false);
+                    }
+                })
+            };
+            std::thread::sleep(Duration::from_millis(5));
+            std::fs::write(root.join(".gitignore"), format!("{filler}{name}\n")).unwrap();
+            stack.invalidate(&root);
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap();
+            assert!(stack.is_ignored(&root.join(&name), false), "round {i} kept the older rules");
+        }
+    }
+
+    #[test]
     fn a_repository_created_inside_the_workspace_becomes_a_boundary() {
         let tmp = tempfile::tempdir().unwrap();
         let workspace = tmp.path();
@@ -494,5 +544,29 @@ mod tests {
         std::fs::remove_dir(workspace.join("sub/.git")).unwrap();
         stack.invalidate_tree(&workspace.join("sub/.git"));
         assert!(stack.is_ignored(&workspace.join("sub/deep/a.tmp"), false));
+    }
+
+    #[test]
+    fn git_init_after_the_first_listing_is_picked_up_from_the_filesystem_root() {
+        // The project was opened before `git init`. A listing after the repository
+        // appears, but before any ignore file is written, caches a nested stack whose
+        // keys stop at the new `.git` and never include the filesystem root. Reloading
+        // from that root must still drop those stale "no rules" entries.
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("shared.ignore-me"), "x").unwrap();
+        std::fs::write(root.join("private.ignore-me"), "x").unwrap();
+        let stack = GitignoreStack::new(&root);
+        assert_eq!(stack.repo_root(), None);
+        std::fs::create_dir_all(root.join(".git/info")).unwrap();
+        assert!(!stack.is_ignored(&root.join("shared.ignore-me"), false));
+        assert!(!stack.is_ignored(&root.join("private.ignore-me"), false));
+        std::fs::write(root.join(".gitignore"), "/shared.ignore-me\n").unwrap();
+        std::fs::write(root.join(".git/info/exclude"), "/private.ignore-me\n").unwrap();
+        stack.reload_repo_level();
+        let top = root.ancestors().last().unwrap();
+        stack.invalidate_tree(top);
+        assert!(stack.is_ignored(&root.join("shared.ignore-me"), false));
+        assert!(stack.is_ignored(&root.join("private.ignore-me"), false));
     }
 }

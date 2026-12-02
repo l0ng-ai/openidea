@@ -3,9 +3,19 @@
  * popup (⌘F3: line, file and folder bookmarks by list + preview; Enter jumps), the Edit Description dialog
  * (F2 / Rename) and the bookmark list name dialog (New List / Rename List).
  */
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
+import { registerKeyClaim } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
   Dialog,
@@ -152,7 +162,7 @@ function MnemonicChooser() {
 // --- Bookmarks popup ------------------------------------------------------------
 
 type Row =
-  | { kind: "list"; key: string; name: string }
+  | { kind: "list"; key: string; listId: string; name: string }
   /** A file with line bookmarks only (a section header). */
   | { kind: "file"; key: string; path: string }
   /** A bookmarked file or folder. */
@@ -191,13 +201,13 @@ export function bookmarkRows(
     const marks = items.filter((b) => b.list === l.id);
     const marked = paths.filter((p) => p.list === l.id);
     if (!marks.length && !marked.length) continue;
-    rows.push({ kind: "list", key: `l:${l.id}`, name: l.name });
+    rows.push({ kind: "list", key: `l:${l.id}`, listId: l.id, name: l.name });
     group(l.id, marks, marked);
   }
   return rows;
 }
 
-const isSectionRow = (r: Row) => r.kind === "file" || r.kind === "list";
+const isSectionRow = (r: Row) => r.kind === "file";
 
 const BOOKMARK_POPUP_SIZE = "openidea.bookmarks.popupSize";
 const MIN_WIDTH = 340;
@@ -243,8 +253,14 @@ function BookmarksPopup() {
   const active = Math.min(index, rows.length - 1);
   const row = rows[active];
   const selected = row?.kind === "mark" ? row.bookmark : null;
+  const selectedList = row?.kind === "list" ? row : null;
   const selectedPath = row?.kind === "path" ? row : null;
   const close = () => useBookmarkPopups.setState({ list: false });
+  useEffect(
+    () =>
+      registerKeyClaim((e, stroke) => stroke === "F2" && !!(e.target as Element | null)?.closest?.("#bookmark-list")),
+    [],
+  );
   const jump = (r: Row | undefined) => {
     if (r?.kind !== "mark" && r?.kind !== "path") return;
     close();
@@ -261,13 +277,17 @@ function BookmarksPopup() {
       updateBookmarkData((d) => ({ ...d, paths: d.paths.filter((p) => p.path !== selectedPath.path) }));
       return;
     }
+    if (e.key === "F2" && (selectedList || selected)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (selectedList) useBookmarkPopups.setState({ naming: { listId: selectedList.listId } });
+      else if (selected) useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
+      return;
+    }
     if (!selected) return;
     if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       updateBookmarks((list) => removeBookmarks(list, (b) => b.path === selected.path && b.line === selected.line));
-    } else if (e.key === "F2") {
-      e.preventDefault();
-      useBookmarkPopups.setState({ editing: { path: selected.path, line: selected.line } });
     }
   };
 
@@ -321,15 +341,11 @@ function BookmarksPopup() {
             autoFocus
             rowHeight={rowHeight}
             empty={<span>{items.length || paths.length ? null : <T>No bookmarks</T>}</span>}
-            renderSection={(r) =>
-              r.kind === "file" ? (
-                fileLabel(r.path, false)
-              ) : r.kind === "list" ? (
-                <span className={styles.listRow}>{r.name}</span>
-              ) : null
-            }
+            renderSection={(r) => (r.kind === "file" ? fileLabel(r.path, false) : null)}
             renderItem={(r) =>
-              r.kind === "path" ? (
+              r.kind === "list" ? (
+                <span className={styles.listRow}>{r.name}</span>
+              ) : r.kind === "path" ? (
                 fileLabel(r.path, r.dir)
               ) : r.kind === "mark" ? (
                 <span className={styles.markRow}>
@@ -359,6 +375,7 @@ function BookmarksPopup() {
 function EditDescriptionDialog() {
   const editing = useBookmarkPopups((s) => s.editing)!;
   const bookmark = useBookmarks((s) => bookmarkAt(s.items, editing.path, editing.line));
+  const fieldId = useId();
   const [text, setText] = useState(bookmark?.description ?? bookmark?.text ?? "");
   const close = () => useBookmarkPopups.setState({ editing: null });
   const save = () => {
@@ -371,13 +388,31 @@ function EditDescriptionDialog() {
   ];
   return (
     <Dialog open onClose={close} title="Edit Bookmark Description" width={420} buttons={buttons}>
-      <Input
-        data-autofocus
-        value={text}
-        aria-label="Description"
-        onChange={(e) => setText(e.target.value)}
-        onFocus={(e) => e.currentTarget.select()}
-      />
+      <form
+        className={styles.renameForm}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label className={styles.renameLabel} htmlFor={fieldId}>
+          <T>Description:</T>
+        </label>
+        <Input
+          id={fieldId}
+          data-autofocus
+          value={text}
+          aria-label="Description"
+          onChange={(e) => setText(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+      </form>
     </Dialog>
   );
 }
@@ -388,6 +423,7 @@ function ListNameDialog() {
   const naming = useBookmarkPopups((s) => s.naming)!;
   const lists = useBookmarks((s) => s.lists);
   const current = naming.listId ? lists.find((l) => l.id === naming.listId) : undefined;
+  const fieldId = useId();
   const [name, setName] = useState(current?.name ?? "");
   const error = validateListName(lists, name, current?.id);
   const close = () => useBookmarkPopups.setState({ naming: null });
@@ -405,31 +441,43 @@ function ListNameDialog() {
   };
   const buttons: DialogButton[] = [
     { label: "Cancel", role: "cancel" },
-    { label: "OK", role: "default", disabled: !!error, onClick: save },
+    { label: current ? "Rename" : "Create", role: "default", disabled: !!error, onClick: save },
   ];
   return (
     <Dialog
       open
       onClose={close}
       title={current ? "Rename Bookmark List" : "New Bookmark List"}
-      width={380}
+      width={420}
       buttons={buttons}
     >
-      <Input
-        data-autofocus
-        value={name}
-        aria-label="List name"
-        invalid={!!error && name.trim() !== ""}
-        onChange={(e) => setName(e.target.value)}
-        onFocus={(e) => e.currentTarget.select()}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            save();
-          }
+      <form
+        className={styles.renameForm}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
         }}
-      />
-      {error && name.trim() !== "" && <div className={styles.dim}>{error}</div>}
+      >
+        <label className={styles.renameLabel} htmlFor={fieldId}>
+          <T>Name:</T>
+        </label>
+        <Input
+          id={fieldId}
+          data-autofocus
+          value={name}
+          aria-label="List name"
+          invalid={!!error && name.trim() !== ""}
+          onChange={(e) => setName(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              save();
+            }
+          }}
+        />
+        {error && name.trim() !== "" && <div className={styles.renameError}>{error}</div>}
+      </form>
     </Dialog>
   );
 }

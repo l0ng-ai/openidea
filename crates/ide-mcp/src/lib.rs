@@ -9,7 +9,11 @@
 //!   `Origin` or `Host` are refused (DNS rebinding).
 //! - **Projects:** the `X-OpenIDEA-Project` header or the `?project=` query
 //!   names a folder; the server picks the open project containing it, or the
-//!   project the IDE serves it from without a window.
+//!   project the IDE serves it from without a window. A connection whose
+//!   folder no project serves lists the tools a trusted project gets, and each
+//!   call names its project with `projectPath`. `openidea/servesFolder`
+//!   answers which project serves the connection's folder (`{"root": null}`
+//!   for none).
 //! - **Discovery:** `<app-data>/mcp/server.json` (`address`, `port`, `token`,
 //!   `pid`, `version`; readable only by the user) while the server runs.
 //! - **Stdio:** `<app exe> --mcp-stdio [--project <path>]` reads the discovery
@@ -27,6 +31,9 @@ pub mod stdio;
 pub use discovery::{Discovery, discovery_path, kept_token, token_path};
 pub use server::{McpServer, ServerOptions, local_address};
 pub use tokio_util::sync::CancellationToken;
+
+/// The latest MCP protocol version advertised by the built-in IDE server.
+pub const PROTOCOL_VERSION: &str = protocol::LATEST;
 
 use std::path::{Path, PathBuf};
 
@@ -64,14 +71,21 @@ pub trait ToolRegistry: Send + Sync + 'static {
     /// Roots of the projects open in a window of the IDE that the server serves.
     fn projects(&self) -> Vec<PathBuf>;
     /// The root of the project the IDE serves `path` from without a window (a background
-    /// project), asked when no project of [`Self::projects`] contains `path`. Opens nothing:
-    /// the first call for that root does.
-    fn resolve(&self, _path: &Path) -> Option<PathBuf> {
+    /// project). `within` is the root of the innermost project of [`Self::projects`] that
+    /// contains `path`, when one does: then only a root strictly inside it answers, and the
+    /// open project keeps the path otherwise. Opens nothing: the first call for that root does.
+    fn resolve(&self, _path: &Path, _within: Option<&Path>) -> Option<PathBuf> {
         None
     }
     /// The tools callable for `project` (one of [`Self::projects`] or a root
     /// [`Self::resolve`] gave). `Err` says why there are none (an unsupported project).
     fn tools(&self, project: &Path) -> Result<Vec<Tool>, String>;
+    /// The tools listed on a connection whose project doesn't resolve (a folder no project
+    /// serves, or no folder and not exactly one window): those a trusted project gets. Each
+    /// call still resolves its project and refuses by that project's trust.
+    fn tools_without_project(&self) -> Vec<Tool> {
+        Vec::new()
+    }
     fn call_with_client(
         &self,
         project: &Path,

@@ -1,14 +1,19 @@
 import type { Branch, Commit } from "@/bindings";
+import { getAction } from "@/platform/actions";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const vcsCommitFiles = vi.fn();
 const vcsDiffNumstat = vi.fn();
 const vcsTags = vi.fn();
-const { deleteBranches } = vi.hoisted(() => ({ deleteBranches: vi.fn() }));
+const { deleteBranches, openRevisionFile } = vi.hoisted(() => ({ deleteBranches: vi.fn(), openRevisionFile: vi.fn() }));
 vi.mock("../branchOps", async (original) => ({
   ...(await original<typeof import("../branchOps")>()),
   deleteBranches,
+}));
+vi.mock("../revisionInput", async (original) => ({
+  ...(await original<typeof import("../revisionInput")>()),
+  openRevisionFile,
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -37,15 +42,17 @@ import { graphOptionsMenu } from "../log/FilterBar";
 import {
   EMPTY_TREE,
   assignLineStats,
+  canCreatePatchFromLogChanges,
   filesUnder,
   filterPatch,
   flatFileNodes,
   lineStatRanges,
+  logPatchRanges,
   toLogChanges,
   useLogChanges,
 } from "../logChanges";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
-import { canUpdateBranch, useBranchesPane } from "../logPaneActions";
+import { canUpdateBranch, registerLogPaneActions, useBranchesPane } from "../logPaneActions";
 import { emptyFilters, useGitLog } from "../logStore";
 import { renameFrom } from "../model";
 import { useVcs } from "../store";
@@ -85,6 +92,8 @@ afterEach(() => {
   vcsDiffNumstat.mockReset();
   vcsTags.mockReset();
   deleteBranches.mockReset();
+  openRevisionFile.mockReset();
+  useLogChanges.setState({ commits: [], all: [], selected: [] });
 });
 
 describe("changed files model", () => {
@@ -113,6 +122,78 @@ describe("changed files model", () => {
     expect([add!.statsFrom, add!.statsTo, del!.statsTo]).toEqual([commit.parents[0], commit.id, commit.id]);
     const [rootFile] = toLogChanges([{ path: "a.ts", kind: "added", oldPath: null }], { ...commit, parents: [] });
     expect(rootFile!.statsFrom).toBe(EMPTY_TREE);
+  });
+
+  it("builds path-filtered historical patch ranges, including empty trees and both rename paths", () => {
+    const previous = useVcs.getState();
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    try {
+      const older: Commit = { ...commit, id: "a".repeat(40), parents: ["9".repeat(40)], timeMs: 1 };
+      const newer: Commit = { ...commit, id: "b".repeat(40), parents: [older.id], timeMs: 2 };
+      const changes = [
+        ...toLogChanges([{ path: "added.ts", kind: "added", oldPath: null }], older, "/repo"),
+        ...toLogChanges([{ path: "edited.ts", kind: "modified", oldPath: null }], newer, "/repo"),
+        ...toLogChanges([{ path: "new.ts", kind: "renamed", oldPath: "old.ts" }], newer, "/repo"),
+        ...toLogChanges([{ path: "deleted.ts", kind: "deleted", oldPath: null }], newer, "/repo"),
+      ];
+      const paths = ["edited.ts", "new.ts", "old.ts"];
+      expect(canCreatePatchFromLogChanges(changes)).toBe(true);
+      expect(logPatchRanges(changes)).toEqual([
+        { repo: "/repo", before: EMPTY_TREE, after: older.id, paths: ["added.ts"] },
+        { repo: "/repo", before: older.id, after: newer.id, paths },
+        { repo: "/repo", before: older.id, after: EMPTY_TREE, paths: ["deleted.ts"] },
+      ]);
+      expect(logPatchRanges(changes, true)).toEqual([
+        { repo: "/repo", before: older.id, after: EMPTY_TREE, paths: ["added.ts"] },
+        { repo: "/repo", before: newer.id, after: older.id, paths },
+        { repo: "/repo", before: EMPTY_TREE, after: older.id, paths: ["deleted.ts"] },
+      ]);
+
+      const other = { ...changes[1]!, repo: "/other" };
+      useVcs.setState({ roots: ["/repo", "/other"] });
+      expect(canCreatePatchFromLogChanges([changes[0]!, other])).toBe(false);
+      expect(logPatchRanges([changes[0]!, other])).toEqual([]);
+      const ambiguous = { ...changes[0]!, repo: null };
+      expect(canCreatePatchFromLogChanges([ambiguous])).toBe(false);
+      expect(canCreatePatchFromLogChanges([{ ...changes[0]!, readOnly: true }])).toBe(true);
+      expect(canCreatePatchFromLogChanges([{ ...changes[0]!, repo: "/external", readOnly: true }])).toBe(false);
+      expect(canCreatePatchFromLogChanges([{ ...changes[0]!, oldPath: 42 as unknown as string }])).toBe(false);
+      expect(canCreatePatchFromLogChanges([{ ...changes[0]!, before: newer.id, after: newer.id }])).toBe(false);
+      expect(canCreatePatchFromLogChanges([])).toBe(false);
+    } finally {
+      useVcs.setState(previous);
+    }
+  });
+
+  it("enables changed-file patch actions and menu rows only for an applicable selection", () => {
+    const previous = useVcs.getState();
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo", "/other"] });
+    const files = toLogChanges(
+      [
+        { path: "a.ts", kind: "modified", oldPath: null },
+        { path: "b.ts", kind: "modified", oldPath: null },
+      ],
+      commit,
+      "/repo",
+    );
+    const dispose = registerLogPaneActions();
+    try {
+      for (const id of ["vcs.log.changes.createPatch", "vcs.log.changes.copyPatch"]) {
+        const action = getAction(id)!;
+        expect(action.enabled!({ ctx: {}, arg: [] })).toBe(false);
+        expect(action.enabled!({ ctx: {}, arg: files })).toBe(true);
+        expect(action.enabled!({ ctx: {}, arg: [{ ...files[0]!, repo: "/other" }] })).toBe(true);
+        expect(action.enabled!({ ctx: {}, arg: [{ ...files[0]!, repo: "/external" }] })).toBe(false);
+        const item = (changes: ReturnType<typeof toLogChanges>) =>
+          changesMenu(changes).find((entry) => "action" in entry && entry.action === id);
+        expect(item(files)).toMatchObject({ arg: files, disabled: false });
+        expect(item([])).toMatchObject({ disabled: true });
+        expect(item([{ ...files[0]!, repo: "/external" }])).toMatchObject({ disabled: true });
+      }
+    } finally {
+      dispose();
+      useVcs.setState(previous);
+    }
   });
 
   it("asks for one numstat per revision pair and matches a rename by either name", () => {
@@ -157,6 +238,72 @@ describe("changed files model", () => {
     expect(item).toMatchObject({ disabled: true });
   });
 
+  it("enables Open Repository Version for any file with an after revision, including read-only files", () => {
+    const [deleted, directory, readOnly] = toLogChanges(
+      [
+        { path: "deleted.ts", kind: "deleted", oldPath: null },
+        { path: "directory-link", kind: "added", oldPath: null, link: "dir" },
+        { path: "read-only.ts", kind: "modified", oldPath: null },
+      ],
+      commit,
+      "/repo",
+      true,
+    );
+    const id = "vcs.log.changes.openRepositoryVersion";
+    const item = (changes: ReturnType<typeof toLogChanges>) =>
+      changesMenu(changes).find((entry) => "action" in entry && entry.action === id);
+    expect(item([])).toMatchObject({ disabled: true });
+    expect(item([deleted!])).toMatchObject({ disabled: true });
+    expect(item([directory!])).toMatchObject({ disabled: true });
+    expect(item([readOnly!])).toMatchObject({ arg: [readOnly], disabled: false });
+    expect(item([deleted!, readOnly!])).toMatchObject({ disabled: false });
+
+    const dispose = registerLogPaneActions();
+    try {
+      const action = getAction(id)!;
+      expect(action).toMatchObject({
+        title: "Open Repository Version",
+        hidden: true,
+        when: "vcsAvailable || projectOpen || vcsLogFocus",
+        keyWhen: "vcsLogChangesFocus",
+      });
+      expect(action.enabled!({ ctx: {}, arg: [] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [deleted!] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [directory!] })).toBe(false);
+      expect(action.enabled!({ ctx: {}, arg: [readOnly!] })).toBe(true);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("opens every valid after revision under selected directories and skips missing revisions", async () => {
+    const before = "1".repeat(40);
+    const firstAfter = "a".repeat(40);
+    const files = toLogChanges(
+      [
+        { path: "src/a.ts", kind: "modified", oldPath: null, before, after: firstAfter },
+        { path: "src/deleted.ts", kind: "deleted", oldPath: null, before, after: null },
+        { path: "src/dir-link", kind: "added", oldPath: null, before: null, after: "b".repeat(40), link: "dir" },
+        { path: "src/invalid.ts", kind: "modified", oldPath: null, before, after: null },
+      ],
+      null,
+      "/repo",
+      true,
+    );
+    // A grouped directory contributes its files, never a directory entry of its own.
+    const selected = filesUnder(
+      buildFileTree(files, (change) => change.path),
+      new Set(["d:src"]),
+    );
+    const dispose = registerLogPaneActions();
+    try {
+      await getAction("vcs.log.changes.openRepositoryVersion")!.run({ ctx: {}, arg: selected });
+    } finally {
+      dispose();
+    }
+    expect(openRevisionFile.mock.calls).toEqual([["/repo", firstAfter, "src/a.ts"]]);
+  });
+
   it("offers file history edits only for part of one editable commit", () => {
     const files = toLogChanges(
       [
@@ -192,6 +339,8 @@ describe("rename label", () => {
 
 describe("changed files pane", () => {
   it("shows the files flat or by directory and shares the selection with its actions", async () => {
+    const previous = useVcs.getState();
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
     vcsCommitFiles.mockResolvedValue({
       status: "ok",
       data: [
@@ -202,10 +351,16 @@ describe("changed files pane", () => {
     useGitLog.setState({ commits: [commit], selected: commit.id, selection: [commit.id] });
     const { unmount } = render(<CommitDetails commits={[commit]} />);
     expect(await screen.findByText("src")).toBeInTheDocument();
+    const createPatch = screen.getByRole("button", { name: "Create Patch…" });
+    const copyPatch = screen.getByRole("button", { name: "Copy as Patch to Clipboard" });
+    expect(createPatch).toBeDisabled();
+    expect(copyPatch).toBeDisabled();
     fireEvent.mouseDown(screen.getByText("a.ts"));
     expect(useLogChanges.getState().selected.map((c) => c.path)).toEqual(["src/a.ts"]);
     expect(useLogChanges.getState().commits).toEqual([commit]);
     expect(screen.getByRole("button", { name: "Show Diff" })).toBeEnabled();
+    expect(createPatch).toBeEnabled();
+    expect(copyPatch).toBeEnabled();
 
     useLogOptions.setState({ groupByDirectory: false });
     expect(await screen.findByText("b.ts")).toBeInTheDocument();
@@ -213,6 +368,7 @@ describe("changed files pane", () => {
     expect(screen.getAllByText("src")).toHaveLength(2);
     unmount();
     expect(useLogChanges.getState().selected).toEqual([]);
+    useVcs.setState(previous);
   });
 
   it("shows added and deleted lines when the log option is on", async () => {
@@ -374,7 +530,5 @@ describe("Settings › Version Control › Log", () => {
     expect(useLogOptions.getState().tagNames).toBe(!DEFAULT_LOG_OPTIONS.tagNames);
     fireEvent.click(screen.getByLabelText("Hash"));
     expect(useLogOptions.getState().showHash).toBe(!DEFAULT_LOG_OPTIONS.showHash);
-    fireEvent.click(screen.getByLabelText("Show lines added and deleted"));
-    expect(useLogOptions.getState().showLineStats).toBe(true);
   });
 });

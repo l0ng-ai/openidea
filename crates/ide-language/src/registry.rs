@@ -50,6 +50,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("ignore", include_str!("../../../languages/ignore.toml")),
     ("ini", include_str!("../../../languages/ini.toml")),
     ("java", include_str!("../../../languages/java.toml")),
+    ("jinja", include_str!("../../../languages/jinja.toml")),
+    ("jinja-html", include_str!("../../../languages/jinja-html.toml")),
     ("javascript", include_str!("../../../languages/javascript.toml")),
     ("javascriptreact", include_str!("../../../languages/javascriptreact.toml")),
     ("json", include_str!("../../../languages/json.toml")),
@@ -78,6 +80,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("proto", include_str!("../../../languages/proto.toml")),
     ("python", include_str!("../../../languages/python.toml")),
     ("r", include_str!("../../../languages/r.toml")),
+    ("razor", include_str!("../../../languages/razor.toml")),
     ("restructuredtext", include_str!("../../../languages/restructuredtext.toml")),
     ("ruby", include_str!("../../../languages/ruby.toml")),
     ("rust", include_str!("../../../languages/rust.toml")),
@@ -88,6 +91,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("slint", include_str!("../../../languages/slint.toml")),
     ("sql", include_str!("../../../languages/sql.toml")),
     ("svelte", include_str!("../../../languages/svelte.toml")),
+    ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
@@ -96,6 +100,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("typescriptreact", include_str!("../../../languages/typescriptreact.toml")),
     ("typst", include_str!("../../../languages/typst.toml")),
     ("vue", include_str!("../../../languages/vue.toml")),
+    ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
@@ -506,6 +511,7 @@ mod tests {
         "Java",
         "JavaScript",
         "Jinja",
+        "Jinja HTML",
         "JSON",
         "JSX",
         "LESS",
@@ -649,6 +655,7 @@ mod tests {
         "Thymeleaf",
         "ERB",
         "JSP",
+        "Razor",
         "FreeMarker",
         "Astro",
         "GoMod",
@@ -688,6 +695,27 @@ mod tests {
     }
 
     #[test]
+    fn razor_shares_the_csharp_roslyn_server() {
+        let reg = reg();
+        let razor = reg.get(&LanguageId::new("razor")).unwrap();
+        assert_eq!(razor.ui_mode.as_deref(), Some("Razor"));
+        assert_eq!(razor.block_comment, Some(("@*".to_owned(), "*@".to_owned())));
+        assert!(razor.debugger.is_some(), "breakpoints go into views");
+        // One instance per project serves both: the server keys instances by name and root,
+        // and the first file opened decides its configuration.
+        let csharp = reg.get(&LanguageId::new("csharp")).unwrap();
+        let roslyn = |cfg: &crate::LanguageConfig| {
+            cfg.language_servers.iter().find(|s| s.name == "roslyn-language-server").cloned().unwrap()
+        };
+        let (a, b) = (roslyn(&razor), roslyn(&csharp));
+        assert_eq!(
+            (&a.command, &a.args, &a.root_markers, &a.settings),
+            (&b.command, &b.args, &b.root_markers, &b.settings)
+        );
+        assert!(!razor.language_servers.iter().any(|s| s.name == "csharp-ls"), "csharp-ls has no Razor");
+    }
+
+    #[test]
     fn rainbow_bracket_nodes_reach_the_ui() {
         let reg = reg();
         let tsx = reg.get(&LanguageId::new("typescriptreact")).unwrap();
@@ -720,6 +748,21 @@ mod tests {
             let expected: Vec<(&str, bool)> = servers.iter().enumerate().map(|(i, name)| (*name, i > 0)).collect();
             assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn java_analyzer_does_not_fill_empty_files() {
+        let reg = reg();
+        let java = reg.get(&LanguageId::new("java")).unwrap();
+        let analyzer = java.language_servers.iter().find(|s| s.name == "java-analyzer").unwrap();
+        assert_eq!(
+            analyzer
+                .initialization_options
+                .as_ref()
+                .and_then(|v| v.get("newFileTemplate"))
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
     }
 
     #[test]
@@ -855,6 +898,23 @@ mod tests {
     }
 
     #[test]
+    fn sourcekit_lsp_serves_xcode_projects() {
+        let reg = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["App/App.xcodeproj", "Suite/Suite.xcworkspace", "Bsp/.bsp", "Plain/Sources"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let cfg = reg.get(&LanguageId::new("swift")).unwrap();
+        let sourcekit = cfg.language_servers.iter().find(|s| s.name == "sourcekit-lsp").unwrap();
+        let served = |file: &str| crate::marked_root(Some(root), &root.join(file), &sourcekit.root_markers);
+        assert_eq!(served("App/Sources/View.swift"), Some(root.join("App")));
+        assert_eq!(served("Suite/Sources/View.swift"), Some(root.join("Suite")));
+        assert_eq!(served("Bsp/View.swift"), Some(root.join("Bsp")));
+        assert_eq!(served("Plain/Sources/View.swift"), None);
+    }
+
+    #[test]
     fn stylelint_serves_style_sheets_only_below_its_config() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
@@ -887,7 +947,10 @@ mod tests {
         let cfg = reg.get(&LanguageId::new("php")).unwrap();
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
-        assert_eq!(names, ["intelephense", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        let phpantom = &cfg.language_servers[1];
+        assert!(phpantom.fallback && phpantom.args.is_empty());
+        assert_eq!(phpantom.command, "phpantom_lsp");
         // Phoxite answers the Laravel strings itself.
         let phoxite = cfg.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
         assert!(phoxite.fallback && phoxite.replaces == ["laravel-lsp"]);
@@ -1009,6 +1072,21 @@ mod tests {
         assert_eq!(detect("site/templates/index.html"), "html");
         assert_eq!(detect("page.djhtml"), "django-html");
         assert!(reg.is_framework_marker(&root.join("src/manage.py")));
+    }
+
+    #[test]
+    fn jinja_templates_are_html_only_by_inner_extension() {
+        let reg = reg();
+        let detect = |file: &str| reg.detect(Path::new(file), None).as_str().to_owned();
+        assert_eq!(detect("templates/base.jinja"), "jinja");
+        assert_eq!(detect("roles/web/templates/nginx.conf.J2"), "jinja");
+        assert_eq!(detect("templates/values.yaml.j2"), "jinja");
+        assert_eq!(detect("templates/page.html.jinja2"), "jinja-html");
+        assert_eq!(detect("templates/page.HTML.j2"), "jinja-html");
+        assert_eq!(detect("templates/mail.htm.jinja"), "jinja-html");
+        // The HTML server only serves the HTML ones.
+        let servers = |id: &str| reg.get(&LanguageId::new(id)).unwrap().language_servers.len();
+        assert_eq!((servers("jinja"), servers("jinja-html")), (0, 1));
     }
 
     #[test]
@@ -1240,8 +1318,15 @@ mod tests {
             ("x.cc", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
+            ("Views/Home/Index.cshtml", "razor"),
+            ("Components/Pages/Counter.razor", "razor"),
             ("V.swift", "swift"),
             ("AppDelegate.m", "objective-c"),
+            ("App.entitlements", "xml"),
+            ("PrivacyInfo.xcprivacy", "xml"),
+            ("Localizable.xcstrings", "json"),
+            ("Debug.xcconfig", "xcconfig"),
+            ("en.lproj/Localizable.strings", "strings"),
             ("a.rb", "ruby"),
             ("Gemfile", "ruby"),
             ("show.html.erb", "erb"),

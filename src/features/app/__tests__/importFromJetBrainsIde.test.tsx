@@ -7,19 +7,28 @@ import listStyles from "@/ui/List.module.css";
 const listIdes = vi.fn();
 const importJetBrainsSettings = vi.fn();
 const notify = vi.fn();
+const importRecent = vi.fn();
+const loadRecent = vi.fn();
 
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   call: <T,>(result: Promise<T>) => result,
-  commands: { settingsListJetbrainsIdes: () => listIdes() },
+  commands: {
+    settingsListJetbrainsIdes: () => listIdes(),
+    recentImportJetbrains: (path: string, dryRun: boolean) => importRecent(path, dryRun),
+  },
 }));
-vi.mock("../jetbrainsSettings", () => ({ importJetBrainsSettings: (path: string) => importJetBrainsSettings(path) }));
+vi.mock("../jetbrainsSettings", async (original) => ({
+  ...(await original<typeof import("../jetbrainsSettings")>()),
+  importJetBrainsSettings: (path: string) => importJetBrainsSettings(path),
+}));
+vi.mock("@/features/welcome/recent", () => ({ loadRecent: () => loadRecent() }));
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify }),
 }));
 
-const { importFromJetBrainsIde } = await import("../projectActions");
+const { importFromJetBrainsIde, importJetBrainsRecentProjects } = await import("../projectActions");
 
 const idea = {
   ide: "IntelliJ IDEA 2025.2",
@@ -108,5 +117,52 @@ describe("Manage IDE Settings › Import Settings from JetBrains IDE…", () => 
       await done;
     });
     expect(importJetBrainsSettings).toHaveBeenCalledExactlyOnceWith(ides[59]!.path);
+  });
+});
+
+describe("Import Recent Projects from JetBrains IDE…", () => {
+  async function pickFirst(run: () => Promise<void>) {
+    let done!: Promise<void>;
+    await act(async () => {
+      done = run();
+    });
+    const list = screen.getByRole("listbox", { name: "Import Recent Projects from JetBrains IDE" });
+    await act(async () => {
+      fireEvent.keyDown(list, { key: "Enter" });
+      await done;
+    });
+  }
+
+  it("merges the chosen IDE's recent projects, refreshes the list and says what it did", async () => {
+    listIdes.mockResolvedValue([idea, studio]);
+    importRecent.mockResolvedValue({ imported: 3, missing: 2, groups: 1 });
+    await pickFirst(importJetBrainsRecentProjects);
+    expect(importRecent).toHaveBeenCalledExactlyOnceWith(idea.path, false);
+    expect(loadRecent).toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        level: "info",
+        title: "Recent projects imported",
+        body: "Imported 3 recent projects and 1 project groups, skipped 2 whose folder is missing.",
+      }),
+    );
+  });
+
+  it("warns when there is nothing new", async () => {
+    listIdes.mockResolvedValue([idea]);
+    importRecent.mockResolvedValue({ imported: 0, missing: 1, groups: 0 });
+    await pickFirst(importJetBrainsRecentProjects);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "warning", title: "No new recent projects to import" }),
+    );
+  });
+
+  it("reports a failure", async () => {
+    listIdes.mockResolvedValue([idea]);
+    importRecent.mockRejectedValue(new Error("denied"));
+    await pickFirst(importJetBrainsRecentProjects);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: "Cannot import recent projects" }),
+    );
   });
 });

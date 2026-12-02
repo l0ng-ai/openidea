@@ -9,10 +9,15 @@ import { getContext } from "@/platform/context";
 import { applyKeymapSettings, installKeyboardDispatcher } from "@/platform/keymap";
 import { clearClipboardHistory, clipboardHistory, recordClipboard } from "../clipboardHistory";
 import { compartments, fontExtension } from "../cm/setup";
-import { PasteHistoryDialogHost, openPasteHistory, registerPasteHistoryActions } from "./PasteHistoryDialog";
+import {
+  PasteHistoryDialogHost,
+  openPasteHistory,
+  registerPasteHistoryActions,
+  type PasteMode,
+} from "./PasteHistoryDialog";
 
 let view: EditorView;
-let paste: ReturnType<typeof vi.fn<(text: string, linewise: boolean) => void>>;
+let paste: ReturnType<typeof vi.fn<(text: string, linewise: boolean, mode: PasteMode) => void>>;
 let disposeActions: () => void;
 beforeEach(() => {
   disposeActions = registerPasteHistoryActions();
@@ -78,6 +83,7 @@ describe("Paste from History chooser", () => {
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
     expect(screen.getByText("No matches")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Paste" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Paste as Plain Text" })).toBeDisabled();
     fireEvent.keyDown(search, { key: "Enter" });
     expect(paste).not.toHaveBeenCalled();
     fireEvent.change(search, { target: { value: "" } });
@@ -91,7 +97,37 @@ describe("Paste from History chooser", () => {
     fireEvent.click(options()[0]!, { metaKey: true });
     expect(chosen()).toEqual([options()[0], options()[2]]);
     fireEvent.click(screen.getByRole("button", { name: "Paste" }));
-    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\noldest", false);
+    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\noldest", false, "normal");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(view.hasFocus).toBe(true));
+  });
+
+  it("offers plain paste with the same selection and read-only guards", () => {
+    const search = open("newest");
+    const normal = screen.getByRole("button", { name: "Paste" });
+    const plain = screen.getByRole("button", { name: "Paste as Plain Text" });
+    expect(normal).toBeEnabled();
+    expect(plain).toBeEnabled();
+    fireEvent.change(search, { target: { value: "absent" } });
+    expect(normal).toBeDisabled();
+    expect(plain).toBeDisabled();
+    fireEvent.change(search, { target: { value: "" } });
+    view.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
+    fireEvent.change(search, { target: { value: "newest" } });
+    expect(screen.getByRole("button", { name: "Paste" })).toBeDisabled();
+    const readOnlyPlain = screen.getByRole("button", { name: "Paste as Plain Text" });
+    expect(readOnlyPlain).toBeDisabled();
+    fireEvent.click(readOnlyPlain);
+    expect(paste).not.toHaveBeenCalled();
+  });
+
+  it("pastes merged selections in list order as plain text and restores editor focus", async () => {
+    open("newest", "middle", "oldest");
+    fireEvent.click(options()[2]!);
+    fireEvent.click(options()[0]!, { metaKey: true });
+    expect(chosen()).toEqual([options()[0], options()[2]]);
+    fireEvent.click(screen.getByRole("button", { name: "Paste as Plain Text" }));
+    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\noldest", false, "plain");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await waitFor(() => expect(view.hasFocus).toBe(true));
   });
@@ -104,7 +140,7 @@ describe("Paste from History chooser", () => {
     fireEvent.keyDown(search, { key: "ArrowUp", shiftKey: true });
     expect(chosen()).toHaveLength(2);
     fireEvent.keyDown(search, { key: "Enter" });
-    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\nmiddle", false);
+    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\nmiddle", false, "normal");
   });
 
   it("supports Shift-click and keyboard navigation in the list", () => {
@@ -115,7 +151,7 @@ describe("Paste from History chooser", () => {
     fireEvent.keyDown(list, { key: "ArrowUp", shiftKey: true });
     expect(chosen()).toHaveLength(2);
     fireEvent.keyDown(list, { key: "Enter" });
-    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\nmiddle", false);
+    expect(paste).toHaveBeenCalledExactlyOnceWith("newest\nmiddle", false, "normal");
   });
 
   it("deletes selected entries, selects a neighbour, and handles removing the last entry", () => {
@@ -128,6 +164,7 @@ describe("Paste from History chooser", () => {
     expect(clipboardHistory().map((e) => e.text)).toEqual([]);
     expect(screen.getByText("Nothing to paste: the clipboard history is empty")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Paste" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Paste as Plain Text" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
     expect(paste).not.toHaveBeenCalled();
   });
@@ -150,7 +187,7 @@ describe("Paste from History chooser", () => {
     fireEvent.click(options()[1]!, { detail: 1 });
     expect(paste).not.toHaveBeenCalled();
     fireEvent.click(options()[1]!, { detail: 2 });
-    expect(paste).toHaveBeenCalledExactlyOnceWith("oldest", false);
+    expect(paste).toHaveBeenCalledExactlyOnceWith("oldest", false, "normal");
   });
 
   it("returns focus on Escape without pasting and ignores IME commit keys", async () => {
@@ -174,7 +211,7 @@ describe("Paste from History chooser", () => {
       fireEvent.keyDown(list, { key: "Backspace" });
       expect(clipboardHistory().map((e) => e.text)).toEqual(["oldest"]);
       fireEvent.keyDown(list, { key: "Enter" });
-      expect(paste).toHaveBeenCalledExactlyOnceWith("oldest", false);
+      expect(paste).toHaveBeenCalledExactlyOnceWith("oldest", false, "normal");
       expect(getContext().pasteHistoryOpen).toBe(false);
       expect(getContext().pasteHistoryListFocus).toBe(false);
     } finally {
@@ -189,7 +226,7 @@ describe("Paste from History chooser", () => {
     const reopened = screen.getByRole("textbox", { name: "Filter clipboard history" });
     expect(reopened).toHaveValue("");
     fireEvent.keyDown(reopened, { key: "Enter" });
-    expect(paste).toHaveBeenCalledExactlyOnceWith("newest", false);
+    expect(paste).toHaveBeenCalledExactlyOnceWith("newest", false, "normal");
   });
 
   it.each(["read-only", "closed"])("does not paste into an editor that became %s", (state) => {

@@ -160,6 +160,20 @@ describe("buildMultiRepoRows", () => {
     ]);
   });
 
+  it("lists the Git repositories' common branches beside a Subversion working copy (Review #3 High 3)", () => {
+    const wc = { root: "/p/wc", name: "wc", head: "trunk", headCommit: "7", git: false };
+    const rows = summary(
+      buildMultiRepoRows({ ...input, repos: [...repos, wc], branches: { ...branches, "/p/wc": [] }, query: "" }),
+    );
+    expect(rows).not.toContain("! Branches have diverged");
+    expect(rows.slice(-4)).toEqual([
+      "v Common Local Branches",
+      "  dev (current)",
+      "  main",
+      "> Common Remote Branches",
+    ]);
+  });
+
   it("lists the current repository first, keeping the others' order and colours", () => {
     const rows = summary(buildMultiRepoRows({ ...input, current: "/p/ology-gateway", query: "" }));
     expect(rows.filter((r) => r.startsWith("repo"))).toEqual([

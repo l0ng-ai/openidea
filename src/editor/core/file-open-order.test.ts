@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerExternalFileOpenHandler, registerFileEditorProvider } from "@/workbench/contributions";
+import {
+  registerEditorKind,
+  registerExternalFileOpenHandler,
+  registerFileEditorProvider,
+} from "@/workbench/contributions";
 import { EditorController, openFilePaths, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
 import { storeSession } from "./model/session";
@@ -145,6 +149,36 @@ describe("file open order", () => {
     expect(openFilePaths(useTabs.getState())).toEqual(["/p/b.ts"]);
     expect(tabFor("/p/b.ts")?.preview).toBe(true);
     expect(activePath()).toBe("/p/b.ts");
+  });
+
+  it("reuses one tab for kinds that ask for it while the preview tab is off", async () => {
+    useProject.setState({ settings: { editor: { tabs: { previewTab: false } } } });
+    dispose = registerEditorKind({
+      kind: "test-diff",
+      reusesPreviewTab: true,
+      component: () => null,
+      title: (input) => input.key,
+    });
+    const controller = setup();
+    const diff = (key: string) => ({ kind: "test-diff", key });
+    await controller.openInput(diff("one"), { preview: true, focus: false });
+    await controller.openInput(diff("two"), { preview: true, focus: false });
+    const tabs = () => Object.values(useTabs.getState().panes).flatMap((pane) => pane.tabs);
+    expect(tabs().map((t) => [t.input.key, t.preview])).toEqual([["two", true]]);
+    expect(controller.activeInput({ previewOnly: true })?.key).toBe("two");
+    // Files still don't preview.
+    await controller.openFile("/p/a.ts", { preview: true, focus: false });
+    await controller.openFile("/p/b.ts", { preview: true, focus: false });
+    expect(openFilePaths(useTabs.getState()).sort()).toEqual(["/p/a.ts", "/p/b.ts"]);
+    // A kept diff tab stays.
+    const pane = useTabs.getState().activePane;
+    controller.keepTab(pane, tabs().find((t) => t.input.key == "two")!.id);
+    await controller.openInput(diff("three"), { preview: true, focus: false });
+    expect(
+      tabs()
+        .filter((t) => t.input.kind == "test-diff")
+        .map((t) => t.input.key),
+    ).toEqual(["two", "three"]);
   });
 
   it("keeps an earlier regular file without removing the newer preview", async () => {
@@ -327,5 +361,46 @@ describe("file open order", () => {
     expect(rollback).toHaveBeenCalledOnce();
     expect(activePath()).toBe("/p/b.ts");
     expect(tabFor("/p/a.ts")).toBeUndefined();
+  });
+
+  it.each([
+    ["file", "a viewer of the file", "image"],
+    ["shared-doc-test", "an editor sharing the document", "shared-doc-test"],
+  ])("reopens a closed tab's unsaved buffer as %s when %s handles it", async (reopened, _, viewerKind) => {
+    useProject.setState({ settings: { files: { autoSave: false } } as never });
+    const unregister = registerEditorKind({
+      kind: "shared-doc-test",
+      component: () => null,
+      title: (i) => i.key,
+      document: {
+        isDirty: () => false,
+        flush: async () => {},
+        save: async () => {},
+        prepareClose: async () => {},
+        cancelClose: () => {},
+        discard: async () => {},
+        close: async () => {},
+      },
+    });
+    const viewer = registerFileEditorProvider({
+      id: "binary-viewer",
+      resolve: async (path) => (path === "/p/a.ts" ? { kind: viewerKind, key: `${viewerKind}:/p/a.ts`, path } : null),
+    });
+    dispose = () => {
+      viewer();
+      unregister();
+    };
+    const controller = setup();
+    await controller.openFile("/p/a.ts", { asText: true, focus: false });
+    const slot = controller.activeSlot!;
+    slot.dispatchLocal({ changes: { from: 0, insert: "x" }, userEvent: "input.type" });
+    await vi.waitFor(() => expect(slot.model.getMeta().dirty).toBe(true));
+    const tab = tabFor("/p/a.ts")!;
+    const pane = Object.values(useTabs.getState().panes).find((p) => p.tabs.includes(tab))!;
+    await controller.closeTab(pane.id, tab.id);
+    expect(tabFor("/p/a.ts")).toBeUndefined();
+    expect(controller.manager.get("/p/a.ts")?.getMeta().dirty).toBe(true);
+    await controller.openFile("/p/a.ts", { focus: false });
+    expect(tabFor("/p/a.ts")?.input.kind).toBe(reopened);
   });
 });

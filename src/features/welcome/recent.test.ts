@@ -89,11 +89,20 @@ describe("session restore", () => {
 });
 
 describe("project groups", () => {
+  const formatRow = (r: ReturnType<typeof recentRows>[number]) => {
+    if (r.kind === "group") return `[${r.group.name} ${r.count}]`;
+    if (r.kind === "host")
+      return `{${r.host.kind === "local" ? "Local" : `${r.host.kindLabel} · ${r.host.host}`} ${r.count}}`;
+    return `${r.group || r.hostGroup ? "  " : ""}${r.m.project.name}`;
+  };
   const rows = (query = "") =>
-    recentRows(projects, useRecent.getState().groups, query, "/Users/me").map((r) =>
-      r.kind === "group" ? `[${r.group.name} ${r.count}]` : `${r.group ? "  " : ""}${r.m.project.name}`,
+    recentRows(projects, useRecent.getState().groups, query, "/Users/me", useRecent.getState().collapsedHosts).map(
+      formatRow,
     );
-  afterEach(() => useRecent.setState({ groups: [] }));
+  afterEach(() => {
+    useRecent.setState({ groups: [], collapsedHosts: [] });
+    localStorage.clear();
+  });
 
   it("lists groups first with their projects, then the rest; a search lists matches only", async () => {
     expect(rows()).toEqual(["acme-api", "openidea-ide", "tokio", "notes"]);
@@ -127,5 +136,38 @@ describe("project groups", () => {
     await moveToGroup("/Users/me/dev/acme", null);
     await removeGroup("Open source");
     expect(rows()).toEqual(["acme-api", "openidea-ide", "tokio", "notes"]);
+  });
+
+  it("groups ungrouped projects by Local and remote host when remote entries exist", async () => {
+    const mixed = [
+      { path: "ssh://devbox/srv/acme", name: "acme-remote", openedAtMs: 50, branch: null },
+      ...projects,
+      { path: "wsl://Ubuntu/home/me/tokio", name: "tokio-wsl", openedAtMs: 10, branch: null },
+      { path: "ssh://devbox/srv/lib", name: "lib-remote", openedAtMs: 5, branch: null },
+    ];
+    await createGroup("Pinned", "/Users/me/dev/acme");
+    expect(recentRows(mixed, useRecent.getState().groups, "", "/Users/me").map(formatRow)).toEqual([
+      "[Pinned 1]",
+      "  acme-api",
+      "{SSH · devbox 2}",
+      "  acme-remote",
+      "  lib-remote",
+      "{Local 3}",
+      "  openidea-ide",
+      "  tokio",
+      "  notes",
+      "{WSL · Ubuntu 1}",
+      "  tokio-wsl",
+    ]);
+    expect(recentRows(mixed, useRecent.getState().groups, "", "/Users/me", ["local"]).map(formatRow)).toEqual([
+      "[Pinned 1]",
+      "  acme-api",
+      "{SSH · devbox 2}",
+      "  acme-remote",
+      "  lib-remote",
+      "{Local 3}",
+      "{WSL · Ubuntu 1}",
+      "  tokio-wsl",
+    ]);
   });
 });

@@ -42,7 +42,7 @@ import { getContext, setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
-import { bindingsFor, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { bindingsFor, normalizeBinding, registerKeyClaim, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -135,7 +135,8 @@ import {
 } from "./stagedDocument";
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
-import { refreshNow, repoOf, useVcs } from "./store";
+import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
+import { hasIndex } from "./staging";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -1611,6 +1612,17 @@ function TwoPaneDiff({
     e.stopPropagation();
   };
 
+  // In the diff dialog the global Find would open the bar of the editor tab behind it: keep the keys here.
+  useEffect(() => {
+    if (!data.embedded) return;
+    return registerKeyClaim((e, stroke) => {
+      if (!(e.target instanceof Node) || !rootRef.current?.contains(e.target)) return false;
+      return ["find.inFile", "find.replaceInFile", "find.next", "find.previous"].some((id) =>
+        bindingsFor(id).some((b) => normalizeBinding(b) === stroke),
+      );
+    });
+  }, [data.embedded]);
+
   /** ⌃⌘→ / ⌃⌘←: the change at the caret applied toward the other, editable side. */
   const applyChange = (source: "a" | "b") => {
     const views = viewsRef.current;
@@ -1727,7 +1739,7 @@ function TwoPaneDiff({
     const text = target.revision ? view.state.doc.toString() : undefined;
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : "Annotate with Git Blame",
+        label: annotationsShown(view) ? "Close Annotations" : annotateLabel(target.path),
         run: () => void toggleAnnotations(view, target.path, text, target.revision),
       },
     ];
@@ -1844,7 +1856,8 @@ function TwoPaneDiff({
       : null;
   const canStage = indexSide
     ? canStageIndex
-    : editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root;
+    : // Git's index: a working copy of another system has none.
+      editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root && hasIndex(path);
   const hasSource = !!source;
 
   const paneTitle = (s: DiffSide): PaneTitle => {

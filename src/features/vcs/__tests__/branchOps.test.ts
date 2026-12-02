@@ -163,6 +163,21 @@ it("prefills the current branch in the multi-repository dialog too", async () =>
   expect(mocks.prompt.mock.calls[0]?.[0].initial).toBe("feature/ui");
 });
 
+it("makes Git branches in the Git repositories only, never asking a working copy (Review N9)", async () => {
+  useVcs.setState({ roots: ["/p/front", "/p/wc", "/p/back"], kinds: { "/p/wc": "subversion" } });
+  try {
+    await newBranchInRepos(["/p/front", "/p/wc", "/p/back"]);
+    expect(mocks.branches.mock.calls.map(([repo]) => repo)).toEqual(["/p/back"]);
+    expect(mocks.prompt.mock.calls[0]?.[0].scope.options.map((o: { value: string }) => o.value)).toEqual([
+      "*",
+      "/p/front",
+      "/p/back",
+    ]);
+  } finally {
+    useVcs.setState({ kinds: {} });
+  }
+});
+
 it("validates a suggested local branch name against the selected repositories", async () => {
   mocks.branches.mockResolvedValue(ok([local("feature/source"), local("taken"), local("folder/nested")]));
   await newBranchInRepos(["/p/front", "/p/back"], { name: "feature/source", remote: false });

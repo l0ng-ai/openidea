@@ -78,6 +78,7 @@ import {
 } from "./store";
 import { completionSource } from "./console";
 import { provideToolWindowService } from "@/workbench/contributions";
+import { RECENT_DATABASE_VENDORS_KEY, readRecentVendors } from "./recentVendors";
 
 const initial = useDatabase.getState();
 const initialProject = useProject.getState();
@@ -143,6 +144,7 @@ beforeEach(() => {
   // `showServiceView` reaches the real service, not the mocked accessor above.
   provideToolWindowService({ show: ui.show } as never);
   vi.resetAllMocks();
+  localStorage.removeItem(RECENT_DATABASE_VENDORS_KEY);
   useProject.setState({ project: projectA });
   savedSources = [pg, other];
   useDatabase.setState({ ...initial, sources: savedSources, loaded: true, connected: new Set(["pg"]) }, true);
@@ -203,6 +205,14 @@ it("loads distinct DuckDB catalog metadata on one source and discards detached e
   expect(useDatabase.getState().tables[tablesKey("duck", schema, catalog)]).toBeUndefined();
   expect(useDatabase.getState().details[detailsKey("duck", schema, table, catalog)]).toBeUndefined();
   expect([...useDatabase.getState().connected]).toEqual(["duck"]);
+});
+
+it("records the type when a data source is added, but not when one is edited", async () => {
+  await saveSource({ id: "new", name: "Warehouse", driver: "postgres", vendor: "redshift" }, undefined);
+  expect(readRecentVendors().map((vendor) => vendor.id)).toEqual(["redshift"]);
+
+  await saveSource({ ...other, host: "changed" }, undefined);
+  expect(readRecentVendors().map((vendor) => vendor.id)).toEqual(["redshift"]);
 });
 
 it("completes live DuckDB attachments through the source and refreshes after session commands", async () => {

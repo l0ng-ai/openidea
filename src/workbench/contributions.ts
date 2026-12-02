@@ -29,7 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { getAction } from "@/platform/actions";
+import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -146,6 +146,11 @@ export interface EditorKindContribution {
   /** Small marker rendered in the tab's trailing slot (a status dot for live state). */
   trailing?: (input: EditorInput) => ReactNode;
   /**
+   * CSS colour tinting the tab, for kinds that are not files and so have no path for
+   * `setFileDecorations` to hang a decoration on (a table shows its data source's colour).
+   */
+  tabTint?: (input: EditorInput) => string | undefined;
+  /**
    * Its tabs are saved with the editor session and reopened with the project (their
    * `data` must be plain JSON). The editor closes tabs whose target is gone itself.
    */
@@ -164,6 +169,11 @@ export interface EditorKindContribution {
    * `splitInput`, or moves the tab instead.
    */
   singleton?: boolean;
+  /**
+   * A preview tab its opener asks for is granted even with Opening Policy › Enable preview tab
+   * off, so stepping through a change set's diffs reuses one tab. Pinned or kept tabs stay.
+   */
+  reusesPreviewTab?: boolean;
   /** Fresh input opened when splitting a `singleton` tab (e.g. a new shell in the same cwd). */
   splitInput?(input: EditorInput): EditorInput | Promise<EditorInput | null> | null;
   /** Last tab showing this input closed (including split tabs and tab-limit eviction). */
@@ -235,6 +245,18 @@ export const useEditorTabTitles = create<{ revision: number }>(() => ({ revision
 /** An editor kind's tab title may have changed outside the tab state (e.g. a renamed agent task). */
 export function notifyTabTitlesChanged() {
   useEditorTabTitles.setState((s) => ({ revision: s.revision + 1 }));
+}
+
+/**
+ * Bumped by `notifyTabTintsChanged`; tabs whose kind supplies `tabTint` re-render. The tint
+ * lives in the kind's own store (a data source's colour), not in the contributions state, so
+ * nothing else would tell the tab row it changed.
+ */
+export const useEditorTabTints = create<{ revision: number }>(() => ({ revision: 0 }));
+
+/** A `tabTint` kind's colour may have changed (a data source's colour was edited). */
+export function notifyTabTintsChanged() {
+  useEditorTabTints.setState((s) => ({ revision: s.revision + 1 }));
 }
 
 /** Bumped by `notifyEditorDocumentChanged`; selectors reading `isDirty` re-run on it. */
@@ -709,6 +731,7 @@ export interface TextEditorWrapperContribution {
   /** Yields to any other wrapper matching the file (a plugin's editor for `*.diagram.svg`). */
   fallback?: boolean;
   matches(path: string): boolean;
+  matchesVirtual?(uri: string): boolean;
   component: ComponentType<{ path: string; tabId: string; children: ReactNode; actionsInTabs?: boolean }>;
   /** Layout controls in the tab strip; the wrapper supplies a floating fallback when tabs are hidden. */
   tabActions?: ComponentType<{ path: string; tabId: string }>;
@@ -734,10 +757,11 @@ export function registerTextEditorWrapper(w: TextEditorWrapperContribution): () 
 export function textEditorWrapperFor(
   wrappers: ReadonlyMap<string, TextEditorWrapperContribution>,
   path: string,
+  virtual = false,
 ): TextEditorWrapperContribution | undefined {
   let fallback: TextEditorWrapperContribution | undefined;
   for (const w of wrappers.values()) {
-    if (!w.matches(path)) continue;
+    if (!(virtual ? w.matchesVirtual?.(path) : w.matches(path))) continue;
     if (!w.fallback) return w;
     fallback ??= w;
   }
@@ -841,6 +865,8 @@ export interface EditorService {
   activeCursor(): { doc: number; path: string; line: number; col: number; offset: number } | null;
   /** Save all dirty documents; rejects with the failures once every save was tried. */
   saveAll(opts?: { skipUntitled?: boolean }): Promise<void>;
+  /** Copies an open file's current buffer to `target`; null when `path` is not open in an editor. */
+  copyAs?(path: string, target: string): Promise<boolean | null>;
   /** Doc ids of untitled buffers with unsaved changes (they follow the window, not a project). */
   untitledDirtyDocumentIds?(): number[];
   /** Includes local edits not yet acknowledged by the backend. */
@@ -1125,6 +1151,31 @@ export interface CommitCheckProvider {
 }
 
 export const useCommitCheckProviders = create<{ providers: CommitCheckProvider[] }>(() => ({ providers: [] }));
+
+/** The non-secret identity of a table or view selected in the Database tool window. */
+export interface DatabaseTableContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  kind: string;
+  driver: string;
+}
+
+/** Contributed entries of a table's context menu in the Database tool window (plugins'). */
+export type DatabaseTableMenuProvider = (tables: readonly DatabaseTableContext[]) => MenuItem[];
+
+const databaseTableMenuProviders = new Set<DatabaseTableMenuProvider>();
+
+export function registerDatabaseTableMenuProvider(provider: DatabaseTableMenuProvider): () => void {
+  databaseTableMenuProviders.add(provider);
+  return () => void databaseTableMenuProviders.delete(provider);
+}
+
+/** The contributed entries for the selected `tables`, in registration order. */
+export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
+}
 
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
@@ -1644,15 +1695,30 @@ export interface GitMenuContext {
  * per-menu groups in sync). Items are plain action rows, so unregistered actions
  * disappear and `vcsAvailable` gates enablement on its own.
  */
+/** The label of the shared version control submenu: the system of `paths`' root, else the selected root's. */
+export function vcsMenuLabel(paths?: readonly string[]): string {
+  return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
+}
+
 export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
   // Unregistered actions drop out (the project view's submenu() never shows an empty menu).
+  // So do actions the root's version control system does not have (`visibleWhen`).
+  // The system of the files the menu is for, not of the selected root (a mixed project).
+  const ctx = contextFor(some ? [...paths] : undefined);
+  const listed = (id: string): boolean => {
+    const a = getAction(id);
+    return !!a && isActionVisible(a, ctx);
+  };
   const act = (action: string, label?: string): MenuItem | null =>
-    getAction(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+    listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+  // Rows without an argument act on a repository: the one of the files, selected first.
+  const scope = some ? { context: argKeys([...paths]), before: vcsScope?.(paths) } : {};
   const action = (id: string, label?: string): MenuItem | null =>
-    getAction(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
+  const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
   const ignoreSubmenu = ignore
     ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
@@ -1662,13 +1728,17 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("github.createPullRequest"),
     action("github.checkoutPullRequest"),
     action("github.openInBrowser"),
+    // The editor menu shares its selection (no argument); the others, their files.
+    editorSelection ? action("github.createGist") : act("github.createGist"),
+    action("github.shareProject"),
+    action("github.actions.show"),
   ]);
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
     ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
     { kind: "separator" },
-    ...(file ? ([act("vcs.annotate", "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
+    ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
@@ -1692,11 +1762,33 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("vcs.stash", "Stash Changes…"),
     action("vcs.unstash", "Unstash Changes…"),
     { kind: "separator" },
-    ...(github.length ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
+    // What only Subversion has.
+    ...(svn
+      ? [
+          act("svn.lock", "Lock…"),
+          act("svn.unlock", "Unlock"),
+          act("svn.properties", "Properties…"),
+          act("svn.cleanup", "Cleanup"),
+          act("svn.relocate", "Relocate…"),
+          { kind: "separator" } as MenuItem,
+        ]
+      : []),
+    ...(github.length && !svn ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
     action("vcs.manageRemotes", "Manage Remotes…"),
     action("vcs.clone", "Get from Version Control…"),
   ];
   return items.filter((i): i is MenuItem => i !== null);
+}
+
+// Selects the repository of the given files before a repository-wide action runs from their
+// menu (a project with several repositories). Provided by features/vcs.
+let vcsScope: ((paths: readonly string[]) => (() => Promise<void>) | undefined) | undefined;
+
+export function provideVcsScope(fn: typeof vcsScope): () => void {
+  vcsScope = fn;
+  return () => {
+    if (vcsScope === fn) vcsScope = undefined;
+  };
 }
 
 // Project view selection, for actions run outside the project view (Find Action,
@@ -1838,10 +1930,11 @@ export interface RunConfigTypeField {
   key: string;
   label: string;
   /**
+   * `arguments` is a compact command-line field with a multiline editor.
    * `checkbox` values are `"true"` or absent. `output` is read-only text computed by
    * `value` (not stored), with a Copy button (e.g. the JDWP agent for the remote JVM).
    */
-  control?: "text" | "textarea" | "select" | "checkbox" | "output";
+  control?: "text" | "textarea" | "arguments" | "select" | "checkbox" | "output";
   mono?: boolean;
   /** Visible lines of a `textarea` (default 4). */
   rows?: number;
@@ -1885,10 +1978,15 @@ export interface RunConfigTypeContribution {
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
+   * `setEnv`: environment variables the params set (`FLASK_APP`); `null` removes one they set before.
    */
-  commandLine(
-    params: Readonly<Record<string, string>>,
-  ): { command: string; args: string[]; cwd?: string | null; stop?: string | null } | null;
+  commandLine(params: Readonly<Record<string, string>>): {
+    command: string;
+    args: string[];
+    cwd?: string | null;
+    stop?: string | null;
+    setEnv?: Readonly<Record<string, string | null>>;
+  } | null;
   /** Params that reproduce a configuration made elsewhere (detection, older files); null when it doesn't fit. */
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
@@ -1897,6 +1995,12 @@ export interface RunConfigTypeContribution {
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  /**
+   * Called once the run's process ended with `code`. Docker uses it for what outlives the
+   * command line: a detached container keeps running, so its log is shown in the Services
+   * tool window instead of the finished Run console.
+   */
+  exited?(config: RunConfig, code: number | null): void;
   /**
    * Completes a configuration imported from another IDE's files (e.g. a server name resolved
    * to this machine's connection); `unmapped`: what it could not carry over, reported with the
@@ -2102,6 +2206,16 @@ export interface RunAnythingItem {
   run(): void | Promise<void>;
 }
 
+/**
+ * Where a terminal command line was typed: its shell's folder, `PATH` and Python environment
+ * (`VIRTUAL_ENV` / `CONDA_PREFIX`), as shell integration reports them at each prompt.
+ */
+export interface TerminalCommandContext {
+  /** Absolute. */
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+}
+
 export interface RunAnythingProvider {
   id: string;
   /** Group heading, e.g. "Run Configurations". */
@@ -2110,13 +2224,18 @@ export interface RunAnythingProvider {
   order?: number;
   /** Matching entries for the field's text (cheap, synchronous). */
   items(query: string): RunAnythingItem[];
-  /** Runs `line` when it belongs to this provider (`mvn clean`); false leaves it to the next one. */
-  execute?(line: string): boolean | Promise<boolean>;
+  /**
+   * Runs `line` when it belongs to this provider (`mvn clean`); false leaves it to the next one.
+   * `terminal` is given for a line typed in the terminal: it runs as the shell would run it there.
+   */
+  execute?(line: string, terminal?: TerminalCommandContext): boolean | Promise<boolean>;
   /**
    * Whether `execute` runs `line` as a command this provider recognizes (cheap,
-   * synchronous): Markdown offers run icons for such lines in code blocks.
+   * synchronous): Markdown offers run icons for such lines in code blocks, and the
+   * terminal highlights them to run with the IDE. A provider that cannot run a
+   * terminal's line from its folder declines it.
    */
-  accepts?(line: string): boolean;
+  accepts?(line: string, terminal?: TerminalCommandContext): boolean;
   /**
    * For providers whose entries arrive later (a plugin's answer): `listener` is called when
    * `items` would return something new, so the open popup asks again. Returns the unsubscribe.
@@ -2240,6 +2359,8 @@ export interface DebugServiceSession {
   processId: number | null;
   /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the console reported one. */
+  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;
@@ -2305,6 +2426,33 @@ export async function runningProcesses(): Promise<RunningProcess[]> {
     seen.add(p.name);
     return true;
   });
+}
+
+export interface RunningAgentTask {
+  id: string;
+  title: string;
+}
+
+export interface RunningAgentTasksProvider {
+  running(): RunningAgentTask[] | Promise<RunningAgentTask[]>;
+  setAutoResumeOnce(ids: string[], enabled: boolean): Promise<void>;
+}
+
+let runningAgentTasksProvider: RunningAgentTasksProvider | null = null;
+
+export function registerRunningAgentTasksProvider(p: RunningAgentTasksProvider): () => void {
+  runningAgentTasksProvider = p;
+  return () => {
+    if (runningAgentTasksProvider === p) runningAgentTasksProvider = null;
+  };
+}
+
+export async function runningAgentTasks(): Promise<RunningAgentTask[]> {
+  return (await runningAgentTasksProvider?.running()) ?? [];
+}
+
+export async function setAgentAutoResumeOnce(ids: string[], enabled: boolean): Promise<void> {
+  await runningAgentTasksProvider?.setAutoResumeOnce(ids, enabled);
 }
 
 // ---------------------------------------------------------------------------

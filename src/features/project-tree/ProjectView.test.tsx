@@ -7,6 +7,7 @@ import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/pla
 import { usePlatform } from "@/platform/platformInfo";
 import {
   provideEditorService,
+  registerExternalFileOpenHandler,
   registerProjectViewRoot,
   setFileDecorations,
   type EditorService,
@@ -17,15 +18,19 @@ import { MemoryFs, setProjectFsForTests } from "./fs";
 import { MessagesHost } from "@/workbench/messages";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { setRefactorBackendForTests } from "./fileRefactor";
-import { ProjectView } from "./ProjectView";
+import { ProjectView, formatFileDetails } from "./ProjectView";
+import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste } from "./operations";
 import { initProjectTree, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
 import { _emitEditorEvent, useEditorRegistry } from "@/editor/api";
+import { LspPopups } from "@/editor/lsp/Popups";
+import { closePopup, useLspPopup } from "@/editor/lsp/popupStore";
+import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu } from "./HeaderActions";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import type { MenuItem } from "@/ui";
+import { FILES_DRAG, registerDropTarget, type MenuItem } from "@/ui";
 import { loadOutline } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -33,6 +38,7 @@ const ipc = vi.hoisted(() => ({
   docClose: vi.fn(),
   docOutline: vi.fn(),
   settingsSet: vi.fn(),
+  fsReadText: vi.fn(),
 }));
 vi.mock("@/bindings", async (orig) => {
   const real = await orig<typeof import("@/bindings")>();
@@ -99,6 +105,8 @@ beforeEach(() => {
   fs.onChange = (e) => queueMicrotask(() => emitLocalIdeEvent({ type: "fsChanged", ...e }));
   setProjectFsForTests(fs, ROOT);
   setRefactorBackendForTests(null);
+  clearLineTokens();
+  ipc.fsReadText.mockResolvedValue(ok("x"));
   openFile = vi.fn(async () => {});
   provideEditorService({ openFile, activePath: () => null } as unknown as EditorService);
   dispose = activate();
@@ -106,6 +114,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  act(() => closePopup());
+  clearLineTokens();
   dispose();
   useProject.setState({ settings: initialSettings });
   setProjectFsForTests(null);
@@ -116,11 +126,12 @@ afterEach(() => {
 });
 
 function setup() {
-  render(
+  const rendered = render(
     <>
       <ProjectView />
       <MessagesHost />
       <FileRefactorDialogHost />
+      <LspPopups />
     </>,
   );
   const tree = screen.getByRole("tree", { name: "Project" });
@@ -132,10 +143,94 @@ function setup() {
     within(tree)
       .getAllByRole("treeitem")
       .find((r) => r.textContent?.startsWith(label))!;
-  return { tree, rows, row };
+  return { tree, rows, row, unmount: rendered.unmount };
 }
 
 describe("ProjectView", () => {
+  describe("Java class names", () => {
+    const source = `${ROOT}/src/main/java`;
+    const testSource = `${ROOT}/src/test/java`;
+    const generated = `${ROOT}/generated`;
+    const resources = `${source}/resources`;
+    const foo = `${source}/Foo.java`;
+    const labels = [
+      [foo, "Foo"],
+      [`${testSource}/FooTest.java`, "FooTest"],
+      [`${generated}/生成$2.java`, "生成$2"],
+      [`${resources}/Foo.java`, "Foo.java"],
+      [`${ROOT}/Foo.java`, "Foo.java"],
+      [`${source}/package-info.java`, "package-info.java"],
+      [`${source}/my-file.java`, "my-file.java"],
+      [`${source}/class.java`, "class.java"],
+      [`${source}/Util.kt`, "Util.kt"],
+      [`${source}/folder.java`, "folder.java"],
+    ] as const;
+
+    beforeEach(() => {
+      fs = new MemoryFs(Object.fromEntries(labels.map(([path]) => [path, "x"])), ROOT);
+      fs.nodes.set(`${source}/folder.java`, { kind: "dir" });
+      setProjectFsForTests(fs, ROOT);
+      useProject.setState({
+        settings: {
+          projectStructure: {
+            sourceRoots: ["src/main/java", "generated"],
+            testRoots: ["src/test/java"],
+            resourceRoots: ["src/main/java/resources"],
+          },
+        },
+      });
+      initProjectTree(ROOT, "acme");
+      setViewOption("compact", false);
+      useProjectTree.setState({
+        expanded: new Set([
+          ROOT,
+          `${ROOT}/src`,
+          `${ROOT}/src/main`,
+          `${ROOT}/src/test`,
+          source,
+          testSource,
+          generated,
+          resources,
+        ]),
+      });
+    });
+
+    const content = (tree: HTMLElement, path: string) => tree.querySelector(`[data-project-path="${path}"]`);
+
+    it("shortens valid Java filenames in source roots and preserves the other row names", async () => {
+      const { tree } = setup();
+      await waitFor(() => {
+        for (const [path, label] of labels) expect(content(tree, path)?.textContent).toBe(label);
+      });
+      expect(content(tree, foo)).toHaveAttribute("data-project-icon", "file-java");
+    });
+
+    it("uses the displayed names for speed search", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      await waitFor(() => expect(content(tree, `${ROOT}/Foo.java`)?.textContent).toBe("Foo.java"));
+      const sourceRow = content(tree, foo)!.closest('[role="treeitem"]');
+      fireEvent.mouseDown(sourceRow!);
+      act(() => tree.focus());
+      for (const key of "Foo") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "true");
+      expect(sourceRow?.querySelector("mark")).toHaveTextContent("Foo");
+      for (const key of ".java") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "false");
+      expect(tree.querySelector('[aria-selected="true"]')).toHaveTextContent("Foo.java");
+    });
+
+    it("starts inline rename with the full filename and selects the stem", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get(foo)!));
+      const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "New name" });
+      expect(name).toHaveValue("Foo.java");
+      expect(name.selectionStart).toBe(0);
+      expect(name.selectionEnd).toBe(3);
+    });
+  });
+
   it("toggles Unity metadata and generated files independently in the rendered tree", async () => {
     fs = new MemoryFs(
       {
@@ -484,6 +579,110 @@ describe("ProjectView", () => {
     expect(openFile).toHaveBeenLastCalledWith("/w/acme/README.md", { preview: undefined, focus: true });
   });
 
+  it("selects a file opened externally on single click and opens it on double click", async () => {
+    fs = new MemoryFs({ "/w/acme/notes.docx": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme");
+    const disposeExternal = registerExternalFileOpenHandler({
+      id: "test.external",
+      matches: (path) => path.endsWith(".docx"),
+      open: vi.fn(async () => true),
+    });
+    try {
+      const { row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("notes.docx"));
+      const content = row("notes.docx").querySelector("[data-project-path]")!;
+      fireEvent.click(content, { detail: 1 });
+      expect(openFile).not.toHaveBeenCalled();
+      fireEvent.doubleClick(row("notes.docx"));
+      expect(openFile).toHaveBeenLastCalledWith("/w/acme/notes.docx", { preview: undefined, focus: true });
+    } finally {
+      disposeExternal();
+    }
+  });
+
+  it("opens a selected file in a read-only Quick Preview with Space without creating an editor tab", async () => {
+    dispatchViaKeymap();
+    ipc.fsReadText.mockResolvedValue(ok("# Preview\n\nRead without opening a tab."));
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("README.md"));
+    tree.focus();
+    const editors = useEditorRegistry.getState().editors;
+
+    fireEvent.keyDown(tree, { key: " ", code: "Space" });
+
+    const preview = await screen.findByRole("dialog", { name: "Quick Preview" });
+    expect(useLspPopup.getState().popup).toMatchObject({ kind: "filePreview", path: "/w/acme/README.md" });
+    await waitFor(() => expect(preview.querySelector(".cm-content")).toHaveTextContent("# Preview"));
+    expect(preview.querySelector(".cm-content")).toHaveAttribute("contenteditable", "false");
+    expect(ipc.fsReadText).toHaveBeenCalledWith("/w/acme/README.md");
+    expect(openFile).not.toHaveBeenCalled();
+    expect(useEditorRegistry.getState().editors).toBe(editors);
+    expect(getAction("project.quickPreview")?.title).toBe("Quick Preview");
+  });
+
+  it("closes Quick Preview on Escape, selection, focus changes and unmount", async () => {
+    dispatchViaKeymap();
+    ipc.fsReadText.mockResolvedValue(ok("preview text"));
+    const view = setup();
+    const { tree, row, rows } = view;
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    const open = async () => {
+      fireEvent.mouseDown(row("README.md"));
+      tree.focus();
+      await act(async () => {
+        await executeAction("project.quickPreview");
+      });
+      await screen.findByRole("dialog", { name: "Quick Preview" });
+    };
+
+    await open();
+    const preview = screen.getByRole("dialog", { name: "Quick Preview" });
+    act(() => (preview.querySelector(".cm-content") as HTMLElement).focus());
+    expect(screen.getByRole("dialog", { name: "Quick Preview" })).toBeInTheDocument();
+    fireEvent.keyDown(tree, { key: "Escape", code: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Quick Preview" })).toBeNull();
+    await waitFor(() => expect(getContext().popupOpen).toBe(false));
+
+    await open();
+    fireEvent.mouseDown(row("src"));
+    expect(screen.queryByRole("dialog", { name: "Quick Preview" })).toBeNull();
+    await waitFor(() => expect(getContext().popupOpen).toBe(false));
+
+    await open();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(screen.queryByRole("dialog", { name: "Quick Preview" })).toBeNull();
+    await waitFor(() => expect(getContext().popupOpen).toBe(false));
+
+    await open();
+    view.unmount();
+    expect(useLspPopup.getState().popup).toBeNull();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("does not Quick Preview folders or multiple files and follows an unbound Space setting", async () => {
+    dispatchViaKeymap();
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    fireEvent.mouseDown(row("src"));
+    tree.focus();
+    fireEvent.keyDown(tree, { key: " ", code: "Space" });
+    expect(useLspPopup.getState().popup).toBeNull();
+
+    fireEvent.mouseDown(row("README.md"));
+    fireEvent.mouseDown(row("src"), { metaKey: true });
+    fireEvent.keyDown(tree, { key: " ", code: "Space" });
+    expect(useLspPopup.getState().popup).toBeNull();
+
+    fireEvent.mouseDown(row("README.md"));
+    applyKeymapSettings("intellij-macos", { "project.quickPreview": [] });
+    fireEvent.keyDown(tree, { key: " ", code: "Space" });
+    expect(useLspPopup.getState().popup).toBeNull();
+    expect(ipc.fsReadText).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
   it("toggles the editor's preview tab setting from the Behavior menu and its action", async () => {
     ipc.settingsSet.mockImplementation(async (_scope: string, _key: string, value: string) =>
       ok(previewTabSettings(JSON.parse(value) as boolean)),
@@ -649,7 +848,127 @@ describe("ProjectView", () => {
     tree.scrollLeft = 600;
     fireEvent.scroll(tree);
     expect(tree.scrollLeft).toBe(0);
+    expect(tree.style.overflowX).toBe("hidden");
     act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+  });
+
+  it("keeps the horizontal overlay thumb still when a drag leaves the tree", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    let scrollLeft = 120;
+    Object.defineProperties(tree, {
+      clientWidth: { configurable: true, value: 200 },
+      scrollWidth: { configurable: true, value: 800 },
+      offsetLeft: { configurable: true, value: 0 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => void (scrollLeft = value),
+      },
+    });
+    document.elementFromPoint = () => null;
+    const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    fireEvent.scroll(tree);
+    await flushFrame();
+    const bar = document.querySelector<HTMLElement>("[data-horizontal-scrollbar]")!;
+    const thumb = bar.firstElementChild as HTMLElement;
+    const before = { active: bar.getAttribute("data-active"), transform: thumb.style.transform, left: tree.scrollLeft };
+    expect(before.active).toBe("");
+    fireEvent(
+      row("README.md").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 0 })));
+    // WebKit's autoscroll toward a pointer heading for the terminal.
+    tree.scrollLeft = 600;
+    fireEvent.scroll(tree);
+    await flushFrame();
+    expect({
+      active: bar.getAttribute("data-active"),
+      transform: thumb.style.transform,
+      left: tree.scrollLeft,
+      overflowX: tree.style.overflowX,
+    }).toEqual({ ...before, overflowX: "hidden" });
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+    expect(tree.scrollLeft).toBe(before.left);
+  });
+
+  it("drags an attached project root to a drop target outside the tree", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/acme/README.md": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("lib"))).toBe(true));
+    // The terminal, an editor or an agent composer: a target of the same kind, outside the tree.
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+    const dropped: string[] = [];
+    const unregister = registerDropTarget(outside, {
+      accepts: (type) => type === FILES_DRAG,
+      over: () => {},
+      leave: () => {},
+      drop: (data) => dropped.push(data.payload),
+    });
+    document.elementFromPoint = () => outside;
+    try {
+      fireEvent(
+        row("lib").querySelector("[data-project-path]")!,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+      act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 400, clientY: 0 })));
+      // WebKit's autoscroll of the pressed scroll container: a root drag holds the tree still too.
+      tree.scrollLeft = 600;
+      tree.scrollTop = 40;
+      fireEvent.scroll(tree);
+      act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 400, clientY: 0 })));
+      // Folders carry the trailing slash `findDirs` reads; a drop target strips it.
+      expect({ dropped, scrollLeft: tree.scrollLeft, scrollTop: tree.scrollTop }).toEqual({
+        dropped: ["/w/lib/"],
+        scrollLeft: 0,
+        scrollTop: 0,
+      });
+      // Outside the window a root is still not a file set to hand to another app: copying a
+      // whole project out on a drag is not something a drop on a terminal asks for.
+      dragOut.canDragOut.mockReturnValue(true);
+      fireEvent(
+        row("lib").querySelector("[data-project-path]")!,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+      act(
+        () =>
+          void window.dispatchEvent(
+            new MouseEvent("pointermove", { buttons: 1, clientX: window.innerWidth + 5, clientY: 0 }),
+          ),
+      );
+      expect(dragOut.dragOut).not.toHaveBeenCalled();
+      act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    } finally {
+      dragOut.canDragOut.mockReturnValue(false);
+      unregister();
+      outside.remove();
+    }
+  });
+
+  it("does not offer to move an attached project root inside the tree", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("lib"))).toBe(true));
+    // A folder of the other project: not below the dragged root, so only the "roots are not
+    // moved inside the tree" rule keeps this from being an in-tree drop.
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("src"))).toBe(true));
+    const target = row("src").querySelector<HTMLElement>("[data-project-path]")!;
+    document.elementFromPoint = () => target;
+    fireEvent(
+      row("lib").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 10 })));
+    expect(target.className).not.toContain(styles.dropTarget);
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 40, clientY: 10 })));
   });
 
   it("hands the selected files to an OS drag once the pointer leaves the window", async () => {
@@ -1182,6 +1501,82 @@ it("hides the path beside workspace roots when Show Root Paths is off, keeping i
   const root = document.querySelector('[data-project-path="/a/service"]');
   expect(root?.getAttribute("title")).toBe("/a/service");
   act(() => setViewOption("showRootPaths", true));
+});
+
+describe("File Details", () => {
+  const modifiedAt = new Date(2026, 10, 28, 12).getTime();
+  const modified = "28.11.2026 12:00";
+
+  beforeEach(() => {
+    useProject.setState({
+      settings: {
+        general: {
+          dateFormat: { overrideSystem: true, pattern: "dd.MM.yyyy", use24Hour: true, pretty: false },
+        },
+      },
+    });
+  });
+
+  it("formats concise sizes and the configured modification date", () => {
+    expect(formatFileDetails(null)).toBeNull();
+    expect(formatFileDetails({ size: 0, mtimeMs: modifiedAt })).toBe(`${modified}, 0 B`);
+    expect(formatFileDetails({ size: 1023, mtimeMs: modifiedAt })).toBe(`${modified}, 1023 B`);
+    expect(formatFileDetails({ size: 1024, mtimeMs: modifiedAt })).toBe(`${modified}, 1 KB`);
+    expect(formatFileDetails({ size: 1536, mtimeMs: modifiedAt })).toBe(`${modified}, 1.5 KB`);
+    expect(formatFileDetails({ size: 1_048_575, mtimeMs: modifiedAt })).toBe(`${modified}, 1 MB`);
+  });
+
+  it.each([null, 0])("shows only the size when mtimeMs is %s", (mtimeMs) => {
+    expect(formatFileDetails({ size: 512, mtimeMs })).toBe("512 B");
+  });
+
+  it("toggles File Details from Appearance and persists the option", () => {
+    const { result } = renderHook(() => useProjectHeaderMenu());
+    type Item = Extract<MenuItem, { id?: string }>;
+    const toggle = () =>
+      ((result.current.find((item) => "label" in item && item.label === "Appearance") as Item).submenu as Item[]).find(
+        (item) => item.id === "showFileDetails",
+      )!;
+    expect(toggle()).toMatchObject({ label: "File Details", checked: false });
+
+    act(() => toggle().run!());
+    expect(toggle().checked).toBe(true);
+    expect(JSON.parse(localStorage.getItem("openidea.projectTree.options")!)).toMatchObject({ showFileDetails: true });
+    const action = getAction("project.option.showFileDetails")!;
+    expect(action.toggled!()).toBe(true);
+
+    act(() => void executeAction(action.id));
+    expect(toggle().checked).toBe(false);
+    expect(JSON.parse(localStorage.getItem("openidea.projectTree.options")!)).toMatchObject({ showFileDetails: false });
+  });
+
+  it("renders metadata on file rows only without changing root paths", async () => {
+    const readDir = fs.readDir.bind(fs);
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) =>
+      (await readDir(path)).map((entry) => ({
+        ...entry,
+        size: entry.kind === "file" ? 1536 : 2048,
+        mtimeMs: modifiedAt,
+      })),
+    );
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    expect(row("acme").textContent).toBe("acme/w/acme");
+    expect(row("src").textContent).toBe("src");
+    expect(row("build").textContent).toBe("build");
+
+    act(() => setViewOption("showFileDetails", true));
+    const detail = `${modified}, 1.5 KB`;
+    expect(row("README.md").textContent).toBe(`README.md${detail}`);
+    expect(within(row("README.md")).getByTitle(detail)).toBeInTheDocument();
+    expect(row("acme").textContent).toBe("acme/w/acme");
+    expect(row("src").textContent).toBe("src");
+    expect(row("build").textContent).toBe("build");
+
+    act(() => setViewOption("showFileDetails", false));
+    expect(row("README.md").textContent).toBe("README.md");
+    expect(row("acme").textContent).toBe("acme/w/acme");
+  });
 });
 
 it("shows a decoration's suffix after the root name, with icons and struck-out segments", async () => {

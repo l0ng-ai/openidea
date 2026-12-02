@@ -252,9 +252,9 @@ dependencies = [
 
 [[package]]
 name = "async-executor"
-version = "1.14.0"
+version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
+checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
  "async-task",
  "concurrent-queue",
@@ -1552,9 +1552,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2766,6 +2766,7 @@ dependencies = [
  "gix-ignore",
  "gix-index",
  "gix-lock",
+ "gix-mailmap",
  "gix-note",
  "gix-object",
  "gix-odb",
@@ -3130,6 +3131,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gix-mailmap"
+version = "0.36.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a30866257cc7f0af5b85f98a9e87dc73e46de8cb1838ee18c9dbe08a2461717e"
+dependencies = [
+ "bstr",
+ "gix-actor",
+ "gix-date",
+ "gix-error",
 ]
 
 [[package]]
@@ -4154,7 +4167,7 @@ checksum = "3d3067d79b975e8844ca9eb072e16b31c3c1c36928edf9c6789548c524d0d954"
 
 [[package]]
 name = "ide-agent"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4166,23 +4179,26 @@ dependencies = [
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
+ "jiff",
  "parking_lot 0.12.5",
  "rustix",
  "semver",
  "serde",
  "serde_json",
+ "sha1 0.10.7",
  "specta",
+ "sqlx",
  "tempfile",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.17+spec-1.1.0",
  "tracing",
  "uuid",
- "which",
 ]
 
 [[package]]
 name = "ide-analysis"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ast-grep-core",
  "ide-core",
@@ -4194,10 +4210,11 @@ dependencies = [
 
 [[package]]
 name = "ide-android"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "serde",
+ "serde_json",
  "specta",
  "tempfile",
  "which",
@@ -4205,7 +4222,7 @@ dependencies = [
 
 [[package]]
 name = "ide-build"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "chardetng",
@@ -4223,7 +4240,7 @@ dependencies = [
 
 [[package]]
 name = "ide-cli"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -4237,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "ide-clipboard"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "gtk",
  "objc2 0.6.5",
@@ -4248,7 +4265,7 @@ dependencies = [
 
 [[package]]
 name = "ide-command"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -4259,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "ide-core"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -4281,7 +4298,7 @@ dependencies = [
 
 [[package]]
 name = "ide-coverage"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-run",
@@ -4294,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "ide-dap"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -4305,6 +4322,7 @@ dependencies = [
  "ide-jvm-attach",
  "ide-jvm-inspect",
  "ide-language",
+ "ide-run",
  "libc",
  "memchr",
  "parking_lot 0.12.5",
@@ -4323,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "ide-db"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "bb8",
@@ -4362,7 +4380,7 @@ dependencies = [
 
 [[package]]
 name = "ide-docker"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "serde",
@@ -4375,7 +4393,7 @@ dependencies = [
 
 [[package]]
 name = "ide-drag-out"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "gtk",
  "objc2 0.6.5",
@@ -4389,7 +4407,7 @@ dependencies = [
 
 [[package]]
 name = "ide-extension"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4409,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "ide-flutter"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-android",
  "ide-core",
@@ -4420,7 +4438,7 @@ dependencies = [
 
 [[package]]
 name = "ide-fonts"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "objc2-core-foundation",
  "objc2-core-text",
@@ -4432,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "ide-github"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-vcs",
@@ -4444,7 +4462,7 @@ dependencies = [
 
 [[package]]
 name = "ide-heap"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "criterion",
  "ide-core",
@@ -4463,7 +4481,7 @@ dependencies = [
 
 [[package]]
 name = "ide-host"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4510,6 +4528,7 @@ dependencies = [
  "ide-spell",
  "ide-ssh",
  "ide-streams",
+ "ide-svn",
  "ide-syntax",
  "ide-terminal",
  "ide-text",
@@ -4546,11 +4565,15 @@ dependencies = [
 
 [[package]]
 name = "ide-http"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
+ "base64 0.22.1",
+ "http",
  "hyper-util",
  "ide-core",
  "ide-vfs",
+ "objc2-cf-network",
+ "objc2-core-foundation",
  "parking_lot 0.12.5",
  "reqwest",
  "rustls",
@@ -4565,7 +4588,7 @@ dependencies = [
 
 [[package]]
 name = "ide-index"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "criterion",
@@ -4588,7 +4611,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jdwp"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-jvm-inspect",
  "proptest",
@@ -4600,7 +4623,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jsonrpc"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "encoding_rs",
  "ide-core",
@@ -4616,7 +4639,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jvm-attach"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "libc",
  "tempfile",
@@ -4625,7 +4648,7 @@ dependencies = [
 
 [[package]]
 name = "ide-jvm-inspect"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "futures",
  "serde",
@@ -4636,7 +4659,7 @@ dependencies = [
 
 [[package]]
 name = "ide-language"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "criterion",
@@ -4677,6 +4700,7 @@ dependencies = [
  "tree-sitter-make",
  "tree-sitter-md",
  "tree-sitter-nix",
+ "tree-sitter-objc",
  "tree-sitter-ocaml",
  "tree-sitter-php",
  "tree-sitter-prisma-io",
@@ -4695,7 +4719,7 @@ dependencies = [
 
 [[package]]
 name = "ide-lsp"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "criterion",
  "dunce",
@@ -4725,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "ide-mcp"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "bytes",
  "dunce",
@@ -4744,20 +4768,24 @@ dependencies = [
 
 [[package]]
 name = "ide-notebook"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
+ "futures",
  "ide-core",
+ "ide-http",
  "ide-vfs",
  "jupyter-protocol",
  "jupyter-zmq-client",
  "libc",
  "parking_lot 0.12.5",
+ "reqwest",
  "serde",
  "serde_json",
  "specta",
  "specta-typescript",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
  "windows-sys 0.61.2",
  "zeromq",
@@ -4765,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "ide-plugin"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "dunce",
@@ -4787,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "ide-profiler"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-jvm-attach",
@@ -4801,7 +4829,7 @@ dependencies = [
 
 [[package]]
 name = "ide-remote"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "dunce",
  "futures",
@@ -4821,7 +4849,7 @@ dependencies = [
 
 [[package]]
 name = "ide-run"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "dunce",
@@ -4834,6 +4862,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "portable-pty",
  "quick-xml 0.42.0",
+ "regex",
  "serde",
  "serde_json",
  "specta",
@@ -4847,7 +4876,7 @@ dependencies = [
 
 [[package]]
 name = "ide-scaffold"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-tools",
@@ -4863,7 +4892,7 @@ dependencies = [
 
 [[package]]
 name = "ide-sdk"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -4889,7 +4918,7 @@ dependencies = [
 
 [[package]]
 name = "ide-search"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "criterion",
  "encoding_rs",
@@ -4910,7 +4939,7 @@ dependencies = [
 
 [[package]]
 name = "ide-spell"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "parking_lot 0.12.5",
@@ -4923,7 +4952,7 @@ dependencies = [
 
 [[package]]
 name = "ide-ssh"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "dirs 6.0.0",
  "flate2",
@@ -4948,7 +4977,7 @@ dependencies = [
 
 [[package]]
 name = "ide-streams"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-language",
@@ -4960,8 +4989,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-svn"
+version = "0.1.56"
+dependencies = [
+ "dunce",
+ "encoding_rs",
+ "ide-core",
+ "ide-vcs",
+ "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
+ "tempfile",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ide-syntax"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "ide-language",
@@ -4976,7 +5020,7 @@ dependencies = [
 
 [[package]]
 name = "ide-terminal"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "ide-core",
  "libc",
@@ -4990,7 +5034,7 @@ dependencies = [
 
 [[package]]
 name = "ide-text"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "criterion",
  "ide-core",
@@ -5003,16 +5047,19 @@ dependencies = [
 
 [[package]]
 name = "ide-tools"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "flate2",
  "hex",
  "http",
  "hyper-util",
  "ide-core",
+ "ide-http",
  "ide-language",
  "libc",
+ "minisign-verify",
  "parking_lot 0.12.5",
  "serde",
  "serde_json",
@@ -5027,7 +5074,7 @@ dependencies = [
 
 [[package]]
 name = "ide-vcs"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "dunce",
@@ -5049,7 +5096,7 @@ dependencies = [
 
 [[package]]
 name = "ide-vfs"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "chardetng",
  "dunce",
@@ -5076,7 +5123,7 @@ dependencies = [
 
 [[package]]
 name = "ide-web"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "dirs 6.0.0",
  "ide-core",
@@ -5092,7 +5139,7 @@ dependencies = [
 
 [[package]]
 name = "ide-workspace"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "blake3",
  "dunce",
@@ -5102,6 +5149,7 @@ dependencies = [
  "ide-text",
  "ide-vfs",
  "parking_lot 0.12.5",
+ "quick-xml 0.42.0",
  "semver",
  "serde",
  "serde_json",
@@ -6324,6 +6372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-cf-network"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b4c9e30e636e2cd7d7414f320af2e0aa86f686adfc6f1bbe50b92366e4309c8"
+dependencies = [
+ "objc2-core-foundation",
+]
+
+[[package]]
 name = "objc2-cloud-kit"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6731,7 +6788,7 @@ dependencies = [
 
 [[package]]
 name = "openidea"
-version = "0.1.55"
+version = "0.1.56"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -9837,7 +9894,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -10613,6 +10670,16 @@ name = "tree-sitter-nix"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4952a9733f3a98f6683a0ccd1035d84ab7a52f7e84eeed58548d86765ad92de3"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-objc"
+version = "3.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ca8bb556423fc176f0535e79d525f783a6684d3c9da81bf9d905303c129e1d2"
 dependencies = [
  "cc",
  "tree-sitter-language",

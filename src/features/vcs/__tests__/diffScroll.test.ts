@@ -207,6 +207,9 @@ describe("synchronized navigation scrolling", () => {
 });
 
 describe("wheel over a pane that cannot scroll further", () => {
+  const movedBy = new WeakMap<Element, ReturnType<typeof vi.fn>>();
+  const moved = (view: EditorView) => movedBy.get(view.scrollDOM)!;
+  let wheeling = false;
   // Lines deleted at the end: the left pane is long, the right one fits without scrolling.
   // `lead` lines come above those in the left pane only.
   function panes(sync = true, { left = 200, right = 25, lead = 0 } = {}) {
@@ -220,9 +223,17 @@ describe("wheel over a pane that cannot scroll further", () => {
       const scrollDOM = dom.appendChild(document.createElement("div"));
       Object.defineProperty(scrollDOM, "scrollHeight", { value: lines * LINE });
       Object.defineProperty(scrollDOM, "clientHeight", { value: 500 });
-      scrollDOM.scrollBy = vi.fn((_x: number, y: number) => {
-        scrollDOM.scrollTop = Math.max(0, Math.min(scrollDOM.scrollTop + y, lines * LINE - 500));
-      }) as unknown as typeof scrollDOM.scrollBy;
+      // A scroll made while handling a wheel is recorded as the distance asked for; any is clamped to the pane.
+      const moved = vi.fn();
+      let top = 0;
+      Object.defineProperty(scrollDOM, "scrollTop", {
+        get: () => top,
+        set: (to: number) => {
+          if (wheeling) moved(0, to - top);
+          top = Math.max(0, Math.min(to, lines * LINE - 500));
+        },
+      });
+      movedBy.set(scrollDOM, moved);
       return {
         dom,
         scrollDOM,
@@ -243,7 +254,12 @@ describe("wheel over a pane that cannot scroll further", () => {
     controller.attach({ a, b, chunks: Chunk.build(a.state.doc, b.state.doc) } as unknown as MergeView);
     const wheel = (el: Element, deltaY: number, deltaMode = 0, init: WheelEventInit = {}) => {
       const e = new WheelEvent("wheel", { deltaY, deltaMode, cancelable: true, ...init });
-      el.dispatchEvent(e);
+      wheeling = true;
+      try {
+        el.dispatchEvent(e);
+      } finally {
+        wheeling = false;
+      }
       return e.defaultPrevented;
     };
     return { a, b, controller, wheel, divider: root.querySelector(".cm-diffDivider")! };
@@ -254,13 +270,13 @@ describe("wheel over a pane that cannot scroll further", () => {
     const p = panes();
     try {
       expect(p.wheel(p.b.scrollDOM, 120)).toBe(false);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, 120);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, 120);
       p.wheel(p.divider, 80);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, 80);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, 80);
       // The left pane can still scroll down itself: nothing is passed on.
-      vi.mocked(p.b.scrollDOM.scrollBy).mockClear();
+      moved(p.b).mockClear();
       p.wheel(p.a.scrollDOM, 120);
-      expect(p.b.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.b)).not.toHaveBeenCalled();
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -272,7 +288,7 @@ describe("wheel over a pane that cannot scroll further", () => {
     const p = panes(true, { left: 25, right: 200 });
     try {
       expect(p.wheel(p.a.scrollDOM, 120)).toBe(false);
-      expect(p.b.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, 120);
+      expect(moved(p.b)).toHaveBeenLastCalledWith(0, 120);
       p.b.scrollDOM.dispatchEvent(new Event("scroll"));
       expect(p.b.scrollDOM.scrollTop).toBe(120);
     } finally {
@@ -290,11 +306,11 @@ describe("wheel over a pane that cannot scroll further", () => {
       expect(p.a.scrollDOM.scrollTop).toBe(3000);
       // The right pane can't scroll at all: the left one comes back by the wheel's own distance.
       expect(p.wheel(p.b.scrollDOM, -3, WheelEvent.DOM_DELTA_LINE)).toBe(false);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, -3 * LINE);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, -3 * LINE);
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
       expect(p.a.scrollDOM.scrollTop).toBe(3000 - 3 * LINE);
       p.wheel(p.divider, -80);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, -80);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, -80);
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
       expect(p.a.scrollDOM.scrollTop).toBe(3000 - 3 * LINE - 80);
     } finally {
@@ -311,9 +327,9 @@ describe("wheel over a pane that cannot scroll further", () => {
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
       p.a.scrollDOM.scrollTop = 2000;
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
-      vi.mocked(p.a.scrollDOM.scrollBy).mockClear();
+      moved(p.a).mockClear();
       expect(p.wheel(p.b.scrollDOM, -120)).toBe(false);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, -120);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, -120);
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -334,12 +350,12 @@ describe("wheel over a pane that cannot scroll further", () => {
       p.b.scrollDOM.dispatchEvent(new Event("scroll"));
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
       expect(p.a.scrollDOM.scrollTop).toBeCloseTo(p.b.scrollDOM.scrollTop);
-      vi.mocked(p.a.scrollDOM.scrollBy).mockClear();
+      moved(p.a).mockClear();
       expect(p.wheel(p.b.scrollDOM, -120)).toBe(false);
       // Elsewhere again, by something other than a wheel passed on.
       p.a.scrollDOM.scrollTop = 3000;
       expect(p.wheel(p.b.scrollDOM, -120)).toBe(false);
-      expect(p.a.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.a)).not.toHaveBeenCalled();
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -360,7 +376,7 @@ describe("wheel over a pane that cannot scroll further", () => {
       }
       // The pointer moves to the left pane, which can still scroll: the wheel is its own.
       expect(p.wheel(p.a.scrollDOM, 120)).toBe(false);
-      expect(p.b.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.b)).not.toHaveBeenCalled();
       expect(p.a.scrollDOM.scrollTop).toBe(mapped + 480);
     } finally {
       p.controller.destroy();
@@ -380,7 +396,7 @@ describe("wheel over a pane that cannot scroll further", () => {
       expect(p.a.scrollDOM.scrollTop).toBe(mapped + 100);
       // A wheel longer than what is left: the left pane stops where the right one will map it.
       p.wheel(p.b.scrollDOM, -120);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, -220);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, -220);
       p.b.scrollDOM.scrollTop -= 120; // the native scroll
       p.b.scrollDOM.dispatchEvent(new Event("scroll"));
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
@@ -399,8 +415,8 @@ describe("wheel over a pane that cannot scroll further", () => {
     try {
       for (let i = 0; i < 3; i++) expect(p.wheel(p.b.scrollDOM, 120)).toBe(false);
       expect(p.wheel(p.divider, 120)).toBe(true);
-      expect(p.b.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, 120);
-      expect(p.a.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.b)).toHaveBeenLastCalledWith(0, 120);
+      expect(moved(p.a)).not.toHaveBeenCalled();
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -417,7 +433,7 @@ describe("wheel over a pane that cannot scroll further", () => {
       expect(p.b.scrollDOM.scrollLeft).toBe(40);
       expect(p.a.scrollDOM.scrollLeft).toBe(40);
       p.wheel(p.b.scrollDOM, 120, 0, { shiftKey: true });
-      expect(p.a.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.a)).not.toHaveBeenCalled();
     } finally {
       p.controller.destroy();
       frame.mockRestore();
@@ -429,7 +445,7 @@ describe("wheel over a pane that cannot scroll further", () => {
     const p = panes();
     try {
       expect(p.wheel(p.b.scrollDOM, 120, 0, { deltaX: 10 })).toBe(false);
-      expect(p.a.scrollDOM.scrollBy).toHaveBeenLastCalledWith(0, 120);
+      expect(moved(p.a)).toHaveBeenLastCalledWith(0, 120);
       p.a.scrollDOM.dispatchEvent(new Event("scroll"));
       p.b.scrollDOM.scrollLeft = 10; // the native horizontal scroll
       p.b.scrollDOM.dispatchEvent(new Event("scroll"));
@@ -530,7 +546,7 @@ describe("wheel over a pane that cannot scroll further", () => {
       p.wheel(p.b.scrollDOM, 120);
       p.a.scrollDOM.scrollTop = 3000;
       p.wheel(p.b.scrollDOM, -120);
-      expect(p.a.scrollDOM.scrollBy).not.toHaveBeenCalled();
+      expect(moved(p.a)).not.toHaveBeenCalled();
     } finally {
       p.controller.destroy();
       frame.mockRestore();

@@ -181,6 +181,27 @@ describe("MCP editor reports", () => {
     await vi.advanceTimersByTimeAsync(300);
     expect(state.uiReady).toHaveBeenCalledWith(true);
   });
+  it("sends no editor reports and runs no retry timer in a restricted project", async () => {
+    stop();
+    state.trusted = false;
+    state.reportOpen.mockClear();
+    state.reportFocused.mockClear();
+    stop = activate();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.reportOpen).not.toHaveBeenCalled();
+    expect(state.reportFocused).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    state.trusted = true;
+    state.trustChanged();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state.reportOpen).toHaveBeenCalledTimes(1);
+    expect(state.reportFocused).toHaveBeenCalledTimes(1);
+  });
+  it("retries a failed editor report in a trusted project", async () => {
+    state.reportOpen.mockRejectedValueOnce(new Error("disconnected"));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(state.reportOpen).toHaveBeenCalledTimes(2);
+  });
   it("forwards remote editor reports and stops after disposal", async () => {
     state.remote = true;
     await vi.advanceTimersByTimeAsync(300);

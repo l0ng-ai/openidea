@@ -260,6 +260,13 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { commandDirectory: "elsewhere" } }).markdown.commandDirectory).toBeNull();
   });
 
+  it("defaults MDX component execution to ask and accepts trusted or off", () => {
+    expect(validateLanguages({}).markdown.mdxExecution).toBe("ask");
+    expect(validateLanguages({ markdown: { mdxExecution: "trusted" } }).markdown.mdxExecution).toBe("trusted");
+    expect(validateLanguages({ markdown: { mdxExecution: "off" } }).markdown.mdxExecution).toBe("off");
+    expect(validateLanguages({ markdown: { mdxExecution: "always" } }).markdown.mdxExecution).toBe("ask");
+  });
+
   it("keeps the Markdown page global, like IDEA's application-level setting", () => {
     expect(LANGUAGE_PAGES.find((p) => p.id === "languages.markdown")).not.toHaveProperty("projectScope");
   });
@@ -395,6 +402,7 @@ describe("language pages", () => {
       "Java",
       "JavaScript Runtime",
       "Markdown",
+      "JSON Schema Mappings",
       "Python",
       "PHP",
       "Prettier",
@@ -403,6 +411,7 @@ describe("language pages", () => {
       "dprint",
       "Ruby",
       "Rust",
+      "Swift",
       "TypeScript",
       "Zig",
     ]);

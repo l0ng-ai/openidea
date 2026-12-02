@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
-import { mathExtension, renderMath } from "./markdownMath";
+import { mathExtension } from "./markdownMath";
+import { renderMath } from "./renderMarkdownMath";
 
 const marked = new Marked({ gfm: true, breaks: false }).use(mathExtension());
 

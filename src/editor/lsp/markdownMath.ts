@@ -6,9 +6,6 @@
  * placeholders, which survive `DOMPurify` (with `data-math` allowed) and are
  * rendered synchronously into KaTeX DOM by `renderMath()` right after sanitization.
  */
-import katex from "katex";
-import "katex/dist/katex.min.css";
-import "./markdownMath.css";
 import type { MarkedExtension, Tokens } from "marked";
 
 interface MathToken extends Tokens.Generic {
@@ -138,22 +135,29 @@ function matchBlockMath(src: string): { raw: string; text: string } | null {
 
 /** Masks math spans with `a`s (preserving newlines) so `*` and `_` inside math never trigger emphasis. */
 function maskInlineMath(src: string): string {
-  const delimiters = /[$\\]/g;
   let out = "";
   let start = 0;
+  for (const { index, raw } of inlineMathSpans(src, MASKED_PROTECTED_INLINE_DOLLAR)) {
+    out += src.slice(start, index) + raw.replace(/[^\r\n]/g, "a");
+    start = index + raw.length;
+  }
+  return start ? out + src.slice(start) : src;
+}
+
+export function* inlineMathSpans(src: string, protectedDollar = PROTECTED_INLINE_DOLLAR) {
+  const delimiters = /[$\\]/g;
   for (let at = delimiters.exec(src); at; at = delimiters.exec(src)) {
     const i = at.index;
     if (src[i] === "\\" && src[i + 1] !== "(" && src[i + 1] !== "[") {
       delimiters.lastIndex++;
       continue;
     }
-    const math = matchInlineMath(src.slice(i), MASKED_PROTECTED_INLINE_DOLLAR);
+    const math = matchInlineMath(src.slice(i), protectedDollar);
     if (math) {
-      out += src.slice(start, i) + math.raw.replace(/[^\r\n]/g, "a");
-      start = delimiters.lastIndex = i + math.raw.length;
+      yield { ...math, index: i };
+      delimiters.lastIndex = i + math.raw.length;
     }
   }
-  return start ? out + src.slice(start) : src;
 }
 
 export function mathExtension(): MarkedExtension {
@@ -215,21 +219,4 @@ export function mathExtension(): MarkedExtension {
       },
     ],
   };
-}
-
-/** Renders every `[data-math]` placeholder inside `root` synchronously using KaTeX. */
-export function renderMath(root: ParentNode): void {
-  root.querySelectorAll<HTMLElement>("[data-math]").forEach((el) => {
-    const mode = el.getAttribute("data-math");
-    el.removeAttribute("data-math");
-    if (mode !== "inline" && mode !== "display") return;
-    const tex = (el.textContent ?? "").trim();
-    if (!tex) return;
-    katex.render(tex, el, {
-      displayMode: mode === "display",
-      throwOnError: false,
-      strict: false,
-      trust: false,
-    });
-  });
 }

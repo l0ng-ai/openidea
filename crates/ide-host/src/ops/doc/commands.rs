@@ -160,6 +160,7 @@ pub async fn doc_outline(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec
                     let syntax = syntax();
                     ide_language::merge_visibility(&mut items, &syntax);
                     ide_language::merge_kinds(&mut items, &syntax);
+                    ide_language::merge_impl_traits(&mut items, &syntax);
                 }
                 items
             }

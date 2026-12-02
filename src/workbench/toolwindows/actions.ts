@@ -2,6 +2,7 @@ import { registerAction, registerActions, retitleAction, type Action } from "@/p
 import { setContext } from "@/platform/context";
 import { formatMessage, tx } from "@/platform/i18n";
 import { occurrenceNavigator, showStatusInfo, useContributions } from "../contributions";
+import { scrollFocusedTreeToCenter } from "@/ui/Tree";
 import { isDistractionFree, setDistractionFree } from "../distractionFree";
 import { focusEditor } from "../focus";
 import { chooseItem, promptInput } from "../inputDialogs";
@@ -275,6 +276,14 @@ export function installToolWindowActions(): () => void {
       category: "Window",
       when: "toolWindowFocus && !popupOpen",
       run: () => focusEditor(),
+    },
+    {
+      id: "tree.scrollToCenter",
+      title: "Scroll Tree to Center",
+      category: "Navigate",
+      keywords: ["tree", "selection", "scroll to center"],
+      when: "treeFocus && !popupOpen",
+      run: () => scrollFocusedTreeToCenter(),
     },
     {
       id: "navigate.nextOccurrence",

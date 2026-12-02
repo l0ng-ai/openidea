@@ -317,6 +317,40 @@ describe("SeController", () => {
     expect(text.loading).toBe(false);
   });
 
+  it("forwards Text matching options and defaults omitted ones to false", async () => {
+    const searchText = vi.fn(async (_id: number, _q: SearchQuery) => {});
+    const { c } = setup({ searchText });
+    c.run({
+      query: "order",
+      tab: "text",
+      includeNonProject: false,
+      filter: { mask: "", caseSensitive: true, wholeWord: true, isRegex: true },
+      extra: {},
+    });
+    await flush();
+    expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "order",
+      caseSensitive: true,
+      wholeWord: true,
+      isRegex: true,
+    });
+
+    c.run({
+      query: "other",
+      tab: "text",
+      includeNonProject: false,
+      filter: { mask: "" },
+      extra: {},
+    });
+    await flush();
+    expect(searchText.mock.calls.at(-1)![1]).toMatchObject({
+      pattern: "other",
+      caseSensitive: false,
+      wholeWord: false,
+      isRegex: false,
+    });
+  });
+
   it("narrows Files / Symbols / Text to Project Production or Test Files", async () => {
     const isTest = (path: string) => path.includes("/test/");
     const findFiles = vi.fn(async () => [fm("src/main/A.kt"), fm("src/test/ATest.kt")]);

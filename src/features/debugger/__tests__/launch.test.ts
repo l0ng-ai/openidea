@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunConfig } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { useFlutterDevices } from "@/workbench/flutterDevices";
 import { isJinjaTemplate } from "../breakpoints/languages";
 import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "../launch";
@@ -220,6 +221,19 @@ describe("run config → launch config", () => {
     expect(mod.args).toEqual(["-v"]);
     expect(extra(mod)).toMatchObject({ module: "app", python: "python3" });
 
+    // A Celery worker runs as the `celery` module; its pool processes are followed as subprocesses.
+    const celery = launchConfigFor(
+      rc({
+        kind: "celery",
+        command: "python3",
+        args: ["-m", "celery", "-A", "proj", "worker"],
+        debugAdapter: "debugpy",
+      }),
+      "/p",
+    )!;
+    expect(celery.args).toEqual(["-A", "proj", "worker"]);
+    expect(extra(celery)).toMatchObject({ module: "celery", subProcess: true });
+
     const pytest = launchConfigFor(
       rc({ kind: "pytest", command: ".venv/bin/pytest", args: ["-x"], debugAdapter: "debugpy" }),
       "/p",
@@ -249,6 +263,32 @@ describe("run config → launch config", () => {
     expect(asgi.jinja).toBeUndefined();
   });
 
+  it("debugpy: Flask without the in-browser debugger, and no reloader unless subprocesses are attached", () => {
+    const debug = (kind: string, args: string[]) =>
+      launchConfigFor(rc({ kind, command: "python3", args, debugAdapter: "debugpy" }), "/p")!.args;
+    expect(debug("flask", ["-m", "flask", "run", "--port", "5001"])).toEqual([
+      "run",
+      "--no-debugger",
+      "--port",
+      "5001",
+    ]);
+    expect(debug("python", ["-m", "flask", "--app", "app", "run", "--no-debugger"])).toEqual([
+      "--app",
+      "app",
+      "run",
+      "--no-debugger",
+    ]);
+    expect(debug("fastapi", ["-m", "uvicorn", "main:app", "--reload"])).toEqual(["main:app", "--reload"]);
+    const settings = useProject.getState().settings;
+    try {
+      useProject.setState({ settings: { ...settings, debugger: { python: { attachSubprocess: false } } } as never });
+      expect(debug("flask", ["-m", "flask", "run"])).toEqual(["run", "--no-debugger", "--no-reload"]);
+      expect(debug("fastapi", ["-m", "uvicorn", "main:app", "--reload"])).toEqual(["main:app"]);
+    } finally {
+      useProject.setState({ settings });
+    }
+  });
+
   it("Jinja2 templates: their extensions anywhere, markup or text in a templates folder", () => {
     for (const p of [
       "/p/mail/welcome.j2",
@@ -260,6 +300,9 @@ describe("run config → launch config", () => {
       expect(isJinjaTemplate(p), p).toBe(true);
     for (const p of ["/p/static/index.html", "/p/templates.py", "/p/templates/style.css", "/p/app.py"])
       expect(isJinjaTemplate(p), p).toBe(false);
+    // A file whose Override File Type is Jinja2 Template.
+    expect(isJinjaTemplate("/p/static/index.html", "jinja")).toBe(true);
+    expect(isJinjaTemplate("/p/static/index.html", "jinja-html")).toBe(true);
   });
 
   it("debugpy: uv / poetry run the debuggee in the project's environment", () => {
@@ -512,6 +555,23 @@ describe("run config → launch config", () => {
       env: { K: "v" },
     });
     expect(gdb.extraJson).toBeNull();
+  });
+
+  it("swift run under lldb-dap debugs the built product with the arguments after it", () => {
+    const run = rc({
+      kind: "swiftpm",
+      command: "swift",
+      args: ["run", "--skip-build", "greet", "--loud"],
+      cwd: "pkg",
+      debugAdapter: "lldb-dap",
+      params: { product: "greet", program: ".build/debug/greet" },
+    });
+    const launch = launchConfigFor(run, "/p")!;
+    expect(launch).toMatchObject({ args: ["--loud"], cwd: "/p/pkg" });
+    // The backend replaces `program` with `<swift build --show-bin-path>/greet`.
+    expect(extra(launch)).toEqual({ env: [], swiftpm: { product: "greet", buildArgs: [] } });
+    const release = { ...run, args: ["run", "--skip-build", "-c", "release", "greet", "--loud"] };
+    expect(extra(launchConfigFor(release, "/p")!).swiftpm).toEqual({ product: "greet", buildArgs: ["-c", "release"] });
   });
 
   it.each(["native", "cmake-application"])(

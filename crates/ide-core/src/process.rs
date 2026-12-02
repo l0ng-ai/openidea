@@ -83,6 +83,24 @@ pub fn own_group(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Starts the child as the leader of a session of its own on Unix. Like [`own_group`] it leads
+/// its process group, so [`kill_tree`] and [`terminate_tree`] reach what it starts; unlike it,
+/// the child has no controlling terminal, so a tool that would ask on `/dev/tty` (and be
+/// stopped there as a background job when the app was started from a shell) falls back to
+/// its pipes. Use it in place of `own_group`: a group leader cannot start a session. A no-op
+/// elsewhere.
+pub fn own_session(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `setsid` is async-signal-safe and touches none of the parent's memory.
+        unsafe {
+            cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+        }
+    }
+    cmd
+}
+
 /// Kills the child and everything it started, then reaps it.
 ///
 /// - Unix: `SIGKILL` to its process group, so spawn it with [`own_group`].
@@ -622,6 +640,30 @@ pub fn host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
     apply_changes(std::env::vars_os().collect(), &child_env_changes(Some(dir))).into_iter()
 }
 
+/// Whether `(key, value)` can go into a Windows environment block (`KEY=VALUE\0`
+/// entries, then a final `\0`). `CreateProcessW` / `NtCreateUserProcess` returns
+/// `ERROR_INVALID_PARAMETER` (os error 87) when an entry has an empty name or an
+/// interior NUL. That happens when a `REG_MULTI_SZ` user environment value is
+/// loaded into the process or re-read from the registry (#6806): the extra NUL
+/// is treated as an entry separator and leaves a fragment with no `=`.
+pub fn is_spawnable_env_pair(key: &OsStr, value: &OsStr) -> bool {
+    !key.is_empty() && !contains_ascii(key, 0) && !contains_ascii(key, b'=') && !contains_ascii(value, 0)
+}
+
+fn contains_ascii(s: &OsStr, byte: u8) -> bool {
+    s.as_encoded_bytes().contains(&byte)
+}
+
+/// [`host_vars`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_host_vars() -> impl Iterator<Item = (OsString, OsString)> {
+    host_vars().filter(|(k, v)| is_spawnable_env_pair(k, v))
+}
+
+/// [`host_vars_in`] without pairs that a Windows PTY spawn would reject.
+pub fn spawnable_host_vars_in(dir: &Path) -> impl Iterator<Item = (OsString, OsString)> {
+    host_vars_in(dir).filter(|(k, v)| is_spawnable_env_pair(k, v))
+}
+
 /// [`std::env::var_os`] as a child should see it (see [`host_env`]), the login shell's value
 /// included when this process lacks the variable.
 pub fn host_var_os(key: impl AsRef<OsStr>) -> Option<OsString> {
@@ -946,6 +988,28 @@ fn append_path_entries(path: &OsStr, extra: &OsStr) -> OsString {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn own_session_leaves_the_controlling_terminal_behind() {
+        // `ps` prints `?` (Linux) or `??` (macOS) for a process without a controlling terminal.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "ps -o tty= -p $$"]);
+        let out = own_session(&mut cmd).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).trim().chars().all(|c| c == '?'), "{:?}", out.stdout);
+        // Without a terminal (CI) the line above holds anyway: the child must lead a session
+        // of its own, which only `setsid` makes it.
+        let mut cmd = Command::new("sleep");
+        cmd.arg("5");
+        let mut child = own_session(&mut cmd).spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // SAFETY: plain syscall on a child not reaped yet.
+        let session = unsafe { libc::getsid(pid) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(session, pid, "the child leads its own session");
+    }
+
     #[test]
     fn process_alive_tells_live_from_dead_pids() {
         assert!(process_alive(std::process::id()));
@@ -1177,6 +1241,29 @@ mod tests {
     }
 
     #[test]
+    fn a_child_inside_a_project_gets_its_xcode() {
+        let root = std::path::Path::new("/openidea-test-process/xcode");
+        let xcode = "/Applications/Xcode-beta.app/Contents/Developer";
+        crate::project_env::set_developer_dir(root, Some(xcode.into()));
+        let developer_dir = |cmd: &Command| {
+            cmd.get_envs().find(|(n, _)| *n == "DEVELOPER_DIR").and_then(|(_, v)| v.map(OsStr::to_owned))
+        };
+        // xcodebuild, xcrun, a language server: a `Command` started in the project.
+        let mut tool = Command::new("xcodebuild");
+        prepare(tool.current_dir(root.join("App")));
+        assert_eq!(developer_dir(&tool), Some(xcode.into()));
+        // A terminal: a PTY applies the fixes itself.
+        assert!(host_env_fixes_in(root).contains(&("DEVELOPER_DIR".into(), Some(xcode.into()))));
+        let mut elsewhere = Command::new("xcodebuild");
+        prepare(elsewhere.current_dir("/openidea-test-process/other"));
+        assert_eq!(developer_dir(&elsewhere), None);
+        crate::project_env::set_developer_dir(root, None);
+        let mut tool = Command::new("xcodebuild");
+        prepare(tool.current_dir(root));
+        assert_eq!(developer_dir(&tool), None, "empty: the system default");
+    }
+
+    #[test]
     fn a_child_inside_a_project_gets_its_environment() {
         let root = std::path::Path::new("/openidea-test-process/project");
         // Absolute on the platform: the search path drops relative entries.
@@ -1215,6 +1302,35 @@ mod tests {
         assert_eq!(std::env::split_paths(&search).next(), Some(devshell.into()));
         crate::project_env::remove(root);
         assert!(host_vars_in(root).all(|(k, _)| k != "OPENIDEA_PROJECT_VAR"));
+    }
+
+    fn os_from_bytes(bytes: &[u8]) -> OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(bytes.to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&bytes.iter().copied().map(u16::from).collect::<Vec<_>>())
+        }
+    }
+
+    #[test]
+    fn spawnable_env_pairs_reject_empty_keys_equals_and_interior_nuls() {
+        let ok_key = OsString::from("PATH");
+        let ok_val = OsString::from("/bin");
+        assert!(is_spawnable_env_pair(&ok_key, &ok_val));
+        assert!(!is_spawnable_env_pair(OsStr::new(""), &ok_val));
+        assert!(!is_spawnable_env_pair(OsStr::new("FOO=BAR"), &ok_val));
+        // A REG_MULTI_SZ value's interior NUL would split the environment block,
+        // leaving a fragment with no `=` (#6806). An empty name is also rejected.
+        assert!(!is_spawnable_env_pair(&os_from_bytes(b""), &os_from_bytes(b"132786")));
+        assert!(!is_spawnable_env_pair(&ok_key, &os_from_bytes(b"1788051509\x00132786")));
+        assert!(!is_spawnable_env_pair(&os_from_bytes(b"132786\x00"), &ok_val));
+        assert!(spawnable_host_vars().all(|(k, v)| is_spawnable_env_pair(&k, &v)));
+        assert!(spawnable_host_vars().any(|(k, _)| k == "PATH" || k == "Path"));
     }
 
     #[test]

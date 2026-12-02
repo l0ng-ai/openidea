@@ -242,7 +242,11 @@ marked directory are not marked again.",
         },
     )
     .param(Param::required("directoryPath", ParamType::String, RELATIVE_PATH_IN_PROJECT_DESCRIPTION))
-    .param(Param::optional("maxDepth", ParamType::Integer, "Maximum recursion depth"))
+    .param(Param::optional(
+        "maxDepth",
+        ParamType::Integer,
+        "Levels to list below the directory: 1 lists its entries, 2 their entries too, and so on (default 5)",
+    ))
     .param(Param::optional("limit", ParamType::Integer, "Entries to return at most (default 100)"))
     .param(Param::optional("offset", ParamType::Integer, OFFSET))
     .param(Param::optional("timeout", ParamType::Integer, TIMEOUT_MILLISECONDS_DESCRIPTION))
@@ -306,6 +310,7 @@ fn marker(git_ignored: bool, ide_excluded: bool) -> &'static str {
 }
 
 impl TreeRender {
+    /// `max_depth`: the levels to list below the entry (0 lists the entry alone);
     /// `mark`: the entry's marker; `marked`: it or a directory above it is marked.
     #[allow(clippy::too_many_arguments)]
     fn render(
@@ -318,7 +323,7 @@ impl TreeRender {
         mark: &str,
         marked: bool,
     ) {
-        if max_depth <= 0 || self.timed_out || self.cancel.is_cancelled() {
+        if self.timed_out || self.cancel.is_cancelled() {
             return;
         }
         if Instant::now() >= self.deadline {
@@ -343,7 +348,7 @@ impl TreeRender {
         } else {
             self.entry(&line)
         };
-        if !is_dir {
+        if !is_dir || max_depth <= 0 {
             return;
         }
         // Without exclusions, `ignored` is what `.gitignore` says.
@@ -480,6 +485,38 @@ mod tests {
             "the page in `a/` repeats its line"
         );
         assert_eq!(render(0, 100).0, "    ├── a/\n    │   ├── x.txt\n    │   └── y.txt\n    └── b.txt\n");
+    }
+
+    #[test]
+    fn max_depth_counts_the_levels_below_the_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["a/b/c.txt", "d.txt"] {
+            let path = tmp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let render = |max_depth| {
+            let mut tree = TreeRender {
+                out: String::new(),
+                errors: Vec::new(),
+                timed_out: false,
+                deadline: Instant::now() + Duration::from_secs(10),
+                cancel: CancellationToken::new(),
+                page: Page { offset: 0, limit: 100 },
+                seen: 0,
+                above: Vec::new(),
+                marks: Marks { root: tmp.path().to_path_buf(), excludes: None },
+            };
+            tree.render(tmp.path(), "", true, max_depth, true, "", false);
+            let root = format!("{}/\n", tmp.path().display());
+            (tree.out.strip_prefix(&root).unwrap().to_owned(), tree.seen)
+        };
+        assert_eq!(render(0), (String::new(), 0), "0 lists the directory alone");
+        assert_eq!(render(1), ("    ├── a/\n    └── d.txt\n".to_owned(), 2), "1 lists its entries");
+        assert_eq!(render(2), ("    ├── a/\n    │   └── b/\n    └── d.txt\n".to_owned(), 3));
+        let full = "    ├── a/\n    │   └── b/\n    │       └── c.txt\n    └── d.txt\n".to_owned();
+        assert_eq!(render(3), (full.clone(), 4));
+        assert_eq!(render(5), (full, 4), "a depth beyond the tree lists all of it");
     }
 
     #[test]

@@ -87,6 +87,21 @@ impl TrustStore {
         self.state.lock().clone()
     }
 
+    /// Re-reads persisted `project-trust.json` from disk so trust revocations made by another
+    /// OpenIDEA process (e.g. desktop revoking trust while `--scheduler` or `--daemon` runs)
+    /// take effect immediately before scheduled execution.
+    pub fn reload(&self) -> IdeResult<()> {
+        let loaded = match std::fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| IdeError::invalid(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TrustDecisions::default()),
+            Err(e) => Err(e.into()),
+        };
+        let mut state = self.state.lock();
+        let res = loaded.as_ref().map(|_| ()).map_err(Clone::clone);
+        *state = loaded;
+        res
+    }
+
     pub fn trusted(&self, path: &Path) -> IdeResult<bool> {
         let root = dunce::canonicalize(path)?;
         let decisions = self.decisions()?;
@@ -237,6 +252,38 @@ impl McpServerApprovals {
     }
 }
 
+/// Agent plugin capability approvals ([`ide_agent::plugins::capability_approval_key`]) the user
+/// granted on this machine. Kept out of settings: enablement lives in each harness's own
+/// configuration, and approving what a plugin runs is a per-machine decision.
+pub struct PluginCapabilityApprovals {
+    file: PathBuf,
+    approved: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl PluginCapabilityApprovals {
+    pub fn load(data: &Path) -> Self {
+        let file = data.join("agent-plugin-approvals.json");
+        let approved = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Self { file, approved: Mutex::new(approved) }
+    }
+
+    pub fn snapshot(&self) -> std::collections::BTreeSet<String> {
+        self.approved.lock().clone()
+    }
+
+    pub fn approve(&self, key: String) -> IdeResult<()> {
+        let mut approved = self.approved.lock();
+        if approved.contains(&key) {
+            return Ok(());
+        }
+        let mut next = approved.clone();
+        next.insert(key);
+        persist(&self.file, &next)?;
+        *approved = next;
+        Ok(())
+    }
+}
+
 impl crate::Host {
     pub async fn set_project_trust(&self, path: &Path, trusted: bool, folder: bool) -> IdeResult<()> {
         self.trust.decide(path, trusted, folder)?;
@@ -251,6 +298,23 @@ impl crate::Host {
             let trusted = self.trust.window_trusted(&project.root).unwrap_or(false);
             let roots = project.content_roots();
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
+            // Notify workspace windows when an attached-only member's trust changes, even if the
+            // container window's own `window_trusted` boolean did not flip.
+            if let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(&project.root) {
+                let mut known = project.member_trust.write();
+                let current_members: std::collections::BTreeSet<PathBuf> =
+                    workspace.projects.into_iter().filter(|m| m != &project.root).collect();
+                known.retain(|k, _| current_members.contains(k));
+                for member in current_members {
+                    let member_trusted = self.trust.trusted(&member).unwrap_or(false);
+                    if known.insert(member.clone(), member_trusted) != Some(member_trusted) {
+                        project.sink.emit(ide_core::IdeEvent::ProjectTrustChanged {
+                            root: member.into(),
+                            trusted: member_trusted,
+                        });
+                    }
+                }
+            }
             if previous == trusted {
                 continue;
             }
@@ -260,12 +324,20 @@ impl crate::Host {
                 let p = project.clone();
                 tokio::task::spawn_blocking(move || p.refresh_repositories());
                 project.sink.emit(ide_core::IdeEvent::ProjectRootsChanged { root: project.root.clone().into() });
+            } else if !project.vcs_providers.is_empty() {
+                // Non-Git working copies are found in a trusted project only: they show up (or go) now.
+                let p = project.clone();
+                tokio::task::spawn_blocking(move || p.refresh_backends());
             }
             if let Some(bridge) = &project.kotlin_bridge {
                 bridge.schedule();
             }
             if let Some(phpstan) = &project.phpstan {
                 phpstan.interrupt();
+            }
+            if let Some(swiftlint) = &project.swiftlint {
+                let docs = project.documents.open_documents();
+                swiftlint.trust_changed(trusted, docs.into_iter().filter_map(|d| project.documents.snapshot(d).ok()));
             }
             if let Some(watch) = &project.tsc_watch {
                 watch.apply(&self.runtime);
@@ -276,6 +348,8 @@ impl crate::Host {
                 }
                 project.lsp.set_execution_allowed(false);
             }
+            // Before anything runs `git` (a `/usr/bin` shim that follows `DEVELOPER_DIR`): set or cleared.
+            crate::xcode_env::apply(&project);
             project.repos();
             if trusted {
                 if let Some(cmd) = self.environment.project_opened(&project.root, &project.sink) {
@@ -308,6 +382,7 @@ impl crate::Host {
                     .map(|(window, _)| window.clone())
                     .collect();
                 for window in windows {
+                    self.mcp_requests.withdraw(&window);
                     let requests = self.project_requests.write().remove(&window).unwrap_or_default();
                     for request in requests {
                         self.cancel_request(request);

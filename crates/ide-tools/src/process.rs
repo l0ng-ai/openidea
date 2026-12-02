@@ -367,8 +367,18 @@ fn environment_names_proxy() -> bool {
 
 /// `--proxy` for `url` from the system proxy `matcher` reads (macOS and Windows settings),
 /// which the IDE's HTTP client follows in Auto mode but curl doesn't read: without it a proxy
-/// app's system proxy reaches every request but the tool downloads.
-fn system_proxy_args(url: &str, matcher: &hyper_util::client::proxy::matcher::Matcher) -> Vec<String> {
+/// app's system proxy reaches every request but the tool downloads. A macOS PAC `pac` route
+/// comes first, as in the HTTP client.
+fn system_proxy_args(
+    url: &str,
+    pac: Option<ide_core::proxy_settings::ProxyRoute>,
+    matcher: &hyper_util::client::proxy::matcher::Matcher,
+) -> Vec<String> {
+    match pac {
+        Some(ide_core::proxy_settings::ProxyRoute::Via(proxy)) => return vec!["--proxy".into(), proxy],
+        Some(_) => return Vec::new(),
+        None => {}
+    }
     let Ok(uri) = url.parse::<http::Uri>() else { return Vec::new() };
     match matcher.intercept(&uri) {
         Some(proxy) => vec!["--proxy".into(), proxy.uri().to_string()],
@@ -490,7 +500,12 @@ impl Http {
         let proxy = ide_core::proxy_settings::proxy();
         cmd.args(proxy.curl_args(url));
         if proxy.route_for_url(url) == ide_core::proxy_settings::ProxyRoute::System && !environment_names_proxy() {
-            cmd.args(system_proxy_args(url, &hyper_util::client::proxy::matcher::Matcher::from_system()));
+            // macOS PAC, which the matcher doesn't read; a script still loading answers with the matcher's route.
+            #[cfg(target_os = "macos")]
+            let pac = ide_http::system_pac_route(url);
+            #[cfg(not(target_os = "macos"))]
+            let pac = None;
+            cmd.args(system_proxy_args(url, pac, &hyper_util::client::proxy::matcher::Matcher::from_system()));
         }
         if self.https_only {
             cmd.args(["--proto", "=https", "--proto-redir", "=https"]);
@@ -827,11 +842,25 @@ mod tests {
         use hyper_util::client::proxy::matcher::Matcher;
         let system = Matcher::builder().http("127.0.0.1:7890").https("127.0.0.1:7890").no("internal.test").build();
         assert_eq!(
-            system_proxy_args("https://github.com/o/r/releases/download/v1/x.zip", &system),
+            system_proxy_args("https://github.com/o/r/releases/download/v1/x.zip", None, &system),
             ["--proxy", "http://127.0.0.1:7890/"]
         );
-        assert!(system_proxy_args("https://internal.test/x.zip", &system).is_empty());
-        assert!(system_proxy_args("https://github.com/x", &Matcher::builder().build()).is_empty());
+        assert!(system_proxy_args("https://internal.test/x.zip", None, &system).is_empty());
+        assert!(system_proxy_args("https://github.com/x", None, &Matcher::builder().build()).is_empty());
+    }
+
+    #[test]
+    fn curl_follows_the_pac_route_over_the_manual_proxy() {
+        use hyper_util::client::proxy::matcher::Matcher;
+        use ide_core::proxy_settings::ProxyRoute;
+        let system = Matcher::builder().http("127.0.0.1:7890").https("127.0.0.1:7890").build();
+        let url = "https://github.com/o/r/releases/download/v1/x.zip";
+        assert_eq!(
+            system_proxy_args(url, Some(ProxyRoute::Via("http://127.0.0.1:3128".into())), &system),
+            ["--proxy", "http://127.0.0.1:3128"]
+        );
+        // The PAC route already applied the manual proxy fallback and NO_PROXY.
+        assert!(system_proxy_args(url, Some(ProxyRoute::Direct), &system).is_empty());
     }
 
     #[test]

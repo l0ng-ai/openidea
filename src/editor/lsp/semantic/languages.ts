@@ -37,6 +37,8 @@ export interface ConstructDoc {
   from: number;
   to: number;
   markdown: string;
+  /** Trusted external documentation supplied by the language, never parsed from Markdown. */
+  externalUrl?: string;
 }
 
 export interface LanguageSemantics {

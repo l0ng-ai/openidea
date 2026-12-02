@@ -429,6 +429,7 @@ Requires a filePath parameter containing the path to the file to open.
 The file path can be absolute or relative to the project root.
 Optionally puts the caret at a 1-based line and column.",
         |call| async move {
+            call.needs_window()?;
             let raw = call.str("filePath")?;
             // Opening shows the file to the user: outside the project the user agrees first.
             let path = call.resolve_readable(&raw).await?;

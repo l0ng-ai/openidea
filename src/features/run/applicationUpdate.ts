@@ -99,15 +99,23 @@ export async function updateApplication(session: UpdateSession, mode: string): P
     if (session.config.kind === "spring-boot") {
       await updateSpringBoot(session.config, mode, debugging);
     } else {
+      // Synced: the deployment has the new outputs, but the WAR it was exploded from is older.
+      let built = false;
       if (mode === "redeploy" || !(await syncTomcatOutputs(session.config, mode === "resources"))) {
         await buildTomcatArtifact(session.config);
+        built = true;
         await call(commands.runTomcatUpdate(session.config, mode));
       }
       if (mode === "classes" && debugging) {
         const swapped =
           getAction("debug.reloadChangedClasses") &&
           (await executeAction("debug.reloadChangedClasses", { configId: session.config.id }));
-        if (!swapped) await call(commands.runTomcatUpdate(session.config, "redeploy"));
+        // A redeploy explodes the WAR into the deployment again: after a sync that WAR predates
+        // the change (a class added since would be removed), so it is rebuilt first.
+        if (!swapped) {
+          if (!built) await buildTomcatArtifact(session.config);
+          await call(commands.runTomcatUpdate(session.config, "redeploy"));
+        }
       }
       notifications().notify({ group: "run", level: "info", title: "Application updated" });
     }

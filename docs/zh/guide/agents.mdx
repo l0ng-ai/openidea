@@ -153,7 +153,28 @@ agent 运行过一个任务后，新任务会以它自动批准所有操作的�
 
 在输入框中，`/skills`（或 **添加上下文** 菜单）会打开与 MCP 并排的会话技能选择器：仅为当前任务关闭单个技能，或点击 **重置** 恢复继承的模式。`/` 菜单会列出所有智能体的活动技能，Claude Code、Copilot 与 Codex 收到的是同一套技能。只讲 ACP 协议的智能体保留自己的 `/` 菜单，因此在那里关闭技能只会让 OpenIDEA 不再提供它，其余尽力而为。
 
+### 智能体记忆
+
+**设置 › 智能体 › 记忆** 汇总管理指令文件（`AGENTS.md`、`CLAUDE.md`、`.github/copilot-instructions.md`、`GEMINI.md`）、按路径生效的规则（`.claude/rules`、`.github/instructions`、`.cursor/rules`）以及跨会话自动记忆（Claude Code 的 `~/.claude/projects/…/memory`、Codex 的 `~/.codex/memories`、Hermes 的 `MEMORY.md` 与 `USER.md`），合并符号链接与 `@AGENTS.md` 导入包装且从不改动受跟踪的仓库文件。
+
+- **自动记忆策略（`继承`、`读写`、`只读`、`关`）**：可按全局或工作区配置，也可在输入框的 **记忆** 选择器（输入 `/memory` 或 `/memories`，或点 **+** 菜单中的 **记忆…**）中仅对当前任务覆盖。**只读** 会读取已有记忆而不记录探索性对话产生的新内容。
+- **单个文件的模式（`自动`、`始终`、`关闭`）**：`关闭` 让该文件不进入新会话；`始终` 还会把其他智能体的文件交给所有智能体（例如把 Cursor 规则交给 Claude Code）。
+- **提升到 AGENTS.md**：把自动学到的记忆笔记移入 `AGENTS.md`（可指定标题），让所有智能体都能读到。
+
+### 智能体插件
+
+**设置 › 智能体 › 插件** 按智能体与作用域汇总各 CLI 自己安装目录中的复合插件包，支持 Claude Code、Copilot、Codex 和 Gemini CLI。
+
+- **原生启停**：安装使用各智能体自己的目录（例如 `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>`、`~/.copilot/installed-plugins/<marketplace>/<plugin>`、`~/.codex/plugins/cache/<marketplace>/<plugin>/<version>` 或 `~/.gemini/extensions/<extension>`）。开关只修改该智能体自己的 `enable`/`disable` 命令会修改的记录：Claude 的 `enabledPlugins`；Copilot 的 `installedPlugins` 条目（市场插件还包括 `enabledPlugins["<plugin>@<marketplace>"]`）；Codex `config.toml` 中的 `[plugins."<plugin>@<marketplace>"]`；或 Gemini `extension-enablement.json` 规则（与 `gemini extensions disable` 一致，用户作用域是针对主目录的规则）。工作区行修改其所属项目的 `.claude/settings.json`、`.github/copilot/settings.json` 或 `.codex/config.toml`。无关内容与注释保持不变。OpenIDEA 不会通过运行时参数把未安装的插件临时注入其他智能体，也不做格式转换。
+- **插件市场**：Claude Code 和 Codex 只从具名插件市场安装。Codex 安装需要 Codex 已知的市场：已通过 `codex plugin marketplace add` 添加的市场，或本地市场文件夹（OpenIDEA 会用相同方式注册）。Copilot 只能通过仓库设置为单个仓库启用插件，因此工作区安装同样需要插件市场。
+- **执行确认**保存在本机，与设置分开，并与插件实际执行的内容绑定。
+- **原生布局**遵循各 CLI 发布的约定：[Claude Code 插件存储](https://code.claude.com/docs/en/plugins/loading.md#find-plugins-on-disk)、[Copilot CLI 插件文件与配置](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#file-locations)、[Codex 缓存存储](https://github.com/openai/codex/blob/main/codex-rs/core-plugins/src/store.rs) 与[插件配置](https://github.com/openai/codex/blob/main/codex-rs/config/src/types.rs)、以及 [Gemini 扩展启停](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/config/extensions/extensionEnablement.ts)。
+- **子能力来源**：由插件贡献的技能、MCP 连接和记忆条目会显示 `来自插件 <名称>`；Copilot 插件技能会按插件包分组。
+- **从市场或仓库安装**：安装前选择目标智能体；没有该智能体原生清单格式的选项会被禁用并说明原因。本地文件夹需使用绝对路径、`~/…` 或相对项目的 `./…`。OpenIDEA 会锁定预览时的 GitHub commit 与 tree SHA（本地文件夹则锁定其内容）、静态扫描文件，并要求确认可执行 MCP 进程与 hook；确认范围包括 MCP 命令、hook 文件（默认位置、清单中指定的路径以及清单内联的 hook）及 hook 引用的脚本，其中任一变化都会重新请求确认。
+
 agent 工作时，对话下方的状态行显示它正在做什么：思考、读取、编辑、运行命令、输出回复。
+
+关于 **插件**、**记忆**、**MCP**、**工具** 和 **技能** 在整个任务生命周期中如何协同工作以及它们对 LLM 上下文窗口的影响，参见 [智能体资源与生命周期](/zh/guide/agent-resources)。
 
 ## 添加自定义 agent
 
@@ -193,6 +214,16 @@ MY_AGENT_LOG = "info"
 </ParamField>
 
 文件名（去掉 `.toml`）就是 agent 的 ID。以内置 agent 命名的文件（`gemini.toml`、`claude.toml`…）会替换该 agent 的启动命令；在 **内置** 标签页中设置自定义可执行文件或环境变量时，写入的就是这个文件。无法解析的文件会被跳过并记录到日志。
+
+## Agent 自动化任务
+
+从 **智能体** 工具窗口顶部打开 **自动化**（或前往 **设置 › 智能体 › 自动化**），无需任何云端服务即可在本机或远程 `openidea-server --daemon` 主机上按计划运行提示词：
+
+- **计划与触发器**：支持 **工作日**、**每天**、**每周**、**每小时**、带 IANA 时区的 5 字段 **Cron 表达式**、**单次执行** 或 **仅手动触发**，并实时预览后续触发时间。
+- **工作区隔离与会话延续**：每次运行可在 **独立 Git worktree**（无文件改动时自动清理临时 worktree 并保留对话记录）、**当前工作区** 或 **仅聊天** 模式下执行，支持每次新建会话或复用滚动会话。
+- **会话内 `/loop` 与稍后发送**：在任意对话输入框旁点击时钟按钮，或输入 `/loop 10m <提示词>`、`/after 1h <提示词>`、`/automate <提示词>` 即可设置定时发送或循环轮询。
+- **后台与重启自启**：默认情况下，计划任务在 OpenIDEA 或 `openidea-server --daemon` 运行期间执行（离线期间错过的运行按已配置的错过策略处理）。如需在关闭应用后继续运行，可在 **自动化** 面板（或 **设置 › 智能体 › 自动化**）中开启 **在 OpenIDEA 关闭时保持自动化继续运行** 以注册轻量级系统登录自启服务（`--scheduler`）；关闭该选项或所有计划暂停后会自动注销。
+- **可移植 `.automation.md`**：支持导出与导入带 YAML 头部的 `.automation.md` 模板；导入的模板默认处于暂停状态，审阅后再启用。
 
 ## 限制
 

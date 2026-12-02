@@ -94,6 +94,29 @@
   font-size: var(--fs-small);
 }
 
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 30%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  color: var(--fg-secondary);
+}
+
+.detail strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
 .actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

@@ -77,24 +77,27 @@ The stdio configuration looks like this (the path is the one on your machine):
 
 Use the executable path from **Copy Stdio Config**; the macOS path above is only an example. On Windows it is `openidea.exe` in the installation (or portable) folder.
 
-OpenIDEA must be running for the tools to work, and the project must be open in a window or served as a [background project](#background-projects). A client may name any folder inside such a project; the server picks the project that contains it. HTTP clients name it with the `X-OpenIDEA-Project` header or the `?project=` query.
+OpenIDEA must be running for the tools to work, and the project must be open in a window or served as a [background project](#background-projects). A client may name any folder inside such a project, and the server picks the innermost project that contains it, whether a window has it open or it is served in the background. A project served in the background inside a project open in a window answers for its own folders, so relative paths in a call are relative to its root. For example, with **Trusted projects** a repository inside a trusted location, a Git submodule among them, loads as a background project of its own when a call names its folder, even while a window has the project around it open. HTTP clients name it with the `X-OpenIDEA-Project` header or the `?project=` query.
+
+A client started in a folder outside every project, such as a folder that only holds repositories, still gets the tools. Each call then names its project with `projectPath`, and the server refuses a call without one.
 
 While the server runs, OpenIDEA writes its port and token to `mcp/server.json` in its application data directory (readable only by you); the stdio bridge reads it from there.
 
 ## Tools
 
-| Area          | Tools                                                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Files         | `get_workspace_roots`, `read_file`, `list_directory_tree`, `create_new_file`, `apply_patch`                           |
-| Search        | `search_text`, `search_regex`, `search_symbol`, `search_file`                                                         |
-| Editors       | `get_all_open_file_paths`, `get_current_file`, `open_file_in_editor`                                                  |
-| Code          | `get_symbol_info`, `find_references`, `get_call_hierarchy`, `rename_refactoring`, `reformat_file`, `optimize_imports` |
-| Problems      | `get_file_problems`, `get_project_problems`, `check_files`                                                            |
-| Run and build | `get_run_configurations`, `execute_run_configuration`, `build_project`                                                |
-| Commands      | `run_command`, `wait_for_run`, `send_run_input`, `stop_run`                                                           |
-| Command state | `get_run_status`, `read_run_output`, `list_runs`                                                                      |
-| Git           | `get_repositories`, `git_status`, `git_diff`                                                                          |
-| HTTP Client   | `http_list_requests`, `http_run_request`                                                                              |
+| Area          | Tools                                                                                                                                                                                                                                                                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Files         | `get_workspace_roots`, `read_file`, `list_directory_tree`, `create_new_file`, `apply_patch`                                                                                                                                                                                                                                                         |
+| Search        | `search_text`, `search_regex`, `search_symbol`, `search_file`                                                                                                                                                                                                                                                                                       |
+| Editors       | `get_all_open_file_paths`, `get_current_file`, `open_file_in_editor`                                                                                                                                                                                                                                                                                |
+| Code          | `get_symbol_info`, `find_references`, `get_call_hierarchy`, `rename_refactoring`, `reformat_file`, `optimize_imports`                                                                                                                                                                                                                               |
+| Problems      | `get_file_problems`, `get_project_problems`, `check_files`                                                                                                                                                                                                                                                                                          |
+| Run and build | `get_run_configurations`, `execute_run_configuration`, `build_project`                                                                                                                                                                                                                                                                              |
+| Debugger      | `xdebug_get_debugger_status`, `xdebug_start_debugger_session`, `xdebug_control_session`, `xdebug_list_breakpoints`, `xdebug_set_breakpoint`, `xdebug_remove_breakpoint`, `xdebug_run_to_line`, `xdebug_get_threads`, `xdebug_get_stack`, `xdebug_get_frame_values`, `xdebug_get_value_by_path`, `xdebug_evaluate_expression`, `xdebug_set_variable` |
+| Commands      | `run_command`, `wait_for_run`, `send_run_input`, `stop_run`                                                                                                                                                                                                                                                                                         |
+| Command state | `get_run_status`, `read_run_output`, `list_runs`                                                                                                                                                                                                                                                                                                    |
+| Git           | `get_repositories`, `git_status`, `git_diff`                                                                                                                                                                                                                                                                                                        |
+| HTTP Client   | `http_list_requests`, `http_run_request`                                                                                                                                                                                                                                                                                                            |
 
 Notes on what they do:
 
@@ -113,12 +116,14 @@ Notes on what they do:
 - `apply_patch` accepts the Codex `apply_patch` format and unified diffs. Paths must stay inside the project.
 - `git_diff` compares files on disk, so unsaved editor text is not included.
 - `http_list_requests` lists requests in a project `.http` / `.rest` file; `http_run_request` sends one by index (optional `env` from `http-client.env.json`), asks first, and returns status plus a truncated body — not request headers or body.
+- The `xdebug_*` tools expose the IDE's debugger (JetBrains' Debugger MCP toolset). `xdebug_get_debugger_status` lists the active sessions; pass its `id` (the session name, or `name#id` when names collide) as `sessionId` to the other tools. `xdebug_start_debugger_session` uses the same run configurations and run points as `execute_run_configuration`, asks first, and then lets the IDE's own Debug action build the launch and open the session in the Debug tool window; program output goes there rather than into the tool result. It needs a project window.
+- Breakpoints set with `xdebug_set_breakpoint` are the editor's breakpoints: they show in the gutter and View Breakpoints, are persisted with the project, and are mirrored to the backend for sessions to use. `xdebug_list_breakpoints` reads that same list and returns canonical `id`s for updating and removing breakpoints. `temporary`, `isLogStack` and `suspendPolicy` are accepted for compatibility but are not implemented. After `RESUME`, call `xdebug_control_session(action=WAIT_FOR_PAUSE)` and then `xdebug_get_stack` / `xdebug_get_frame_values`; frame indices and value paths from an earlier pause must not be reused.
 
 ## Commands in the Run tool window
 
 `run_command` runs a shell command line in a tab of the Run tool window, with the shell of **Settings › Tools › Terminal**. The agent names the tab and OpenIDEA shows it as `_agent_<name>`, so you see the output as it comes and can type into the command, rerun it or stop it like any run.
 
-Run configurations an agent starts with `execute_run_configuration` open a tab in the Run tool window too, as when you press Run: the console shows their output and Stop ends them. In a background project without a window (brave mode) they run without a tab.
+Run configurations an agent starts with `execute_run_configuration` open a tab in the Run tool window too, as when you press Run: the console shows their output and Stop ends them. In a background project without a window they run without a tab, after you allow them in a project window or under brave mode.
 
 As JetBrains IDEs do, the command runs on pipes, not a terminal: programs print plain lines instead of progress bars and redraws. The agent gets that output cleaned of escape sequences and cut to 2000 lines (`maxLinesCount`); beyond that the end stays, or the start or both ends with `truncateMode`. The tab's raw output log stays complete.
 
@@ -165,15 +170,15 @@ What trust decides: a trusted project works as one open in a window, with its la
 
 A background project has no window, so some tools differ:
 
-- `run_command` and `open_file_in_editor` need a window.
+- `run_command`, `open_file_in_editor`, `xdebug_start_debugger_session` and the breakpoint tools (`xdebug_set_breakpoint`, `xdebug_remove_breakpoint`, `xdebug_list_breakpoints`) need a window. They refuse before they ask.
 - `get_file_problems` and `get_project_problems` report what a window shows. In a background project they answer with an error that points to `check_files`.
 - `get_current_file` and `get_all_open_file_paths` also describe a window. In a background project they answer with an error that says the project needs a window.
-- `execute_run_configuration` and `build_project` work in a background project when **Run tools without confirmation (brave mode)** is on.
+- `execute_run_configuration`, `build_project`, `http_run_request` and destructive plugin tools ask in the project window you used last. The dialog has a line `Background project <folder name>` with the full path under it, and requests queue there. The dialog does not take keyboard focus: answer it with a click, or click into it first and then use the keys. If that window closes or loses trust, the request moves to another open project window. With no project window open, the call fails with "no project window is available". Brave mode runs these tools without asking, with or without a window.
 
 ## Safety
 
-- **Untrusted projects** expose only the read-only tools. Tools that write files, rename, reformat, build or run need a project you have trusted.
-- **Running and building ask first.** `execute_run_configuration`, `build_project`, `run_command` and `http_run_request` show a dialog in OpenIDEA naming the client, the project, the tool and what will run. Choose **Allow** or **Deny**; several requests queue up.
+- **Untrusted projects** expose only the read-only tools. Tools that write files, rename, reformat, build or run need a project you have trusted. A client started outside every project sees every tool, and so does one that names no project while no window or several windows are open. A tool that writes or runs still refuses a project you have not trusted.
+- **Running and building ask first.** `execute_run_configuration`, `build_project`, `run_command` and `http_run_request` show a dialog in OpenIDEA naming the client, the project, the tool and what will run. Choose **Allow** or **Deny**; several requests queue up. In a background project, all of them but `run_command` ask in the project window you used last, and the dialog names the project.
 - Tools that write refuse paths outside the project.
 - **Background projects.** Anyone with the token can make the IDE load a project that **Serve without a window** serves, so the setting and the token decide who can open folders on this computer. Listed folders you have not trusted open in Restricted Mode and get only the read-only tools. Keep the list to folders you want agents to reach.
 

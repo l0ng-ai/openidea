@@ -19,6 +19,7 @@ pub mod godot;
 pub mod java;
 pub mod jdtls;
 pub mod jdtls_workspaces;
+pub mod json_schemas;
 pub mod libraries;
 pub mod locate;
 pub mod lombok;
@@ -30,6 +31,7 @@ pub mod php;
 pub mod pinned;
 pub mod python;
 pub mod ruby;
+mod styled;
 mod tsconfig_plugins;
 mod vue;
 mod zig;
@@ -64,6 +66,8 @@ pub enum SdkKind {
     Dotnet,
     /// Flutter SDK roots.
     Flutter,
+    /// `Xcode.app` bundles.
+    Xcode,
 }
 
 /// One installed interpreter / toolchain.

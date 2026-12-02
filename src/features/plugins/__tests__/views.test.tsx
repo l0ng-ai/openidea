@@ -60,7 +60,7 @@ describe("view helpers", () => {
     const doc = frameDocument("<p>hi</p>", { dark: true, vars: {} });
     expect(doc).toContain(`content="${FRAME_CSP}"`);
     expect(FRAME_CSP).toContain("default-src 'none'");
-    expect(FRAME_CSP).not.toMatch(/https?:|connect-src/);
+    expect(FRAME_CSP).not.toMatch(/https?:|connect-src|blob:/);
     expect(doc).toContain("window.openidea = Object.freeze");
     expect(doc.indexOf("Content-Security-Policy")).toBeLessThan(doc.indexOf("<p>hi</p>"));
   });
@@ -215,6 +215,22 @@ describe("plugin menus", () => {
     expect(pluginMenuItems("editor", ["/p/a.java"])).toEqual([
       { kind: "action", action: "plugin.p.check", arg: undefined },
     ]);
+    off();
+  });
+
+  it("projects Open In entries with the file as argument", () => {
+    const off = registerAction({ id: "plugin.b.show", title: "BPMN Files", run: () => {} });
+    const plugin = { id: "b", name: "B", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [{ pluginId: "b", point: "menus", key: "openIn/show", decl: { menu: "openIn", command: "show" } }],
+      [plugin],
+    );
+    expect(pluginMenuItems("openIn", ["/p/a.bpmn"], { line: 3, column: 0 })).toEqual([
+      { kind: "action", action: "plugin.b.show", arg: { path: "/p/a.bpmn", paths: ["/p/a.bpmn"], line: 3, column: 0 } },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/a.bpmn"])).toEqual([]);
     off();
   });
 

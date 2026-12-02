@@ -9,8 +9,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type { VirtualElement } from "@floating-ui/react-dom";
-import { history, historyKeymap, insertNewline, standardKeymap } from "@codemirror/commands";
-import { Annotation, Compartment, EditorState, Prec } from "@codemirror/state";
+import { history, historyKeymap, insertNewline, isolateHistory, standardKeymap } from "@codemirror/commands";
+import { Annotation, Compartment, EditorState, Prec, Transaction } from "@codemirror/state";
 import { EditorView, keymap, placeholder as placeholderText, type ViewUpdate } from "@codemirror/view";
 import type {
   AgentCommand,
@@ -29,7 +29,7 @@ import { invokeLocal } from "@/platform/tauriCore";
 import { useTx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
-import { registerKeyClaim } from "@/platform/keymap";
+import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
@@ -83,7 +83,15 @@ import {
   type Completion,
   type FileRef,
 } from "./composerModel";
-import { referenceExtensions, setCommands, setReferences } from "./composerEditor";
+import {
+  composerImageExtensions,
+  composerImages,
+  referenceExtensions,
+  setCommands,
+  setComposerImages,
+  setReferences,
+} from "./composerEditor";
+import { highestImageNumber, imageLabel } from "./composerImages";
 import { referenceHover } from "./ReferenceChip";
 import { composerDraft, provideIdeContext, setIdeContext, updateComposer, useAgents } from "./store";
 import { ImagePreview } from "./ImagePreview";
@@ -91,9 +99,11 @@ import { imageSrc } from "./imageActions";
 import { useAgentSettings } from "./agentSettings";
 import styles from "./Composer.module.css";
 import { isImeKey } from "@/platform/ime";
+import { ipcPath } from "@/platform/paths";
 
 const MAX_ITEMS = 12;
 const MAX_OPEN_EDITORS = 5;
+const NO_IMAGES: AgentImage[] = [];
 
 type Section = "command" | "skill" | "open" | "project" | "context" | "files";
 
@@ -160,6 +170,8 @@ export interface ComposerProps {
   onOpenMcp?: () => void;
   /** Opens the per-session skills picker when `/skills` is run. */
   onOpenSkills?: () => void;
+  /** Opens the per-session memory picker when `/memory` or `/memories` is run. */
+  onOpenMemory?: () => void;
   disabled?: boolean;
   autoFocus?: boolean;
   /** A request from this host to focus its input without changing the selection. */
@@ -242,12 +254,14 @@ export function Composer(props: ComposerProps) {
   );
   const draft = useAgents((s) => s.composers.get(id));
   const text = draft?.text ?? "";
-  const images = draft?.images ?? [];
+  const draftImages = draft?.images ?? NO_IMAGES;
+  const unplacedImages = useMemo(() => draftImages.filter((image) => image.inlineNumber == null), [draftImages]);
   const draftFiles = draft?.files;
   const attached = useMemo(() => draftFiles?.filter((f) => f.attached) ?? [], [draftFiles]);
   const [preview, setPreview] = useState<AgentImage | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const pendingImages = useRef(new Map<symbol, number>());
   // The same view, for rendering (the completion popup's anchor).
   const [shownView, setShownView] = useState<EditorView | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -286,6 +300,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
+    const pending = pendingImages.current;
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
@@ -307,6 +322,7 @@ export function Composer(props: ComposerProps) {
             }),
           ),
           referenceExtensions(),
+          composerImageExtensions(),
           keymap.of([
             { key: "Enter", run: insertNewline, shift: insertNewline },
             { key: "Mod-Enter", run: insertNewline },
@@ -316,13 +332,18 @@ export function Composer(props: ComposerProps) {
         ],
       }),
     });
-    view.dispatch({ effects: setReferences.of(composerDraft(id).files) });
+    const initial = composerDraft(id);
+    view.dispatch({
+      effects: [setReferences.of(initial.files), setComposerImages.of(initial.images)],
+      annotations: Transaction.addToHistory.of(false),
+    });
     viewRef.current = view;
     setShownView(view);
     recalled.current = { index: -1, stash: "" };
     const disposeHover = referenceHover(host);
     return () => {
       disposeHover();
+      pending.clear();
       viewRef.current = null;
       setShownView(null);
       view.destroy();
@@ -342,13 +363,18 @@ export function Composer(props: ComposerProps) {
   // The store's text changed elsewhere (a quote, Send to Agent, a restored message).
   useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view || view.state.doc.toString() === text) return;
+    if (!view) return;
+    const textChanged = view.state.doc.toString() !== text;
+    if (!textChanged && view.state.field(composerImages).images === draftImages) return;
     view.dispatch({
-      changes: { from: 0, to: view.state.doc.length, insert: text },
-      selection: { anchor: text.length },
-      annotations: fromStore.of(true),
+      ...(textChanged && {
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+        selection: { anchor: text.length },
+      }),
+      effects: setComposerImages.of(draftImages),
+      annotations: [fromStore.of(true), Transaction.addToHistory.of(textChanged)],
     });
-  }, [text, id]);
+  }, [text, draftImages, id]);
 
   useLayoutEffect(() => {
     viewRef.current?.dispatch({ effects: setReferences.of(draftFiles ?? []) });
@@ -359,8 +385,11 @@ export function Composer(props: ComposerProps) {
   }, [props.commands, id]);
 
   const onUpdate = (u: ViewUpdate) => {
-    if (u.docChanged && !u.transactions.some((t) => t.annotation(fromStore))) {
-      updateComposer(id, { text: u.state.doc.toString() });
+    if (u.docChanged) {
+      for (const [read, at] of pendingImages.current) pendingImages.current.set(read, u.changes.mapPos(at, -1));
+      if (!u.transactions.some((t) => t.annotation(fromStore))) {
+        updateComposer(id, { text: u.state.doc.toString(), images: u.state.field(composerImages).images });
+      }
     }
     if (u.focusChanged && !u.view.hasFocus) {
       setCompletion(null);
@@ -573,6 +602,16 @@ export function Composer(props: ComposerProps) {
         description: tx("Configure skills for this session"),
         hint: null,
         source: "command" as const,
+        choices: [],
+      });
+    }
+    if (props.onOpenMemory && !props.commands.some((c) => c.name === "memory" || c.name === "memories")) {
+      openPickerCommands.push({
+        name: "memory",
+        description: tx("Configure memory and instructions for this session"),
+        hint: null,
+        source: "command" as const,
+        choices: [],
       });
     }
     const availableCommands =
@@ -600,6 +639,7 @@ export function Composer(props: ComposerProps) {
     props.commands,
     props.onOpenMcp,
     props.onOpenSkills,
+    props.onOpenMemory,
     tx,
   ]);
   const activeIndex = items[active] && !isSection(items[active]!) ? active : firstSelectable(items, isSection);
@@ -608,7 +648,8 @@ export function Composer(props: ComposerProps) {
     completion?.kind === "command" &&
     activeItem?.kind === "command" &&
     ((activeItem.command.name === "mcp" && !!props.onOpenMcp) ||
-      (activeItem.command.name === "skills" && !!props.onOpenSkills)) &&
+      (activeItem.command.name === "skills" && !!props.onOpenSkills) ||
+      ((activeItem.command.name === "memory" || activeItem.command.name === "memories") && !!props.onOpenMemory)) &&
     commandChoices(activeItem.command).length > 0;
   const open = !!completion && items.some((item) => !isSection(item));
   const anchorAt = open ? completion.to : null;
@@ -728,6 +769,15 @@ export function Composer(props: ComposerProps) {
       setCompletion(null);
       props.onOpenSkills();
       return;
+    } else if (
+      (item.command.name === "memory" || item.command.name === "memories") &&
+      props.onOpenMemory &&
+      !(descend && commandChoices(item.command).length > 0)
+    ) {
+      replace(completion.from, completion.to, "");
+      setCompletion(null);
+      props.onOpenMemory();
+      return;
     } else {
       const next = applyCompletion(current, completion, `/${item.command.name}`);
       setText(next.text, next.caret);
@@ -783,12 +833,38 @@ export function Composer(props: ComposerProps) {
     [id, refOf, tx],
   );
 
-  const addImages = useCallback(
-    (list: AgentImage[]) => {
-      if (list.length) updateComposer(id, { images: [...composerDraft(id).images, ...list] });
-    },
-    [id],
-  );
+  /** Image reads finish asynchronously; keep the insertion point where the action started. */
+  const rememberImageCaret = useCallback((): ((list: AgentImage[]) => void) => {
+    const view = viewRef.current;
+    if (!view) return () => undefined;
+    const read = Symbol();
+    pendingImages.current.set(read, view.state.selection.main.head);
+    return (list) => {
+      const at = pendingImages.current.get(read);
+      pendingImages.current.delete(read);
+      if (at === undefined || viewRef.current !== view || !list.length) return;
+      const current = composerDraft(id);
+      const text = view.state.doc.toString();
+      let number = highestImageNumber(current.images, current.imageSequence);
+      const images = list.map((image) => {
+        do {
+          number++;
+        } while (text.includes(imageLabel(number)));
+        return { ...image, inlineNumber: number };
+      });
+      const insert = images.map((image) => imageLabel(image.inlineNumber)).join(" ");
+      const { head, empty } = view.state.selection.main;
+      const moveCaret = empty && head === at;
+      view.dispatch({
+        changes: { from: at, insert },
+        effects: setComposerImages.of([...current.images, ...images]),
+        ...(moveCaret && { selection: { anchor: at + insert.length }, scrollIntoView: true }),
+        annotations: isolateHistory.of("full"),
+        userEvent: "input.paste",
+      });
+      if (moveCaret) view.focus();
+    };
+  }, [id]);
 
   const fitsLimit = (name: string, size: number) => {
     if (size <= MAX_IMAGE_BYTES) return true;
@@ -801,21 +877,35 @@ export function Composer(props: ComposerProps) {
   };
 
   const readImageFiles = (picked: Iterable<File>) => {
-    for (const file of picked) {
-      if (!file.type.startsWith("image/") || !fitsLimit(file.name, file.size)) continue;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const image = typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null;
-        if (image) addImages([image]);
-      };
-      reader.readAsDataURL(file);
-    }
+    const files = [...picked].filter((file) => file.type.startsWith("image/") && fitsLimit(file.name, file.size));
+    if (!files.length) return;
+    const insert = rememberImageCaret();
+    void Promise.all(
+      files.map(
+        (file) =>
+          new Promise<AgentImage | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () =>
+              resolve(typeof reader.result === "string" ? imageFromDataUrl(reader.result, file.name || "image") : null);
+            reader.readAsDataURL(file);
+          }),
+      ),
+    ).then(
+      (images) => insert(images.filter((image) => image !== null)),
+      () => insert([]),
+    );
   };
 
   const pasteClipboardImage = async () => {
-    const url = await call(commands.clipboardImage());
-    const image = url ? imageFromDataUrl(url, "image") : null;
-    if (image && fitsLimit("image", (image.data.length * 3) / 4)) addImages([image]);
+    const insert = rememberImageCaret();
+    try {
+      const url = await call(commands.clipboardImage());
+      const image = url ? imageFromDataUrl(url, "image") : null;
+      insert(image && fitsLimit("image", (image.data.length * 3) / 4) ? [image] : []);
+    } catch (error) {
+      insert([]);
+      throw error;
+    }
   };
 
   /**
@@ -1039,22 +1129,28 @@ export function Composer(props: ComposerProps) {
           }
           setFileOver(false);
           if (p.type !== "drop" || !p.paths.length || !inBox(p.position)) return;
-          const paths: string[] = [];
-          for (const path of p.paths) {
-            if (IMAGE_EXTENSIONS.test(path)) {
-              void invokeLocal<string>("fs_read_image", { path }).then(
-                (url) => {
-                  const image = imageFromDataUrl(url, basename(path));
-                  if (image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES) addImages([image]);
-                  else addPaths([path], true);
-                },
-                () => addPaths([path], true),
-              );
-            } else {
-              paths.push(path);
-            }
+          const paths = p.paths.map(ipcPath);
+          if (!paths.some((path) => IMAGE_EXTENSIONS.test(path))) {
+            addPaths(paths, true);
+            return;
           }
-          addPaths(paths, true);
+          const insert = rememberImageCaret();
+          void Promise.all(
+            paths.map(async (path) => {
+              const url = IMAGE_EXTENSIONS.test(path)
+                ? await invokeLocal<string>("fs_read_image", { path }).catch(() => null)
+                : null;
+              const image = url ? imageFromDataUrl(url, basename(path)) : null;
+              return [path, image && (image.data.length * 3) / 4 <= MAX_IMAGE_BYTES ? image : null] as const;
+            }),
+          ).then((entries) => {
+            if (disposed) return;
+            insert(entries.flatMap(([, image]) => (image ? [image] : [])));
+            addPaths(
+              entries.flatMap(([path, image]) => (image ? [] : [path])),
+              true,
+            );
+          });
         })
         .then((u) => {
           if (disposed) u();
@@ -1065,7 +1161,7 @@ export function Composer(props: ComposerProps) {
       disposed = true;
       unlisten?.();
     };
-  }, [addPaths, addImages]);
+  }, [addPaths, rememberImageCaret]);
 
   // Files and folders dragged from the Project view, and file tabs dragged from the editor:
   // the same `@` references.
@@ -1086,8 +1182,7 @@ export function Composer(props: ComposerProps) {
     });
   }, [addPaths]);
 
-  // The editor is a text field to the IDE keymap: plain keys type here, shortcuts stay global;
-  // the completion keeps Escape.
+  // The composer owns local editing, history and the completion's Escape while focused.
   useEffect(
     () =>
       registerKeyClaim((e, stroke) => {
@@ -1096,6 +1191,9 @@ export function Composer(props: ComposerProps) {
         if (!box || !target?.closest || !box.contains(target) || !target.closest(".cm-content")) return false;
         if (stroke === "Escape" && box.hasAttribute("data-completing")) return true;
         if ((e.key === "Backspace" || e.key === "Delete") && !e.shiftKey) return true;
+        const key = e.key.toLowerCase();
+        const historyKey = isMacHost() ? e.metaKey && key === "z" : e.ctrlKey && (key === "z" || key === "y");
+        if (historyKey && !e.altKey) return true;
         return !(e.metaKey || e.ctrlKey || e.altKey) && !/^(Shift\+)?(F\d{1,2}|Escape)$/.test(stroke);
       }),
     [],
@@ -1142,6 +1240,13 @@ export function Composer(props: ComposerProps) {
         setText("");
         setCompletion(null);
         props.onOpenSkills();
+        return handled();
+      }
+      const trimmedDoc = view.state.doc.toString().trim();
+      if (props.onOpenMemory && (trimmedDoc === "/memory" || trimmedDoc === "/memories")) {
+        setText("");
+        setCompletion(null);
+        props.onOpenMemory();
         return handled();
       }
       if (!props.disabled) props.onSubmit(send === "now");
@@ -1224,7 +1329,7 @@ export function Composer(props: ComposerProps) {
     replace(from, to, before && !/\s/.test(before) ? " @" : "@");
     view.focus();
   };
-  const showContext = images.length > 0 || attached.length > 0 || !!suggested;
+  const showContext = unplacedImages.length > 0 || attached.length > 0 || !!suggested;
 
   return (
     <div
@@ -1232,6 +1337,18 @@ export function Composer(props: ComposerProps) {
       className={clsx(styles.composer, fileOver && styles.fileOver, props.className)}
       data-completing={open ? "" : undefined}
       {...OWNS_FILE_DROP}
+      onDragOverCapture={(e) => {
+        if (Array.from(e.dataTransfer.items).some((item) => item.kind === "file" && item.type.startsWith("image/"))) {
+          e.preventDefault();
+        }
+      }}
+      onDropCapture={(e) => {
+        const files = [...e.dataTransfer.files].filter((file) => file.type.startsWith("image/"));
+        if (!files.length) return;
+        e.preventDefault();
+        e.stopPropagation();
+        readImageFiles(files);
+      }}
       onMouseDown={(e) => {
         // The padding around the text focuses it too.
         const view = viewRef.current;
@@ -1444,7 +1561,7 @@ export function Composer(props: ComposerProps) {
               />
             </span>
           ))}
-          {images.map((img, i) => (
+          {unplacedImages.map((img, i) => (
             <span
               // oxlint-disable-next-line react/no-array-index-key -- identical images can repeat; position is the identity
               key={i}
@@ -1458,11 +1575,11 @@ export function Composer(props: ComposerProps) {
                 type="button"
                 className={styles.removeImage}
                 aria-label={tx("Remove Image")}
-                onClick={() =>
-                  updateComposer(id, {
-                    images: images.filter((_, j) => j !== i),
-                  })
-                }
+                onClick={() => {
+                  const images = composerDraft(id).images;
+                  const index = images.indexOf(img);
+                  updateComposer(id, { images: images.filter((_, j) => j !== index) });
+                }}
                 icon="close"
                 size="small"
               />

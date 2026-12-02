@@ -2,11 +2,14 @@ import { useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Icon, IconButton, Menu, Spinner, type MenuItem } from "@/ui";
 import { executeAction } from "@/platform/actions";
+import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { runExecutors, useRunExecutors, useDebugRunSessions } from "@/workbench/contributions";
 import { configIcon } from "./configs";
+import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
+import { IosSimulatorChooser } from "./IosSimulatorChooser";
 import { useRemoteLabel } from "./remote";
 import { CURRENT_FILE, useRun, isLive } from "./store";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
@@ -32,7 +35,10 @@ export function RunWidget() {
   const compoundRunning = compoundTargets(selected, running, debug);
   const target = selectedTarget(selectedId, running, debug);
   const { active, debugging, showLoading, launch } = useLaunchFeedback(selectedId, target, compoundRunning);
-  const count = running.length + debug.length;
+  // A build (Build Project, or a CMake build configuration) runs in the Build window: Stop
+  // reaches it too, as in CLion.
+  const building = useContextKeys((s) => !!s["build.running"]);
+  const count = running.length + debug.length + (building ? 1 : 0);
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
   const stop = () => void executeAction("run.stop", "widget");
   const targetStopping =
@@ -40,7 +46,7 @@ export function RunWidget() {
     debug.some((s) => s.status === "stopping" && s.configId === selectedId);
   const stopName = compoundRunning.length
     ? selected?.name
-    : (target?.name ?? running[0]?.config.name ?? debug[0]?.name);
+    : (target?.name ?? running[0]?.config.name ?? debug[0]?.name ?? (building ? tx("Build") : undefined));
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const executors = useRunExecutors((s) => s.executors);
@@ -62,7 +68,9 @@ export function RunWidget() {
 
   return (
     <div className={styles.widget}>
+      <CMakeProfileChooser />
       <FlutterDeviceChooser />
+      <IosSimulatorChooser />
       <BarButton
         variant="title"
         className={styles.widgetChooser}

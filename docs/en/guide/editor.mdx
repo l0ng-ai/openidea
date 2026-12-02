@@ -90,6 +90,10 @@ Brackets and quotes are paired as you type, and typing a quote or bracket over a
 
 Copying from the editor puts rich text (with syntax colours) on the clipboard as well; turn this off in **Settings › Editor › General › Rich-Text Copy**. **Copy as Plain Text** and **Copy as Rich Text** copy the selection once in the other format without changing the setting; the editor's **Copy / Paste Special** menu shows the one the setting does not already give. They have no default shortcut.
 
+With no selection, `⌘C` / `Ctrl+C` copies the whole line at each distinct caret, and `⌘X` / `Ctrl+X` cuts those lines. Copy also selects the copied lines. Change these defaults in **Settings › Editor › General › Smart Keys**, section **Line Copy and Paste**: turn off line copying or turn off selection after copying.
+
+A line copied without a selection is pasted above the caret line by default, keeping the caret on its original text. **When pasting a line copied with no selection** can instead paste at the caret, or trim leading and trailing whitespace from the copied text when pasting in the middle of a line. At the start or end of a line, the trim mode still pastes above the line. With several carets, linewise paste inserts above each distinct caret line; at-caret and mid-line modes keep the usual one clipboard line per caret behavior.
+
 ## Folding
 
 | Action                                            | macOS               | Windows / Linux                 |
@@ -141,6 +145,8 @@ Tab placement, the tab limit and what happens when it is reached, the preview ta
 
 With tabs placed left or right, the tab column is as wide as its longest name, up to a limit. Drag the column's inner edge (or focus it and press `←` / `→`) to change the limit; it applies to every editor group and is remembered.
 
+Double-click a tab, or the empty part of the tab strip, to maximize the editor: all tool windows are hidden, and doing it again brings them back. Double-clicking a preview tab keeps it open as a regular tab instead.
+
 ## Split editors
 
 | Action                      | macOS | Windows / Linux |
@@ -149,7 +155,7 @@ With tabs placed left or right, the tab column is as wide as its longest name, u
 | **Go to Next Splitter**     | `⌥⇥`  | `Alt+Tab`       |
 | **Go to Previous Splitter** | `⌥⇧⇥` | `Alt+Shift+Tab` |
 
-**Window › Editor Tabs** also offers **Split Down**, **Unsplit**, **Unsplit All**, **Move to Opposite Group**, **Open in Opposite Group** and **Change Splitter Orientation**. The tab context menu's **Split and Move Right** and **Split and Move Down**, which move the current tab into a new split, are also actions: run them from **Find Action** or assign a shortcut in **Settings › Keymap**. They need at least two tabs in the group. You can also drag a tab to an edge of the editor area to split it. In the Project view, **Open in Right Split** (`⇧↵` / `Shift+Enter`, also in the context menu) opens the selected file in the split to the right.
+**Window › Editor Tabs** also offers **Split Down**, **Unsplit**, **Unsplit All**, **Move to Opposite Group**, **Open in Opposite Group** and **Change Splitter Orientation**. The tab context menu's **Split and Move Right** and **Split and Move Down**, which move the current tab into a new split, are also actions: run them from **Find Action** or assign a shortcut in **Settings › Keymap**. They need at least two tabs in the group. **Maximize Editor** (in the tab context menu of a split and in **Window › Editor Tabs**) grows the group in every split around it; while the group stays maximized, the same item reads **Normalize Splits** and gives all splits equal sizes. You can also drag a tab to an edge of the editor area to split it. In the Project view, **Open in Right Split** (`⇧↵` / `Shift+Enter`, also in the context menu) opens the selected file in the split to the right.
 
 ## View options
 
@@ -181,6 +187,8 @@ With tabs placed left or right, the tab column is as wide as its longest name, u
 ## Saving
 
 As in IntelliJ IDEA, there is no per-file save: files are saved when you switch to another application or to the built-in terminal, and **File › Save All** (`⌘S` / `Ctrl+S`) saves everything at once. **Settings › Appearance & Behavior › System Settings**, section **Autosave**, can also save after the IDE has been idle for a while.
+
+**File › Save As…** (`⇧⌘S` / `Ctrl+Shift+S`) opens the Copy dialog for the current file. The copy includes unsaved edits; the copy operation itself does not save or retarget the original tab, buffer or file. Choose a destination and optionally select **Open copy in editor** to open the copy in a new active tab.
 
 If you keep typing during a save, edits not included in that write stay marked as unsaved.
 

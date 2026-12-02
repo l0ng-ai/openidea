@@ -1,0 +1,11 @@
+@* A price in Swiss francs; free shows say so. *@
+<span class="@(IsFree ? "price free" : "price")">@Label</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public decimal Amount { get; set; }
+
+    private bool IsFree => Amount == 0;
+
+    private string Label => IsFree ? "Free" : "CHF " + Amount.ToString("0.00", CultureInfo.InvariantCulture);
+}

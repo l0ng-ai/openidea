@@ -17,8 +17,8 @@ pub use launch_resources::process_launch_resources;
 pub use modules::record_module_build;
 pub use single::{
     SingleFileTarget, compile_file_plan, compile_file_plan_cancellable, find_javac, gradle_compile_file_plan,
-    has_gradle_file_target, javac_step, module_classpath, module_classpath_without_build, module_classpaths,
-    single_file_classpath, single_file_target,
+    has_gradle_file_target, javac_step, maven_system_classpath, module_classpath, module_classpath_without_build,
+    module_classpaths, single_file_classpath, single_file_target,
 };
 pub use structure::{
     StructureJdk, StructureRoots, artifact_file, artifact_output, language_release, structure_compile_file_plan,
@@ -421,13 +421,14 @@ fn cargo_steps(dir: &Path, kind: BuildKind) -> Vec<BuildStep> {
 }
 
 /// CLion's Build Project for a CMake project: configures the build directory when it has no
-/// `CMakeCache.txt` yet, then `cmake --build` (`--clean-first` to rebuild), one job per
+/// `CMakeCache.txt` or no File API reply yet, then `cmake --build` (`--clean-first` to rebuild), one job per
 /// logical CPU unless the profile's build arguments choose a count. The directory and
 /// options come from the CMake profile; without one, a configured directory of the project
 /// (the first by name), else `build`, as the generated run configurations use.
 fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> Vec<BuildStep> {
     let build_dir = match profile {
         Some(p) if !p.build_dir.trim().is_empty() => p.build_dir.trim().to_owned(),
+        Some(p) if p.build_type.is_empty() => "cmake-build-default".into(),
         Some(p) => format!("cmake-build-{}", p.build_type.to_lowercase()),
         None => {
             let mut configured: Vec<String> = std::fs::read_dir(dir)
@@ -444,18 +445,49 @@ fn cmake_steps(dir: &Path, kind: BuildKind, profile: Option<&CMakeProfile>) -> V
     let build_type = profile.map_or("Debug", |p| p.build_type.as_str());
     let env = profile.map(|p| p.env.clone()).unwrap_or_default();
     let mut steps = Vec::new();
-    if !dir.join(&build_dir).join("CMakeCache.txt").is_file() {
-        let mut configure = BuildStep::new("cmake", &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
-        if let Some(p) = profile.filter(|p| !p.generator.trim().is_empty()) {
-            configure.args.extend(["-G".into(), p.generator.clone()]);
-        }
-        configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+    let preset = profile.and_then(|p| p.preset.as_ref());
+    // The profile's toolchain may bring its own cmake.
+    let cmake = profile.and_then(|p| p.cmake_program.as_ref()).map_or("cmake".into(), |c| c.to_string_lossy());
+    let cmake = cmake.as_ref();
+    let build_path = dir.join(&build_dir);
+    // Configured without the File API queries (by another tool, or before they were written):
+    // configure again so the targets, and their run configurations, become known.
+    let fresh = !build_path.join("CMakeCache.txt").is_file();
+    if fresh || !build_path.join(ide_core::cmake_file_api::REPLY).is_dir() {
+        // Best effort: without the queries the build still runs, only the targets stay unknown.
+        let _ = ide_core::cmake_file_api::write_queries(&build_path);
+        let mut configure = match preset {
+            // The preset sets the generator and cache variables.
+            Some(preset) => BuildStep::new(cmake, &["--preset", &preset.configure], dir, Format::Gcc),
+            None => {
+                let mut configure = BuildStep::new(cmake, &["-S", ".", "-B", &build_dir], dir, Format::Gcc);
+                // A configured directory keeps its generator (CMake refuses another one) and,
+                // without a profile, its build type.
+                if let Some(p) = profile.filter(|p| fresh && !p.generator.trim().is_empty()) {
+                    configure.args.extend(["-G".into(), p.generator.clone()]);
+                }
+                if fresh || profile.is_some() {
+                    configure.args.push(format!("-DCMAKE_BUILD_TYPE={build_type}"));
+                }
+                configure
+            }
+        };
         configure.args.push("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON".into());
         configure.args.extend(profile.map(|p| p.cmake_args.clone()).unwrap_or_default());
         configure.env = env.clone();
         steps.push(configure);
     }
-    let mut build = BuildStep::new("cmake", &["--build", &build_dir, "--config", build_type], dir, Format::Gcc);
+    let mut build = match preset.and_then(|p| p.build.as_deref()) {
+        Some(build) => BuildStep::new(cmake, &["--build", "--preset", build], dir, Format::Gcc),
+        None => {
+            let mut build = BuildStep::new(cmake, &["--build", &build_dir], dir, Format::Gcc);
+            // CLion's "Default" build type: no configuration at all.
+            if !build_type.is_empty() {
+                build.args.extend(["--config".into(), build_type.into()]);
+            }
+            build
+        }
+    };
     if kind == BuildKind::Rebuild {
         build.args.push("--clean-first".into());
     }
@@ -815,6 +847,74 @@ pub fn run(
     })
 }
 
+/// Messages of an `xcodebuild` whose output arrives line by line (an Xcode run configuration),
+/// each reported once: xcodebuild prints a message for every architecture and again on retries.
+pub struct XcodebuildMessages {
+    parser: OutputParser,
+    cwd: PathBuf,
+    paths: PathMap,
+    lines: Lines,
+    seen: HashSet<(Option<PathBuf>, Option<Range>, String)>,
+    /// xcodebuild printed its result (`** BUILD SUCCEEDED **`); what follows is the app's console.
+    done: bool,
+}
+
+impl XcodebuildMessages {
+    /// Relative paths resolve against `cwd`; paths under `root`'s canonical form map back to `root`.
+    pub fn new(root: &Path, cwd: &Path) -> Self {
+        XcodebuildMessages {
+            parser: OutputParser::new(Format::Xcode),
+            cwd: cwd.to_path_buf(),
+            paths: PathMap::new(root),
+            lines: Lines::default(),
+            seen: HashSet::new(),
+            done: false,
+        }
+    }
+
+    /// Messages completed by `line` (without its line break).
+    pub fn feed(&mut self, line: &str) -> Vec<BuildMessage> {
+        if self.done {
+            return Vec::new();
+        }
+        let result = parse::strip_ansi(line);
+        let result = result.trim();
+        if result.len() > 6 && result.starts_with("** ") && result.ends_with(" **") {
+            self.done = true;
+            return self.finish();
+        }
+        let raws = self.parser.feed(line).messages;
+        self.resolve(raws)
+    }
+
+    /// The message still waiting for detail lines.
+    pub fn finish(&mut self) -> Vec<BuildMessage> {
+        let raws = self.parser.finish();
+        self.resolve(raws)
+    }
+
+    fn resolve(&mut self, raws: Vec<RawMessage>) -> Vec<BuildMessage> {
+        raws.into_iter()
+            .map(|raw| {
+                let mut m = resolve(raw, &self.cwd, &self.paths, &mut self.lines);
+                // xcodebuild prints the folder it was started in, which may be a symlink to the project.
+                if let Some(path) = m.path.clone().map(PathBuf::from)
+                    && !path.starts_with(&self.paths.root)
+                    && let Ok(real) = dunce::canonicalize(&path)
+                    && let Some(real) = real.to_str()
+                {
+                    let mapped = self.paths.resolve(real, &self.cwd, None);
+                    if mapped.starts_with(&self.paths.root) {
+                        m.path = Some(mapped.into());
+                    }
+                }
+                m
+            })
+            .filter(|m| self.seen.insert((m.path.clone().map(Into::into), m.range, m.text.clone())))
+            .collect()
+    }
+}
+
 /// Per-file editor / Problems diagnostics of the messages that have a position.
 pub fn diagnostics(messages: &[BuildMessage]) -> BTreeMap<PathBuf, Vec<Diagnostic>> {
     diagnostics_from(messages, DIAGNOSTICS_SOURCE)
@@ -918,7 +1018,7 @@ fn maven_launch_projects<'a>(
         }
         projects.push(p);
         for dep in &p.dependencies {
-            if !dep.resolved() || (dep.scope == "test" && (!test || p.pom != start.pom)) {
+            if !dep.resolved() || dep.scope == "system" || (dep.scope == "test" && (!test || p.pom != start.pom)) {
                 continue;
             }
             if let Some(upstream) = reactor.iter().find(|u| {
@@ -1336,6 +1436,73 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    fn xcodebuild_messages_once_per_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Warn.swift");
+        std::fs::write(&file, "func f() -> Int {\n    var count = 1\n    return count\n}\n").unwrap();
+        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let warning = format!("{}:2:9: warning: variable 'count' was never mutated", file.display());
+        let mut out = Vec::new();
+        // One copy per architecture, then the linker's per-architecture lists.
+        for line in [
+            warning.as_str(),
+            "SwiftCompile normal arm64 Compiling\\ Warn.swift",
+            warning.as_str(),
+            "Undefined symbols for architecture x86_64:",
+            "  \"_sym\", referenced from:",
+            "ld: symbol(s) not found for architecture x86_64",
+            "Undefined symbols for architecture arm64:",
+            "  \"_sym\", referenced from:",
+        ] {
+            out.extend(x.feed(line));
+        }
+        out.extend(x.finish());
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].path.clone().map(PathBuf::from), Some(file));
+        // `count`, 0-based, underlined.
+        assert_eq!(out[0].range, Some(Range::new(Pos::new(1, 8), Pos::new(1, 13))));
+        assert_eq!(
+            (out[1].path.is_none(), out[1].text.as_str()),
+            (true, "Undefined symbols\n\"_sym\", referenced from:")
+        );
+    }
+
+    #[test]
+    fn xcodebuild_messages_stop_at_the_build_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut x = XcodebuildMessages::new(tmp.path(), tmp.path());
+        let mut out = Vec::new();
+        // An Xcode run configuration's output: the build, then the app's own console.
+        for line in [
+            "/p/Demo/Demo.xcodeproj: Demo: ld: warning: Could not find or use auto-linked framework 'UIUtilities'",
+            "** BUILD SUCCEEDED **",
+            "error: request failed",
+            "warning: low memory",
+            "Demo/ContentView.swift:12: Fatal error: Unexpectedly found nil while unwrapping an Optional value",
+        ] {
+            out.extend(x.feed(line));
+        }
+        out.extend(x.finish());
+        let texts: Vec<_> = out.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["Could not find or use auto-linked framework 'UIUtilities'"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xcodebuild_paths_through_a_symlink_map_to_the_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("Demo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("A.swift"), "let x = y\n").unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut x = XcodebuildMessages::new(&root, &root);
+        x.feed(&format!("{}/A.swift:1:9: error: cannot find 'y' in scope", link.display()));
+        let out = x.finish();
+        assert_eq!(out[0].path.clone().map(PathBuf::from), Some(root.join("A.swift")));
+    }
+
     /// Launch outputs use the platform separator throughout, so they compare equal to
     /// the same directories as JDT LS reports them.
     #[test]
@@ -1527,6 +1694,15 @@ mod tests {
         let p =
             plan(&cm, &BuildModel::default(), BuildKind::Rebuild, None, None, None, &CancellationToken::new()).unwrap();
         assert_eq!(
+            p.steps[0].args,
+            ["-S", ".", "-B", "cmake-build-release", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+            "configured again, as it was, when it has no File API reply"
+        );
+        assert!(cm.join("cmake-build-release/.cmake/api/v1/query/client-openidea/codemodel-v2").is_file());
+        std::fs::create_dir_all(cm.join("cmake-build-release").join(ide_core::cmake_file_api::REPLY)).unwrap();
+        let p =
+            plan(&cm, &BuildModel::default(), BuildKind::Rebuild, None, None, None, &CancellationToken::new()).unwrap();
+        assert_eq!(
             args(&p),
             [format!("--build cmake-build-release --config Debug --clean-first {jobs}")],
             "a configured directory is reused"
@@ -1559,6 +1735,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.steps[0].args[..4], ["-S", ".", "-B", "cmake-build-debug"]);
+        let preset = CMakeProfile {
+            build_dir: "out/dev".into(),
+            preset: Some(ide_core::settings::CMakePresetRef {
+                configure: "dev".into(),
+                build: Some("dev-build".into()),
+                ..Default::default()
+            }),
+            ..CMakeProfile::default()
+        };
+        let p = plan(
+            &cm,
+            &BuildModel::default(),
+            BuildKind::Build,
+            None,
+            Some(std::slice::from_ref(&preset)),
+            None,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            args(&p),
+            [
+                "--preset dev -DCMAKE_EXPORT_COMPILE_COMMANDS=ON".to_owned(),
+                format!("--build --preset dev-build {jobs}")
+            ],
+            "a preset profile configures and builds with its presets"
+        );
 
         let siblings = tmp.path().join("siblings");
         write(&siblings, "core/pom.xml", "<project><artifactId>core</artifactId></project>");

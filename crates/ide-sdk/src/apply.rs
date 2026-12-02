@@ -6,7 +6,7 @@ use crate::exec::{path_with, search_path, which};
 use crate::npm::{has_ts_api, native_typescript, own_typescript};
 use crate::{angular, astro, godot, pinned, vue};
 use crate::{bin_dir, exe, venv_of};
-use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings};
+use ide_core::settings::{InspectionLevel, InspectionSettings, LanguageServerSettings, Settings, TsServerLog};
 use ide_core::version_managers::Tool;
 use ide_core::{IdeError, IdeResult};
 use ide_language::{LanguageConfig, LanguageServerConfig};
@@ -1508,6 +1508,14 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "vtsls" && memory > 0 {
         merge_init_options(cfg, json!({ "typescript": { "tsserver": { "maxTsServerMemory": memory } } }));
     }
+    if name == "vtsls" {
+        // Move to File asks the IDE for the target file (vtsls hides the action by default).
+        merge_init_options(cfg, json!({ "vtsls": { "enableMoveToFileCodeAction": true } }));
+        let log = s.languages.typescript.tsserver_log;
+        if log != TsServerLog::Off {
+            merge_init_options(cfg, json!({ "typescript": { "tsserver": { "log": log } } }));
+        }
+    }
     if name == "vtsls"
         && cfg.tsserver_project
         && !server_root.ancestors().any(|d| d.join("tsconfig.json").is_file() || d.join("jsconfig.json").is_file())
@@ -1654,6 +1662,20 @@ pub fn configure_css_modules(cfg: &mut LanguageServerConfig, server_root: &Path,
     true
 }
 
+/// Registers `@styled/typescript-styled-plugin` (installed under `location`) as a vtsls global
+/// plugin when a package.json at, above or below `server_root` depends on styled-components or
+/// emotion (#6900). No-op elsewhere, and without the plugin (`None`).
+pub fn configure_styled(cfg: &mut LanguageServerConfig, server_root: &Path, location: Option<&Path>) -> bool {
+    if cfg.name != "vtsls" || !cfg.tsserver_project {
+        return false;
+    }
+    let Some(location) = location.filter(|_| crate::styled::used(server_root)) else {
+        return false;
+    };
+    push_global_plugin(cfg, crate::styled::tsserver_plugin(location));
+    true
+}
+
 /// Adds `plugin` to vtsls' `globalPlugins`, replacing an entry of the same name.
 fn push_global_plugin(cfg: &mut LanguageServerConfig, plugin: Value) {
     insert_global_plugin(cfg, plugin, None);
@@ -1789,6 +1811,7 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
         resync_on_configuration: false,
+        ignored_progress_token_prefixes: vec![],
         display_name: None,
         pinned: None,
     }
@@ -1993,8 +2016,7 @@ pub fn run_target<'a>(config: &RunConfig, settings: &'a Settings) -> Option<&'a 
 }
 
 fn is_python_config(config: &RunConfig, program: &str) -> bool {
-    matches!(config.kind.as_str(), "python" | "pytest" | "unittest" | "doctest" | "django-test")
-        || is_python_command(program)
+    ide_run::is_python_kind(&config.kind) || is_python_command(program)
 }
 
 /// Whether the configuration's `JAVA_HOME` is the one Settings choose (the Maven runner JRE,
@@ -2107,7 +2129,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
         resolve_run_command(c, root, s);
         let mut path_dirs: Vec<PathBuf> = Vec::new();
         match c.kind.as_str() {
-            "python" | "pytest" | "unittest" | "doctest" | "django-test" => {
+            kind if ide_run::is_python_kind(kind) => {
                 let command = Path::new(&c.command);
                 let own = !c.detected && command.components().count() > 1 && is_python_command(&c.command);
                 let python = if own {
@@ -2125,10 +2147,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                     let runner_options = runner
                         && c.args.first().map(String::as_str) == Some("run")
                         && c.args.get(1).is_some_and(|a| a.starts_with('-'));
-                    if matches!(c.kind.as_str(), "python" | "unittest" | "doctest" | "django-test")
-                        && !runner_options
-                        && (runner || is_python_command(&c.command))
-                    {
+                    if c.kind != "pytest" && !runner_options && (runner || is_python_command(&c.command)) {
                         if runner && c.args.first().map(String::as_str) == Some("run") {
                             // `uv run python …` → `<interpreter> …`
                             let skip = if c.args.get(1).is_some_and(|a| is_python_command(a)) { 2 } else { 1 };
@@ -2419,6 +2438,11 @@ pub fn terminal_activation(root: &Path, s: &Settings, shell: &str) -> Option<Str
         _ => "activate",
     };
     script(target).is_file().then_some(line)
+}
+
+/// The prefix of the conda environment `python` belongs to (it holds `conda-meta/`).
+pub fn conda_env_prefix(python: &Path) -> Option<PathBuf> {
+    crate::discover::conda_env_home(python).filter(|env| env.join("conda-meta").is_dir())
 }
 
 /// `conda activate <prefix>` for a conda interpreter, as PyCharm does for a Conda project
@@ -2761,6 +2785,22 @@ mod maven_linkage_tests {
         configure_server(&mut cfg, root, root, &s);
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options.pointer("/typescript/tsserver/maxTsServerMemory"), Some(&json!(6144)));
+    }
+
+    #[test]
+    fn vtsls_offers_move_to_file_and_logs_only_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        let options = |s: &Settings| {
+            let mut cfg = custom_server("vtsls", &LanguageServerSettings::default());
+            configure_server(&mut cfg, tmp.path(), tmp.path(), s);
+            serde_json::to_value(cfg.initialization_options).unwrap()
+        };
+        let off = options(&s);
+        assert_eq!(off.pointer("/vtsls/enableMoveToFileCodeAction"), Some(&json!(true)));
+        assert!(off.pointer("/typescript/tsserver/log").is_none());
+        s.languages.typescript.tsserver_log = TsServerLog::Verbose;
+        assert_eq!(options(&s).pointer("/typescript/tsserver/log"), Some(&json!("verbose")));
     }
 
     #[test]

@@ -1019,27 +1019,34 @@ impl Documents {
         })
     }
 
-    /// An unsaved buffer whose file another program wrote: the watcher event may not have arrived
-    /// yet, so check the stamp now.
+    /// An unsaved buffer whose file another program wrote or deleted: the watcher event may not
+    /// have arrived yet, so check the file now. A deletion is only noticed here (the watcher
+    /// passes documents created and modified paths only), and must not be recreated by autosave.
     fn check_disk_conflict(&self, doc: DocId, st: &mut DocState) {
-        if st.dirty
-            && !st.disk_conflict
-            && st.uri.is_none()
-            && let Ok(meta) = std::fs::metadata(&st.path)
-            && st.changed_on_disk(&meta)
-        {
-            self.disk_conflict(doc, st, &meta);
+        if st.dirty && !st.disk_conflict && st.uri.is_none() {
+            match std::fs::metadata(&st.path) {
+                Ok(meta) if st.changed_on_disk(&meta) => self.disk_conflict(doc, st, Some(&meta)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.disk_conflict(doc, st, None),
+                _ => {}
+            }
         }
     }
 
-    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: &std::fs::Metadata) {
-        st.disk_mtime = ide_vfs::mtime_ms(meta);
-        st.disk_len = meta.len();
+    /// `meta`: the file's new state, `None` when it no longer exists.
+    fn disk_conflict(&self, doc: DocId, st: &mut DocState, meta: Option<&std::fs::Metadata>) {
+        if let Some(meta) = meta {
+            st.disk_mtime = ide_vfs::mtime_ms(meta);
+            st.disk_len = meta.len();
+        }
         st.disk_conflict = true;
         st.external_writes += 1;
         // The text read before no longer matches the file: undoing back to it is not clean.
         st.clean_text = None;
-        self.sink.emit(IdeEvent::DocDiskConflict { doc, path: st.path.to_string_lossy().into_owned() });
+        self.sink.emit(IdeEvent::DocDiskConflict {
+            doc,
+            path: st.path.to_string_lossy().into_owned(),
+            deleted: meta.is_none(),
+        });
     }
 
     fn write(&self, doc: DocId, st: &mut DocState) -> IdeResult<()> {
@@ -1062,6 +1069,19 @@ impl Documents {
                 }
             }
             Ok(())
+        }
+    }
+
+    /// Writes the current buffer with its encoding, BOM, line ending and file-type conversion.
+    fn write_to(st: &DocState, target: &Path) -> IdeResult<f64> {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = st.doc.text_for_save();
+        if st.native_to_ascii {
+            ide_vfs::save_properties_text(target, &text)
+        } else {
+            ide_vfs::save_text(target, &text, &st.encoding, st.has_bom)
         }
     }
 
@@ -1090,15 +1110,7 @@ impl Documents {
             if st.uri.is_none() || !is_untitled(&st.path) {
                 return Err(IdeError::invalid("only an untitled document can be saved to a new path"));
             }
-            let text = st.doc.text_for_save();
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mtime = if st.native_to_ascii {
-                ide_vfs::save_properties_text(&target, &text)?
-            } else {
-                ide_vfs::save_text(&target, &text, &st.encoding, st.has_bom)?
-            };
+            let mtime = Self::write_to(st, &target)?;
             // Re-key the registry before anyone opens the new path in parallel.
             let keys = keys_for(&target);
             {
@@ -1146,6 +1158,35 @@ impl Documents {
             }
             Ok(info)
         })
+    }
+
+    /// Copies the current buffer without changing the source; another open target is never overwritten.
+    pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
+        // Keep the operation lock across the target check and write so opening cannot race the copy.
+        let _operation = self.operations.lock();
+        if is_untitled(target) {
+            return Err(IdeError::invalid("cannot copy over an untitled buffer"));
+        }
+        let target = absolute(target);
+        {
+            let reg = self.registry.lock();
+            match Self::lookup(&reg, &target) {
+                Some(other) if other != doc => {
+                    return Err(IdeError::invalid(format!("{} is already open", target.display())));
+                }
+                Some(_) => return Ok(false),
+                None => {}
+            }
+        }
+        let slot = self.slot(doc)?;
+        let st = slot.lock();
+        if st.closed {
+            return Err(IdeError::not_found(format!("document {doc} is not open")));
+        }
+        if st.uri.is_some() || ide_vfs::is_archive_path(&st.path) {
+            return Err(IdeError::invalid("only a file document can be copied to a new path"));
+        }
+        Self::write_to(&st, &target).map(|_| true)
     }
 
     pub fn has_unsaved_changes(&self) -> bool {
@@ -1372,6 +1413,24 @@ impl Documents {
         ids.into_iter().filter_map(|id| saved(id).ok().flatten()).collect()
     }
 
+    /// The encoding, BOM and line ending the editor shows for a document.
+    fn encoding_state(st: &DocState) -> (String, bool, LineEnding) {
+        (st.encoding.clone(), st.has_bom, st.doc.line_ending())
+    }
+
+    /// The editor reads these at open; no reply carries a change made by a reload back, so
+    /// tell it when `before` no longer holds.
+    fn announce_encoding(&self, doc: DocId, st: &DocState, before: (String, bool, LineEnding)) {
+        if before != Self::encoding_state(st) {
+            self.sink.emit(IdeEvent::DocEncoding {
+                doc,
+                encoding: st.encoding.clone(),
+                has_bom: st.has_bom,
+                line_ending: st.doc.line_ending().name().to_owned(),
+            });
+        }
+    }
+
     /// Load Changes from Disk: drops the buffer's unsaved changes and reads its file again in
     /// the buffer's encoding, after the file changed on disk (`IdeEvent::DocDiskConflict`).
     pub fn discard_and_reload(&self, doc: DocId) -> IdeResult<()> {
@@ -1379,12 +1438,14 @@ impl Documents {
             if st.uri.is_some() || st.binary {
                 return Err(IdeError::invalid("only a file's text can be reloaded from disk"));
             }
+            let before = Self::encoding_state(st);
             let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
             st.synced(loaded.mtime_ms);
             self.set_dirty(doc, st, false);
+            self.announce_encoding(doc, st, before);
             Ok(())
         })
     }
@@ -1542,7 +1603,7 @@ impl Documents {
                     if !st.changed_on_disk(&meta) {
                         return Ok(());
                     }
-                    self.disk_conflict(id, st, &meta);
+                    self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
                 let loaded = if force_clean {
@@ -1558,17 +1619,18 @@ impl Documents {
                     st.native_to_ascii = native_to_ascii;
                     loaded
                 };
-                if loaded.binary || st.binary {
+                if st.binary {
                     st.disk_mtime = loaded.mtime_ms;
                     st.disk_len = disk_len(&st.path);
                     st.disk_conflict = false;
                     return Ok(());
                 }
                 // Keep the text, and keep autosave from writing it over the binary file.
-                if turned_binary(st, &loaded)? {
-                    self.disk_conflict(id, st, &meta);
+                if loaded.binary || turned_binary(st, &loaded)? {
+                    self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
+                let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
                 st.large = loaded.large;
@@ -1576,6 +1638,7 @@ impl Documents {
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
                 st.synced(loaded.mtime_ms);
+                self.announce_encoding(id, st, before);
                 Ok(())
             });
             if let Err(e) = result {

@@ -1,5 +1,6 @@
 /**
- * Navigate › Test / Test Subject (⇧⌘T), Super Method (⌘U), Related Symbol (⌃⌘↑), Next /
+ * Navigate › Test / Test Subject (⇧⌘T), Super Method (⌘U), Related Symbol (⌃⌘↑), Header/Source
+ * (F10, C-family files), Next /
  * Previous Method (⌃⇧↓ / ⌃⇧↑). Editor-side like editor/lsp (whose popups it uses);
  * the file templates are reached through the `templates.newFromTemplate` action.
  */
@@ -12,7 +13,7 @@ import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
 import { showHint } from "@/editor/lsp/hint";
 import { registerActions, executeAction, type Action } from "@/platform/actions";
-import { call, commands, isCancelled, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
+import { call, commands, isCancelled, nextRequestId, type Location, type OutlineItem, type Pos } from "@/platform/ipc";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
@@ -22,7 +23,7 @@ import { registerRelatedProvider, relatedItems } from "@/editor/relatedProviders
 import { createTestFor, gotoTestOrSubject, type TestNavDeps } from "./gotoTest";
 import { componentFileItems } from "./componentFiles";
 import { createPythonTest } from "./pythonCreateTest";
-import { headerSourceItems } from "./headerSource";
+import { headerSourceItems, switchHeaderSource } from "./headerSource";
 import { stubRelatedItems } from "./pythonStubs";
 import { projectPythonHierarchy, pythonSuperDeps } from "./pythonHierarchy";
 import { baseName, memberAt, methodStop, superMethods, topLevelTypeAt, type SuperDeps } from "./structureNav";
@@ -279,6 +280,21 @@ async function gotoStub(view: EditorView) {
   await openCodeLocation(item.path, item.line === undefined ? undefined : { line: item.line, col: item.col ?? 0 });
 }
 
+const C_FAMILY = ["c", "cpp", "objective-c", "objective-cpp"].map((id) => `editorLangId == ${id}`).join(" || ");
+
+/** Navigate › Header/Source: clangd's counterpart, else a file of the same name. */
+async function gotoHeaderSource(view: EditorView) {
+  const ctx = docOf(view);
+  if (!ctx || isVirtualUri(ctx.path)) return;
+  const target = await switchHeaderSource(
+    ctx.path,
+    () => lspRequest(() => commands.lspSwitchSourceHeader(nextRequestId(), ctx.doc)),
+    findFilesNamed,
+  );
+  if (target) await openCodeLocation(target);
+  else showHint(view, tx("No header or source file found"), { tone: "error" });
+}
+
 export function registerNavigationActions(): () => void {
   const unregisterHeaders = registerRelatedProvider((ctx) => headerSourceItems(ctx.path, findFilesNamed));
   const unregisterComponents = registerRelatedProvider((ctx) => componentFileItems(ctx.path, ctx.text, listFiles));
@@ -309,6 +325,11 @@ export function registerNavigationActions(): () => void {
         "styles",
         "stories",
       ],
+    }),
+    editorAction("navigate.headerSource", "Switch Header/Source", gotoHeaderSource, {
+      when: `${EDITOR_WHEN} && (${C_FAMILY})`,
+      keyWhen: C_FAMILY,
+      keywords: ["header", "source", "counterpart", "clangd"],
     }),
     editorAction("navigate.pythonStub", "Stub / Implementation", gotoStub, {
       when: `${EDITOR_WHEN} && editorLangId == python`,

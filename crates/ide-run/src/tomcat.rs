@@ -1027,13 +1027,13 @@ pub fn artifact_is_current(root: &Path, base: &Path, config: &RunConfig, modules
     let id_matches = selected.is_none_or(|id| recorded_id.as_deref().map(str::trim) == Some(id.as_str()));
     let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
     let war = match recorded.filter(|_| id_matches) {
-        Some(war) if war.is_file() && is_war(&war) => war,
+        Some(war) if (war.is_file() && is_war(&war)) || war.is_dir() => war,
         _ => match find_built_war(root, Some(&module)) {
             Some(war) => war,
             None => return false,
         },
     };
-    let Ok(war_time) = fs::metadata(&war).and_then(|m| m.modified()) else { return false };
+    let Some(war_time) = newest_mtime_under(&war) else { return false };
     let mut newest = newest_mtime_under(&module.join("src"));
     // Web content packaged from outside `src` (a custom `warSourceDirectory`, `webResources`
     // directories, a custom Gradle web app dir) also lands in the WAR — the running-session
@@ -1077,12 +1077,10 @@ pub fn deployment(root: &Path, base: &Path, config: &RunConfig, resources_only: 
             let recorded = fs::read_to_string(base.join("artifact-path.txt")).ok().map(|s| PathBuf::from(s.trim()));
             let module = artifact_module_dir(root, config);
             let war = match recorded.filter(|_| id_matches) {
-                Some(war) => {
-                    if war.is_file() && is_war(&war) {
-                        war
-                    } else {
-                        return Err(invalid(format!("The built WAR artifact does not exist: {}", war.display())));
-                    }
+                Some(path) if path.is_file() && is_war(&path) => path,
+                Some(path) if path.is_dir() => return Ok(path),
+                Some(path) => {
+                    return Err(invalid(format!("The built WAR artifact does not exist: {}", path.display())));
                 }
                 None => find_built_war(root, Some(module.as_path())).ok_or_else(|| {
                     invalid("No built WAR artifact found - build the project first, or add 'Build' to Before launch")
@@ -2416,5 +2414,46 @@ mod tests {
         );
         let error = prepare(root, &cache, &mut c).unwrap_err().to_string();
         assert!(error.contains("Two deployments use the application context /"), "{error}");
+    }
+
+    #[test]
+    fn deploys_recorded_exploded_artifact_directory_directly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let home = root.join("Tomcat Home");
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("conf")).unwrap();
+        fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        archive(
+            &home.join("lib/catalina.jar"),
+            &[("org/apache/catalina/util/ServerInfo.properties", "server.info=Apache Tomcat/10.1")],
+        );
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        fs::write(home.join("conf/server.xml"), server).unwrap();
+        let exploded = root.join("out/artifacts/EJSH_war_exploded");
+        fs::create_dir_all(exploded.join("WEB-INF")).unwrap();
+        fs::write(exploded.join("WEB-INF/web.xml"), "<web-app/>").unwrap();
+
+        let mut c = config();
+        for (k, v) in [
+            ("tomcatHome", "Tomcat Home"),
+            ("deployment", "artifact"),
+            ("artifact", "project:EJSH:war exploded"),
+            ("artifactName", "EJSH"),
+        ] {
+            c.extras.params.insert(k.into(), v.into());
+        }
+        let cache = root.join("cache");
+        let base = base_dir(&cache, &c.id);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("artifact-id.txt"), "project:EJSH:war exploded").unwrap();
+        fs::write(base.join("artifact-path.txt"), exploded.to_string_lossy().as_bytes()).unwrap();
+
+        prepare(root, &cache, &mut c).unwrap();
+        let runtime = PathBuf::from(&c.env["CATALINA_BASE"]);
+        let ctx = fs::read_to_string(runtime.join("conf/Catalina/localhost/EJSH.xml")).unwrap();
+        assert!(ctx.contains(&format!("docBase=\"{}\"", escape(&exploded.to_string_lossy()))), "{ctx}");
+        assert!(artifact_is_current(root, &runtime, &c, &[]));
     }
 }

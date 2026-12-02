@@ -100,6 +100,8 @@ function PickerPopup({
   if (names?.current) marked.add(names.current);
   const filter = query.trim().toLocaleLowerCase();
   const matches = names?.available.filter((name) => name.toLocaleLowerCase().includes(filter));
+  const selectableMatches = matches?.filter((name) => name !== names?.current && editableName(name)) ?? [];
+  const allMatchesSelected = selectableMatches.length > 0 && selectableMatches.every((name) => marked.has(name));
   const apply = async () => {
     if (saving) return;
     if (draft === undefined) {
@@ -164,6 +166,21 @@ function PickerPopup({
                 disabled={saving}
                 onChange={(all) => setDraft({ all, names: all ? [] : names.restore() })}
               />
+              {filter && matches?.length ? (
+                <Checkbox
+                  label={tx("Select all filtered")}
+                  checked={allMatchesSelected}
+                  disabled={saving || !selectableMatches.length}
+                  onChange={(checked) => {
+                    const next = new Set(marked);
+                    for (const name of selectableMatches) {
+                      if (checked) next.add(name);
+                      else next.delete(name);
+                    }
+                    setDraft({ all: false, names: names.available.filter((name) => next.has(name)) });
+                  }}
+                />
+              ) : null}
             </div>
             <div className={styles.introspectionNames}>
               {matches?.length ? (

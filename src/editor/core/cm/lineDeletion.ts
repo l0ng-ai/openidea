@@ -1,5 +1,5 @@
 /**
- * IDEA's Delete to Line Start / Delete to Line End, Cut up to Line End (⌃K on macOS),
+ * IDEA's Delete to Line Start / End, Cut up to Line End (⌃K on macOS), Cut Line Backward,
  * Kill to Word Start / End and Hungry Backspace. They work on document lines, not on soft-wrapped rows.
  */
 import { deleteBracketPair } from "@codemirror/autocomplete";
@@ -25,13 +25,24 @@ function toLineStart(state: EditorState, pos: number): Span {
   return { from: pos === line.from ? Math.max(0, pos - 1) : line.from, to: pos };
 }
 
+/** The previous document line's start to the caret; the document start on the first line. */
+function toPreviousLineStart(state: EditorState, pos: number): Span {
+  const line = state.doc.lineAt(pos);
+  return { from: line.number > 1 ? state.doc.line(line.number - 1).from : 0, to: pos };
+}
+
 /** `span` of each caret (or each selection, with `keepSelections`), overlaps merged. */
-function spans(state: EditorState, span: (state: EditorState, pos: number) => Span, keepSelections: boolean) {
-  const ranges = state.selection.ranges.map((r) => {
+function spans(
+  state: EditorState,
+  span: (state: EditorState, pos: number) => Span,
+  keepSelections: boolean,
+  primaryOnly = false,
+) {
+  const ranges = (primaryOnly ? [state.selection.main] : state.selection.ranges).map((r) => {
     const s = keepSelections && !r.empty ? r : span(state, r.head);
     return EditorSelection.range(s.from, s.to);
   });
-  return EditorSelection.create(ranges, state.selection.mainIndex);
+  return EditorSelection.create(ranges, primaryOnly ? 0 : state.selection.mainIndex);
 }
 
 function remove(view: EditorView, spans: EditorSelection, userEvent: string) {
@@ -96,20 +107,20 @@ const toWordEnd =
 let lastCut: { doc: Text; pos: number; text: string } | null = null;
 
 /**
- * Cuts `span` of each caret (a selection is ignored, as in IDEA). Repeated with one caret it
- * collects the cuts into one clipboard entry, like IDEA's kill ring: a `backward` cut goes before
- * the collected text, any other after it.
+ * Cuts `span` of each caret, or only the primary caret with `primaryOnly` (a selection is ignored,
+ * as in IDEA). Repeated with one caret it collects the cuts into one clipboard entry, like IDEA's
+ * kill ring: a `backward` cut goes before the collected text, any other after it.
  */
 const cutTo =
-  (span: (state: EditorState, pos: number) => Span, backward: boolean): Command =>
+  (span: (state: EditorState, pos: number) => Span, backward: boolean, primaryOnly = false): Command =>
   (view) => {
     const { state } = view;
     if (state.readOnly) return false;
-    const s = spans(state, span, false);
+    const s = spans(state, span, false, primaryOnly);
     const cut = s.ranges.filter((r) => !r.empty);
     if (!cut.length) return true;
     let text = cut.map((r) => state.sliceDoc(r.from, r.to)).join(state.lineBreak);
-    const single = state.selection.ranges.length === 1;
+    const single = primaryOnly || state.selection.ranges.length === 1;
     const previous = lastCut;
     if (
       single &&
@@ -129,6 +140,9 @@ const cutTo =
 
 /** Cuts from each caret to its line end (see `toLineEnd`). */
 export const cutToLineEnd = cutTo(toLineEnd, false);
+
+/** IDEA's Cut Line Backward: only the primary caret, from the previous line start (see `toPreviousLineStart`). */
+export const cutLineBackward = cutTo(toPreviousLineStart, true, true);
 
 /** IDEA's Kill to Word Start: cuts from the previous word start (see `toWordStart`) to each caret. */
 export const killToWordStart = (camelHumps: boolean) => cutTo(toWordStart(camelHumps), true);

@@ -35,6 +35,24 @@ pub fn parse(path: &Path) -> Option<WslPath> {
     Some(WslPath { distro: distro.to_owned(), path: format!("/{}", tail.trim_end_matches('/')) })
 }
 
+/// The Linux path of a Windows path seen from `distro`: `C:\a` → `/mnt/c/a` (WSL's default
+/// automount root), `\\wsl.localhost\<distro>\a` → `/a`. `None` for another distro's share,
+/// other network shares and relative paths.
+pub fn linux_path(path: &Path, distro: &str) -> Option<String> {
+    if let Some(w) = parse(path) {
+        return w.distro.eq_ignore_ascii_case(distro).then_some(w.path);
+    }
+    let s = path.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let mut chars = s.chars();
+    let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+    let rest = chars.as_str().strip_prefix(':')?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    Some(format!("/mnt/{}{}", drive.to_ascii_lowercase(), rest.trim_end_matches('/')))
+}
+
 /// A distro name `wsl.exe -d` can be given safely: Windows creates them from letters, digits,
 /// `.`, `_` and `-`. A leading `-` would be read as an option, so it is refused too.
 pub fn is_valid_distro(name: &str) -> bool {
@@ -86,6 +104,57 @@ pub fn list_distros() -> Vec<String> {
     Vec::new()
 }
 
+/// Where this machine reads `distro`'s file system.
+pub fn share_root(distro: &str) -> std::path::PathBuf {
+    format!(r"\\wsl.localhost\{distro}").into()
+}
+
+/// The names of a Linux path, `.` dropped and `..` taking the name before it.
+pub fn path_parts(linux: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    for c in linux.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if c == ".." {
+            parts.pop();
+        } else {
+            parts.push(c);
+        }
+    }
+    parts
+}
+
+/// Where this machine reads the absolute path `linux` of `distro`: a drive mounted at
+/// `/mnt/<drive>` is read directly, anything else through [`share_root`]. `..` goes up
+/// within `linux`, never above the drive or the share.
+pub fn windows_path(linux: &str, distro: &str) -> std::path::PathBuf {
+    let parts = path_parts(linux);
+    let base = match parts.as_slice() {
+        ["mnt", drive, ..] if drive.len() == 1 && drive.chars().all(|c| c.is_ascii_alphabetic()) => {
+            let base = std::path::PathBuf::from(format!("{}:\\", drive.to_ascii_uppercase()));
+            return parts[2..].iter().fold(base, |p, c| p.join(c));
+        }
+        _ => share_root(distro),
+    };
+    parts.iter().fold(base, |p, c| p.join(c))
+}
+
+/// Runs `args` in `distro` without its shell and returns the standard output; a failed
+/// run is an error with its output. `wsl.exe`'s own messages are UTF-16: their NULs go.
+pub fn exec(distro: &str, args: &[&str], timeout: std::time::Duration) -> crate::IdeResult<String> {
+    use crate::cli_process::{CliTool, Decoding};
+    if !is_valid_distro(distro) {
+        return Err(crate::IdeError::invalid(format!("'{distro}' is not a WSL distribution name")));
+    }
+    let mut cmd = std::process::Command::new(EXE);
+    cmd.args(["-d", distro, "--exec"]).args(args);
+    let out = CliTool::new(EXE, Decoding::Utf8Lossy).run(cmd, timeout, None)?;
+    let (stdout, stderr) = (out.stdout.replace('\0', ""), out.stderr.replace('\0', ""));
+    if out.success {
+        return Ok(stdout);
+    }
+    let detail = if stderr.trim().is_empty() { stdout.trim() } else { stderr.trim() };
+    Err(crate::IdeError::internal(format!("{EXE} -d {distro} --exec {}: {detail}", args.first().unwrap_or(&""))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +170,21 @@ mod tests {
         assert_eq!(p("//wsl.localhost/Ubuntu-24.04/home/me/app"), want);
         assert_eq!(p(r"\\wsl$\Ubuntu-24.04\home\me\app\"), want);
         assert_eq!(p(r"\\?\UNC\WSL.LOCALHOST\Ubuntu-24.04\home\me\app"), want);
+    }
+
+    #[test]
+    fn windows_paths_map_onto_the_distro() {
+        let l = |s: &str| linux_path(Path::new(s), "Ubuntu");
+        assert_eq!(l(r"C:\Users\me\app"), Some("/mnt/c/Users/me/app".into()));
+        assert_eq!(l(r"D:\"), Some("/mnt/d".into()));
+        assert_eq!(l("e:/work/x/"), Some("/mnt/e/work/x".into()));
+        assert_eq!(l(r"\\?\C:\proj"), Some("/mnt/c/proj".into()));
+        assert_eq!(l(r"\\wsl.localhost\ubuntu\home\me"), Some("/home/me".into()));
+        assert_eq!(l(r"\\wsl$\Debian\home\me"), None);
+        assert_eq!(l(r"\\server\share\a"), None);
+        assert_eq!(l(r"C:relative"), None);
+        assert_eq!(l("app"), None);
+        assert_eq!(l("/home/me"), None);
     }
 
     #[test]
@@ -125,6 +209,14 @@ mod tests {
             parse_distro_list(&utf16("Windows Subsystem for Linux has no installed distributions.\r\n")).is_empty()
         );
         assert!(parse_distro_list(b"").is_empty());
+    }
+
+    #[test]
+    fn linux_paths_are_read_on_their_drive_or_through_the_share() {
+        use std::path::PathBuf;
+        assert_eq!(windows_path("/mnt/d/lib/../x.py", "U"), PathBuf::from("D:\\").join("x.py"));
+        assert_eq!(windows_path("/usr/lib/a.py", "U"), share_root("U").join("usr").join("lib").join("a.py"));
+        assert_eq!(windows_path("/mnt/wsl/x", "U"), share_root("U").join("mnt").join("wsl").join("x"));
     }
 
     #[test]

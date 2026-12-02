@@ -89,7 +89,7 @@ export function GraphCell({
           strokeWidth={10}
           style={{ pointerEvents: "stroke" }}
           role={actionable ? "button" : undefined}
-          tabIndex={actionable ? 0 : undefined}
+          tabIndex={actionable ? -1 : undefined}
           aria-label={actionable ? label : undefined}
           onMouseEnter={() => onHover?.(s.edge ?? `${s.source ?? ""}\0${target ?? ""}`)}
           onMouseMove={() => onHover?.(s.edge ?? `${s.source ?? ""}\0${target ?? ""}`)}
@@ -124,7 +124,7 @@ export function GraphCell({
       {row.down.map((s, i) => draw(s, i, false))}
       <g
         role={onNode ? "button" : undefined}
-        tabIndex={onNode ? 0 : undefined}
+        tabIndex={onNode ? -1 : undefined}
         aria-label={onNode ? tx("Collapse or expand this branch") : undefined}
         onMouseDown={(e) => e.stopPropagation()}
         onMouseEnter={() => row.id && onHover?.(`node:${row.id}`)}

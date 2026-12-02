@@ -27,7 +27,7 @@ import { observeElementOffset, observeElementRect, useVirtualizer } from "@tanst
 import { Icon, type IconName } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import { Spinner } from "./Feedback";
-import { Scrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
+import { Scrollbar, hideNativeHorizontalScrollbar, hideNativeScrollbar, scrollNow } from "./Scrollbar";
 import { IconButton } from "./Button";
 import { fuzzyMatch } from "./match";
 import { acquirePopup } from "./popupState";
@@ -76,6 +76,8 @@ export interface TreeHandle {
   reveal(key: string): boolean;
   /** Scrolls the row with `key` into view without changing the selection. */
   scrollIntoView(key: string): void;
+  /** Centers the selected lead row without changing the selection. */
+  centerSelection(): void;
   clearSelection(): void;
   leadKey(): string | null;
   /** Selects the next (1) / previous (-1) row, for a filter field that keeps the focus (Settings search). */
@@ -87,6 +89,15 @@ export interface TreeHandle {
    * `skipSubtree`: forward, ignore the lead's descendants (after excluding a group).
    */
   selectOccurrence(dir: 1 | -1, options?: { skipSubtree?: boolean }): TreeOccurrence | null;
+}
+
+const focusedTrees = new WeakMap<HTMLElement, TreeHandle>();
+let focusedTree: HTMLElement | null = null;
+
+/** IDEA's Scroll Tree to Center: the focused tree's selected row, without selecting anything else. */
+export function scrollFocusedTreeToCenter(): void {
+  const handle = focusedTree ? focusedTrees.get(focusedTree) : null;
+  handle?.centerSelection();
 }
 
 export interface TreeProps<T> {
@@ -156,6 +167,8 @@ export interface TreeProps<T> {
   empty?: ReactNode;
   /** Rows wider than the pane scroll horizontally instead of clipping. */
   horizontalScroll?: boolean;
+  /** Use a fading horizontal overlay and follow the dominant wheel axis. */
+  overlayHorizontalScrollbar?: boolean;
   /** Optional display reordering between siblings; the caller owns the order. */
   reorder?: TreeReorder<T>;
   /** Rows can be dragged to other components: what dragging `nodes` (the pressed row, or the
@@ -315,6 +328,7 @@ export function Tree<T>(props: TreeProps<T>) {
   const [onlyMatches, setOnlyMatches] = useState(false);
   const filterMatches = speedSearchMode === "filter" || (speedSearchField && onlyMatches);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const localHandleRef = useRef<TreeHandle | null>(null);
   const baseId = useId();
 
   const allRows = useMemo(() => {
@@ -371,6 +385,7 @@ export function Tree<T>(props: TreeProps<T>) {
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
   const contentWidth = useContentWidth(scrollRef, rows, !!props.horizontalScroll);
+  const horizontalOverlay = !!props.horizontalScroll && !!props.overlayHorizontalScrollbar;
   const reordering = useTreeReorder(scrollRef, rows, emptyState ? undefined : props.reorder);
   // aria-posinset / aria-setsize among visible siblings (rows are virtualised).
   const positions = useMemo(() => siblingPositions(rows), [rows]);
@@ -398,6 +413,8 @@ export function Tree<T>(props: TreeProps<T>) {
     const wrap = tree?.parentElement;
     if (!tree || !wrap) return;
 
+    let recentWheel: { time: number; x: number; y: number }[] = [];
+
     // A compositor wheel scroll can paint beyond the mounted rows before the scroll event.
     const onWheel = (event: WheelEvent) => {
       if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -405,16 +422,26 @@ export function Tree<T>(props: TreeProps<T>) {
       const dy =
         event.deltaY *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientHeight : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
-      const top = tree.scrollTop;
-      if (!dy || (dy < 0 ? top <= 0 : top >= tree.scrollHeight - tree.clientHeight - 1)) return;
       const dx =
         event.deltaX *
         (mode === WheelEvent.DOM_DELTA_PAGE ? tree.clientWidth : mode === WheelEvent.DOM_DELTA_LINE ? rowHeight : 1);
-      if (scrollNow(tree, top + dy, tree.scrollLeft + dx)) event.preventDefault();
+      const { scrollTop, scrollLeft } = tree;
+      if (horizontalOverlay && tree.scrollWidth - tree.clientWidth > 1) {
+        // Match the dominant axis over the recent gesture, including its momentum events.
+        const time = event.timeStamp;
+        recentWheel = recentWheel.filter((input) => time - input.time <= 200);
+        recentWheel.push({ time, x: Math.abs(event.deltaX), y: Math.abs(event.deltaY) });
+        const horizontal = recentWheel.reduce((sum, input) => sum + input.x - input.y, 0) > 0;
+        const moved = scrollNow(tree, scrollTop + (horizontal ? 0 : dy), scrollLeft + (horizontal ? dx : 0));
+        if (moved || (horizontal ? dy : dx)) event.preventDefault();
+        return;
+      }
+      if (!dy || (dy < 0 ? scrollTop <= 0 : scrollTop >= tree.scrollHeight - tree.clientHeight - 1)) return;
+      if (scrollNow(tree, scrollTop + dy, scrollLeft + dx)) event.preventDefault();
     };
     wrap.addEventListener("wheel", onWheel, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheel);
-  }, [emptyState, rowHeight]);
+  }, [emptyState, horizontalOverlay, rowHeight]);
 
   // Keep the keyboard lead in view when the lead changes — not when its index
   // shifts because expanding or collapsing elsewhere inserted rows above it:
@@ -505,60 +532,69 @@ export function Tree<T>(props: TreeProps<T>) {
     }
   };
 
-  useImperativeHandle(handleRef, () => ({
-    focus: () => scrollRef.current?.focus(),
-    reveal: (key: string) => {
-      const i = indexOfKey.get(key);
-      if (i === undefined) return false;
-      setAnchor(key);
-      commitSelection(new Set([key]), key);
-      virtualizer.scrollToIndex(i, { align: "center" });
-      return true;
-    },
-    scrollIntoView: (key: string) => {
-      const i = indexOfKey.get(key);
-      if (i !== undefined) virtualizer.scrollToIndex(i, { align: "auto" });
-    },
-    clearSelection: () => {
-      setAnchor(null);
-      commitSelection(new Set(), null);
-    },
-    leadKey: () => lead,
-    moveSelection: (dir: 1 | -1) => {
-      const key = lead != null && selected.has(lead) ? lead : ([...selected][0] ?? null);
-      const from = key != null ? (indexOfKey.get(key) ?? -1) : -1;
-      const i = from < 0 ? step(-1, 1) : step(from, dir);
-      if (i < 0 || i === from || !rows[i]) return;
-      selectIndex(i);
-      virtualizer.scrollToIndex(i);
-    },
-    selectOccurrence: (dir: 1 | -1, options?: { skipSubtree?: boolean }) => {
-      const found = findOccurrence(
-        roots,
-        lead,
-        dir,
-        { getKey, getChildren, isExpandable, isOccurrence: props.isOccurrence },
-        options?.skipSubtree,
-      );
-      if (!found) return null;
-      const missing = found.ancestors.filter((a) => !expanded.has(getKey(a)));
-      if (missing.length) {
-        const next = new Set(expanded);
-        for (const a of missing) {
-          next.add(getKey(a));
-          props.onExpandedChange?.(new Set(next), a, true);
+  useImperativeHandle(handleRef ?? localHandleRef, () => {
+    const handle: TreeHandle = {
+      focus: () => scrollRef.current?.focus(),
+      reveal: (key: string) => {
+        const i = indexOfKey.get(key);
+        if (i === undefined) return false;
+        setAnchor(key);
+        commitSelection(new Set([key]), key);
+        virtualizer.scrollToIndex(i, { align: "center" });
+        return true;
+      },
+      scrollIntoView: (key: string) => {
+        const i = indexOfKey.get(key);
+        if (i !== undefined) virtualizer.scrollToIndex(i, { align: "auto" });
+      },
+      centerSelection: () => {
+        const i = lead != null ? indexOfKey.get(lead) : -1;
+        if (i !== undefined && i >= 0) virtualizer.scrollToIndex(i, { align: "center" });
+      },
+      clearSelection: () => {
+        setAnchor(null);
+        commitSelection(new Set(), null);
+      },
+      leadKey: () => lead,
+      moveSelection: (dir: 1 | -1) => {
+        const key = lead != null && selected.has(lead) ? lead : ([...selected][0] ?? null);
+        const from = key != null ? (indexOfKey.get(key) ?? -1) : -1;
+        const i = from < 0 ? step(-1, 1) : step(from, dir);
+        if (i < 0 || i === from || !rows[i]) return;
+        selectIndex(i);
+        virtualizer.scrollToIndex(i);
+      },
+      selectOccurrence: (dir: 1 | -1, options?: { skipSubtree?: boolean }) => {
+        const found = findOccurrence(
+          roots,
+          lead,
+          dir,
+          { getKey, getChildren, isExpandable, isOccurrence: props.isOccurrence },
+          options?.skipSubtree,
+        );
+        if (!found) return null;
+        const missing = found.ancestors.filter((a) => !expanded.has(getKey(a)));
+        if (missing.length) {
+          const next = new Set(expanded);
+          for (const a of missing) {
+            next.add(getKey(a));
+            props.onExpandedChange?.(new Set(next), a, true);
+          }
+          if (!expandedControlled) setExpandedInner(next);
         }
-        if (!expandedControlled) setExpandedInner(next);
-      }
-      const key = getKey(found.node);
-      const sel = new Set([key]);
-      setAnchor(key);
-      if (!selectedControlled) setSelectedInner(sel);
-      setLead(key);
-      props.onSelectionChange?.(sel, found.node);
-      return { key, node: found.node, index: found.index, total: found.total };
-    },
-  }));
+        const key = getKey(found.node);
+        const sel = new Set([key]);
+        setAnchor(key);
+        if (!selectedControlled) setSelectedInner(sel);
+        setLead(key);
+        props.onSelectionChange?.(sel, found.node);
+        return { key, node: found.node, index: found.index, total: found.total };
+      },
+    };
+    const element = scrollRef.current;
+    if (element) focusedTrees.set(element, handle);
+    return handle;
+  });
 
   const findMatch = (from: number, dir: 1 | -1, inclusive: boolean, q = query, wrap = true): number => {
     if (!q) return -1;
@@ -734,7 +770,17 @@ export function Tree<T>(props: TreeProps<T>) {
     endSearch();
     if (e.shiftKey) selectIndex(i, "range");
     else if (e.metaKey || e.ctrlKey) selectIndex(i, "toggle");
-    else selectIndex(i);
+    else if (multiSelect && selected.size > 1 && selected.has(rows[i]!.key)) {
+      // Pressing a row of a multi-selection keeps the selection so a drag carries all of it;
+      // a release without moving (a plain click) narrows it to the row.
+      const x0 = e.clientX;
+      const y0 = e.clientY;
+      const up = (u: globalThis.MouseEvent) => {
+        window.removeEventListener("mouseup", up, true);
+        if (Math.abs(u.clientX - x0) < 4 && Math.abs(u.clientY - y0) < 4) selectIndex(i);
+      };
+      window.addEventListener("mouseup", up, true);
+    } else selectIndex(i);
   };
 
   const leadRow = leadIndex >= 0 ? rows[leadIndex] : undefined;
@@ -748,16 +794,22 @@ export function Tree<T>(props: TreeProps<T>) {
   const { focusContext } = props;
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (!focusContext || !element) return;
+    if (!element) return;
     let focused = false;
     const focus = () => {
       focused = true;
-      setContext(focusContext, true);
+      focusedTree = element;
+      setContext("treeFocus", true);
+      if (focusContext) setContext(focusContext, true);
     };
     const blur = () => {
       if (!focused) return;
       focused = false;
-      setContext(focusContext, false);
+      if (focusedTree === element) {
+        focusedTree = null;
+        setContext("treeFocus", false);
+      }
+      if (focusContext) setContext(focusContext, false);
     };
     element.addEventListener("focus", focus);
     element.addEventListener("blur", blur);
@@ -765,6 +817,7 @@ export function Tree<T>(props: TreeProps<T>) {
     return () => {
       element.removeEventListener("focus", focus);
       element.removeEventListener("blur", blur);
+      focusedTrees.delete(element);
       // Removing a focused tree can skip blur, leaving its shortcuts active.
       blur();
     };
@@ -785,7 +838,7 @@ export function Tree<T>(props: TreeProps<T>) {
             : undefined
         }
         tabIndex={0}
-        className={clsx(styles.tree, hideNativeScrollbar)}
+        className={clsx(styles.tree, hideNativeScrollbar, horizontalOverlay && hideNativeHorizontalScrollbar)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onBlur={(e) => {
@@ -931,6 +984,7 @@ export function Tree<T>(props: TreeProps<T>) {
         </div>
       </div>
       <Scrollbar target={scrollRef} contentHeight={contentHeight} />
+      {horizontalOverlay && <Scrollbar target={scrollRef} contentWidth={contentWidth} horizontal />}
       {searching &&
         (speedSearchField ? (
           // Typing stays in the tree: a press here must not take its focus, which would end the search.

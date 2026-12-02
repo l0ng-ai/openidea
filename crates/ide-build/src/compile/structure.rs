@@ -4,7 +4,8 @@
 //! same way into the test output, which also sees the production classes.
 use super::*;
 use ide_core::settings::{
-    ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings,
+    ArtifactConfig, ArtifactKind, DependencyScope, ModuleStructureSettings, ProjectStructureSettings, jar_files,
+    split_jar_glob,
 };
 use std::fs;
 
@@ -104,13 +105,17 @@ fn library_entries(root: &Path, ps: &ProjectStructureSettings, test: bool) -> Ve
             module_deps.iter().find(|d| d.kind == "library" && d.target == lib.name).map_or(lib.scope, |d| d.scope);
         if wanted(scope) {
             for class in &lib.classes {
-                add(class_entry(root, class));
+                for entry in class_entries(root, class) {
+                    add(entry);
+                }
             }
         }
     }
     for dep in module_deps.iter().filter(|d| d.kind == "library" && wanted(d.scope)) {
         if !ps.libraries.iter().any(|l| l.name == dep.target) && !dep.target.trim().is_empty() {
-            add(class_entry(root, &dep.target));
+            for entry in class_entries(root, &dep.target) {
+                add(entry);
+            }
         }
     }
     for facet in ps.facets.iter().filter(|f| f.kind == "web") {
@@ -133,29 +138,50 @@ fn web_root(root: &Path, facet: &ide_core::settings::FacetConfig) -> PathBuf {
     root.join(dir)
 }
 
-/// The class archives and folders of a library path (`lib/*.jar` lists the folder's jars).
-fn library_files(root: &Path, value: &str) -> Vec<PathBuf> {
-    let entry = class_entry(root, value);
-    match entry.strip_suffix('*') {
-        Some(dir) => {
-            let mut jars: Vec<PathBuf> = fs::read_dir(dir)
-                .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jar")).collect())
-                .unwrap_or_default();
-            jars.sort();
-            jars
+/// The folders under `dir` (itself included) that hold `.jar` files, in walk order.
+fn jar_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for jar in jar_files(dir, true) {
+        if let Some(parent) = jar.parent().filter(|p| !dirs.iter().any(|d| d == p)) {
+            dirs.push(parent.to_path_buf());
         }
-        None => vec![PathBuf::from(entry)],
     }
+    dirs
 }
 
-/// A classpath entry for a library path: a folder of jars (`lib/*`) stays a wildcard javac expands.
-fn class_entry(root: &Path, value: &str) -> String {
-    let path = root.join(value.trim());
-    let text = path.to_string_lossy().into_owned();
-    if text.ends_with("/*.jar") || text.ends_with("\\*.jar") {
-        return text[..text.len() - 4].to_owned();
+/// The class archives and folders of a library path (`lib/*.jar`, `lib/**/*.jar`, or a folder
+/// containing JARs expands to those JARs; a folder without JARs stays a class folder).
+fn library_files(root: &Path, value: &str) -> Vec<PathBuf> {
+    if let Some((base, recursive)) = split_jar_glob(value) {
+        return jar_files(&root.join(base), recursive);
     }
-    text
+    let path = root.join(value.trim());
+    if path.is_dir() {
+        let jars = jar_files(&path, true);
+        if !jars.is_empty() {
+            return jars;
+        }
+    }
+    vec![path]
+}
+
+/// Classpath entries for a library path: `lib/*.jar` stays `lib/*` for javac to expand; a
+/// directory containing JARs expands to `<dir>/*` per folder holding JARs.
+fn class_entries(root: &Path, value: &str) -> Vec<String> {
+    let wildcard = |dir: &Path| format!("{}{}*", dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+    if let Some((base, recursive)) = split_jar_glob(value) {
+        let dir = root.join(base);
+        let dirs = if recursive { jar_dirs(&dir) } else { Vec::new() };
+        return if dirs.is_empty() { vec![wildcard(&dir)] } else { dirs.iter().map(|d| wildcard(d)).collect() };
+    }
+    let path = root.join(value.trim());
+    if path.is_dir() {
+        let dirs = jar_dirs(&path);
+        if !dirs.is_empty() {
+            return dirs.iter().map(|d| wildcard(d)).collect();
+        }
+    }
+    vec![path.to_string_lossy().into_owned()]
 }
 
 fn classpath(entries: &[String]) -> String {
@@ -440,7 +466,10 @@ pub fn structure_web_artifacts(ps: &ProjectStructureSettings) -> Vec<&ArtifactCo
     ps.artifacts.iter().filter(|a| matches!(a.kind, ArtifactKind::War | ArtifactKind::WarExploded)).collect()
 }
 
-/// A build of `artifact` into the WAR `war` (Tomcat's deployment), compiling first.
+/// A build of `artifact` for Tomcat's deployment, compiling production classes first.
+/// When `war` is `Some`, packs a WAR archive at that path; when `None`, writes to the
+/// artifact's own output (`artifact_file`: a `.war` archive for `War`, or the exploded
+/// directory for `WarExploded`).
 #[allow(clippy::too_many_arguments)]
 pub fn structure_war_plan(
     root: &Path,
@@ -449,7 +478,7 @@ pub fn structure_war_plan(
     jdk: Option<&StructureJdk>,
     language_level: &str,
     artifact: &ArtifactConfig,
-    war: &Path,
+    war: Option<&Path>,
     cache: &Path,
 ) -> IdeResult<BuildPlan> {
     let mut plan = structure_plan(root, ps, roots, jdk, language_level, BuildKind::Build, cache)?
@@ -459,7 +488,7 @@ pub fn structure_war_plan(
     plan.steps.retain(|s| !s.args.iter().any(|a| a.ends_with("test.args")));
     plan.steps
         .retain(|s| !matches!(&s.action, Some((Action::CopyResources { to, .. }, _)) if !to.starts_with(&main_out)));
-    plan.steps.extend(artifact_steps(root, ps, artifact, &main_out, Some(war), cache));
+    plan.steps.extend(artifact_steps(root, ps, artifact, &main_out, war, cache));
     plan.title = artifact.name.clone();
     Ok(plan)
 }
@@ -1143,5 +1172,54 @@ mod tests {
             "messages={:?}",
             bad_result.messages
         );
+    }
+
+    #[test]
+    fn expands_jar_directory_libraries_for_javac_and_artifacts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("app");
+        let cache = tmp.path().join("cache");
+        write(&root.join("src/A.java"), "class A {}");
+        write(&root.join("WebRoot/WEB-INF/lib/gson.jar"), "jar1");
+        write(&root.join("WebRoot/WEB-INF/lib/sub/extra.jar"), "jar2");
+        fs::create_dir_all(root.join("plain-classes")).unwrap();
+        write(&root.join("plain-classes/Helper.class"), "");
+
+        let ps = ProjectStructureSettings {
+            libraries: vec![
+                ProjectLibrary {
+                    name: "web-libs".into(),
+                    classes: vec!["WebRoot/WEB-INF/lib".into()],
+                    ..Default::default()
+                },
+                ProjectLibrary { name: "classes".into(), classes: vec!["plain-classes".into()], ..Default::default() },
+            ],
+            artifacts: vec![ArtifactConfig {
+                name: "app:war exploded".into(),
+                kind: ArtifactKind::WarExploded,
+                module: ".".into(),
+                output_directory: "out/artifacts/app_war_exploded".into(),
+                main_class: String::new(),
+                include_libraries: vec!["web-libs".into()],
+            }],
+            ..Default::default()
+        };
+        let roots = StructureRoots { sources: vec![root.join("src")], ..Default::default() };
+        let plan = structure_plan(&root, &ps, &roots, None, "17", BuildKind::Artifacts, &cache).unwrap().unwrap();
+        let javac = &plan.steps[0];
+        let cp = &javac.args[javac.args.iter().position(|a| a == "-cp").unwrap() + 1];
+        let sep = std::path::MAIN_SEPARATOR;
+        assert!(cp.contains(&format!("lib{sep}*")), "expected JAR dir wildcard in cp: {cp}");
+        assert!(cp.contains(&format!("sub{sep}*")), "expected nested JAR dir wildcard in cp: {cp}");
+        assert!(cp.contains("plain-classes") && !cp.contains(&format!("plain-classes{sep}*")), "cp={cp}");
+
+        let layout = plan.steps.iter().find_map(|s| match &s.action {
+            Some((Action::Layout { entries, .. }, _)) => Some(entries),
+            _ => None,
+        });
+        let entries = layout.expect("layout step");
+        assert!(entries.iter().any(|(_, to)| to == Path::new("WEB-INF/lib/gson.jar")), "{entries:?}");
+        assert!(entries.iter().any(|(_, to)| to == Path::new("WEB-INF/lib/extra.jar")), "{entries:?}");
+        assert!(!entries.iter().any(|(_, to)| to == Path::new("WEB-INF/lib/lib")), "{entries:?}");
     }
 }

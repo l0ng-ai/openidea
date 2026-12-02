@@ -1,0 +1,8 @@
+{
+  "evidence-extension": {
+    "overrides": [
+      "$HOME/*",
+      "!$WORKSPACE/*"
+    ]
+  }
+}
