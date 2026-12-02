@@ -283,6 +283,23 @@ impl crate::Host {
             let trusted = self.trust.window_trusted(&project.root).unwrap_or(false);
             let roots = project.content_roots();
             let previous = project.trusted.swap(trusted, std::sync::atomic::Ordering::AcqRel);
+            // Notify workspace windows when an attached-only member's trust changes, even if the
+            // container window's own `window_trusted` boolean did not flip.
+            if let Ok(Some(workspace)) = ide_workspace::workspace::Workspace::load(&project.root) {
+                let mut known = project.member_trust.write();
+                let current_members: std::collections::BTreeSet<PathBuf> =
+                    workspace.projects.into_iter().filter(|m| m != &project.root).collect();
+                known.retain(|k, _| current_members.contains(k));
+                for member in current_members {
+                    let member_trusted = self.trust.trusted(&member).unwrap_or(false);
+                    if known.insert(member.clone(), member_trusted) != Some(member_trusted) {
+                        project.sink.emit(ide_core::IdeEvent::ProjectTrustChanged {
+                            root: member.into(),
+                            trusted: member_trusted,
+                        });
+                    }
+                }
+            }
             if previous == trusted {
                 continue;
             }

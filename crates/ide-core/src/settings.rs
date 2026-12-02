@@ -1538,6 +1538,9 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+    /// trusted projects, or stay in static safe mode.
+    pub mdx_execution: MdxExecutionPolicy,
     /// "Detect commands that can be run right from Markdown files": gutter run icons on
     /// shell code blocks and on command lines in code blocks.
     pub run_commands: bool,
@@ -1550,10 +1553,20 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MdxExecutionPolicy {
+    #[default]
+    Ask,
+    Trusted,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
