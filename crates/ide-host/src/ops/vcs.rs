@@ -47,7 +47,6 @@ static LAST_ROWS: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathB
 /// everything). A working copy that cannot answer (an unreachable server) is logged and
 /// skipped while another backend answered, so it never hides the Git changes; its last rows
 /// stay.
-
 fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>) -> IdeResult<Vec<FileStatus>> {
     let settings = project.settings.effective();
     let repos = project.repos();
@@ -79,6 +78,7 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
     // own paths fails it, so the rows already shown stay instead of vanishing.
     let mut paths_failed = false;
     for backend in &backends {
+        let mut asked: Vec<std::path::PathBuf> = Vec::new();
         let changes = match paths.filter(|p| !p.is_empty()) {
             Some(paths) => {
                 // The paths it owns: not those of a Git repository nested in it.
@@ -101,6 +101,7 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
                     answered = true;
                     continue;
                 }
+                asked = mine.clone();
                 backend.status_paths(&mine)
             }
             None => backend.status(),
@@ -109,9 +110,16 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
             Ok(changes) => {
                 answered = true;
                 let rows: Vec<FileStatus> = changes.into_iter().filter(|f| owner(f) == Some(backend.root())).collect();
-                if paths.is_none_or(|p| p.is_empty()) {
-                    LAST_ROWS.lock().insert(backend.root().to_path_buf(), rows.clone());
+                let mut last = LAST_ROWS.lock();
+                if asked.is_empty() {
+                    last.insert(backend.root().to_path_buf(), rows.clone());
+                } else if let Some(kept) = last.get_mut(backend.root()) {
+                    // A refresh of some paths replaces what is kept of them: a row it no longer
+                    // lists (the file is clean now) must not come back with a failed full status.
+                    kept.retain(|f| !asked.iter().any(|p| f.path.0.starts_with(p)));
+                    kept.extend(rows.iter().cloned());
                 }
+                drop(last);
                 status.extend(rows);
                 STATUS_FAILURES.lock().remove(backend.root());
             }

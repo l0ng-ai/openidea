@@ -729,14 +729,20 @@ async fn a_working_copy_that_cannot_report_is_told() {
 
     // A change of the working copy, read while it still answers.
     std::fs::write(root.join("w.txt"), "w\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "g\n").unwrap();
     let status = vcs::vcs_status(&host, "main").await.unwrap();
     assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
+    // A row a refresh of its path then drops (the file went) does not come back below.
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    let scoped = vcs::vcs_status_paths(&host, "main", vec![root.join("gone.txt")]).await.unwrap();
+    assert!(scoped.is_empty(), "{scoped:?}");
     std::fs::write(&broken, "").unwrap();
     for _ in 0..3 {
         let status = vcs::vcs_status(&host, "main").await.unwrap();
         assert!(status.iter().any(|f| f.path.0.ends_with("tool/g.txt")), "{status:?}");
         // Review of #7266: its rows stay while it cannot answer (they vanished).
         assert!(status.iter().any(|f| f.path.0.ends_with("w.txt")), "{status:?}");
+        assert!(!status.iter().any(|f| f.path.0.ends_with("gone.txt")), "{status:?}");
     }
     let told = told.lock().clone();
     assert_eq!(told.iter().filter(|t| t.starts_with("Changes of ")).count(), 1, "{told:?}");
