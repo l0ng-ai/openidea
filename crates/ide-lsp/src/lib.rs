@@ -809,6 +809,10 @@ impl LspManager {
     /// only files below one, and stands in for no other. One that a server before
     /// it `replaces` is left out while that server serves the file.
     fn servers_for(&self, language: &LanguageId, path: &Path) -> Vec<Arc<Server>> {
+        self.declared_servers_for(language, path, true)
+    }
+
+    fn declared_servers_for(&self, language: &LanguageId, path: &Path, allow_joins: bool) -> Vec<Arc<Server>> {
         let path = &*self.in_project_spelling(path);
         if let Some(servers) = self.arduino_servers(language, path) {
             return servers;
@@ -822,7 +826,10 @@ impl LspManager {
             }
             if let Some(host) = sc.joins.as_deref().map(LanguageId::new).filter(|host| host != language) {
                 // The instance that serves the other language here, when this server is that one.
-                if let Some(server) = self.servers_for(&host, path).into_iter().find(|s| s.name == sc.name) {
+                if allow_joins
+                    && let Some(server) =
+                        self.declared_servers_for(&host, path, false).into_iter().find(|s| s.name == sc.name)
+                {
                     server.add_language(language);
                     out.push(server);
                 }
@@ -872,7 +879,7 @@ impl LspManager {
             }
             let chain = self.language_servers(&host);
             let upto = chain.iter().position(|c| c.name == sc.name).map_or(0, |at| at + 1);
-            for server in self.servers_for(&host, path) {
+            for server in self.declared_servers_for(&host, path, false) {
                 if chain[..upto].iter().any(|c| c.name == server.name) {
                     self.ensure_started(&server);
                 }
@@ -4683,7 +4690,7 @@ impl LspManager {
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
-                        && (configs.iter().any(|c| c.fallback && c.name == a.server.name)
+                        && (configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
                             || (a.server.name == "clangd" && wanted.iter().any(|s| s.name == arduino::SERVER)))
                 })

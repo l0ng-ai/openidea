@@ -9281,6 +9281,28 @@ async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_languag
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_languages_cannot_join_each_others_joined_server() {
+    let h = harness_languages(
+        &[
+            ("tpl", "tp", &[("own", incremental_caps()), ("to-code", incremental_caps())]),
+            ("code", "cd", &[("to-tpl", incremental_caps())]),
+        ],
+        |cfg| {
+            cfg.joins = match cfg.name.as_str() {
+                "to-code" => Some("code".into()),
+                "to-tpl" => Some("tpl".into()),
+                _ => None,
+            };
+        },
+    );
+    std::fs::write(h.root.join("mock.toml"), "").unwrap();
+    h.open("page.tp", "x");
+    h.wait_status("own", ServerStatus::Ready).await;
+    assert!(h.statuses("to-code").is_empty() && h.statuses("to-tpl").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_joining_server_is_left_alone_outside_its_root_markers_and_files() {
     // No root marker of the server above the file: the other language's servers are not
     // started for a template, however they would fare.

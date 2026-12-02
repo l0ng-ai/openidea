@@ -205,7 +205,7 @@ pub struct LanguageServerConfig {
     /// Another language whose server of this name also reads this language's files
     /// (the PHP server on the project's Twig templates and `.env`). The server is
     /// used only below one of its root markers, and only while it is the one that
-    /// language uses there: this language never starts it or asks to install it.
+    /// language uses there. Joins use the other language's direct server definitions.
     #[serde(default)]
     pub joins: Option<String>,
     /// Glob patterns of the files of the language the server reads (`**/lang/**/*.json`);
