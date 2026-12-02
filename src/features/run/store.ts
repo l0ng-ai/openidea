@@ -1419,6 +1419,15 @@ function finishSession(sessionId: string, code: number | null) {
       } catch (e) {
         console.error("run exit listener failed", e);
       }
+      // A Docker run's container outlives the command line that started it (detached): the
+      // type takes over what the Run console would otherwise show.
+      if (code === 0 && !session.backgroundCheck) {
+        try {
+          typeFor(session.config.kind)?.exited?.(session.config, code);
+        } catch (e) {
+          console.error("run exit hook failed", e);
+        }
+      }
     })();
   }, 30);
 }
