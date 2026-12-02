@@ -75,7 +75,7 @@ function registerResultsDestination() {
     registerToolWindow({
       id: DB_OUTPUT_WINDOW,
       title: "Database Output",
-      icon: "db-console",
+      icon: "db-table",
       anchor: "bottom",
       stripe: "onUse",
       sessionContent: true,
