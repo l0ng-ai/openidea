@@ -187,6 +187,7 @@
   "Abort rebase in {name}?": "要中止 {name} 中的变基吗？",
   "Rebase stopped for editing": "变基已暂停，等待编辑",
   "Rebase paused": "变基已暂停",
+  "Cannot paste": "无法粘贴",
   "Cannot undo commit": "无法撤销提交",
   "Cannot edit commit message": "无法编辑提交消息",
   "Cannot rebase": "无法变基",
