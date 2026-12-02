@@ -630,6 +630,7 @@ const ENCODINGS: SelectOption[] = ENCODING_CHOICES.map(([value, label]) => ({ va
 
 const ENCODINGS_PAGE = editorPage({
   id: "editor.fileEncodings",
+  alignFields: true,
   title: "File Encodings",
   order: 27,
   projectScope: true,

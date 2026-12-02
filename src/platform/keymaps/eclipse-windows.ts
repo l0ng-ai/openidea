@@ -178,5 +178,8 @@ export const eclipseWindows: Record<string, string[]> = {
   "toolwindow.resizeUp": [],
   "toolwindow.resizeDown": [],
   "editor.decreaseFontSize": ["Ctrl+-"],
+  // Increase / Decrease Font Size already take these keys, and zoom the focused Markdown preview.
+  "markdown.preview.increaseFontSize": [],
+  "markdown.preview.decreaseFontSize": [],
   "editor.increaseFontSize": ["Ctrl+="],
 };

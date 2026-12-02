@@ -145,6 +145,50 @@ pub struct DockerContainerStats {
     pub pids: String,
 }
 
+/// CPU and memory capacity of the Docker daemon / VM (`docker info`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerHostResources {
+    pub cpus: Option<u32>,
+    pub memory_bytes: Option<u64>,
+    pub operating_system: Option<String>,
+}
+
+/// Effective cgroup resource limits on a Docker container (`HostConfig`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerLimits {
+    /// CPU core limit (`NanoCpus / 1e9`, else `CpuQuota / CpuPeriod`), `None` if unlimited.
+    pub cpus: Option<f64>,
+    /// Memory limit in bytes (`HostConfig.Memory`), `None` if unlimited (`0`).
+    pub memory_bytes: Option<u64>,
+    /// Memory + swap limit in bytes (`HostConfig.MemorySwap`, if > 0).
+    pub memory_swap_bytes: Option<u64>,
+}
+
+/// Exit / OOM state of a Docker container (`State`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerOomState {
+    /// A stopped container whose `State.OOMKilled` flag is set.
+    pub oom_killed: bool,
+    /// Raw `State.OOMKilled` flag reported by Docker.
+    pub oom_killed_flag: bool,
+    pub exit_code: Option<i64>,
+    pub running: bool,
+    pub status: String,
+    pub finished_at: Option<String>,
+}
+
+/// Limits, OOM state and labels extracted from `docker inspect <container>`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerResourceInspect {
+    pub limits: DockerContainerLimits,
+    pub oom: DockerContainerOomState,
+    pub labels: BTreeMap<String, String>,
+}
+
 /// Everything the Services tree shows, fetched in one go.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -473,6 +517,163 @@ pub fn parse_container_stats(text: &str) -> Option<DockerContainerStats> {
     })
 }
 
+/// `docker info --format` template for daemon / VM CPU and memory capacity.
+pub const INFO_FORMAT: &str =
+    r#"{"NCPU":{{json .NCPU}},"MemTotal":{{json .MemTotal}},"OperatingSystem":{{json .OperatingSystem}}}"#;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawInfo {
+    #[serde(rename = "NCPU")]
+    ncpu: Option<u32>,
+    #[serde(rename = "MemTotal")]
+    mem_total: Option<u64>,
+    #[serde(rename = "OperatingSystem")]
+    operating_system: Option<String>,
+}
+
+/// Parses `docker info --format` [`INFO_FORMAT`] or Engine API `GET /info` JSON.
+pub fn parse_info(text: &str) -> Option<DockerHostResources> {
+    let raw: RawInfo = text
+        .lines()
+        .find(|l| l.trim_start().starts_with('{'))
+        .and_then(|l| serde_json::from_str(l).ok())
+        .or_else(|| serde_json::from_str(text).ok())?;
+    Some(DockerHostResources {
+        cpus: raw.ncpu.filter(|&n| n > 0),
+        memory_bytes: raw.mem_total.filter(|&m| m > 0),
+        operating_system: raw.operating_system.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+    })
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawInspect {
+    host_config: RawInspectHostConfig,
+    state: RawInspectState,
+    config: RawInspectConfig,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawInspectHostConfig {
+    nano_cpus: i64,
+    cpu_quota: i64,
+    cpu_period: i64,
+    memory: i64,
+    memory_swap: i64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawInspectState {
+    status: String,
+    running: bool,
+    #[serde(rename = "OOMKilled")]
+    oom_killed: bool,
+    exit_code: Option<i64>,
+    finished_at: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct RawInspectConfig {
+    labels: Option<BTreeMap<String, String>>,
+}
+
+/// Parses resource limits (`HostConfig`), OOM/exit status (`State`) and labels from `docker inspect` JSON
+/// (either a single container object or a 1-element array).
+pub fn parse_container_resource_inspect(text: &str) -> Option<DockerContainerResourceInspect> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let obj = match value {
+        serde_json::Value::Array(mut items) => items.drain(..).next()?,
+        other => other,
+    };
+    let raw: RawInspect = serde_json::from_value(obj).ok()?;
+    let cpus = if raw.host_config.nano_cpus > 0 {
+        Some(raw.host_config.nano_cpus as f64 / 1_000_000_000.0)
+    } else if raw.host_config.cpu_quota > 0 {
+        let period = if raw.host_config.cpu_period > 0 { raw.host_config.cpu_period } else { 100_000 };
+        Some(raw.host_config.cpu_quota as f64 / period as f64)
+    } else {
+        None
+    };
+    let memory_bytes = (raw.host_config.memory > 0).then_some(raw.host_config.memory as u64);
+    let memory_swap_bytes = (raw.host_config.memory_swap > 0).then_some(raw.host_config.memory_swap as u64);
+    let oom_killed_flag = raw.state.oom_killed;
+    let oom_killed = !raw.state.running && oom_killed_flag;
+    let finished_at = (!raw.state.finished_at.is_empty() && !raw.state.finished_at.starts_with("0001-01-01"))
+        .then_some(raw.state.finished_at);
+    Some(DockerContainerResourceInspect {
+        limits: DockerContainerLimits { cpus, memory_bytes, memory_swap_bytes },
+        oom: DockerContainerOomState {
+            oom_killed,
+            oom_killed_flag,
+            exit_code: raw.state.exit_code,
+            running: raw.state.running,
+            status: raw.state.status,
+            finished_at,
+        },
+        labels: raw.config.labels.unwrap_or_default(),
+    })
+}
+
+fn normalize_label_path(path: &str) -> String {
+    let normalized = path.trim().replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() && normalized.starts_with('/') { "/".to_owned() } else { trimmed.to_owned() }
+}
+
+/// Finds the dev container matching `folder` (and optional `config_path`) among `containers`,
+/// preferring running containers and exact config file matches.
+pub fn find_devcontainer_in(
+    containers: &[DockerContainer],
+    folder: &std::path::Path,
+    config_path: Option<&std::path::Path>,
+) -> Option<DockerContainer> {
+    let want_folder = normalize_label_path(&folder.to_string_lossy());
+    let want_canon = std::fs::canonicalize(folder).ok().map(|p| normalize_label_path(&p.to_string_lossy()));
+    let want_cfg = config_path.map(|p| normalize_label_path(&p.to_string_lossy()));
+    let want_cfg_canon =
+        config_path.and_then(|p| std::fs::canonicalize(p).ok()).map(|p| normalize_label_path(&p.to_string_lossy()));
+
+    let mut matches: Vec<(u8, &DockerContainer)> = containers
+        .iter()
+        .filter_map(|c| {
+            let label_folder = c
+                .labels
+                .get("devcontainer.local_folder")
+                .or_else(|| c.labels.get("vsch.local.folder"))
+                .map(|s| normalize_label_path(s))?;
+            let folder_match = label_folder == want_folder
+                || want_canon.as_deref() == Some(label_folder.as_str())
+                || std::fs::canonicalize(&label_folder)
+                    .ok()
+                    .map(|p| normalize_label_path(&p.to_string_lossy()))
+                    .is_some_and(|p| p == want_folder || want_canon.as_deref() == Some(p.as_str()));
+            if !folder_match {
+                return None;
+            }
+            let cfg_score: u8 = match (&want_cfg, c.labels.get("devcontainer.config_file")) {
+                (Some(want), Some(actual)) => {
+                    let norm = normalize_label_path(actual);
+                    if norm == *want || want_cfg_canon.as_deref() == Some(norm.as_str()) {
+                        2
+                    } else {
+                        return None;
+                    }
+                }
+                (Some(_), None) => 1,
+                (None, _) => 1,
+            };
+            let run_score: u8 = if c.running() { 4 } else { 0 };
+            Some((run_score + cfg_score, c))
+        })
+        .collect();
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    matches.into_iter().next().map(|(_, c)| c.clone())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawVolumeUsage {
@@ -659,5 +860,81 @@ mod tests {
         let daemon = r#"{"Type":"daemon","Action":"reload","Actor":{"ID":"d","Attributes":{}}}"#;
         assert_eq!(parse_event(daemon), None);
         assert_eq!(parse_event("not json"), None);
+    }
+
+    #[test]
+    fn parses_docker_info_and_container_resource_inspect() {
+        let info = parse_info(r#"{"NCPU":6,"MemTotal":8589934592,"OperatingSystem":"OrbStack"}"#).unwrap();
+        assert_eq!(
+            info,
+            DockerHostResources {
+                cpus: Some(6),
+                memory_bytes: Some(8 * 1024 * 1024 * 1024),
+                operating_system: Some("OrbStack".into()),
+            }
+        );
+
+        let inspect_nano = r#"[{
+            "HostConfig": { "NanoCpus": 2500000000, "Memory": 4294967296, "MemorySwap": 8589934592 },
+            "State": { "Status": "exited", "Running": false, "OOMKilled": true, "ExitCode": 137, "FinishedAt": "2026-12-02T10:00:00Z" },
+            "Config": { "Labels": { "devcontainer.local_folder": "/work/app" } }
+        }]"#;
+        let parsed = parse_container_resource_inspect(inspect_nano).unwrap();
+        assert_eq!(parsed.limits.cpus, Some(2.5));
+        assert_eq!(parsed.limits.memory_bytes, Some(4 * 1024 * 1024 * 1024));
+        assert_eq!(parsed.limits.memory_swap_bytes, Some(8 * 1024 * 1024 * 1024));
+        assert!(parsed.oom.oom_killed);
+        assert!(parsed.oom.oom_killed_flag);
+        assert_eq!(parsed.oom.exit_code, Some(137));
+
+        // CpuQuota/CpuPeriod fallback. A SIGKILL alone does not identify an OOM exit.
+        let inspect_quota = r#"{
+            "HostConfig": { "NanoCpus": 0, "CpuQuota": 150000, "CpuPeriod": 100000, "Memory": 0, "MemorySwap": -1 },
+            "State": { "Status": "exited", "Running": false, "OOMKilled": false, "ExitCode": 137, "FinishedAt": "0001-01-01T00:00:00Z" },
+            "Config": {}
+        }"#;
+        let parsed_quota = parse_container_resource_inspect(inspect_quota).unwrap();
+        assert_eq!(parsed_quota.limits.cpus, Some(1.5));
+        assert_eq!(parsed_quota.limits.memory_bytes, None);
+        assert_eq!(parsed_quota.limits.memory_swap_bytes, None);
+        assert!(!parsed_quota.oom.oom_killed);
+        assert!(!parsed_quota.oom.oom_killed_flag);
+        assert_eq!(parsed_quota.oom.finished_at, None);
+    }
+
+    #[test]
+    fn finds_matching_devcontainer_preferring_running() {
+        let make = |id: &str, state: &str, folder: &str, cfg: &str| DockerContainer {
+            id: id.into(),
+            name: id.into(),
+            image: "debian".into(),
+            command: "sleep".into(),
+            state: state.into(),
+            status: state.into(),
+            ports: String::new(),
+            created_at: String::new(),
+            compose_project: None,
+            compose_service: None,
+            compose_working_dir: None,
+            compose_files: Vec::new(),
+            mounts: Vec::new(),
+            networks: Vec::new(),
+            labels: BTreeMap::from([
+                ("devcontainer.local_folder".into(), folder.into()),
+                ("devcontainer.config_file".into(), cfg.into()),
+            ]),
+        };
+        let list = vec![
+            make("stopped-c", "exited", "/work/app", "/work/app/.devcontainer/devcontainer.json"),
+            make("running-c", "running", "/work/app", "/work/app/.devcontainer/devcontainer.json"),
+            make("other-c", "running", "/work/other", "/work/other/.devcontainer/devcontainer.json"),
+        ];
+        let found = find_devcontainer_in(
+            &list,
+            std::path::Path::new("/work/app"),
+            Some(std::path::Path::new("/work/app/.devcontainer/devcontainer.json")),
+        )
+        .unwrap();
+        assert_eq!(found.id, "running-c");
     }
 }

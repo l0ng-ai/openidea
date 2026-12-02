@@ -6,6 +6,21 @@ import { documentBanner, EditorBanners, VirtualBanner } from "./Banner";
 
 describe("editor banners", () => {
   it.each([
+    ["codeInsightDisabled", "Code insight is disabled for this file because of its size."],
+    ["tooLarge", "The file is too large: editing and code insight are disabled."],
+  ] as const)("explains the restrictions for %s", (banner, message) => {
+    const off = registerEditorBanner(documentBanner);
+    const path = "/p/large.go";
+    act(() => useDocMeta.setState({ [path]: { banner } as DocMeta }));
+    try {
+      render(<EditorBanners path={path} />);
+      expect(screen.getByRole("status").textContent).toBe(message);
+    } finally {
+      off();
+    }
+  });
+
+  it.each([
     ["jdt://contents/lib.jar/p/Lib.class", true, "Decompiled .class file: sources are not available."],
     ["csharp:/p/App.csproj/decompiled/Lib.cs", true, "Decompiled assembly (read-only)."],
     ["csharp:/p/App.csproj/generated/Lib.g.cs", false, "Library source (read-only)."],

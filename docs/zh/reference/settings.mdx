@@ -138,6 +138,8 @@ exclude = ["**/.git", "**/node_modules", "**/target", "**/dist"]
 | `inlayHints`                             | `true`                           | 显示嵌入提示。                                                                     |
 | `formatOnSave`                           | `false`                          | 保存时重新格式化代码（工具 › 保存时操作）。                                        |
 
+在**编辑器 › 常规**中，`maxCodeInsightFileSizeMb` 控制可启用语法高亮和语言服务器功能的最大文件大小。默认值为 5 MiB，可设置为 1 到 50 之间的整数，重新打开文件后生效。例如，在 `[editor]` 下设置 `maxCodeInsightFileSizeMb = 10`，即可为 9 MiB 的 Go 生成文件启用高亮。
+
 `[editor.general]`、`[editor.appearance]`、`[editor.completion]`、`[editor.tabs]`、`[editor.codeStyle]`、`[editor.encodings]` 等子表保存对应编辑器页面的选项。
 
 项目 `.openidea/settings.toml` 中的 `[editor.encodings.mappings]` 为单个文件或文件夹指定编码。键是相对于项目的路径，使用 `/` 分隔。在状态栏中选择编码时，该文件会被添加到这里；使用 **Convert** 时，在保存文件之后添加。
