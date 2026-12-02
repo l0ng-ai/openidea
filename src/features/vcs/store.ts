@@ -183,6 +183,11 @@ function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): Vc
   return (root && s.kinds[root]) || "git";
 }
 
+/** Hook: the selected repository is a Perforce workspace. */
+export function usePerforce(): boolean {
+  return useVcsKind() === "perforce";
+}
+
 /** Root of the selected repository, which its log's and diffs' repository-relative paths are relative to. */
 export function currentRepoRoot(): string | null {
   const s = useVcs.getState();
