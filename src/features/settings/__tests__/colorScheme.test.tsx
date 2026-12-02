@@ -554,3 +554,23 @@ describe("Git colors", () => {
     expect(value("colorOverrides")).toEqual({ dark: { gitLocalBranch: { bold: true } } });
   });
 });
+
+describe("language-scoped comment inheritance", () => {
+  it("reflects Language Defaults italic override on JavaScript and TypeScript comments", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    try {
+      act(() => {
+        stage("editor.colorScheme", "global", "editor.colorScheme", "light");
+        stage("editor.colorScheme", "global", "editor.colorOverrides", {
+          light: { lineComment: { italic: false } },
+        });
+      });
+      schemePage("editor.colorScheme.javascript-and-typescript");
+      const preview = screen.getByLabelText("Color scheme preview");
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-style"]')!));
+      expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    } finally {
+      _setSchemeSource("");
+    }
+  });
+});

@@ -937,12 +937,14 @@ export function resolvedAttribute(
   customs: CustomColorSchemes = {},
   redGreen = false,
   themeTokens?: Record<string, string>,
+  baseOverrides?: Record<string, TextAttributesOverride>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen, undefined, themeTokens);
+  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
+  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);
