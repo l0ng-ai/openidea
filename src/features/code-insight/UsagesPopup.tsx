@@ -188,6 +188,7 @@ function UsagesPopupInner() {
       onClose={close}
       aria-label="Usages"
       className={styles.popup}
+      draggable
       resizable="both"
       minWidth={MIN_WIDTH}
       minHeight={MIN_HEIGHT}
@@ -204,7 +205,7 @@ function UsagesPopupInner() {
         data-scope={scope ?? undefined}
         onKeyDown={onKeyDown}
       >
-        <div className={styles.header}>
+        <div className={styles.header} data-popup-drag>
           <span className={styles.title}>
             <span className={styles.titleLabel}>{symbol ? tx`Usages of ${symbol}` : tx("Usages")}</span>{" "}
             <span className={styles.count}>

@@ -82,6 +82,22 @@ describe("SkillsPage", () => {
     expect(screen.queryByText("Valid")).not.toBeInTheDocument();
   });
 
+  it("labels and groups Copilot skills by their parent plugin", async () => {
+    const copilotPlugins = [
+      state("azure-ai", "copilotUser", "auto", { pluginId: "azure" }),
+      state("azure-deploy", "copilotUser", "auto", { pluginId: "azure" }),
+      state("slack-api", "copilotUser", "auto", { pluginId: "slack" }),
+    ];
+    render(
+      <SkillsPage backend={{ list: vi.fn(async () => copilotPlugins), setMode: vi.fn(async () => copilotPlugins) }} />,
+    );
+
+    await waitFor(() => expect(screen.getByText("azure-ai")).toBeInTheDocument());
+    expect(screen.getByLabelText("Plugin azure")).toHaveTextContent("from plugin azure");
+    expect(screen.getByLabelText("Plugin slack")).toHaveTextContent("from plugin slack");
+    expect(screen.getAllByLabelText(/^Plugin azure$/)).toHaveLength(1);
+  });
+
   it("filters skills by search", async () => {
     render(<SkillsPage backend={backend()} />);
 

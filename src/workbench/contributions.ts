@@ -29,7 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
-import { getAction } from "@/platform/actions";
+import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
 import type { MenuItem } from "@/ui/Menu";
@@ -1670,15 +1670,30 @@ export interface GitMenuContext {
  * per-menu groups in sync). Items are plain action rows, so unregistered actions
  * disappear and `vcsAvailable` gates enablement on its own.
  */
+/** The label of the shared version control submenu: the system of `paths`' root, else the selected root's. */
+export function vcsMenuLabel(paths?: readonly string[]): string {
+  return contextFor(paths?.length ? [...paths] : undefined).vcsKind === "subversion" ? "Subversion" : "Git";
+}
+
 export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: GitMenuContext): MenuItem[] {
   const arg = paths.length === 1 ? paths[0]! : paths;
   const some = paths.length > 0;
   const single = paths.length === 1 ? paths[0]! : null;
   // Unregistered actions drop out (the project view's submenu() never shows an empty menu).
+  // So do actions the root's version control system does not have (`visibleWhen`).
+  // The system of the files the menu is for, not of the selected root (a mixed project).
+  const ctx = contextFor(some ? [...paths] : undefined);
+  const listed = (id: string): boolean => {
+    const a = getAction(id);
+    return !!a && isActionVisible(a, ctx);
+  };
   const act = (action: string, label?: string): MenuItem | null =>
-    getAction(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+    listed(action) ? { kind: "action", action, arg, ...(label ? { label } : {}) } : null;
+  // Rows without an argument act on a repository: the one of the files, selected first.
+  const scope = some ? { context: argKeys([...paths]), before: vcsScope?.(paths) } : {};
   const action = (id: string, label?: string): MenuItem | null =>
-    getAction(id) ? { kind: "action", action: id, ...(label ? { label } : {}) } : null;
+    listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
+  const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
   const ignoreSubmenu = ignore
     ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
@@ -1698,7 +1713,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     act("vcs.addToVcs", "Add"),
     ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
     { kind: "separator" },
-    ...(file ? ([act("vcs.annotate", "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
+    ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
     ...(some ? ([act("vcs.compareWithBranch", "Compare with Branch…")] as (MenuItem | null)[]) : []),
     ...(file ? ([act("vcs.compareWithRevision", "Compare with Revision…")] as (MenuItem | null)[]) : []),
@@ -1722,11 +1737,33 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     action("vcs.stash", "Stash Changes…"),
     action("vcs.unstash", "Unstash Changes…"),
     { kind: "separator" },
-    ...(github.length ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
+    // What only Subversion has.
+    ...(svn
+      ? [
+          act("svn.lock", "Lock…"),
+          act("svn.unlock", "Unlock"),
+          act("svn.properties", "Properties…"),
+          action("svn.cleanup", "Cleanup"),
+          action("svn.relocate", "Relocate…"),
+          { kind: "separator" } as MenuItem,
+        ]
+      : []),
+    ...(github.length && !svn ? [{ label: "GitHub", icon: "github", submenu: github } as MenuItem] : []),
     action("vcs.manageRemotes", "Manage Remotes…"),
     action("vcs.clone", "Get from Version Control…"),
   ];
   return items.filter((i): i is MenuItem => i !== null);
+}
+
+// Selects the repository of the given files before a repository-wide action runs from their
+// menu (a project with several repositories). Provided by features/vcs.
+let vcsScope: ((paths: readonly string[]) => (() => Promise<void>) | undefined) | undefined;
+
+export function provideVcsScope(fn: typeof vcsScope): () => void {
+  vcsScope = fn;
+  return () => {
+    if (vcsScope === fn) vcsScope = undefined;
+  };
 }
 
 // Project view selection, for actions run outside the project view (Find Action,
@@ -1868,10 +1905,11 @@ export interface RunConfigTypeField {
   key: string;
   label: string;
   /**
+   * `arguments` is a compact command-line field with a multiline editor.
    * `checkbox` values are `"true"` or absent. `output` is read-only text computed by
    * `value` (not stored), with a Copy button (e.g. the JDWP agent for the remote JVM).
    */
-  control?: "text" | "textarea" | "select" | "checkbox" | "output";
+  control?: "text" | "textarea" | "arguments" | "select" | "checkbox" | "output";
   mono?: boolean;
   /** Visible lines of a `textarea` (default 4). */
   rows?: number;
@@ -1932,6 +1970,12 @@ export interface RunConfigTypeContribution {
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  /**
+   * Called once the run's process ended with `code`. Docker uses it for what outlives the
+   * command line: a detached container keeps running, so its log is shown in the Services
+   * tool window instead of the finished Run console.
+   */
+  exited?(config: RunConfig, code: number | null): void;
   /**
    * Completes a configuration imported from another IDE's files (e.g. a server name resolved
    * to this machine's connection); `unmapped`: what it could not carry over, reported with the

@@ -69,6 +69,9 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
+    #[serde(skip)]
+    pub system_paths: Vec<PathBuf>,
     /// Profile ids declared in this POM.
     pub profiles: Vec<String>,
     /// Java feature version the project compiles for (`maven.compiler.release`, `java.version`…).
@@ -176,6 +179,7 @@ struct RawDep {
     kind: Option<String>,
     classifier: Option<String>,
     scope: Option<String>,
+    system_path: Option<String>,
     optional: bool,
 }
 
@@ -248,6 +252,7 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         kind: e.text_of("type"),
         classifier: e.text_of("classifier"),
         scope: e.text_of("scope"),
+        system_path: e.text_of("systemPath"),
         optional: e.text_of("optional").is_some_and(|o| o == "true"),
     })
 }
@@ -1519,7 +1524,13 @@ pub fn load_with_linked_jdk(
         let packaging = i(pom.packaging.as_deref().unwrap_or("jar"));
         let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.key(), m)).collect();
         let managed_version = |d: &RawDep| managed.get(&d.key()).and_then(|m| m.version.clone());
-        let managed_scope = |d: &RawDep| managed.get(&d.key()).and_then(|m| m.scope.clone());
+        let scope = |d: &RawDep| {
+            d.scope
+                .as_deref()
+                .or_else(|| managed.get(&d.key()).and_then(|m| m.scope.as_deref()))
+                .map(i)
+                .unwrap_or_else(|| "compile".into())
+        };
         let dependencies = ctx
             .deps
             .iter()
@@ -1529,9 +1540,24 @@ pub fn load_with_linked_jdk(
                 version: d.version.clone().or_else(|| managed_version(d)).map(|v| i(&v)),
                 kind: d.kind.clone().unwrap_or_else(|| "jar".into()),
                 classifier: d.classifier.clone(),
-                scope: d.scope.clone().or_else(|| managed_scope(d)).unwrap_or_else(|| "compile".into()),
+                scope: scope(d),
                 optional: d.optional,
                 ..MavenDependency::default()
+            })
+            .collect();
+        let system_paths = ctx
+            .deps
+            .iter()
+            .filter(|d| scope(d) == "system")
+            .filter_map(|d| {
+                let path = d
+                    .system_path
+                    .as_deref()
+                    .or_else(|| managed.get(&d.key()).and_then(|m| m.system_path.as_deref()))?;
+                let path = i(path);
+                // Rebuilt from its components: `${pom.basedir}/lib/x.jar` on Windows mixes `\\` and `/`.
+                (!path.contains("${") && Path::new(&path).is_absolute())
+                    .then(|| Path::new(&path).components().collect::<PathBuf>())
             })
             .collect();
 
@@ -1592,6 +1618,7 @@ pub fn load_with_linked_jdk(
             aggregated,
             plugins,
             dependencies,
+            system_paths,
             profiles: ctx.profiles.iter().map(|(id, _)| id.clone()).collect(),
             java_version: jv,
             command: wrapper(&canonical_root, &dir_canon),

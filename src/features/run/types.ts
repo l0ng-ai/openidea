@@ -107,6 +107,7 @@ const shell: RunConfigTypeContribution = {
     },
     {
       key: "args",
+      control: "arguments",
       label: "Arguments",
       mono: true,
       placeholder: "Space separated; quote with ' or \"",
@@ -142,7 +143,7 @@ const program: RunConfigTypeContribution = {
       browse: "file",
       placeholder: "Path or command on PATH",
     },
-    { key: "arguments", label: "Program arguments", mono: true },
+    { key: "arguments", label: "Program arguments", control: "arguments", mono: true },
   ],
   commandLine: (p) => ({ command: p.program ?? "", args: parseArgs(p.arguments ?? "") }),
   paramsFrom: (c) =>
@@ -183,6 +184,7 @@ const godot: RunConfigTypeContribution = {
     },
     {
       key: "arguments",
+      control: "arguments",
       label: "Arguments",
       mono: true,
       placeholder: "Godot command line options, e.g. --debug-collisions",
@@ -231,7 +233,7 @@ const unreal: RunConfigTypeContribution = {
       required: true,
       placeholder: "…/Game.uproject",
     },
-    { key: "arguments", label: "Arguments", mono: true, placeholder: "e.g. -game" },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true, placeholder: "e.g. -game" },
   ],
   commandLine: (p) => ({
     command: p.executable || "UnrealEditor.exe",
@@ -276,7 +278,7 @@ const npm: RunConfigTypeContribution = {
       visible: (p) => p.command === "run",
       suggestions: (configs) => argsOf(configs, "npm", 1),
     },
-    { key: "arguments", label: "Arguments", mono: true },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true },
     {
       key: "packageManager",
       label: "Package manager",
@@ -370,7 +372,7 @@ const node: RunConfigTypeContribution = {
       placeholder: "e.g. --env-file=.env --max-old-space-size=4096",
     },
     { key: "file", label: "JavaScript file", mono: true, required: true, browse: "file" },
-    { key: "arguments", label: "Application arguments", mono: true },
+    { key: "arguments", label: "Application arguments", control: "arguments", mono: true },
   ],
   commandLine: (p) => ({
     command: p.interpreter?.trim() || "node",
@@ -412,7 +414,7 @@ const bun: RunConfigTypeContribution = {
       visible: (p) => p.command === "run",
       suggestions: (configs) => argsOf(configs, "bun", 1),
     },
-    { key: "arguments", label: "Arguments", mono: true },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true },
   ],
   commandLine(p) {
     const command = p.command || "run";
@@ -465,7 +467,7 @@ function buildToolType(
         required: true,
         suggestions: (configs) => argsOf(configs, id, 0),
       },
-      { key: "arguments", label: "Arguments", mono: true },
+      { key: "arguments", label: "Arguments", control: "arguments", mono: true },
       ...jvm.fields,
       { key: "wrapper", label: wrapper.label, control: "checkbox" },
     ],

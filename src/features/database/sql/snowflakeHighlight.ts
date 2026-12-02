@@ -7,6 +7,7 @@ import { SQLDialect } from "@codemirror/lang-sql";
 import type { LRLanguage } from "@codemirror/language";
 import { ExternalTokenizer, type InputStream, type LRParser, type Stack } from "@lezer/lr";
 import { DATA_TYPES, functions } from "./dialect";
+import { quotedIdentifiersAsNames } from "./quotedIdentifiers";
 import { SNOWFLAKE_KEYWORDS } from "./snowflakeKeywords";
 
 /** A grammar tokenizer as the parser calls it. */
@@ -69,5 +70,5 @@ let built: LRLanguage | undefined;
 
 /** The Snowflake SQL language (built on first use). */
 export function snowflakeLanguage(): LRLanguage {
-  return (built ??= build());
+  return (built ??= quotedIdentifiersAsNames(build()));
 }

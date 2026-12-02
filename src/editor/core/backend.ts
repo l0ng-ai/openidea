@@ -175,6 +175,7 @@ const EXT_LANG: Record<string, string> = {
   go: "go",
   json: "json",
   md: "markdown",
+  mdx: "mdx",
   adoc: "asciidoc",
   asciidoc: "asciidoc",
   rst: "restructuredtext",
@@ -303,6 +304,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     lineComment: null,
     blockComment: ["<!--", "-->"],
     indent: null,
+  },
+  {
+    id: "mdx",
+    name: "MDX",
+    extensions: ["mdx"],
+    uiMode: "Markdown",
+    lineComment: null,
+    blockComment: ["{/*", "*/}"],
+    indent: { tabSize: 2, insertSpaces: true },
   },
   {
     id: "yaml",

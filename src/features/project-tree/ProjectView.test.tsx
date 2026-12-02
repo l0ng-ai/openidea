@@ -147,6 +147,90 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  describe("Java class names", () => {
+    const source = `${ROOT}/src/main/java`;
+    const testSource = `${ROOT}/src/test/java`;
+    const generated = `${ROOT}/generated`;
+    const resources = `${source}/resources`;
+    const foo = `${source}/Foo.java`;
+    const labels = [
+      [foo, "Foo"],
+      [`${testSource}/FooTest.java`, "FooTest"],
+      [`${generated}/生成$2.java`, "生成$2"],
+      [`${resources}/Foo.java`, "Foo.java"],
+      [`${ROOT}/Foo.java`, "Foo.java"],
+      [`${source}/package-info.java`, "package-info.java"],
+      [`${source}/my-file.java`, "my-file.java"],
+      [`${source}/class.java`, "class.java"],
+      [`${source}/Util.kt`, "Util.kt"],
+      [`${source}/folder.java`, "folder.java"],
+    ] as const;
+
+    beforeEach(() => {
+      fs = new MemoryFs(Object.fromEntries(labels.map(([path]) => [path, "x"])), ROOT);
+      fs.nodes.set(`${source}/folder.java`, { kind: "dir" });
+      setProjectFsForTests(fs, ROOT);
+      useProject.setState({
+        settings: {
+          projectStructure: {
+            sourceRoots: ["src/main/java", "generated"],
+            testRoots: ["src/test/java"],
+            resourceRoots: ["src/main/java/resources"],
+          },
+        },
+      });
+      initProjectTree(ROOT, "acme");
+      setViewOption("compact", false);
+      useProjectTree.setState({
+        expanded: new Set([
+          ROOT,
+          `${ROOT}/src`,
+          `${ROOT}/src/main`,
+          `${ROOT}/src/test`,
+          source,
+          testSource,
+          generated,
+          resources,
+        ]),
+      });
+    });
+
+    const content = (tree: HTMLElement, path: string) => tree.querySelector(`[data-project-path="${path}"]`);
+
+    it("shortens valid Java filenames in source roots and preserves the other row names", async () => {
+      const { tree } = setup();
+      await waitFor(() => {
+        for (const [path, label] of labels) expect(content(tree, path)?.textContent).toBe(label);
+      });
+      expect(content(tree, foo)).toHaveAttribute("data-project-icon", "file-java");
+    });
+
+    it("uses the displayed names for speed search", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      await waitFor(() => expect(content(tree, `${ROOT}/Foo.java`)?.textContent).toBe("Foo.java"));
+      const sourceRow = content(tree, foo)!.closest('[role="treeitem"]');
+      fireEvent.mouseDown(sourceRow!);
+      act(() => tree.focus());
+      for (const key of "Foo") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "true");
+      expect(sourceRow?.querySelector("mark")).toHaveTextContent("Foo");
+      for (const key of ".java") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "false");
+      expect(tree.querySelector('[aria-selected="true"]')).toHaveTextContent("Foo.java");
+    });
+
+    it("starts inline rename with the full filename and selects the stem", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get(foo)!));
+      const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "New name" });
+      expect(name).toHaveValue("Foo.java");
+      expect(name.selectionStart).toBe(0);
+      expect(name.selectionEnd).toBe(3);
+    });
+  });
+
   it("toggles Unity metadata and generated files independently in the rendered tree", async () => {
     fs = new MemoryFs(
       {

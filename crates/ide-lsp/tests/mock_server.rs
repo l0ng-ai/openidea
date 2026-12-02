@@ -5770,7 +5770,12 @@ async fn jar_library_sources_reload_with_another_encoding() {
 async fn class_file_opening_routes_archive_and_output_classes() {
     let mut caps = incremental_caps();
     caps["workspaceSymbolProvider"] = json!(true);
-    let h = harness_for("java", "java", &[("jdtls", caps)], &[]);
+    let h = harness_for(
+        "java",
+        "java",
+        &[("jdtls", caps), ("java-analyzer", json!({"experimental":{"java-analyzer/classFile":true}}))],
+        &[],
+    );
     h.open("App.java", "class App {}\n");
     h.wait_status("jdtls", ServerStatus::Ready).await;
     let s = h.launcher.state("jdtls");
@@ -5779,12 +5784,17 @@ async fn class_file_opening_routes_archive_and_output_classes() {
         {"name":"Outer", "kind":5, "location":{"uri":jdt,"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}}
     ]));
     let archive = Some((PathBuf::from("/m2/lib.jar"), "p/Outer$1.class".into()));
-    assert_eq!(h.mgr.java_class_file(Path::new("/m2/lib.jar!/p/Outer$1.class"), archive).await.unwrap(), jdt);
+    let unused_name = || async { panic!("jdtls does not need the internal class name") };
+    assert_eq!(
+        h.mgr.java_class_file(Path::new("/m2/lib.jar!/p/Outer$1.class"), archive, unused_name()).await.unwrap(),
+        jdt
+    );
     assert!(
         h.mgr
             .java_class_file(
                 Path::new("/other/lib.jar!/p/Outer.class"),
-                Some(("/other/lib.jar".into(), "p/Outer.class".into()))
+                Some(("/other/lib.jar".into(), "p/Outer.class".into())),
+                unused_name(),
             )
             .await
             .is_err()
@@ -5797,16 +5807,71 @@ async fn class_file_opening_routes_archive_and_output_classes() {
     s.respond("java/classFileContents", json!("// Source code is decompiled from a .class file using FernFlower decompiler (from Intellij IDEA).\npackage p;\npublic class Outer {}"));
     for class in ["Outer", "Outer$Nested", "Outer$1"] {
         let path = h.root.join(format!("target/classes/p/{class}.class"));
-        assert_eq!(h.mgr.java_class_file(&path, None).await.unwrap(), uri_of(&path));
+        assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri_of(&path));
     }
     let path = h.root.join("build/classes/java/main/p/Missing.class");
     let uri = uri_of(&path);
-    assert_eq!(h.mgr.java_class_file(&path, None).await.unwrap(), uri);
+    assert_eq!(h.mgr.java_class_file(&path, None, unused_name()).await.unwrap(), uri);
     let vd = h.mgr.virtual_document(&uri).await.unwrap();
     assert!(vd.decompiled);
     assert_eq!(vd.language_id.as_str(), "java");
     assert_eq!(vd.title, "Missing.class");
     assert!(s.requested("java/classFileContents").iter().any(|p| p["uri"] == uri));
+    assert!(h.launcher.state("java-analyzer").requested("java-analyzer/classFile").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_starts_java_analyzer_for_archive_classes() {
+    const METHOD: &str = "java-analyzer/classFile";
+    for with_jdtls in [false, true] {
+        let mut servers = vec![("java-analyzer", json!({"experimental":{METHOD:true}}))];
+        if with_jdtls {
+            servers.insert(0, ("jdtls", incremental_caps()));
+        }
+        let h = harness_for("java", "java", &servers, &["java-analyzer"]);
+        h.launcher.state("jdtls").missing.store(true, Ordering::SeqCst);
+        let server = h.launcher.state("java-analyzer");
+        let source = h.root.join("cache with spaces/p/Outer.java");
+        server.respond(METHOD, json!({"uri":uri_of(&source)}));
+        let archive = h.root.join("external Maven cache/lib.jar");
+        let entry = "META-INF/versions/17/p/Outer$Inner.class";
+        let path = PathBuf::from(format!("{}!/{entry}", archive.display()));
+        let opened = h
+            .mgr
+            .java_class_file(&path, Some((archive.clone(), entry.into())), async {
+                panic!("archive entries do not need the internal class name")
+            })
+            .await
+            .unwrap();
+        assert_eq!(Path::new(&opened), source);
+        assert_eq!(server.requested(METHOD), [json!({"archive":uri_of(&archive), "entry":entry})]);
+        assert!(server.requested("workspace/textDocumentContent").is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn class_file_opening_routes_disk_classes_by_internal_name() {
+    const METHOD: &str = "java-analyzer/classFile";
+    let h = harness_for("java", "java", &[("java-analyzer", json!({"experimental":{METHOD:true}}))], &[]);
+    let server = h.launcher.state("java-analyzer");
+    let source = h.root.join("src/main/java/p/Outer.java");
+    server.respond(METHOD, json!({"uri":uri_of(&source)}));
+    let output = h.root.join("target/classes");
+    let class = output.join("p/Outer$Inner.class");
+    let moved = h.root.join("moved.class");
+    let internal_name = || async { Ok("p/Outer$Inner".into()) };
+    for path in [&class, &moved] {
+        assert_eq!(Path::new(&h.mgr.java_class_file(path, None, internal_name()).await.unwrap()), source);
+    }
+    assert_eq!(
+        server.requested(METHOD),
+        [json!({"archive":uri_of(&output), "entry":"p/Outer$Inner.class"}), json!({"binaryName":"p.Outer$Inner"})]
+    );
+    server.respond(METHOD, Value::Null);
+    assert_eq!(
+        h.mgr.java_class_file(&class, None, internal_name()).await.unwrap_err().kind,
+        ide_core::error::ErrorKind::NotFound
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

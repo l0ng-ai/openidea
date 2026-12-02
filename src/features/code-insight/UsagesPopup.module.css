@@ -5,6 +5,8 @@
   overflow: hidden;
 }
 .header {
+  cursor: move;
+  touch-action: none;
   flex: none;
   display: flex;
   align-items: center;

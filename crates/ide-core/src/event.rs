@@ -99,6 +99,8 @@ pub enum IdeEvent {
     WindowGroupsChanged,
     /// A project was loaded or unloaded for the MCP server without a window of its own.
     McpBackgroundProjectsChanged,
+    /// Agent automations, run history, or session schedules changed on the host.
+    AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
     WindowFullscreenChanged,
     /// This remote window's connection ended or another window took over the session.

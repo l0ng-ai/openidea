@@ -1257,7 +1257,7 @@ impl LspManager {
     /// Archive URIs must come from JDT's Java model: fabricated handles cannot map debug lines.
     /// A class in an output directory opens as itself even when its project source exists:
     /// the user asked for the compiled class, not the file it was built from.
-    pub async fn java_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
+    pub(crate) async fn jdtls_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
         if let Some((jar, entry)) = archive {
             return self.archive_class(jar, entry, false).await;
         }

@@ -1296,9 +1296,12 @@ function markTerminated(id: DebugSessionId) {
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
-    // Prefer another live session (e.g. the parent of a finished child).
-    const other = sessionsInTabOrder(st.sessions).find(isLive);
-    if (other) useDebug.setState({ active: other.id });
+    // A finished child hands selection back to its live parent. A stopped root
+    // session keeps its own tab selected (IDEA leaves it there as finished)
+    // instead of jumping to the first live tab.
+    const parentId = st.sessions[id]?.parent;
+    const parent = parentId != null ? st.sessions[parentId] : undefined;
+    if (parent && isLive(parent)) useDebug.setState({ active: parent.id });
   }
   if (!Object.values(useDebug.getState().sessions).some(isLive)) {
     resetStatuses();

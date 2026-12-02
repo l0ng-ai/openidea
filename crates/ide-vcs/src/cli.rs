@@ -61,6 +61,12 @@ pub fn set_askpass_env(env: Vec<(String, String)>) {
     *ASKPASS.write().unwrap_or_else(|e| e.into_inner()) = env;
 }
 
+/// The environment [`set_askpass_env`] installed, for other tools that start `ssh`
+/// (`svn+ssh://`).
+pub fn askpass_env() -> Vec<(String, String)> {
+    ASKPASS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Called once per git child with its id, success flag, and stderr.
 pub type GitCommandObserver = std::sync::Arc<dyn Fn(u64, bool, &str) + Send + Sync>;
 

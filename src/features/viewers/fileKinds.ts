@@ -12,6 +12,7 @@ export const BINARY_KIND = "binary";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]);
 const MARKDOWN_EXTENSIONS = new Set(["md", "markdown", "mdown", "mkd", "mkdn", "mdwn"]);
+const MDX_EXTENSIONS = new Set(["mdx"]);
 const RST_EXTENSIONS = new Set(["rst"]);
 const MARKDOWN_SOURCE_EXTENSIONS = new Set([...MARKDOWN_EXTENSIONS, "mdx", "ronn", "workbook"]);
 
@@ -24,14 +25,20 @@ function extension(path: string): string {
 export const isImagePath = (path: string) => IMAGE_EXTENSIONS.has(extension(path));
 export const isSvgPath = (path: string) => extension(path) === "svg";
 
+/** Whether `path` is an MDX file under Settings › File Types. */
+export function isMdxPath(path: string): boolean {
+  const { settings, project } = useProject.getState();
+  return hasFileType(path, ["mdx"], MDX_EXTENSIONS, settings?.files, project?.root ?? null);
+}
+
 /**
- * Whether `path` gets the Markdown preview under Settings › File Types.
+ * Whether `path` gets the Markdown / MDX preview under Settings › File Types.
  * The source check also includes Markdown extensions that open in the editor alone.
  */
 export function isMarkdownPath(path: string, mode: "preview" | "source" = "preview"): boolean {
   const { settings, project } = useProject.getState();
   const extensions = mode === "source" ? MARKDOWN_SOURCE_EXTENSIONS : MARKDOWN_EXTENSIONS;
-  return hasFileType(path, ["markdown"], extensions, settings?.files, project?.root ?? null);
+  return hasFileType(path, ["markdown"], extensions, settings?.files, project?.root ?? null) || isMdxPath(path);
 }
 
 export function isMarkdownRevision(uri: string): boolean {

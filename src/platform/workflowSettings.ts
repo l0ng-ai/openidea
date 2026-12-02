@@ -12,6 +12,7 @@ import type {
   StashDiffTarget,
 } from "@/bindings";
 import { call, commands } from "./ipc";
+import { usePlatform } from "./platformInfo";
 import { useProject } from "./project";
 import { DEFAULT_REMOTE, validateRemote, type RemoteSettings } from "./remoteSettings";
 
@@ -117,6 +118,8 @@ export interface VcsSettingsValid {
   issueNavigation: IssueLinkValid[];
   /** Directory Mappings: repository roots excluded from / added to the detected ones. */
   mappings: { excluded: string[]; added: string[] };
+  /** Settings › Version Control › Subversion (`ide-core::workflow_settings::SvnSettings`). */
+  svn: { executable: string; interactive: boolean; useCustomConfigDir: boolean; configDir: string };
 }
 
 /** Mirrors `ide-core::workflow_settings::LogLevelColors` defaults. */
@@ -161,6 +164,7 @@ export interface DebuggerSettingsValid {
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
   python: { attachSubprocess: boolean; gevent: boolean };
+  cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
 
 export interface RunSettingsValid {
@@ -381,6 +385,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shelf: { removeApplied: false },
     issueNavigation: [],
     mappings: { excluded: [], added: [] },
+    svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "" },
   },
   build: {
     openToolWindow: "always",
@@ -424,6 +429,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false },
   },
   run: {
@@ -585,6 +591,13 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       excluded: strings(obj(v.mappings).excluded, d.mappings.excluded),
       added: strings(obj(v.mappings).added, d.mappings.added),
     },
+    svn: {
+      executable: text(obj(v.svn).executable, d.svn.executable),
+      // Off by default on Windows, as the backend's default (svn asks on a hidden console there).
+      interactive: bool(obj(v.svn).interactive, usePlatform.getState().os !== "windows" && d.svn.interactive),
+      useCustomConfigDir: bool(obj(v.svn).useCustomConfigDir, d.svn.useCustomConfigDir),
+      configDir: text(obj(v.svn).configDir, d.svn.configDir),
+    },
   };
 }
 
@@ -624,6 +637,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
   const d = DEFAULT_WORKFLOW.debugger;
   const v = obj(raw);
   const py = obj(v.python);
+  const cpp = obj(v.cpp);
   return {
     showOnBreakpoint: bool(v.showOnBreakpoint, d.showOnBreakpoint),
     focusAppOnBreakpoint: bool(v.focusAppOnBreakpoint, d.focusAppOnBreakpoint),
@@ -644,6 +658,10 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),
+    },
+    cpp: {
+      gdbExecutable: text(cpp.gdbExecutable, d.cpp.gdbExecutable),
+      lldbDapExecutable: text(cpp.lldbDapExecutable, d.cpp.lldbDapExecutable),
     },
   };
 }

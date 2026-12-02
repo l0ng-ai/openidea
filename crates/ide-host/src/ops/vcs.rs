@@ -7,19 +7,7 @@ use ide_vcs::FileStatus;
 #[command(trust = always)]
 pub async fn vcs_status(host: &Host, window: &str) -> IdeResult<Vec<FileStatus>> {
     let project = host.project(window)?;
-    host.blocking(move || {
-        let settings = project.settings.effective();
-        let repos = project.repos();
-        if repos.is_empty() {
-            return Err(ide_core::IdeError::unavailable("project is not a git repository"));
-        }
-        for r in repos.all() {
-            r.set_ignored_names(settings.ignored_names());
-            r.set_cli_status(settings.vcs.git.cli_status);
-        }
-        repos.status()
-    })
-    .await
+    host.blocking(move || merged_status(&project, None)).await
 }
 
 #[command(trust = always)]
@@ -42,19 +30,82 @@ pub async fn vcs_ignored_files(host: &Host, window: &str) -> IdeResult<Vec<FileS
 pub async fn vcs_status_paths(host: &Host, window: &str, paths: Vec<std::path::PathBuf>) -> IdeResult<Vec<FileStatus>> {
     // `paths` that belong to no repository are ignored, and an empty list is the full status.
     let project = host.project(window)?;
-    host.blocking(move || {
-        let settings = project.settings.effective();
-        let repos = project.repos();
-        if repos.is_empty() {
-            return Err(ide_core::IdeError::unavailable("project is not a git repository"));
+    host.blocking(move || merged_status(&project, Some(&paths))).await
+}
+
+/// The Git repositories' changes and those of the non-Git working copies, each file reported
+/// by the backend [`crate::Project::backend_of`] routes it to. `paths` narrows them (empty:
+/// everything). A working copy that cannot answer (an unreachable server) is logged and
+/// skipped while another backend answered, so it never hides the Git changes.
+/// The last status failure said for each working copy root (see [`merged_status`]).
+static STATUS_FAILURES: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>) -> IdeResult<Vec<FileStatus>> {
+    let settings = project.settings.effective();
+    let repos = project.repos();
+    let backends = project.backends();
+    if repos.is_empty() && backends.is_empty() {
+        return Err(ide_core::IdeError::unavailable("project is not a git repository"));
+    }
+    for r in repos.all() {
+        r.set_ignored_names(settings.ignored_names());
+        r.set_cli_status(settings.vcs.git.cli_status);
+    }
+    let mut status = if repos.is_empty() {
+        Vec::new()
+    } else {
+        match paths {
+            Some(paths) => repos.status_paths(paths)?,
+            None => repos.status()?,
         }
-        for r in repos.all() {
-            r.set_ignored_names(settings.ignored_names());
-            r.set_cli_status(settings.vcs.git.cli_status);
+    };
+    if backends.is_empty() {
+        return Ok(status);
+    }
+    // Routed from these snapshots: one lookup per entry, no locks taken again.
+    let owner = |f: &FileStatus| crate::project::backend_for(&backends, &repos, &f.path).map(|b| b.root());
+    status.retain(|f| owner(f).is_none());
+    let mut answered = !repos.is_empty();
+    let mut failure = None;
+    for backend in &backends {
+        let changes = match paths.filter(|p| !p.is_empty()) {
+            Some(paths) => {
+                let mine: Vec<_> = paths.iter().filter(|p| p.starts_with(backend.root())).cloned().collect();
+                if mine.is_empty() {
+                    answered = true;
+                    continue;
+                }
+                backend.status_paths(&mine)
+            }
+            None => backend.status(),
+        };
+        match changes {
+            Ok(changes) => {
+                answered = true;
+                status.extend(changes.into_iter().filter(|f| owner(f) == Some(backend.root())));
+                STATUS_FAILURES.lock().remove(backend.root());
+            }
+            Err(e) => {
+                tracing::warn!("status of {}: {e}", backend.root().display());
+                // Said once per root and message, not on every refresh: the Changes view would
+                // otherwise show that root as unchanged without a word.
+                let root = backend.root().to_path_buf();
+                if STATUS_FAILURES.lock().insert(root.clone(), e.message.clone()).as_ref() != Some(&e.message) {
+                    project.sink.emit(ide_core::IdeEvent::Notify {
+                        level: ide_core::event::NotifyLevel::Warning,
+                        title: format!("Changes of {} could not be read", root.display()),
+                        body: Some(e.message.clone()),
+                    });
+                }
+                failure = Some(e);
+            }
         }
-        repos.status_paths(&paths)
-    })
-    .await
+    }
+    match failure {
+        Some(e) if !answered => Err(e),
+        _ => Ok(status),
+    }
 }
 
 pub mod commands;

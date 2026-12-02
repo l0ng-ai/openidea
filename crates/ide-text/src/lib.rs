@@ -81,7 +81,7 @@ impl LineEnding {
 }
 
 /// How long [`Document::diff`] may look for separate regions, so a reload never stalls on a huge file.
-const DIFF_BUDGET: Duration = Duration::from_millis(50);
+pub const DIFF_BUDGET: Duration = Duration::from_millis(50);
 
 type LineRange = std::ops::Range<usize>;
 
@@ -741,6 +741,12 @@ mod tests {
         assert_eq!(doc.text(), "😀x😀");
     }
 
+    /// `diff` without its time budget: a loaded machine can spend 50 ms before the first deadline
+    /// check, and the coarser result is right too, just not what these tests pin down.
+    fn unhurried_diff(doc: &Document, text: &str) -> ChangeSet {
+        doc.diff_until(text, std::time::Instant::now() + std::time::Duration::from_secs(3600))
+    }
+
     fn numbered_lines(n: usize) -> String {
         (0..n).map(|i| format!("line {i}\n")).collect()
     }
@@ -750,7 +756,7 @@ mod tests {
         let old = numbered_lines(400);
         let new = old.replace("line 20\n", "line 20x\n").replace("line 299\n", "line 299x\n");
         let at = |line: &str| (old.find(line).unwrap() + line.len() - 1) as u32;
-        let set = Document::new(&old).diff(&new);
+        let set = unhurried_diff(&Document::new(&old), &new);
         assert_eq!(
             set.changes,
             vec![tc(at("line 20\n"), at("line 20\n"), "x"), tc(at("line 299\n"), at("line 299\n"), "x")]
@@ -760,14 +766,14 @@ mod tests {
     #[test]
     fn diff_handles_added_and_removed_lines() {
         let old = "a\nb\nc\nd\ne\nf\n";
-        let set = Document::new(old).diff("a\nnew\nb\nc\ne\nf\n");
+        let set = unhurried_diff(&Document::new(old), "a\nnew\nb\nc\ne\nf\n");
         assert_eq!(set.changes, vec![tc(2, 2, "new\n"), tc(5, 7, "")]);
     }
 
     #[test]
     fn diff_counts_utf16_past_astral_text() {
         let old = "😀 one\nsame\n😀 two\n";
-        let set = Document::new(old).diff("😀 ONE\nsame\n😀 TWO\n");
+        let set = unhurried_diff(&Document::new(old), "😀 ONE\nsame\n😀 TWO\n");
         assert_eq!(set.changes, vec![tc(3, 6, "ONE"), tc(15, 18, "TWO")]);
     }
 

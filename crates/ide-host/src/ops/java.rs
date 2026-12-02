@@ -246,6 +246,7 @@ pub(crate) async fn resolve_launch(
             append_unique_class_paths(&mut class_paths, std::mem::take(&mut info.class_paths));
         }
         info.class_paths = class_paths;
+        apply_maven_system_classpath(&mut info, root, &model, &module);
         apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
         if build && !delegated {
             match compile::process_launch_resources(root, &model, cache, &info.class_paths, &cancel) {
@@ -563,6 +564,9 @@ async fn resolve_launch_without_jdtls(
             },
         )?;
         info.class_paths = class_paths;
+        if !by_service {
+            apply_maven_system_classpath(&mut info, root, &model, &module);
+        }
         apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
         finish_launch(&mut info, root, &module, settings, &model, &data_dir);
         if cancel.is_cancelled() {
@@ -679,6 +683,15 @@ fn entry_key(path: &str, windows: bool) -> String {
         key.pop();
     }
     if windows { key.to_lowercase() } else { key }
+}
+
+fn apply_maven_system_classpath(info: &mut JavaLaunchInfo, root: &Path, model: &BuildModel, module: &Path) {
+    for path in compile::maven_system_classpath(root, model, module) {
+        let path = path.to_string_lossy();
+        if !info.class_paths.iter().chain(&info.module_paths).any(|entry| same_entry(entry, &path, cfg!(windows))) {
+            info.class_paths.push(path.into_owned());
+        }
+    }
 }
 
 fn apply_library_classpath(
@@ -1273,6 +1286,34 @@ mod tests {
             .unwrap();
         assert_eq!(class_paths, ["snapshot.jar", "maven.jar", "jdtls.jar"]);
         assert!(info.hints[0].contains("offline dependency"), "{:?}", info.hints);
+    }
+
+    #[test]
+    fn java_server_launch_classpath_includes_local_maven_system_jars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let jar = ["src", "main", "resources", "lib", "offline.jar"].iter().fold(root.clone(), |p, c| p.join(c));
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, "").unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+            <dependencies><dependency><groupId>local</groupId><artifactId>offline</artifactId><version>1</version>
+            <scope>system</scope><systemPath>${pom.basedir}/src/main/resources/lib/offline.jar</systemPath>
+            </dependency></dependencies></project>"#,
+        )
+        .unwrap();
+        let model = ide_build::load(&root, &root.join("cache"), None);
+        let jar = jar.to_string_lossy().into_owned();
+        let mut info = JavaLaunchInfo { class_paths: vec!["classes".into()], ..Default::default() };
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        assert_eq!(info.class_paths, ["classes", &jar]);
+
+        info.class_paths.pop();
+        info.module_paths.push(jar);
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        assert_eq!(info.class_paths, ["classes"]);
     }
 
     /// Maven's launch classpath lists the module's and its reactor siblings' outputs, which

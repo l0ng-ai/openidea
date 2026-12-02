@@ -27,6 +27,7 @@ import {
 import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
 import { saveOnBlur } from "../saveOnBlur";
 import { editorHistoryKeymap } from "../cm/baseKeymap";
+import { contributionExtensions, indentExtension } from "../cm/setup";
 
 class AttachedView implements DocAttachmentTarget {
   view: EditorView | null = null;
@@ -125,6 +126,7 @@ export async function attachDocument(
     path,
     doc: model.doc,
     text: () => model.sync.localText.toString(),
+    contents: () => model.sync.localText,
     lineEnding: () => model.getMeta().lineEnding,
     uiMode: () => model.getMeta().uiMode,
     context: () => model.ctx(),
@@ -140,6 +142,16 @@ export async function attachDocument(
       return () => void target.listeners.delete(listener);
     },
     editorState: () => target.view?.state ?? target.storedState,
+    formattingState: () =>
+      model.primarySlot()?.currentState() ??
+      EditorState.create({
+        doc: model.sync.localText,
+        extensions: [
+          model.language ?? [],
+          indentExtension(model.effectiveIndent(), model.formatIndent()),
+          contributionExtensions(model.ctx()),
+        ],
+      }),
     dispatchTransactions: (transactions, view) => {
       for (const tr of transactions) {
         const slot = options.sharedHistory && model.primarySlot();
@@ -213,12 +225,12 @@ export async function attachDocument(
     dirty: () => model.getMeta().dirty,
     undo: () => historyCommand(undo),
     redo: () => historyCommand(redo),
-    edit: (changes, userEvent = "input") => {
+    edit: (changes, userEvent = "input", annotations) => {
       if (released || model.closed || model.ctx().readOnly) return;
       // Into the document's history, like a typed edit: the text tab's when there is one.
       const slot = model.primarySlot();
-      if (slot) slot.dispatchLocal({ changes, userEvent });
-      else if (target.view) target.view.dispatch({ changes, userEvent });
+      if (slot) slot.dispatchLocal({ changes, userEvent, annotations });
+      else if (target.view) target.view.dispatch({ changes, userEvent, annotations });
       else {
         const edit = ChangeSet.of(changes, model.sync.localText.length);
         if (edit.empty) return;

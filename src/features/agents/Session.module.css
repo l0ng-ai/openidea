@@ -2085,6 +2085,19 @@
 .toolPath:hover {
   text-decoration: underline;
 }
+/* The file a title names ("Read src/pom.xml"): inline in the title text, opens on click. */
+.toolTitlePath {
+  display: inline;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.toolTitlePath:hover {
+  text-decoration: underline;
+}
 .toolEnd {
   display: inline-flex;
   flex: none;

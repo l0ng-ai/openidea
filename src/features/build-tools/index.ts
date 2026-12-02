@@ -7,6 +7,7 @@ import { onEditorEvent, registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { isGradleBuildInput } from "@/platform/buildFiles";
+import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
@@ -23,7 +24,7 @@ import { SbtView, sbtExpandableKeys, useSbtTree } from "./SbtView";
 import { ExecutePopupHost } from "./ExecutePopup";
 import { pomCompletionExtension } from "./pomCompletion";
 import { pomNavigationExtension } from "./pomNavigation";
-import { buildToolsRunAnything } from "./runAnything";
+import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import {
@@ -217,6 +218,7 @@ export function activate(): () => void {
     registerEditorContribution({ id: "build-tools.pomNavigation", extensions: pomNavigationExtension }),
     registerEditorContribution({ id: "build-tools.pomCompletion", extensions: pomCompletionExtension }),
     registerRunAnythingProvider(buildToolsRunAnything),
+    registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
     registerEditorKind({
       kind: ANALYZER_KIND,

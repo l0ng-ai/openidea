@@ -17,6 +17,7 @@ import {
   type ReactNode,
 } from "react";
 import clsx from "clsx";
+import type { GroupImperativeHandle } from "react-resizable-panels";
 import { useShallow } from "zustand/react/shallow";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
@@ -74,8 +75,9 @@ import {
   type VirtualInputData,
 } from "../controller";
 import { useDocMeta } from "../model/document";
+import { MIN_SPLIT_SIZE, registerSplit } from "../splitSizes";
 import { inputDirty } from "../model/customDocuments";
-import type { LayoutNode, SplitEdge, Tab } from "../model/tabs";
+import { nodeId, type LayoutNode, type SplitEdge, type Tab } from "../model/tabs";
 import { dropZoneAt } from "@/ui/pointerDrag";
 import { disambiguateTitles } from "../model/tabTitles";
 import { TextEditorHost } from "./TextEditorHost";
@@ -139,13 +141,39 @@ function EmptyEditorArea() {
 }
 
 function LayoutView({ node }: { node: LayoutNode }): ReactNode {
-  if (node.kind === "pane") return <PaneView paneId={node.paneId} />;
+  return node.kind === "pane" ? <PaneView paneId={node.paneId} /> : <SplitView node={node} />;
+}
+
+function SplitView({ node }: { node: Extract<LayoutNode, { kind: "split" }> }) {
+  const group = useRef<GroupImperativeHandle | null>(null);
+  const element = useRef<HTMLDivElement | null>(null);
+  const { id, dir } = node;
+  // A layout effect, so Maximize Editor run right after a split finds it.
+  useLayoutEffect(
+    () =>
+      registerSplit(id, {
+        getLayout: () => group.current?.getLayout() ?? {},
+        setLayout: (layout) => group.current?.setLayout(layout),
+        // The offset size, as react-resizable-panels measures panels against `minSize` (also under zoom).
+        size: (childId) => {
+          const panel = [...(element.current?.children ?? [])].find((c) => c.id === childId);
+          return panel instanceof HTMLElement ? (dir === "row" ? panel.offsetWidth : panel.offsetHeight) : 0;
+        },
+      }),
+    [id, dir],
+  );
   return (
-    <SplitGroup orientation={node.dir === "row" ? "horizontal" : "vertical"} className={styles.group} id={node.id}>
+    <SplitGroup
+      orientation={dir === "row" ? "horizontal" : "vertical"}
+      className={styles.group}
+      id={id}
+      groupRef={group}
+      elementRef={element}
+    >
       {node.children.map((child, i) => (
-        <Fragment key={child.kind === "pane" ? child.paneId : child.id}>
+        <Fragment key={nodeId(child)}>
           {i > 0 && <SplitHandle />}
-          <SplitPanel id={child.kind === "pane" ? child.paneId : child.id} minSize={120}>
+          <SplitPanel id={nodeId(child)} minSize={MIN_SPLIT_SIZE}>
             <LayoutView node={child} />
           </SplitPanel>
         </Fragment>

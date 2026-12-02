@@ -28,8 +28,8 @@ import { tx, useTxTemplate } from "@/platform/i18n";
 import { isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
-import { validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
-import { useDetectedRoots, useEffectiveRoots } from "@/platform/projectRoots";
+import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
+import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
 import { macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
@@ -65,6 +65,7 @@ import {
   type TreeRowState,
 } from "@/ui";
 import { badgeKind } from "@/ui/symbolKind";
+import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, menuGroupContext, newMenuItems } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
@@ -100,7 +101,7 @@ import {
   targetFolder,
   undoLastFileOperation,
 } from "./operations";
-import { isInside, nameOf, parentOf, splitExtension, tildify } from "./paths";
+import { isInside, isJavaIdentifier, nameOf, parentOf, relativeTo, splitExtension, tildify } from "./paths";
 import {
   VIEW_MODES,
   autoExpand,
@@ -165,8 +166,8 @@ export function showQuickPreview(path?: string): boolean {
 }
 
 const getKey = (n: ProjectNode) => n.key;
-const getLabel = (n: ProjectNode) =>
-  n.placeholder || n.member ? n.label : (getFileDecoration(n.path)?.label ?? n.label);
+const decoratedLabel = (n: ProjectNode, fallback = n.label) =>
+  n.placeholder || n.member ? n.label : (getFileDecoration(n.path)?.label ?? fallback);
 
 function iconFor(
   node: ProjectNode,
@@ -318,6 +319,7 @@ export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | n
 
 interface RowProps {
   node: ProjectNode;
+  label: string;
   matches: number[] | null;
   editing: Editing | null;
   cut: boolean;
@@ -336,6 +338,7 @@ const holdsOpenFile = (dir: string, files: readonly string[]) =>
 
 const Row = memo(function Row({
   node,
+  label,
   matches,
   editing,
   cut,
@@ -383,7 +386,6 @@ const Row = memo(function Row({
   const faded = node.ignored || deco.faded || unavailable;
   // IDEA dims the icon of excluded folders only; git-ignored ones just get the ignored colour.
   const dimIcon = node.excluded || unavailable;
-  const label = deco.label ?? node.label;
   const showUnavailableDetail = unavailable && node.root && !node.icon;
   const detailTitle = showUnavailableDetail
     ? detail
@@ -445,7 +447,7 @@ const Row = memo(function Row({
                 deco.error && styles.error,
               )}
               style={!unavailable && deco.color ? { color: deco.color } : undefined}
-              text={label}
+              text={deco.label ?? label}
               indices={matches}
               tone="accent"
             />
@@ -572,9 +574,11 @@ export function ProjectView() {
   const txTemplate = useTxTemplate();
   // Rows compute their file icons while rendering: redraw when the icon theme changes.
   useFileIconRevision();
-  // Display aliases (data source names for console folders) also decide sibling order.
+  // Decoration aliases (data source names for console folders) also decide sibling order.
   const decorationProviders = useFileDecorations((s) => s.providers);
   const root = useProjectTree((s) => s.root);
+  const roots = useEffectiveRoots();
+  const attached = useProjectRoots((s) => (s.root === root ? s.attached : undefined));
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
@@ -590,6 +594,21 @@ export function ProjectView() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const revealing = useRef(false);
+
+  const fileLabel = useCallback(
+    (node: ProjectNode) => {
+      if (node.dir || node.group || node.member || node.placeholder || !node.label.endsWith(".java")) return node.label;
+      const [stem] = splitExtension(node.label);
+      if (!isJavaIdentifier(stem)) return node.label;
+      const { ownerRoot, ownerRoots } = projectScopeForPath(node.path, root, roots, undefined, attached);
+      if (!ownerRoot || !isInside(node.path, ownerRoot)) return node.label;
+      const kind = rootFor(ownerRoots, relativeTo(ownerRoot, parentOf(node.path)))?.kind;
+      return kind === "source" || kind === "test" ? stem : node.label;
+    },
+    [root, roots, attached],
+  );
+
+  const getLabel = useCallback((node: ProjectNode) => decoratedLabel(node, fileLabel(node)), [fileLabel]);
 
   const info = useMemo(() => visibleInfo(model, expanded), [model, expanded]);
   const mode = useProjectTree((s) => s.mode);
@@ -685,10 +704,10 @@ export function ProjectView() {
         !children ||
         !decorationProviders.size ||
         options.sortBy !== "name" ||
-        !children.some((child) => getLabel(child) !== child.label)
+        !children.some((child) => decoratedLabel(child) !== child.label)
       )
         return children;
-      const labels = new Map(children.map((child) => [child, getLabel(child)]));
+      const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
       return [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
@@ -1044,6 +1063,7 @@ export function ProjectView() {
       ) : (
         <Row
           node={node}
+          label={fileLabel(node)}
           matches={state.matches}
           editing={editing}
           cut={cutPaths.has(node.path)}
@@ -1061,6 +1081,7 @@ export function ProjectView() {
         />
       ),
     [
+      fileLabel,
       editing,
       cutPaths,
       dropTarget,
