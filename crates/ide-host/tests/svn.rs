@@ -5,7 +5,7 @@ mod common;
 
 use ide_core::CancellationToken;
 use ide_host::Host;
-use ide_host::ops::{svn, vcs};
+use ide_host::ops::{fs, svn, vcs};
 use ide_vcs::{ChangeKind, CommitOptions, FileStatus, LogQuery, VcsKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -136,6 +136,34 @@ async fn checkout(host: &Host, url: String, dest: PathBuf) -> ide_core::IdeResul
 
 fn commit_options(paths: &[PathBuf]) -> CommitOptions {
     CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_and_copying_files_waits_for_version_control_confirmation() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let original = root.join("tracked.txt");
+    std::fs::write(&original, "before").unwrap();
+    fx.svn(&root, &["add", "-q", "tracked.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "tracked"]);
+    let (host, _) = open(&fx.base, &root).await;
+    let empty = root.join("empty.txt");
+    let content = root.join("content.txt");
+    let copy = root.join("copy.txt");
+    fs::fs_create_file(&host, "main", empty.clone()).unwrap();
+    fs::fs_create_file_bytes(&host, "main", content.clone(), b"text".to_vec().into()).await.unwrap();
+    fs::fs_copy(&host, "main", original.clone(), copy.clone()).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Untracked)),);
+    vcs::vcs_stage(&host, "main", vec![empty, content, copy]).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Added)));
+
+    fx.svn(&root, &["delete", "-q", "tracked.txt"]);
+    fs::fs_create_file_bytes(&host, "main", original, b"after".to_vec().into()).await.unwrap();
+    assert!(
+        kinds(&vcs::vcs_status(&host, "main").await.unwrap()).contains(&("tracked.txt".into(), ChangeKind::Modified))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

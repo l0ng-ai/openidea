@@ -1,4 +1,10 @@
 {
+  "Add File to {system}": "Add File to {system}",
+  "Add 1 file to {system}": "Add 1 file to {system}",
+  "Add {n} files to {system}": "Add {n} files to {system}",
+  "Do you want to add the following file to {system}?": "Do you want to add the following file to {system}?",
+  "Do you want to add the following {n} files to {system}?": "Do you want to add the following {n} files to {system}?",
+  "Show Revision in SVN Log": "Show Revision in SVN Log",
   "Large Files": "Large Files",
   "Maximum file size for code insight": "Maximum file size for code insight",
   "Reopen files to apply the new limit.": "Reopen files to apply the new limit.",

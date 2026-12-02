@@ -891,7 +891,7 @@ const LINES_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A repository path (as svn prints it, unescaped) for a URL: `/branches/a%20b` names the
 /// folder `a%20b`, so `%`, spaces and non-ASCII bytes are escaped; `/` separates.
-fn escape_path(path: &str) -> String {
+pub(crate) fn escape_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for byte in path.bytes() {
         match byte {
