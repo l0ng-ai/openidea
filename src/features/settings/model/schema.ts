@@ -6,7 +6,7 @@
  */
 import { DEFAULT_FILE_COLORS, validateFileColors, type FileColorSettings } from "@/platform/fileColors";
 import { validateScopes, type NamedScope } from "@/platform/scopes";
-import { validateCMake } from "@/platform/cmakeSettings";
+import { validateCMake, validateToolchains, type ToolchainValid } from "@/platform/cmakeSettings";
 import { SUPPORTED_LOCALES, type Locale } from "@/platform/i18n";
 import { DEFAULT_IGNORED_NAMES } from "@/platform/ignoredNames";
 import { validateFileTypeOverrides, validateFileTypes, type FileTypeAssociations } from "@/platform/fileTypes";
@@ -150,6 +150,8 @@ export interface ValidSettings extends WorkflowSettings {
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
   cmake: ReturnType<typeof validateCMake>;
+  /** Build, Execution, Deployment › Toolchains (global); the first is the default. */
+  toolchains: ToolchainValid[];
   projectStructure: ProjectStructureValid;
   inspections: InspectionSettingsValid;
   /** Editor › Natural Languages › Spelling. */
@@ -275,6 +277,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
+  toolchains: [],
   projectStructure: DEFAULT_PROJECT_STRUCTURE,
   inspections: DEFAULT_INSPECTIONS,
   spelling: { ideWords: [], projectWords: [], customDictionaries: [], defaultDictionary: "" },
@@ -580,6 +583,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     ) as SettingsSyncValid,
     languages: validateLanguages(root.languages),
     cmake: validateCMake(root.cmake),
+    toolchains: validateToolchains(root.toolchains),
     projectStructure: validateProjectStructure(root.projectStructure),
     inspections: validateInspections(root.inspections),
     spelling: validateSpelling(root.spelling),

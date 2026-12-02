@@ -126,6 +126,13 @@ describe("Send to Agent from the Project view", () => {
     ]);
   });
 
+  it("sends references to New Task instead of an archived task", () => {
+    setup({ task: { ...task(BACK, BACK, "local"), status: "archived" } });
+    expect(sendPaths([`${BACK}/pom.xml`])).toBe(true);
+    expect(sent(HOME).text).toBe("@pom.xml");
+    expect(sent("t").text).toBe("");
+  });
+
   it("a path outside every project shows the notice instead of doing nothing", () => {
     setup({ members: [BACK, FRONT], homeRoot: BACK });
     expect(sendPaths(["/etc/hosts"])).toBe(false);

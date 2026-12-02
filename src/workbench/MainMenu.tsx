@@ -7,6 +7,7 @@ import { lookup, t, useI18n } from "@/platform/i18n";
 import { commands, type MenuNode } from "@/platform/ipc";
 import { usePlatform } from "@/platform/platformInfo";
 import { hiddenMenuEntries, useWorkflowSettings } from "@/platform/workflowSettings";
+import { useOtherVcsRoots } from "@/platform/gitEnabled";
 import { Icon, MenuList, Popup, type MenuItem } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import menuStyles from "@/ui/Menu.module.css";
@@ -95,7 +96,7 @@ function withoutHidden(nodes: MenuNode[], hidden: readonly string[]): MenuNode[]
 
 async function loadMenus(): Promise<Submenu[]> {
   const model: MenuNode[] = await commands.menuModel().catch(() => []);
-  return withoutHidden(model, hiddenMenuEntries()).filter(isSubmenu);
+  return withoutHidden(model, hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present)).filter(isSubmenu);
 }
 
 type MainMenuProps = {
@@ -113,6 +114,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
   useI18n((s) => s.locale);
   useContextKeys((s) => javaFileNameOf(s.editorPath));
   const gitEnabled = useWorkflowSettings((w) => w.vcs.git.enabled);
+  const otherVcs = useOtherVcsRoots((s) => s.present);
   const iconSize = useChromeIconSize();
   const [menus, setMenus] = useState<Submenu[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -148,7 +150,7 @@ function MainMenuBar({ merged, row, onExpandedChange }: MainMenuProps & { merged
     return () => {
       disposed = true;
     };
-  }, [merged, row, gitEnabled]);
+  }, [merged, row, gitEnabled, otherVcs]);
   useEffect(() => {
     if (!(merged || row) || open === null) return;
     let disposed = false;

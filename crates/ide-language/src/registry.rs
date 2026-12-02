@@ -80,6 +80,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("proto", include_str!("../../../languages/proto.toml")),
     ("python", include_str!("../../../languages/python.toml")),
     ("r", include_str!("../../../languages/r.toml")),
+    ("razor", include_str!("../../../languages/razor.toml")),
     ("restructuredtext", include_str!("../../../languages/restructuredtext.toml")),
     ("ruby", include_str!("../../../languages/ruby.toml")),
     ("rust", include_str!("../../../languages/rust.toml")),
@@ -654,6 +655,7 @@ mod tests {
         "Thymeleaf",
         "ERB",
         "JSP",
+        "Razor",
         "FreeMarker",
         "Astro",
         "GoMod",
@@ -690,6 +692,27 @@ mod tests {
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
+    }
+
+    #[test]
+    fn razor_shares_the_csharp_roslyn_server() {
+        let reg = reg();
+        let razor = reg.get(&LanguageId::new("razor")).unwrap();
+        assert_eq!(razor.ui_mode.as_deref(), Some("Razor"));
+        assert_eq!(razor.block_comment, Some(("@*".to_owned(), "*@".to_owned())));
+        assert!(razor.debugger.is_some(), "breakpoints go into views");
+        // One instance per project serves both: the server keys instances by name and root,
+        // and the first file opened decides its configuration.
+        let csharp = reg.get(&LanguageId::new("csharp")).unwrap();
+        let roslyn = |cfg: &crate::LanguageConfig| {
+            cfg.language_servers.iter().find(|s| s.name == "roslyn-language-server").cloned().unwrap()
+        };
+        let (a, b) = (roslyn(&razor), roslyn(&csharp));
+        assert_eq!(
+            (&a.command, &a.args, &a.root_markers, &a.settings),
+            (&b.command, &b.args, &b.root_markers, &b.settings)
+        );
+        assert!(!razor.language_servers.iter().any(|s| s.name == "csharp-ls"), "csharp-ls has no Razor");
     }
 
     #[test]
@@ -1295,6 +1318,8 @@ mod tests {
             ("x.cc", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
+            ("Views/Home/Index.cshtml", "razor"),
+            ("Components/Pages/Counter.razor", "razor"),
             ("V.swift", "swift"),
             ("AppDelegate.m", "objective-c"),
             ("App.entitlements", "xml"),

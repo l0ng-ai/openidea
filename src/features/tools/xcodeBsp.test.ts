@@ -1,5 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { bspStep } from "./xcodeBsp";
+import { describe, expect, it, vi } from "vitest";
+import { useProject } from "@/platform/project";
+import { bspStep, checkXcodeBsp } from "./xcodeBsp";
+
+const { xcodeBspSetup, xcodeIndexBuild } = vi.hoisted(() => ({
+  xcodeBspSetup: vi.fn(async () => ({ status: "ok", data: null })),
+  xcodeIndexBuild: vi.fn(async () => ({ status: "ok", data: { kind: "built" } })),
+}));
+vi.mock("@/platform/ipc", async (orig) => {
+  const actual = await orig<typeof import("@/platform/ipc")>();
+  return { ...actual, isTauri: () => true, commands: { ...actual.commands, xcodeBspSetup, xcodeIndexBuild } };
+});
 
 describe("Xcode build server config on project open", () => {
   const tool = { tool: "xcode-build-server" };
@@ -23,5 +33,20 @@ describe("Xcode build server config on project open", () => {
     expect(bspStep(true, missing, true, false)).toBeNull();
     expect(bspStep(true, tool, true, true)).toBe("generate");
     expect(bspStep(true, missing, true, true)).toBe("hint");
+  });
+
+  it("builds after a config was added manually despite a remembered installation hint", async () => {
+    const root = "/p/xcode";
+    const key = "openidea.xcodeBsp.v2";
+    localStorage.setItem(key, JSON.stringify([root]));
+    useProject.setState({ project: { root, trusted: true } as never });
+    try {
+      await checkXcodeBsp();
+      expect(xcodeBspSetup).toHaveBeenCalledOnce();
+      expect(xcodeIndexBuild).toHaveBeenCalledOnce();
+    } finally {
+      useProject.setState({ project: null });
+      localStorage.removeItem(key);
+    }
   });
 });
