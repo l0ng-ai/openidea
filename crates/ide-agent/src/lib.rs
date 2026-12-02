@@ -3027,6 +3027,17 @@ impl AgentManager {
         self.tasks.read().get(id).is_some_and(|task| task.state.lock().active_scheduled_turn.is_some())
     }
 
+    /// Returns the owning `automation_id` of task `id` if it was created or continued by an
+    /// [`AgentAutomation`].
+    pub fn task_automation_id(&self, id: &str) -> Option<String> {
+        let task = self.tasks.read().get(id).cloned()?;
+        let s = task.state.lock();
+        s.active_scheduled_turn
+            .as_ref()
+            .and_then(|m| m.automation_id.clone())
+            .or_else(|| s.task.automation.as_ref().map(|a| a.automation_id.clone()))
+    }
+
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
     /// permission channel in THIS `AgentManager` process (as opposed to a mirrored external task).
     pub fn has_live_session_or_permission(&self, id: &str) -> bool {

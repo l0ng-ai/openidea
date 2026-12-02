@@ -186,6 +186,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       : toDatetimeLocalValue(Date.now() + 3_600_000),
   );
   const [misfirePolicy, setMisfirePolicy] = useState<string>(() => editing?.misfirePolicy ?? "default");
+  const [allowAgentSchedule, setAllowAgentSchedule] = useState(() => editing?.allowAgentSchedule ?? false);
   const [maxRunsStr, setMaxRunsStr] = useState(() => (editing?.maxRuns != null ? String(editing.maxRuns) : ""));
   const [disableAfterStr, setDisableAfterStr] = useState(() =>
     editing?.disableAfterMs ? toDatetimeLocalValue(editing.disableAfterMs).slice(0, 10) : "",
@@ -194,7 +195,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const [advancedOpen, setAdvancedOpen] = useState(() =>
     Boolean(
       editing &&
-      (editing.permissions !== "assisted" ||
+      (editing.allowAgentSchedule ||
+        editing.permissions !== "assisted" ||
         editing.continuity !== "newTask" ||
         editing.misfirePolicy != null ||
         editing.maxRuns != null ||
@@ -355,6 +357,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         skillOverrides,
         memoryOverrides,
         trigger: currentTrigger,
+        allowAgentSchedule,
         misfirePolicy: misfirePolicy === "default" ? null : (misfirePolicy as AutomationMisfirePolicy),
         maxRuns: maxRunsNum && maxRunsNum > 0 ? Math.round(maxRunsNum) : null,
         disableAfterMs: disableAfterMs && Number.isFinite(disableAfterMs) ? disableAfterMs : null,
@@ -646,12 +649,30 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             {!advancedOpen && (
               <span className={styles.advancedSummary}>
                 {permissionSummary} · {continuitySummary}
+                {allowAgentSchedule ? ` · ${tx("Self-scheduling")}` : ""}
               </span>
             )}
           </button>
 
           {advancedOpen && (
             <div className={styles.advancedBody}>
+              <div className={styles.fieldGroup}>
+                <Checkbox
+                  checked={allowAgentSchedule}
+                  onChange={setAllowAgentSchedule}
+                  label="Allow agent to schedule its next run (unattended)"
+                />
+
+                {allowAgentSchedule && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Runs of this automation can call schedule_next_run over MCP to set their own next firing time and
+                      prompt without confirmation (60s minimum delay; respects Stop After Runs and Disable After Date).
+                    </T>
+                  </div>
+                )}
+              </div>
+
               <div className={styles.fieldRow}>
                 <div className={styles.fieldGroup}>
                   <span className={styles.fieldLabel}>

@@ -2829,11 +2829,16 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
         ("preview_automation_schedule", true),
         ("save_automation", false),
         ("control_automation", false),
+        ("schedule_next_run", false),
     ] {
         let t = trusted_tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("missing {name}"));
         assert_eq!(t.read_only, ro, "{name} read_only mismatch");
         assert!(!t.destructive, "{name} destructive should be false");
     }
+
+    // Calling `schedule_next_run` from a non-automation MCP client is rejected immediately without any UI dialog!
+    let external_self_sched = h.error("schedule_next_run", json!({ "delayMinutes": 15, "prompt": "next turn" })).await;
+    assert!(external_self_sched.contains("Agent Automation session"), "{external_self_sched}");
 
     // Unknown provider IDs are rejected before opening any UI confirmation dialog!
     let bad_provider = h
@@ -2952,6 +2957,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: ide_agent::AutomationTrigger::Daily { hour: 8, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2981,6 +2987,7 @@ async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: ide_agent::AutomationTrigger::Daily { hour: 10, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,

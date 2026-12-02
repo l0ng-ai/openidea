@@ -90,6 +90,24 @@ pub trait ToolRegistry: Send + Sync + 'static {
     fn tools_without_project(&self) -> Vec<Tool> {
         Vec::new()
     }
+    /// Standalone tools exposed to an internal OpenIDEA `caller_task` even when its working
+    /// folder is not an open window or background project (e.g. a headless `--scheduler` run
+    /// or `ChatOnly` automation calling `schedule_next_run`).
+    fn tools_for_caller_task(&self, _caller_task: &str) -> Option<Vec<Tool>> {
+        None
+    }
+    /// Handles a standalone tool call for `caller_task` before project resolution when the tool
+    /// does not require an open project window (`None` falls back to normal project routing).
+    fn call_for_caller_task(
+        &self,
+        _caller_task: &str,
+        _name: &str,
+        _arguments: &str,
+        _cancel: CancellationToken,
+        _client: &str,
+    ) -> Option<Result<String, ToolCallError>> {
+        None
+    }
     fn call_with_client(
         &self,
         project: &Path,

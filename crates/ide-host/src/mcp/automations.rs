@@ -1,26 +1,33 @@
 //! Built-in MCP tools for inspecting, previewing, configuring, and controlling
-//! project-scoped Agent Automations (`list_automations`, `preview_automation_schedule`,
-//! `save_automation`, and `control_automation`).
+//! Agent Automations (`list_automations`, `preview_automation_schedule`,
+//! `save_automation`, `control_automation`, and `schedule_next_run`).
 //!
 //! Safety invariants:
 //! - Read-only tools (`list_automations`, `preview_automation_schedule`) are strictly scoped
 //!   to the target project (`call.root()`), never exposing `ChatOnly` or other projects' data.
-//! - Mutating tools (`save_automation`, `control_automation`) refuse recursive invocations from
-//!   unattended scheduled agent turns, never modify host-level login-service or approval-ceiling
-//!   settings, and always ask for interactive confirmation in an open trusted project window
-//!   (even when MCP brave mode is enabled).
+//! - Project mutating tools (`save_automation`, `control_automation`) refuse recursive invocations
+//!   from unattended scheduled agent turns, never modify host-level login-service or
+//!   approval-ceiling settings, and always ask for interactive confirmation in an open trusted
+//!   project window (even when MCP brave mode is enabled).
+//! - Self-chaining (`schedule_next_run`) requires zero human confirmation ONLY when the calling
+//!   session belongs to an automation whose user-configured `allowAgentSchedule` flag is `true`,
+//!   updates ONLY that single automation's next firing time and prompt (never creating additional
+//!   automations or widening workspace/permission boundaries), enforces a 60s minimum delay, and
+//!   respects `maxRuns` and `disableAfterMs` stop limits.
 
 use crate::Host;
 use crate::mcp::page::{OFFSET, Page};
 use crate::mcp::tool::{Call, Output, Param, ParamType, Tool};
 use ide_agent::{
     AgentAutomation, AgentConfigChoice, AgentPrompt, AutomationContinuity, AutomationPermissionMode, AutomationTrigger,
-    AutomationWorkspace, Isolation, SaveAutomationInput, export_markdown, format_trigger_timestamp, parse_markdown,
+    AutomationWorkspace, Isolation, SaveAutomationInput, export_markdown, format_trigger_timestamp,
+    parse_iso_timestamp_ms, parse_markdown,
 };
 use ide_core::settings::{AutomationMisfirePolicy, NewTaskApprovals};
 use ide_core::{IdeError, IdeResult, IpcPath};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 const DEFAULT_AUTOMATIONS_LIMIT: usize = 100;
 const DEFAULT_RUNS_LIMIT: u32 = 20;
@@ -28,7 +35,19 @@ const MAX_RUNS_LIMIT: u32 = 200;
 const PROMPT_PREVIEW_CHARS: usize = 400;
 
 pub fn tools() -> Vec<Tool> {
-    vec![list_automations(), preview_automation_schedule(), save_automation(), control_automation()]
+    vec![
+        list_automations(),
+        preview_automation_schedule(),
+        save_automation(),
+        control_automation(),
+        schedule_next_run(),
+    ]
+}
+
+/// Standalone tools exposed to an internal automation `caller_task` even when its working folder
+/// is not an open project window (e.g. `ChatOnly` or headless `--scheduler` runs).
+pub(super) fn standalone_task_tools() -> Vec<ide_mcp::Tool> {
+    vec![schedule_next_run().metadata, preview_automation_schedule().metadata]
 }
 
 fn trigger_schema(description: &'static str) -> Value {
@@ -91,7 +110,7 @@ fn ensure_not_scheduled_caller(call: &Call) -> IdeResult<()> {
         && call.host.automations.is_task_in_scheduled_execution(&call.host, task_id)
     {
         return Err(IdeError::invalid(
-            "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations",
+            "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations; use schedule_next_run if self-scheduling is enabled on this automation",
         ));
     }
     Ok(())
@@ -261,45 +280,47 @@ Scoped strictly to the target project. Pass `automationId` to inspect one automa
     .param(Param::optional("offset", ParamType::Integer, OFFSET))
 }
 
+pub(super) fn run_preview_schedule_sync(host: &Host, args: &Value) -> IdeResult<Output> {
+    let raw_trigger =
+        args.get("trigger").ok_or_else(|| IdeError::invalid("missing or invalid argument `trigger`"))?.clone();
+    let trigger = parse_trigger_value(&raw_trigger)?;
+    let count = match args.get("count").filter(|v| !v.is_null()) {
+        None => 5u32,
+        Some(v) => {
+            let n = v.as_i64().ok_or_else(|| IdeError::invalid("count must be an integer"))?;
+            if !(1..=20).contains(&n) {
+                return Err(IdeError::invalid("count must be between 1 and 20"));
+            }
+            n as u32
+        }
+    };
+    let next_runs_ms = host.automations.preview_schedule(&trigger, Some(count))?;
+    let next_runs_iso: Vec<String> =
+        next_runs_ms.iter().filter_map(|&ms| format_trigger_timestamp(&trigger, ms)).collect();
+    let mut out = json!({
+        "summary": trigger.summary(),
+        "nextRunsMs": next_runs_ms,
+        "nextRunsIso": next_runs_iso,
+    });
+    if let Some((expr, tz)) = trigger.to_cron()?
+        && let Some(obj) = out.as_object_mut()
+    {
+        obj.insert("cronExpression".into(), Value::String(expr));
+        obj.insert("timeZone".into(), Value::String(tz));
+    }
+    Output::json(out)
+}
+
 fn preview_automation_schedule() -> Tool {
     Tool::new(
         "preview_automation_schedule",
         "Validates an automation schedule `trigger` (5-field cron, preset schedule, or one-shot timestamp) and previews the next `count` firing times in both epoch milliseconds and zoned ISO-8601 timestamps.
 Call this before `save_automation` to verify cron syntax and timezone behavior.",
         |call| async move {
-            let raw_trigger = call
-                .args
-                .get("trigger")
-                .ok_or_else(|| IdeError::invalid("missing or invalid argument `trigger`"))?
-                .clone();
-            let trigger = parse_trigger_value(&raw_trigger)?;
-            let count = match call.opt_i64("count")? {
-                None => 5u32,
-                Some(n) if !(1..=20).contains(&n) => {
-                    return Err(IdeError::invalid("count must be between 1 and 20"));
-                }
-                Some(n) => n as u32,
-            };
             let host = call.host();
             let h = host.clone();
-            host.blocking(move || {
-                let next_runs_ms = h.automations.preview_schedule(&trigger, Some(count))?;
-                let next_runs_iso: Vec<String> =
-                    next_runs_ms.iter().filter_map(|&ms| format_trigger_timestamp(&trigger, ms)).collect();
-                let mut out = json!({
-                    "summary": trigger.summary(),
-                    "nextRunsMs": next_runs_ms,
-                    "nextRunsIso": next_runs_iso,
-                });
-                if let Some((expr, tz)) = trigger.to_cron()?
-                    && let Some(obj) = out.as_object_mut()
-                {
-                    obj.insert("cronExpression".into(), Value::String(expr));
-                    obj.insert("timeZone".into(), Value::String(tz));
-                }
-                Output::json(out)
-            })
-            .await
+            let args = call.args.clone();
+            host.blocking(move || run_preview_schedule_sync(&h, &args)).await
         },
     )
     .schema_param(
@@ -497,6 +518,13 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 None => parsed_md.as_ref().and_then(|p| p.max_runs).or(existing.as_ref().and_then(|e| e.max_runs)),
             };
 
+            let default_allow_self_schedule = parsed_md
+                .as_ref()
+                .map(|p| p.allow_agent_schedule)
+                .or_else(|| existing.as_ref().map(|e| e.allow_agent_schedule))
+                .unwrap_or(false);
+            let allow_agent_schedule = call.flag("allowAgentSchedule", default_allow_self_schedule)?;
+
             let workspace = AutomationWorkspace::Project {
                 root: IpcPath(root),
                 isolation,
@@ -526,8 +554,13 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 AutomationContinuity::NewTask => "newTask",
                 AutomationContinuity::SameTask => "sameTask",
             };
+            let self_sched_line = if allow_agent_schedule {
+                "\nSelf-scheduling: ALLOWED (runs can call schedule_next_run without confirmation)"
+            } else {
+                ""
+            };
             let mut detail = format!(
-                "Name: {name}\nSchedule: {} (enabled: {enabled})\nProvider: {provider}\nIsolation: {isolation_desc}\nContinuity: {continuity_desc}\nPermissions: {}\nPrompt:\n{}",
+                "Name: {name}\nSchedule: {} (enabled: {enabled}){self_sched_line}\nProvider: {provider}\nIsolation: {isolation_desc}\nContinuity: {continuity_desc}\nPermissions: {}\nPrompt:\n{}",
                 trigger.summary(),
                 describe_effective_permissions(&host, permissions),
                 truncate_preview(&prompt_text, PROMPT_PREVIEW_CHARS),
@@ -557,6 +590,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
                 skill_overrides: existing.as_ref().map(|e| e.skill_overrides.clone()).unwrap_or_default(),
                 memory_overrides: existing.as_ref().and_then(|e| e.memory_overrides.clone()),
                 trigger,
+                allow_agent_schedule,
                 misfire_policy,
                 disable_after_ms,
                 max_runs,
@@ -590,6 +624,11 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
         "enabled",
         ParamType::Boolean,
         "Whether the schedule is active (defaults to false for `manual` and `markdown` imports, true for new schedules)",
+    ))
+    .param(Param::optional(
+        "allowAgentSchedule",
+        ParamType::Boolean,
+        "Allow runs of this automation to call `schedule_next_run` to set their own next firing time and prompt without interactive confirmation (default false)",
     ))
     .schema_param(
         "isolation",
@@ -779,5 +818,143 @@ Always asks for confirmation in an open project window first (even in MCP brave 
         "id",
         ParamType::String,
         "Automation ID in this project (required for `enable`, `pause`, `run_now`, and `delete`)",
+    ))
+}
+
+pub(super) fn run_schedule_next_run_sync(
+    host: &Arc<Host>,
+    caller_task: Option<&str>,
+    args: &Value,
+) -> IdeResult<Output> {
+    let Some(task_id) = caller_task.filter(|s| !s.trim().is_empty()) else {
+        return Err(IdeError::invalid(
+            "schedule_next_run can only be called from an Agent Automation session inside OpenIDEA; use save_automation to create a new automation",
+        ));
+    };
+
+    let done = match args.get("done").filter(|v| !v.is_null()) {
+        Some(v) => v.as_bool().ok_or_else(|| IdeError::invalid("done must be a boolean"))?,
+        None => false,
+    };
+
+    let prompt = match args.get("prompt").filter(|v| !v.is_null()) {
+        Some(v) => Some(v.as_str().map(str::to_owned).ok_or_else(|| IdeError::invalid("prompt must be a string"))?),
+        None => None,
+    };
+
+    let opt_f64 = |key: &str| -> IdeResult<Option<f64>> {
+        match args.get(key).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(v) => {
+                let n = v.as_f64().ok_or_else(|| IdeError::invalid(format!("{key} must be a number")))?;
+                if !n.is_finite() || n <= 0.0 {
+                    return Err(IdeError::invalid(format!("{key} must be > 0")));
+                }
+                Ok(Some(n))
+            }
+        }
+    };
+
+    let delay_minutes = opt_f64("delayMinutes")?;
+    let delay_seconds = opt_f64("delaySeconds")?;
+    let run_at_ms = opt_f64("runAtMs")?;
+    let run_at_iso = match args.get("runAtIso").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| IdeError::invalid("runAtIso must be a string"))?;
+            Some(parse_iso_timestamp_ms(s)?)
+        }
+    };
+
+    let provided_timing = [delay_minutes.is_some(), delay_seconds.is_some(), run_at_ms.is_some(), run_at_iso.is_some()]
+        .into_iter()
+        .filter(|&b| b)
+        .count();
+
+    if done && provided_timing > 0 {
+        return Err(IdeError::invalid(
+            "cannot combine `done: true` with `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs`",
+        ));
+    }
+    if !done && provided_timing != 1 {
+        return Err(IdeError::invalid(
+            "specify exactly one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to stop)",
+        ));
+    }
+
+    let now = host.automations.now_ms();
+    let target_ms = if done {
+        None
+    } else if let Some(mins) = delay_minutes {
+        Some(now + mins * 60_000.0)
+    } else if let Some(secs) = delay_seconds {
+        Some(now + secs * 1_000.0)
+    } else {
+        run_at_ms.or(run_at_iso)
+    };
+
+    let updated = host.automations.schedule_next_run_from_agent(host, task_id, target_ms, prompt, done)?;
+    let next_iso = updated.next_run_ms.and_then(|ms| format_trigger_timestamp(&updated.trigger, ms));
+    Output::json(json!({
+        "scheduled": !done,
+        "nextRunMs": updated.next_run_ms,
+        "nextRunIso": next_iso,
+        "automation": format_automation_json(&updated, false)?,
+    }))
+}
+
+fn schedule_next_run() -> Tool {
+    Tool::new(
+        "schedule_next_run",
+        "Schedules or updates the next firing time (and optional next prompt) of the currently running Agent Automation without human confirmation, or stops the self-chaining sequence (`done: true`).
+Works only inside an Agent Automation session whose \"Allow agent to schedule its next run\" (`allowAgentSchedule`) option is enabled.
+Never creates extra automations or widens workspace/permission settings, enforces a 60-second minimum delay, and respects `maxRuns` and `disableAfterMs` stop limits.",
+        |call| async move {
+            let host = call.host();
+            let h = host.clone();
+            let caller_task = call.caller_task.clone();
+            let args = call.args.clone();
+            host.blocking(move || run_schedule_next_run_sync(&h, caller_task.as_deref(), &args)).await
+        },
+    )
+    .write()
+    .schema_param(
+        "delayMinutes",
+        false,
+        json!({
+            "type": "number",
+            "description": "Minutes from now until the next run (>= 1; supports fractional minutes)"
+        }),
+    )
+    .schema_param(
+        "delaySeconds",
+        false,
+        json!({
+            "type": "number",
+            "description": "Seconds from now until the next run (>= 60)"
+        }),
+    )
+    .param(Param::optional(
+        "runAtIso",
+        ParamType::String,
+        "ISO-8601 / RFC-3339 timestamp with timezone offset for the next run (for example `2026-12-01T23:30:00-08:00`)",
+    ))
+    .schema_param(
+        "runAtMs",
+        false,
+        json!({
+            "type": "number",
+            "description": "Epoch timestamp in milliseconds for the next run"
+        }),
+    )
+    .param(Param::optional(
+        "prompt",
+        ParamType::String,
+        "Optional updated prompt instructions for the next run; omit to keep the automation's current prompt",
+    ))
+    .param(Param::optional(
+        "done",
+        ParamType::Boolean,
+        "Set `true` when no further runs are needed so the automation stays paused cleanly",
     ))
 }

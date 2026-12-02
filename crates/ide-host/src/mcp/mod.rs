@@ -196,6 +196,59 @@ impl ToolRegistry for Registry {
     fn tools_without_project(&self) -> Vec<ide_mcp::Tool> {
         tools_for(&self.0, Path::new(""), true)
     }
+    fn tools_for_caller_task(&self, caller_task: &str) -> Option<Vec<ide_mcp::Tool>> {
+        self.0.automations.automation_id_for_task(&self.0, caller_task).map(|_| automations::standalone_task_tools())
+    }
+    fn call_for_caller_task(
+        &self,
+        caller_task: &str,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        _client: &str,
+    ) -> Option<Result<String, ToolCallError>> {
+        match name {
+            "schedule_next_run" => {
+                if cancel.is_cancelled() {
+                    return Some(Err(ToolCallError::Failed(IdeError::cancelled().message)));
+                }
+                let args: serde_json::Value = match serde_json::from_str(arguments) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(ToolCallError::Failed(e.to_string()))),
+                };
+                Some(
+                    automations::run_schedule_next_run_sync(&self.0, Some(caller_task), &args)
+                        .map(|o| o.0)
+                        .map_err(|e| ToolCallError::Failed(e.message)),
+                )
+            }
+            "preview_automation_schedule"
+                if self.0.automations.automation_id_for_task(&self.0, caller_task).is_some() =>
+            {
+                if cancel.is_cancelled() {
+                    return Some(Err(ToolCallError::Failed(IdeError::cancelled().message)));
+                }
+                let args: serde_json::Value = match serde_json::from_str(arguments) {
+                    Ok(v) => v,
+                    Err(e) => return Some(Err(ToolCallError::Failed(e.to_string()))),
+                };
+                Some(
+                    automations::run_preview_schedule_sync(&self.0, &args)
+                        .map(|o| o.0)
+                        .map_err(|e| ToolCallError::Failed(e.message)),
+                )
+            }
+            "save_automation" | "control_automation"
+                if self.0.automations.is_task_in_scheduled_execution(&self.0, caller_task) =>
+            {
+                Some(Err(ToolCallError::Failed(
+                    "Unattended scheduled runs cannot create, modify, enable, delete, or trigger automations; use schedule_next_run if self-scheduling is enabled on this automation"
+                        .into(),
+                )))
+            }
+            _ => None,
+        }
+    }
     fn call(
         &self,
         root: &Path,

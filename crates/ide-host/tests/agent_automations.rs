@@ -250,6 +250,37 @@ rl.on("line", (line) => {
       fs.writeFileSync(target, prev + "\nautomated change\n", "utf8");
     }
 
+    if (text.startsWith("game-chain-step-")) {
+      const step = Number(text.replace("game-chain-step-", "").trim()) || 1;
+      const openidea = lastMcpServers.find((s) => s.name === "OpenIDEA");
+      const nextCall =
+        step >= 99
+          ? { name: "schedule_next_run", arguments: { done: true, prompt: "chain-finished" } }
+          : {
+              name: "schedule_next_run",
+              arguments: {
+                delayMinutes: step === 1 ? 10 : 15,
+                prompt: `game-chain-step-${step + 1}`
+              }
+            };
+      callBuiltinMcp(openidea, [nextCall]).then((results) => {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              messageId: "m-chain-" + Date.now(),
+              content: { type: "text", text: "CHAIN_RESULT=" + JSON.stringify(results[0]) }
+            }
+          }
+        });
+        send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      });
+      return;
+    }
+
     if (text.includes("try-mcp-automation")) {
       const openidea = lastMcpServers.find((s) => s.name === "OpenIDEA");
       if (!openidea) {
@@ -278,6 +309,10 @@ rl.on("line", (line) => {
             provider: "mock-acp",
             trigger: { kind: "hourly", minute: 0, timeZone: "UTC" }
           }
+        },
+        {
+          name: "schedule_next_run",
+          arguments: { delayMinutes: 10, prompt: "unauthorized-self-schedule" }
         }
       ])
         .then((results) => {
@@ -473,6 +508,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -508,6 +544,7 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
                 expression: "0 9,15 * * MON-FRI".into(),
                 time_zone: "America/Los_Angeles".into(),
             },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: Some(50),
@@ -597,6 +634,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: Some(AutomationMisfirePolicy::RunOnce),
             disable_after_ms: None,
             max_runs: Some(2),
@@ -627,6 +665,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: Some(AutomationMisfirePolicy::Skip),
             disable_after_ms: None,
             max_runs: None,
@@ -652,6 +691,7 @@ async fn misfire_run_once_vs_skip_sleep_gate_and_disable_conditions() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: Some(AutomationMisfirePolicy::RunOnce),
             disable_after_ms: Some((t0 + 2 * 3_600_000) as f64),
             max_runs: None,
@@ -745,6 +785,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
                 skill_overrides: Default::default(),
                 memory_overrides: None,
                 trigger: AutomationTrigger::Manual,
+                allow_agent_schedule: false,
                 misfire_policy: None,
                 disable_after_ms: None,
                 max_runs: None,
@@ -787,6 +828,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
                 skill_overrides: Default::default(),
                 memory_overrides: None,
                 trigger: AutomationTrigger::Manual,
+                allow_agent_schedule: false,
                 misfire_policy: None,
                 disable_after_ms: None,
                 max_runs: None,
@@ -848,6 +890,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -894,6 +937,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -950,6 +994,7 @@ async fn headless_execution_untrusted_guard_same_task_and_worktree_auto_gc() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1004,6 +1049,7 @@ async fn needs_input_approval_mark_read_and_in_session_send_later_and_loop() {
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1160,6 +1206,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1212,6 +1259,7 @@ async fn multi_host_lease_prevents_double_fire_preserves_mutations_and_guards_sc
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1309,6 +1357,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1388,6 +1437,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1425,6 +1475,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1481,6 +1532,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::OneShot { run_at_ms: (t0 + 10_000) as f64 },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1565,6 +1617,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::OneShot { run_at_ms: (t0 + 30_000) as f64 },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1656,6 +1709,7 @@ async fn safety_ceilings_trust_reload_subproject_worktree_abandoned_claims_last_
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -1896,6 +1950,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2007,6 +2062,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2069,6 +2125,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2105,6 +2162,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2178,6 +2236,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2370,6 +2429,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         .set(SettingsScope::Global, "mcpServer.runWithoutConfirmation", serde_json::json!(true))
         .unwrap();
     host.mcp.apply(&host);
+    host.set_mcp_executable(Some(server_bin.clone()));
     project.agents.set_mcp_executable_hook(Box::new({
         let server_bin = server_bin.clone();
         move || Some(server_bin.clone())
@@ -2415,6 +2475,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
             skill_overrides: Default::default(),
             memory_overrides: None,
             trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
             misfire_policy: None,
             disable_after_ms: None,
             max_runs: None,
@@ -2451,6 +2512,10 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         err_text.contains("Unattended scheduled runs cannot create"),
         "expected recursive schedule refusal, got: {err_text}"
     );
+    // `results[2]` is `schedule_next_run` while `allow_agent_schedule == false` -> refused!
+    assert_eq!(results[2]["result"]["isError"], true, "schedule_next_run must fail when allow_agent_schedule is false");
+    let self_err = results[2]["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(self_err.contains("does not allow unattended self-scheduling"), "unexpected error: {self_err}");
     assert_eq!(host.automations.list(Some(&root)).len(), 1, "no recursive automation may have been created");
     assert!(
         !events.lock().unwrap().iter().any(|(_, e)| matches!(e, ide_core::IdeEvent::McpRequest { .. })),
@@ -2490,7 +2555,123 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
     })
     .await;
 
+    // 3. Self-chaining `ChatOnly` game automation (`allow_agent_schedule: true`, `max_runs: Some(3)`)
+    //    running COMPLETELY HEADLESSLY (0 open project windows, zero human confirmation):
+    //    Run #1 -> schedules Run #2 (+10m, "game-chain-step-2") ->
+    //    Run #2 -> schedules Run #3 (+15m, "game-chain-step-3") ->
+    //    Run #3 -> hits `maxRuns = 3` cap and stops cleanly!
+    let t_chain: u64 = 1_796_300_000_000;
+    host.automations.set_clock_override_ms(t_chain);
+    let game_bot = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Online Farm Game Bot".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "game-chain-step-1".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::ChatOnly,
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: (t_chain + 5_000) as f64 },
+            allow_agent_schedule: true,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: Some(3),
+        },
+    )
+    .await
+    .unwrap();
+
+    // Close all project windows so runs #1, #2, and #3 execute 100% headlessly!
+    host.mcp_requests.set_ready("main", false);
+    host.close_project("main");
+    assert!(host.projects().is_empty());
+    events.lock().unwrap().clear();
+
+    // --- Run #1 at t_chain + 6_000 ---
+    host.automations.set_clock_override_ms(t_chain + 6_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("self-chaining Run #1 completed and re-armed Run #2", || {
+        host.automations.get(&game_bot.id).is_some_and(|a| {
+            a.run_count == 1 && a.enabled && a.prompt.text == "game-chain-step-2" && a.next_run_ms.is_some()
+        }) && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    let after_r1 = host.automations.get(&game_bot.id).unwrap();
+    assert_eq!(after_r1.next_run_ms, Some((t_chain + 6_000 + 600_000) as f64));
+    assert!(
+        !events.lock().unwrap().iter().any(|(_, e)| matches!(e, ide_core::IdeEvent::McpRequest { .. })),
+        "self-chaining schedule_next_run must NEVER ask for human confirmation"
+    );
+
+    // --- Run #2 at +10m ---
+    let t_r2 = t_chain + 6_000 + 601_000;
+    host.automations.set_clock_override_ms(t_r2);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("self-chaining Run #2 completed and re-armed Run #3", || {
+        host.automations.get(&game_bot.id).is_some_and(|a| {
+            a.run_count == 2 && a.enabled && a.prompt.text == "game-chain-step-3" && a.next_run_ms.is_some()
+        }) && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    let after_r2 = host.automations.get(&game_bot.id).unwrap();
+    assert_eq!(after_r2.next_run_ms, Some((t_r2 + 900_000) as f64));
+
+    // --- Run #3 at +15m (reaches `maxRuns = 3`, so `schedule_next_run` is refused and schedule stays disabled!) ---
+    let t_r3 = t_r2 + 901_000;
+    host.automations.set_clock_override_ms(t_r3);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("self-chaining Run #3 completed and respected maxRuns = 3", || {
+        host.automations.runs(None, Some(&game_bot.id), None, None).runs.len() == 3
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    let after_r3 = host.automations.get(&game_bot.id).unwrap();
+    assert_eq!(after_r3.run_count, 3);
+    assert!(!after_r3.enabled, "automation must stop once maxRuns = 3 is reached");
+    assert_eq!(after_r3.next_run_ms, None);
+
+    // Also verify `done: true` stops an active self-chaining automation cleanly before `maxRuns`:
+    let done_bot = host
+        .automations
+        .save(
+            &host,
+            SaveAutomationInput {
+                id: None,
+                name: "Self Stopping Bot".into(),
+                enabled: true,
+                prompt: AgentPrompt { text: "game-chain-step-99".into(), files: vec![], images: vec![] },
+                workspace: AutomationWorkspace::ChatOnly,
+                continuity: AutomationContinuity::NewTask,
+                provider: "mock-acp".into(),
+                config: vec![],
+                permissions: AutomationPermissionMode::AllowAll,
+                mcp_overrides: Default::default(),
+                skill_overrides: Default::default(),
+                memory_overrides: None,
+                trigger: AutomationTrigger::OneShot { run_at_ms: (t_r3 + 5_000) as f64 },
+                allow_agent_schedule: true,
+                misfire_policy: None,
+                disable_after_ms: None,
+                max_runs: None,
+            },
+        )
+        .unwrap();
+    host.automations.set_clock_override_ms(t_r3 + 6_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("done_bot finished and paused itself via done: true", || {
+        host.automations.get(&done_bot.id).is_some_and(|a| {
+            a.run_count == 1 && !a.enabled && a.next_run_ms.is_none() && a.prompt.text == "chain-finished"
+        }) && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+
     host.mcp.stop(&host);
     host.automations.stop();
-    host.close_project("main");
 }

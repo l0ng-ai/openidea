@@ -50,6 +50,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Whether each scheduled firing starts a fresh task or continues the previous task's conversation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -242,6 +246,10 @@ pub struct AgentAutomation {
     #[specta(optional)]
     pub memory_overrides: Option<AgentMemoryOverrides>,
     pub trigger: AutomationTrigger,
+    /// When `true`, runs of this automation may call the `schedule_next_run` MCP tool to set
+    /// their own next firing time and prompt without interactive human confirmation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_agent_schedule: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub misfire_policy: Option<AutomationMisfirePolicy>,
@@ -291,6 +299,8 @@ pub struct SaveAutomationInput {
     #[specta(optional)]
     pub memory_overrides: Option<AgentMemoryOverrides>,
     pub trigger: AutomationTrigger,
+    #[serde(default)]
+    pub allow_agent_schedule: bool,
     #[serde(default)]
     #[specta(optional)]
     pub misfire_policy: Option<AutomationMisfirePolicy>,
@@ -758,6 +768,15 @@ pub fn format_trigger_timestamp(trigger: &AutomationTrigger, ms: f64) -> Option<
     Some(ts.to_zoned(tz).to_string())
 }
 
+/// Parses an ISO-8601 / RFC-3339 timestamp string into epoch milliseconds.
+pub fn parse_iso_timestamp_ms(raw: &str) -> IdeResult<f64> {
+    let ts = raw
+        .trim()
+        .parse::<jiff::Timestamp>()
+        .map_err(|e| IdeError::invalid(format!("invalid ISO-8601 timestamp '{}': {e}", raw.trim())))?;
+    Ok(ts.as_millisecond() as f64)
+}
+
 /// Parses an interval string such as `"10m"`, `"90s"`, `"2h"`, `"1d"`, `"15 minutes"` into seconds.
 pub fn parse_interval_secs(raw: &str, min_secs: u64, max_secs: u64) -> IdeResult<u64> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -802,6 +821,8 @@ pub struct PortableAutomation {
     #[specta(optional)]
     pub description: Option<String>,
     pub trigger: AutomationTrigger,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_agent_schedule: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub disable_after_ms: Option<f64>,
@@ -832,7 +853,7 @@ pub fn slugify_id(name: &str) -> String {
 /// Exports an [`AgentAutomation`] into the portable `.automation.md` format (YAML frontmatter + prompt body).
 pub fn export_markdown(automation: &AgentAutomation) -> IdeResult<String> {
     let has_disable = automation.disable_after_ms.is_some() || automation.max_runs.is_some();
-    let version = if has_disable { 2 } else { 1 };
+    let version = if has_disable || automation.allow_agent_schedule { 2 } else { 1 };
     let slug = slugify_id(&automation.name);
     let id = if slug.is_empty() { automation.id.clone() } else { slug };
     let mut out = String::new();
@@ -840,6 +861,9 @@ pub fn export_markdown(automation: &AgentAutomation) -> IdeResult<String> {
     out.push_str(&format!("version: {version}\n"));
     out.push_str(&format!("id: {}\n", yaml_scalar(&id)));
     out.push_str(&format!("name: {}\n", yaml_scalar(&automation.name)));
+    if automation.allow_agent_schedule {
+        out.push_str("allowAgentSchedule: true\n");
+    }
     out.push_str("schedule:\n");
     match &automation.trigger {
         AutomationTrigger::Manual => {
@@ -902,6 +926,7 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
     let mut id: Option<String> = None;
     let mut name: Option<String> = None;
     let mut description: Option<String> = None;
+    let mut allow_agent_schedule = false;
     let mut sched_kind = String::from("manual");
     let mut sched_expr: Option<String> = None;
     let mut sched_run_at: Option<String> = None;
@@ -940,6 +965,7 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
                     "id" => id = Some(val),
                     "name" => name = Some(val),
                     "description" => description = Some(val),
+                    "allowAgentSchedule" => allow_agent_schedule = val.eq_ignore_ascii_case("true"),
                     _ => {}
                 }
             }
@@ -1008,7 +1034,7 @@ pub fn parse_markdown(markdown: &str) -> IdeResult<PortableAutomation> {
         other => return Err(IdeError::invalid(format!("unsupported schedule kind '{other}'"))),
     };
 
-    Ok(PortableAutomation { id, name, description, trigger, disable_after_ms, max_runs, prompt })
+    Ok(PortableAutomation { id, name, description, trigger, allow_agent_schedule, disable_after_ms, max_runs, prompt })
 }
 
 fn yaml_scalar(s: &str) -> String {
@@ -1201,6 +1227,7 @@ mod tests {
                 expression: "30 10 * * FRI".into(),
                 time_zone: "America/Los_Angeles".into(),
             },
+            allow_agent_schedule: true,
             misfire_policy: None,
             disable_after_ms: Some(ts_ms("2027-03-01T00:00:00Z")),
             max_runs: Some(25),
@@ -1213,9 +1240,11 @@ mod tests {
         };
         let md = export_markdown(&auto).unwrap();
         assert!(md.contains("version: 2\n"));
+        assert!(md.contains("allowAgentSchedule: true\n"));
         let parsed = parse_markdown(&md).unwrap();
         assert_eq!(parsed.id, "weekly-review-core-rpc");
         assert_eq!(parsed.name, "Weekly Review: Core & RPC");
+        assert!(parsed.allow_agent_schedule);
         assert_eq!(parsed.disable_after_ms, Some(ts_ms("2027-03-01T00:00:00Z")));
         assert_eq!(parsed.max_runs, Some(25));
         assert_eq!(parsed.prompt, "Inspect open PRs and run /code-review.");

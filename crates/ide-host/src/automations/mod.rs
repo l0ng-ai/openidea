@@ -690,6 +690,7 @@ impl AutomationService {
                 existing.skill_overrides = input.skill_overrides;
                 existing.memory_overrides = input.memory_overrides;
                 existing.trigger = input.trigger;
+                existing.allow_agent_schedule = input.allow_agent_schedule;
                 existing.misfire_policy = input.misfire_policy;
                 existing.disable_after_ms = input.disable_after_ms;
                 existing.max_runs = input.max_runs;
@@ -713,6 +714,7 @@ impl AutomationService {
                     skill_overrides: input.skill_overrides,
                     memory_overrides: input.memory_overrides,
                     trigger: input.trigger,
+                    allow_agent_schedule: input.allow_agent_schedule,
                     misfire_policy: input.misfire_policy,
                     disable_after_ms: input.disable_after_ms,
                     max_runs: input.max_runs,
@@ -970,6 +972,7 @@ impl AutomationService {
                 skill_overrides: Default::default(),
                 memory_overrides: None,
                 trigger: parsed.trigger,
+                allow_agent_schedule: parsed.allow_agent_schedule,
                 misfire_policy: None,
                 disable_after_ms: parsed.disable_after_ms,
                 max_runs: parsed.max_runs,
@@ -1003,6 +1006,116 @@ impl AutomationService {
             r.task_id.as_deref() == Some(task_id)
                 && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
         }) || state.session_schedules.iter().any(|s| s.task_id == task_id && s.claimed_occurrence_id.is_some())
+    }
+
+    /// Resolves the owning `automation_id` for `task_id` across open project managers, headless
+    /// managers, `ChatOnly` managers, and persisted `state.json` run records.
+    pub fn automation_id_for_task(&self, host: &Host, task_id: &str) -> Option<String> {
+        for p in host.projects() {
+            if let Some(id) = p.agents.task_automation_id(task_id) {
+                return Some(id);
+            }
+        }
+        if let Some(id) = self.headless_agents.lock().values().find_map(|mgr| mgr.task_automation_id(task_id)) {
+            return Some(id);
+        }
+        if let Some(id) = self.chat_agents.lock().as_ref().and_then(|mgr| mgr.task_automation_id(task_id)) {
+            return Some(id);
+        }
+        self.reload_from_disk();
+        let state = self.state.lock();
+        state.runs.iter().find(|r| r.task_id.as_deref() == Some(task_id)).map(|r| r.automation_id.clone()).or_else(
+            || state.automations.iter().find(|a| a.last_task_id.as_deref() == Some(task_id)).map(|a| a.id.clone()),
+        )
+    }
+
+    /// Unattended self-rescheduling invoked by `schedule_next_run` from a session belonging to an
+    /// automation with `allow_agent_schedule = true`. Never creates additional automations and
+    /// never modifies workspace, isolation, provider, or permission boundaries.
+    pub fn schedule_next_run_from_agent(
+        &self,
+        host: &Arc<Host>,
+        caller_task: &str,
+        target_run_at_ms: Option<f64>,
+        next_prompt: Option<String>,
+        done: bool,
+    ) -> IdeResult<AgentAutomation> {
+        const MIN_SELF_SCHEDULE_DELAY_MS: f64 = 60_000.0;
+
+        let Some(auto_id) = self.automation_id_for_task(host, caller_task) else {
+            return Err(IdeError::invalid(
+                "schedule_next_run can only be called from an Agent Automation session; use save_automation to create a new automation",
+            ));
+        };
+
+        let now = self.now_ms();
+        let cleaned_prompt = next_prompt.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
+
+        let updated = self.with_mutated_state(|state| {
+            let Some(auto) = state.automations.iter_mut().find(|a| a.id == auto_id) else {
+                return Err(IdeError::not_found(format!("unknown automation '{auto_id}'")));
+            };
+            if !auto.allow_agent_schedule {
+                return Err(IdeError::invalid(format!(
+                    "Automation '{}' does not allow unattended self-scheduling; enable 'Allow agent to schedule its next run' in the automation settings",
+                    auto.name
+                )));
+            }
+
+            if done {
+                auto.enabled = false;
+                auto.next_run_ms = None;
+                auto.paused_reason = None;
+                if let Some(prompt_text) = cleaned_prompt {
+                    auto.prompt.text = prompt_text;
+                }
+                auto.updated_ms = now;
+                return Ok((auto.clone(), true));
+            }
+
+            let target_ms = target_run_at_ms.ok_or_else(|| {
+                IdeError::invalid(
+                    "specify one of `delayMinutes`, `delaySeconds`, `runAtIso`, or `runAtMs` (or `done: true` to stop)",
+                )
+            })?;
+            if !target_ms.is_finite() || target_ms < now + MIN_SELF_SCHEDULE_DELAY_MS {
+                return Err(IdeError::invalid("next run must be at least 60 seconds in the future"));
+            }
+
+            check_workspace_trust(host, &auto.workspace).map_err(IdeError::invalid)?;
+
+            if let Some(max) = auto.max_runs
+                && auto.run_count >= max
+            {
+                return Err(IdeError::invalid(format!(
+                    "Automation '{}' reached its maxRuns limit ({max}); further runs cannot be scheduled",
+                    auto.name
+                )));
+            }
+            if let Some(exp) = auto.disable_after_ms
+                && target_ms >= exp
+            {
+                return Err(IdeError::invalid(format!(
+                    "Requested next run exceeds the disableAfter date of automation '{}'",
+                    auto.name
+                )));
+            }
+
+            auto.trigger = AutomationTrigger::OneShot { run_at_ms: target_ms };
+            auto.next_run_ms = Some(target_ms);
+            auto.enabled = true;
+            auto.paused_reason = None;
+            if let Some(prompt_text) = cleaned_prompt {
+                auto.prompt.text = prompt_text;
+            }
+            auto.updated_ms = now;
+            Ok((auto.clone(), true))
+        })?;
+
+        self.sync_boot_service(host);
+        self.notify.notify_waiters();
+        self.broadcast_changed(host);
+        Ok(updated)
     }
 
     // -----------------------------------------------------------------------

@@ -201,6 +201,7 @@ async function installAutomationDesktopHarness(page: import("@playwright/test").
           skillOverrides: req.skillOverrides ?? {},
           memoryOverrides: req.memoryOverrides ?? null,
           trigger: req.trigger,
+          allowAgentSchedule: req.allowAgentSchedule ?? false,
           misfirePolicy: req.misfirePolicy ?? null,
           disableAfterMs: req.disableAfterMs ?? null,
           maxRuns: req.maxRuns ?? null,
@@ -1156,6 +1157,188 @@ test("requires McpConfirmHost confirmation even when MCP brave mode is enabled a
   if (captureDir) {
     await page.screenshot({
       path: `${captureDir}/mcp-automation-rejected-unattended-run.png`,
+      animations: "disabled",
+    });
+  }
+
+  // 3. Self-chaining automation (`allowAgentSchedule: true`):
+  //    - Configure an automation with "Allow agent to schedule its next run (unattended)" checked,
+  //      verify the `Self-scheduling` badge on the dashboard + Edit dialog hint, AND
+  //    - Inspect Run #2 calling `schedule_next_run` unattended with ZERO confirmation modal!
+  await page.evaluate(async () => {
+    const actionsMod = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsMod);
+    await executeAction("agents.automations");
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  await expect(editor).toBeVisible();
+  await editor.getByRole("button", { name: "New Automation" }).click();
+
+  const newDialog = page.getByRole("dialog", { name: "New Automation" });
+  await expect(newDialog).toBeVisible();
+  await newDialog.getByLabel("Name").fill("Online Farm Game Bot");
+  await newDialog
+    .getByLabel("Prompt Instructions")
+    .fill("Harvest mature plots, read Daily Gazette buffs, replant, and call schedule_next_run for the next harvest.");
+  await newDialog.getByRole("button", { name: "Workspace Target" }).click();
+  await page.getByRole("option", { name: "No workspace (chat only)" }).click();
+  await newDialog.getByRole("button", { name: "Session Continuity" }).click();
+  await page.getByRole("option", { name: "Reuse rolling session" }).click();
+  await newDialog.getByRole("button", { name: "Schedule", exact: true }).click();
+  await page.getByRole("option", { name: "One-shot" }).click();
+
+  const selfSchedCheckbox = newDialog.getByRole("checkbox", {
+    name: "Allow agent to schedule its next run (unattended)",
+  });
+  await selfSchedCheckbox.click();
+  await expect(selfSchedCheckbox).toBeChecked();
+  await expect(newDialog).toContainText(
+    "Runs of this automation can call schedule_next_run over MCP to set their own next firing time and prompt without confirmation",
+  );
+  await newDialog.getByLabel("Stop After Runs (optional)").fill("50");
+  await newDialog.getByRole("button", { name: "Create Automation" }).click();
+  await expect(newDialog).toHaveCount(0);
+
+  // Verify the dashboard row shows the `Self-scheduling` badge, capture dashboard + Edit Automation screenshots!
+  const gameRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Online Farm Game Bot" });
+  await expect(gameRow).toContainText("Self-scheduling");
+  if (captureDir) {
+    await page.screenshot({
+      path: `${captureDir}/mcp-automation-self-scheduling-dashboard.png`,
+      animations: "disabled",
+    });
+  }
+  await gameRow.getByRole("button", { name: "Edit" }).first().click();
+
+  const editDialog = page.getByRole("dialog", { name: "Edit Automation" });
+  await expect(editDialog).toBeVisible();
+  await expect(
+    editDialog.getByRole("checkbox", { name: "Allow agent to schedule its next run (unattended)" }),
+  ).toBeChecked();
+
+  if (captureDir) {
+    // Scroll the dialog form so the Schedule preview, Self-scheduling checkbox + hint, and Stop After Runs are centered
+    await editDialog
+      .getByRole("checkbox", { name: "Allow agent to schedule its next run (unattended)" })
+      .scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: `${captureDir}/mcp-automation-self-scheduling-dialog.png`,
+      animations: "disabled",
+    });
+  }
+  await editDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  // Open self-chaining Run #2 showing `OpenIDEA · schedule_next_run` succeeding unattended (`completed`, no dialog!)
+  await page.evaluate(async () => {
+    const storeMod = "/src/features/agents/store.ts";
+    const { useAgents, openTask } = await import(/* @vite-ignore */ storeMod);
+
+    const gameTask: AgentTask = {
+      id: "farm-bot-run-2",
+      title: "Online Farm Game Bot · #2",
+      provider: "claude",
+      status: "ready",
+      isolation: "local",
+      model: "claude-sonnet-4.6",
+      cwd: "/Users/dev/.openidea/automations/chat_workspace",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: Date.now() - 28_000,
+      updatedMs: Date.now() - 3_000,
+      config: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          description: null,
+          current: "claude-sonnet-4.6",
+          via: "option",
+          values: [{ value: "claude-sonnet-4.6", name: "Claude Sonnet 4.6", description: null }],
+        },
+      ],
+      commands: [],
+      usage: null,
+      queue: [],
+      mcpOverrides: {},
+      skillOverrides: {},
+      automation: {
+        automationId: "auto-1",
+        automationName: "Online Farm Game Bot",
+        runId: "arun_farm_2",
+        runNumber: 2,
+        triggerSummary: "One-shot · Self-scheduling",
+        permissions: "allowAll",
+        scheduledForMs: Date.now() - 30_000,
+        catchUp: false,
+      },
+    };
+
+    const nextRunIso = "2026-12-01T23:32:00-08:00[America/Los_Angeles]";
+    const gameEntries: AgentEntry[] = [
+      {
+        type: "user",
+        text: "Harvest plots 1–6 (Moonberry), check Daily Gazette buffs, replant optimal crops, and schedule the next harvest run.",
+        attachments: [],
+        sentMs: Date.now() - 26_000,
+        doneMs: Date.now() - 3_000,
+      },
+      {
+        type: "tool",
+        id: "mcp-next-run-ok",
+        title: "OpenIDEA · schedule_next_run (delayMinutes: 137)",
+        kind: "other",
+        status: "completed",
+        locations: [],
+        output: JSON.stringify(
+          {
+            scheduled: true,
+            nextRunIso,
+            automation: {
+              id: "auto_farm_bot",
+              name: "Online Farm Game Bot",
+              enabled: true,
+              allowAgentSchedule: true,
+              runCount: 2,
+              maxRuns: 50,
+              prompt: "Harvest Starfruit on plots 1–6, fulfill batch order #4, and schedule the next cycle.",
+            },
+          },
+          null,
+          2,
+        ),
+        diffs: [],
+        startedMs: Date.now() - 8_000,
+        endedMs: Date.now() - 7_920,
+      },
+      {
+        type: "agent",
+        text: "Harvested **6 Moonberry plots** (+420 coins) and planted **Starfruit** (2x Gazette buff, matures in **2h 17m**).\n\nScheduled **Run #3** automatically for `2026-12-01 23:32:00 PST` (`delayMinutes: 137`, `2/50` runs used) via `schedule_next_run` with no human approval required.",
+      },
+    ];
+
+    const prevHandlers = window.__ipc.handlers.agent_entries;
+    window.__ipc.handlers.agent_entries = (args: Record<string, unknown>) =>
+      args.task === "farm-bot-run-2" ? gameEntries : (prevHandlers?.(args) ?? []);
+
+    useAgents.setState((s: { tasks: Map<string, AgentTask> }) => ({
+      tasks: new Map(s.tasks).set(gameTask.id, gameTask),
+    }));
+    await openTask("farm-bot-run-2");
+  });
+
+  const nextRunSummary = page.locator("summary", { hasText: "OpenIDEA · schedule_next_run (delayMinutes: 137)" });
+  await expect(nextRunSummary).toBeVisible();
+  await nextRunSummary.click();
+  await expect(page.locator("pre", { hasText: '"allowAgentSchedule": true' })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  if (captureDir) {
+    await page.screenshot({
+      path: `${captureDir}/mcp-automation-self-chaining-session.png`,
       animations: "disabled",
     });
   }

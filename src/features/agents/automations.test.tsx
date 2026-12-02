@@ -103,6 +103,7 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
         skillOverrides: input.skillOverrides ?? {},
         memoryOverrides: input.memoryOverrides ?? null,
         trigger: input.trigger,
+        allowAgentSchedule: input.allowAgentSchedule ?? false,
         misfirePolicy: input.misfirePolicy ?? null,
         disableAfterMs: input.disableAfterMs ?? null,
         maxRuns: input.maxRuns ?? null,

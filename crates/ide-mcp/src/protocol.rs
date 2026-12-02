@@ -154,14 +154,22 @@ impl Session<'_> {
             "tools/list" => {
                 let tools = match self.project() {
                     Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
-                    Err(_) => self.registry.tools_without_project(),
+                    Err(_) => match self.caller_task.and_then(|t| self.registry.tools_for_caller_task(t)) {
+                        Some(tools) => tools,
+                        None => self.registry.tools_without_project(),
+                    },
                 };
                 Ok(json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() }))
             }
             "tools/call" => self.call(params, cancel),
             SERVES_FOLDER => {
-                // A root without tools here (a remote window's) is another server's to serve.
-                let root = self.project().ok().filter(|root| self.registry.tools(root).is_ok());
+                // A root without tools here (a remote window's) is another server's to serve;
+                // a headless or ChatOnly automation task owned by this server claims its folder.
+                let root = self.project().ok().filter(|root| self.registry.tools(root).is_ok()).or_else(|| {
+                    self.caller_task
+                        .filter(|t| self.registry.tools_for_caller_task(t).is_some())
+                        .and_then(|_| self.project.map(PathBuf::from))
+                });
                 Ok(json!({ "root": root.map(|root| root.display().to_string()) }))
             }
             _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("no method {method:?}"))),
@@ -217,12 +225,18 @@ impl Session<'_> {
         if requested.is_some_and(|v| !v.is_string()) {
             return Err(RpcError::new(INVALID_PARAMS, "projectPath must be a string"));
         }
-        let project = self.resolve_project(requested.and_then(Value::as_str).or(self.project))?;
+        let client =
+            self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
         let outcome = if cancel.is_cancelled() {
             Err(ToolCallError::Failed("cancelled".into()))
+        } else if let Some(task_id) = self.caller_task
+            && requested.is_none()
+            && let Some(handled) =
+                self.registry.call_for_caller_task(task_id, name, &arguments, cancel.clone(), &client)
+        {
+            handled
         } else {
-            let client =
-                self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
+            let project = self.resolve_project(requested.and_then(Value::as_str).or(self.project))?;
             self.registry.call_from(&project, name, &arguments, cancel, &client, self.caller_task)
         };
         let (text, is_error) = match outcome {
