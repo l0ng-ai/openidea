@@ -43,8 +43,15 @@ OpenIDEA 以两种方式使用容器：
 - `devcontainer up` 负责的一切：镜像、Dockerfile、features、挂载和生命周期命令。它们由 CLI 执行一次，服务端不会再次运行 `postStartCommand`。
 - `remoteEnv`：作用于容器内的终端、运行、语言服务器和工具。修改后选择**文件 › 重新加载环境**，新进程即可使用新值。
 - `forwardPorts`：自动转发到本机。需要更多端口时，在**端口**工具窗口中添加，用法与 [SSH 窗口](/zh/guide/remote/ssh#端口转发)相同。
+- `hostRequirements`（`cpus`、`memory`、`storage`）：构建前会与本机和 Docker 虚拟机对比；资源不足时，**在容器中重新打开**（以及 MCP `devcontainer_up`）会在运行 `devcontainer up` 之前给出警告。
+- `runArgs`（`--cpus`、`--memory` / `-m`、`--cpu-quota`）和 Compose `deploy.resources.limits` 中的资源限制：以只读方式读取并展示，OpenIDEA 不会改写 `devcontainer.json` 或 Compose 文件。
 
 OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用户的 `~/.openidea/data` 下。
+
+### 资源限制、实时用量与内存耗尽提示
+
+- **容器运行时**：**服务 › Docker › Dev Containers** 以及远程窗口状态栏的资源组件会在当前用量（`docker stats`）旁显示容器的 CPU 和内存限制，并标明限制来源（`devcontainer.json`、Docker Compose 或 Docker 虚拟机）。MCP 工具 `devcontainer_status` 返回相同的限制、用量、`hostRequirements` 检查结果与 OOM 状态。
+- **触发内存限制时**：当容器因 OOM Killer 退出（`OOMKilled`）时，OpenIDEA 会在断连通知和 **服务 › Docker › Dev Containers** 面板中以通俗语言说明（例如 _"The dev container ran out of its 4 GB memory limit."_），并提供打开对应 `devcontainer.json` 或 Compose 配置文件的操作。
 
 ### 限制
 

@@ -122,7 +122,7 @@ function InterruptedBanner({ task }: { task: AgentTask }) {
         <span className={styles.bannerMeta}>{age(intr.atMs ?? 0)}</span>
       </span>
       <div className={styles.bannerActions}>
-        <RecoveryWindowPicker task={task} />
+        {intr.reason !== "cursorCapacity" && <RecoveryWindowPicker task={task} />}
         <Button
           size="small"
           variant="primary"
@@ -141,7 +141,7 @@ function InterruptedBanner({ task }: { task: AgentTask }) {
               .finally(() => setResuming(false));
           }}
         >
-          <T>Resume</T>
+          {intr.reason === "cursorCapacity" ? <T>Retry</T> : <T>Resume</T>}
         </Button>
         <IconButton
           icon="close"
@@ -387,6 +387,9 @@ export function SessionComposer({
   }, [rawAgentCommands]);
   const busy = isBusy(task.status);
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
+  const canStop = busy || shellRunning;
+  const submitDisabled = !canSend(composer) || sending || configuring !== null || task.status === "archived";
+  const showStop = canStop && submitDisabled;
   // ↑ recalls this conversation's messages, newest first (excluding synthetic recovery turns).
   const history = useMemo(
     () => (entries ?? []).flatMap((e) => (e.type === "user" && !e.recovery && e.text ? [e.text] : [])).reverse(),
@@ -604,14 +607,18 @@ export function SessionComposer({
         }
         actions={
           <>
-            {(busy || shellRunning) && <IconButton icon="stop" title="Stop" onClick={() => void stopTask(task.id)} />}
-            <ScheduleSendButton task={task} draftText={composer.text} disabled={task.status === "archived"} />
+            <ScheduleSendButton
+              task={task}
+              draftText={composer.text}
+              stopInMenu={canStop && !showStop}
+              disabled={task.status === "archived"}
+            />
             <SubmitButton
-              label={busy ? "Queue" : "Send"}
-              pending={sending}
-              variant={busy ? "secondary" : "primary"}
-              disabled={!canSend(composer) || sending || configuring !== null || task.status === "archived"}
-              onClick={() => send(false)}
+              label={showStop ? "Stop" : busy ? "Queue" : "Send"}
+              pending={!showStop && sending}
+              variant={canStop ? "secondary" : "primary"}
+              disabled={!showStop && submitDisabled}
+              onClick={() => (showStop ? void stopTask(task.id) : send(false))}
             />
           </>
         }
@@ -707,7 +714,17 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
   );
 }
 
-function ScheduleSendButton({ task, draftText, disabled }: { task: AgentTask; draftText: string; disabled?: boolean }) {
+function ScheduleSendButton({
+  task,
+  draftText,
+  disabled,
+  stopInMenu,
+}: {
+  task: AgentTask;
+  draftText: string;
+  disabled?: boolean;
+  stopInMenu: boolean;
+}) {
   const tx = useTx();
   const hasDraft = !!draftText.trim();
 
@@ -752,6 +769,12 @@ function ScheduleSendButton({ task, draftText, disabled }: { task: AgentTask; dr
   };
 
   const items: MenuItem[] = [
+    ...(stopInMenu
+      ? [
+          { kind: "item" as const, id: "stop", label: "Stop", icon: "stop", run: () => void stopTask(task.id) },
+          { kind: "separator" as const },
+        ]
+      : []),
     {
       kind: "item",
       id: "later-15m",
@@ -817,8 +840,8 @@ function ScheduleSendButton({ task, draftText, disabled }: { task: AgentTask; dr
     <IconButton
       icon="clock"
       size="small"
-      title={tx("Schedule or Loop Message")}
-      aria-label={tx("Schedule or Loop Message")}
+      title={tx(stopInMenu ? "Message Actions" : "Schedule or Loop Message")}
+      aria-label={tx(stopInMenu ? "Message Actions" : "Schedule or Loop Message")}
       disabled={disabled}
       onClick={(e) => showContextMenu(e, items)}
     />

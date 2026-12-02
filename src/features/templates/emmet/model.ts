@@ -5,6 +5,7 @@
  * editor glue lives in `./editor`.
  */
 import type { UserConfig } from "emmet";
+import { razorContextAt } from "@/editor/core/cm/razor/scan";
 
 type Emmet = typeof import("emmet");
 let emmet: Emmet | null = null;
@@ -27,7 +28,7 @@ export interface EmmetSyntax {
 }
 
 /** Languages with markup expansion; `<style>` / `<script>` regions are handled. */
-const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html"]);
+const MARKUP_LANGUAGES = new Set(["html", "vue", "svelte", "django-html", "jinja-html", "razor"]);
 const STYLESHEET_LANGUAGES: Record<string, string> = { css: "css", scss: "scss", less: "less", sass: "sass" };
 /** Languages with JSX expansion (`.card` → `<div className="card">`); the context comes from the syntax tree. */
 export const JSX_LANGUAGES = new Set(["typescriptreact", "javascriptreact"]);
@@ -70,6 +71,8 @@ export function syntaxAt(language: string, before: string): EmmetSyntax | null {
   const css = STYLESHEET_LANGUAGES[language];
   if (css) return stylesheetContext(text) ? { type: "stylesheet", syntax: css } : null;
   if (!MARKUP_LANGUAGES.has(language)) return null;
+  // Razor: only in markup, not in C# (`@{ var a = 1; }`) or a comment (`@* … *@`).
+  if (language === "razor" && razorContextAt(text, text.length) !== "markup") return null;
   if (lastMatch(text, /<!--/g) > lastMatch(text, /-->/g)) return null;
   // Not inside a Django or Jinja tag, variable or comment (`{% if user|`).
   if (

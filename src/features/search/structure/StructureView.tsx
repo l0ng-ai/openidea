@@ -478,13 +478,15 @@ function FileStructureDialog() {
         } else tree.current?.moveSelection(dir);
         break;
       }
+      // With a query the arrows move its caret, so it can be edited; without one they expand and
+      // collapse the tree, as IDEA's speed search leaves them to the tree until something is typed.
       case "ArrowRight":
-        if (!node || !node.children.length) return;
+        if (query || !node || !node.children.length) return;
         if (!expanded.has(node.key)) setExpanded(node.key, true);
         else tree.current?.reveal(node.children[0]!.key);
         break;
       case "ArrowLeft": {
-        if (!node) return;
+        if (query || !node) return;
         if (node.children.length && expanded.has(node.key)) setExpanded(node.key, false);
         else {
           const parent = parents.get(node.key);

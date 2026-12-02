@@ -253,6 +253,8 @@ function completionInsertText(
   to: number,
 ): string {
   const { insertText } = item;
+  if (language === "java" && item.kind === "keyword" && JUMP_KEYWORDS.has(insertText))
+    return insertText + javaJumpTail(doc, from, to);
   // JDT LS can append a space to a bare annotation name. It is useful only as a separator.
   if (language !== "java" || item.kind !== "interface" || insertText !== `${item.label} `) return insertText;
   const line = doc.lineAt(from);
@@ -260,6 +262,38 @@ function completionInsertText(
   const after = doc.sliceString(to, to + 2);
   if (!/@(?:[\p{L}\p{N}\p{M}_$]+\.)*$/u.test(before) || identifierEnd(after, 0) > 0) return insertText;
   return item.label;
+}
+
+const JUMP_KEYWORDS = new Set(["break", "continue"]);
+const LABEL =
+  /[\n;{}]\s*(?!case\b|default\b)[\p{L}_$][\p{L}\p{N}_$]*\s*:\s*(?:for|while|do|switch)?\s*(?:\([^]*\))?\s*$/u;
+/** How far back the enclosing statements are looked for. */
+const LABEL_SCAN = 20_000;
+
+/**
+ * What follows a completed `break` / `continue` in Java (#7358), as in IDEA: `;`, or a space for
+ * the label inside a labeled statement; nothing when the line already goes on (`break;`, `break outer`).
+ */
+function javaJumpTail(doc: Text, from: number, to: number): string {
+  const after = doc.sliceString(to, doc.lineAt(to).to);
+  if (/^\s*[;\p{L}\p{N}_$]/u.test(after)) return "";
+  return insideLabeledStatement(doc, from) ? " " : ";";
+}
+
+/** Whether a block enclosing `pos` is a labeled statement's (`outer: for (…) {`); comments and strings are not skipped. */
+function insideLabeledStatement(doc: Text, pos: number): boolean {
+  const start = Math.max(0, pos - LABEL_SCAN);
+  const text = doc.sliceString(start, pos);
+  let depth = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const ch = text[i];
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth > 0) depth--;
+      else if (LABEL.test("\n" + text.slice(Math.max(0, i - 400), i))) return true;
+    }
+  }
+  return false;
 }
 
 /** ↵ (`insert`) or ⇥ (`replace`: also overwrites the rest of the identifier). */

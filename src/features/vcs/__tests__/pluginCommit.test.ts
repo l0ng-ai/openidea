@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const commit = vi.hoisted(() => vi.fn());
 const createPatch = vi.hoisted(() => vi.fn());
+const diffText = vi.hoisted(() => vi.fn());
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -15,6 +16,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       vcsCommit: commit.mockImplementation(() => ok("commit1")),
       vcsConfigGet: () => ok("configured"),
       vcsPendingPatch: createPatch.mockImplementation(() => ok("diff --git a/p b/p\n")),
+      vcsDiffText: diffText.mockImplementation((path: string) => ok(`diff --git a${path} b${path}\n`)),
     },
   };
 });
@@ -178,6 +180,29 @@ describe("the commit plugins see", () => {
     ]);
     expect(changes.roots).toEqual(["/w/b", "/w/a"]);
     expect(changes.patch).toBe("diff --git a/p b/p\n\ndiff --git a/p b/p\n");
+  });
+
+  it("reads a Subversion working copy's chosen files from their diffs, not Git's index (Review #2 P1 13)", async () => {
+    const svn: FileStatus = { ...files[0]!, path: "/w/wc/notes.txt", relPath: "notes.txt" };
+    const git: FileStatus = { ...files[0]!, path: "/w/a/Foo.java", relPath: "Foo.java" };
+    useVcs.setState({
+      root: "/w",
+      repo: "/w/a",
+      roots: ["/w/a", "/w/wc"],
+      kinds: { "/w/a": "git", "/w/wc": "subversion" },
+      status: [git, svn],
+    });
+    useCommit.setState({ checks: new Map() });
+    try {
+      const changes = (await maybeCommitService()!.changes())!;
+      expect(createPatch.mock.calls.map((c) => c[0])).toEqual(["/w/a"]);
+      expect(diffText).toHaveBeenCalledExactlyOnceWith("/w/wc/notes.txt", false);
+      expect(changes.patch).toContain("diff --git a/w/wc/notes.txt b/w/wc/notes.txt\n");
+      expect(changes.patch).toContain("diff --git a/p b/p\n");
+    } finally {
+      useVcs.setState({ kinds: {} });
+      diffText.mockClear();
+    }
   });
 
   it("is an empty diff when nothing is included", async () => {

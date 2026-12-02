@@ -8,7 +8,7 @@ mod common;
 
 use common::*;
 use ide_core::CancellationToken;
-use ide_vcs::{Backend, ChangeKind, LogQuery, TextEncoding};
+use ide_vcs::{Backend, ChangeKind, CommitOptions, LogQuery, TextEncoding};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -479,13 +479,14 @@ fn m2_old_format_and_stale_lock() {
 #[test]
 fn m2_git_inside_a_working_copy() {
     let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
     let wc = repo.checkout("wc");
     let git = wc.root().join("tool");
     std::fs::create_dir(&git).unwrap();
     let status = std::process::Command::new("git").arg("init").arg("-q").arg(&git).status();
-    if !status.is_ok_and(|s| s.success()) {
-        return;
-    }
+    assert!(status.is_ok_and(|s| s.success()));
     std::fs::write(git.join("g.txt"), "g\n").unwrap();
     assert_eq!(rows(&wc), ["tool:Untracked"]);
     // Discarding the root, or the Git checkout's own row, never deletes another repository.
@@ -1667,8 +1668,11 @@ fn m4_a_refused_revert_keeps_untracked_files() {
     write(&wc, "gone.txt", "restored\n");
 
     lock("insert into WC_LOCK (wc_id, local_dir_relpath, locked_levels) values (1, '', -1)");
-    assert!(wc.discard(&[p("lib2")]).is_err());
+    // An unversioned file discarded with them stays too (review #2: it went before svn ran).
+    write(&wc, "stray.txt", "stray\n");
+    assert!(wc.discard(&[p("lib2"), p("stray.txt")]).is_err());
     assert_eq!(std::fs::read_to_string(p("lib2/notes.txt")).unwrap(), "mine\n");
+    assert!(p("stray.txt").is_file());
     assert!(wc.unstage(&[p("gone.txt")]).is_err());
     assert_eq!(std::fs::read_to_string(p("gone.txt")).unwrap(), "restored\n");
     assert_eq!(left_over(), (0, 0), "nothing stays parked");
@@ -1791,4 +1795,281 @@ fn m4_commit_leaves_excluded_paths() {
     let changed = repo.svn(&repo.base, &["log", "-v", "-q", "-r", &r, &repo.url]);
     assert!(changed.contains("/trunk/fresh/x.txt") && !changed.contains("y.txt"), "{changed}");
     assert!(rows(&wc).contains(&"fresh/y.txt:Untracked".to_owned()), "{:?}", rows(&wc));
+}
+
+/// Review #2 P0-1: `svn status` of several targets lists changelist members after them all, and
+/// a move's other half is relative to the member's own target, not the last one. A rollback of
+/// a moved file in a changelist, together with another folder's file, put back the moved file
+/// and left the other folder's file of the same name alone.
+#[test]
+fn m4_rollback_of_a_move_in_a_changelist_with_another_target() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "sub/c.txt", "c\n");
+    write(&wc, "other/x.txt", "x\n");
+    write(&wc, "other/c.txt", "oc\n");
+    commit(&wc, &[p("sub"), p("sub/c.txt"), p("other"), p("other/x.txt"), p("other/c.txt")], "base");
+    repo.svn(wc.root(), &["move", "-q", "sub/c.txt", "sub/d.txt"]);
+    repo.svn(wc.root(), &["changelist", "-q", "ui", "sub/d.txt"]);
+    std::fs::write(p("other/c.txt"), "oc\nmine\n").unwrap();
+    std::fs::write(p("other/x.txt"), "x\nmine\n").unwrap();
+    wc.discard(&[p("sub/d.txt"), p("other/x.txt")]).unwrap();
+    assert!(p("sub/c.txt").is_file() && !p("sub/d.txt").exists());
+    assert_eq!(std::fs::read_to_string(p("other/c.txt")).unwrap(), "oc\nmine\n", "another folder's c.txt kept");
+    assert_eq!(rows(&wc), ["other/c.txt:Modified"]);
+}
+
+/// Review #2 P0-2 and #3 High-1: a rollback of a file gone from a moved or copied folder puts
+/// that file back and nothing else: svn cannot revert it alone, and reverting the folder lost
+/// every other change in it (edited, added and untracked files).
+#[test]
+fn m4_rollback_of_a_missing_file_in_a_moved_or_copied_folder_keeps_the_rest() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "dir1/f.txt", "f\n");
+    write(&wc, "dir1/a.txt", "a\n");
+    commit(&wc, &[p("dir1"), p("dir1/f.txt"), p("dir1/a.txt")], "base");
+    for (how, to) in [("move", "moved"), ("copy", "copied")] {
+        repo.svn(wc.root(), &[how, "-q", "dir1", to]);
+        let q = |n: &str| p(&format!("{to}/{n}"));
+        std::fs::write(q("a.txt"), "a\nedited\n").unwrap();
+        std::fs::write(q("new.txt"), "new\n").unwrap();
+        repo.svn(wc.root(), &["add", "-q", &format!("{to}/new.txt")]);
+        std::fs::write(q("secret.txt"), "keep me\n").unwrap();
+        std::fs::remove_file(q("f.txt")).unwrap();
+        wc.discard(&[q("f.txt")]).unwrap();
+        assert_eq!(std::fs::read_to_string(q("f.txt")).unwrap(), "f\n", "{how}");
+        assert_eq!(std::fs::read_to_string(q("a.txt")).unwrap(), "a\nedited\n", "{how}");
+        assert_eq!(std::fs::read_to_string(q("secret.txt")).unwrap(), "keep me\n", "{how}");
+        let status = svn_status(&repo, &wc);
+        assert!(status.contains(&format!("A  +    {to}\n")), "{how}: {status}");
+        assert!(status.contains(&format!("M  +    {to}/a.txt")), "{how}: {status}");
+        assert!(status.contains(&format!("A       {to}/new.txt")), "{how}: {status}");
+        assert!(status.contains(&format!("?       {to}/secret.txt")), "{how}: {status}");
+        assert!(!status.contains(&format!("{to}/f.txt")), "{how}: {status}");
+        // Back to the committed state for the next round.
+        repo.svn(wc.root(), &["revert", "-q", "-R", "."]);
+        std::fs::remove_dir_all(p(to)).unwrap();
+    }
+}
+
+/// Review #2 P0-3: adding a new folder (Add, a commit of it, a file the IDE creates) leaves out
+/// another repository's checkout inside it, as Git leaves out a nested repository: svn would
+/// schedule its `.git` folder as files. Ignored files stay out too.
+#[test]
+fn m4_adding_a_folder_leaves_a_nested_git_repository_out() {
+    let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "new/normal.txt", "n\n");
+    write(&wc, "new/deeper/x.txt", "x\n");
+    // Ignored by svn's default global-ignores (`*.pyc`).
+    write(&wc, "new/deeper/cache.pyc", "c\n");
+    write(&wc, "new/deeper/subgit/inner.txt", "i\n");
+    let git = Command::new("git").args(["init", "-q"]).current_dir(p("new/deeper/subgit")).status().unwrap();
+    assert!(git.success());
+    // Add, as the project tree's Add and the Commit tool window's checked unversioned folder.
+    wc.stage(&[p("new")]).unwrap();
+    let status = svn_status(&repo, &wc);
+    assert!(!status.contains(".git") && !status.contains("inner.txt") && !status.contains("cache.pyc"), "{status}");
+    assert!(status.contains("?       new/deeper/subgit"), "{status}");
+    assert!(rows(&wc).contains(&"new/deeper/x.txt:Added".to_owned()), "{:?}", rows(&wc));
+    assert!(rows(&wc).contains(&"new/normal.txt:Added".to_owned()), "{:?}", rows(&wc));
+    // A file the IDE creates in such a folder.
+    write(&wc, "other/a.txt", "a\n");
+    write(&wc, "other/sub/.git/HEAD", "ref: refs/heads/main\n");
+    wc.files_added(&[p("other")]).unwrap();
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("A       other/a.txt") && status.contains("?       other/sub\n"), "{status}");
+    assert!(!status.contains("other/sub/"), "{status}");
+}
+
+/// Review #3 High-4: Delete then Undo of a file just moved or added keeps its schedule; the
+/// Delete dropped it (`svn delete`), so a commit of everything then deleted the move's source on
+/// the server.
+#[test]
+fn m4_undo_of_a_delete_of_a_moved_or_added_file_keeps_its_schedule() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::rename(p("a.txt"), p("b.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("b.txt")).unwrap();
+    write(&wc, "n.txt", "n\n");
+    wc.files_added(&[p("n.txt")]).unwrap();
+    let before = rows(&wc);
+    assert_eq!(before, ["b.txt:Renamed", "n.txt:Added"]);
+    // The project tree's Delete, then its Undo (the files back on disk, then unstaged).
+    for name in ["b.txt", "n.txt"] {
+        std::fs::remove_file(p(name)).unwrap();
+    }
+    wc.files_deleted(&[p("b.txt"), p("n.txt")]).unwrap();
+    // Back on disk, nothing for the Undo to take back (it unstages rows shown as deleted only).
+    write(&wc, "b.txt", "a\n");
+    write(&wc, "n.txt", "n\n");
+    assert_eq!(rows(&wc), before, "{}", svn_status(&repo, &wc));
+}
+
+/// Review #3 Medium-6: a file moved back where it was moved from (the Undo of a move in the
+/// project tree) ends as an edit of the original, keeping what is in it now.
+#[test]
+fn m4_a_move_back_takes_the_move_back() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::rename(p("a.txt"), p("b.txt")).unwrap();
+    wc.file_moved(&p("a.txt"), &p("b.txt")).unwrap();
+    assert_eq!(rows(&wc), ["b.txt:Renamed"]);
+    std::fs::write(p("b.txt"), "a\nedited\n").unwrap();
+    std::fs::rename(p("b.txt"), p("a.txt")).unwrap();
+    wc.file_moved(&p("b.txt"), &p("a.txt")).unwrap();
+    assert_eq!(rows(&wc), ["a.txt:Modified"], "{}", svn_status(&repo, &wc));
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "a\nedited\n");
+}
+
+/// Review #3 (High-2's Rollback, keeping the file): unstaging a copied file takes the copy back
+/// and leaves the file on disk, unversioned, as for an added one; it was left as it was.
+#[test]
+fn m4_unstage_of_a_copy_keeps_the_file() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    repo.svn(wc.root(), &["copy", "-q", "a.txt", "c.txt"]);
+    std::fs::write(p("c.txt"), "a\nmine\n").unwrap();
+    assert_eq!(rows(&wc), ["c.txt:Added"]);
+    wc.unstage(&[p("c.txt")]).unwrap();
+    assert_eq!(rows(&wc), ["c.txt:Untracked"]);
+    assert_eq!(std::fs::read_to_string(p("c.txt")).unwrap(), "a\nmine\n");
+}
+
+/// Review #3 Medium-7: a file deleted and created again under its name (the IDE's overwrite) is
+/// an edit of the file, not a replacement (`R`).
+#[test]
+fn m4_delete_then_create_is_an_edit() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "a.txt", "a\n");
+    commit(&wc, &[p("a.txt")], "base");
+    std::fs::remove_file(p("a.txt")).unwrap();
+    wc.files_deleted(&[p("a.txt")]).unwrap();
+    write(&wc, "a.txt", "new content\n");
+    wc.files_added(&[p("a.txt")]).unwrap();
+    assert_eq!(svn_status(&repo, &wc), "M       a.txt\n");
+    assert_eq!(std::fs::read_to_string(p("a.txt")).unwrap(), "new content\n");
+}
+
+/// Review of #7266: a file put back in a moved folder is put back as svn has it: a link as a
+/// link, an executable file executable (they came back as plain files).
+#[cfg(unix)]
+#[test]
+fn m4_rollback_in_a_moved_folder_restores_links_and_executables() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "dir1/run.sh", "#!/bin/sh\n");
+    std::fs::set_permissions(p("dir1/run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write(&wc, "dir1/target.txt", "t\n");
+    write(&wc, "dir1/locked.txt", "l\n");
+    std::os::unix::fs::symlink("target.txt", p("dir1/link")).unwrap();
+    repo.svn(wc.root(), &["add", "-q", "dir1"]);
+    repo.svn(wc.root(), &["propset", "-q", "svn:needs-lock", "*", "dir1/locked.txt"]);
+    repo.svn(wc.root(), &["commit", "-q", "-m", "base"]);
+    repo.svn(wc.root(), &["move", "-q", "dir1", "dir2"]);
+    std::fs::remove_file(p("dir2/run.sh")).unwrap();
+    std::fs::remove_file(p("dir2/link")).unwrap();
+    std::fs::remove_file(p("dir2/locked.txt")).unwrap();
+    wc.discard(&[p("dir2/run.sh"), p("dir2/link"), p("dir2/locked.txt")]).unwrap();
+    let mode = std::fs::metadata(p("dir2/run.sh")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    // A `svn:needs-lock` file comes back read-only (an edit locks it first); it came back writable.
+    assert!(std::fs::metadata(p("dir2/locked.txt")).unwrap().permissions().readonly());
+    assert_eq!(std::fs::read_link(p("dir2/link")).unwrap(), Path::new("target.txt"));
+    let status = svn_status(&repo, &wc);
+    assert!(!status.contains("dir2/link") && !status.contains("dir2/run.sh"), "{status}");
+}
+
+/// Review of #7266, point 3: a new folder committed with a file left out schedules its files one
+/// by one; another repository's checkout in it is not among them (it went in, `.git` and all).
+#[test]
+fn m4_commit_of_a_folder_with_exclusions_leaves_a_nested_repository_out() {
+    let Some(repo) = repo() else { return };
+    if !have(&["git"]) {
+        return;
+    }
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    write(&wc, "new/a.txt", "a\n");
+    write(&wc, "new/b.txt", "b\n");
+    write(&wc, "new/sub/x.txt", "x\n");
+    assert!(Command::new("git").args(["init", "-q"]).current_dir(p("new/sub")).status().unwrap().success());
+    let options =
+        CommitOptions { stage: vec![p("new").into()], exclude: vec![p("new/b.txt").into()], ..Default::default() };
+    let rev = wc.commit("new", &options, &|_: &Path| Ok(utf8())).unwrap();
+    let files: Vec<String> = wc.commit_files(&rev).unwrap().into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["new/a.txt"], "{files:?}");
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("?       new/sub\n") && status.contains("?       new/b.txt"), "{status}");
+}
+
+/// Review of #7266, point 3: a commit the server turns away (a pre-commit hook) takes back what it
+/// scheduled: new files are unversioned again, as before the commit.
+#[cfg(unix)]
+#[test]
+fn m4_a_rejected_commit_takes_back_what_it_scheduled() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let hook = repo.base.join("repo/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fresh = write(&wc, "fresh.txt", "f\n");
+    let err = wc.commit("fresh", &chosen(&wc, std::slice::from_ref(&fresh)), &|_: &Path| Ok(utf8())).unwrap_err();
+    assert!(err.message.contains("not today"), "{err:?}");
+    assert_eq!(rows(&wc), ["fresh.txt:Untracked"]);
+}
+
+/// Review of #7266, point 3: a commit whose new files svn refuses to add part-way (a name with a
+/// line break) takes back the ones it did add.
+#[cfg(unix)]
+#[test]
+fn m4_a_refused_add_takes_back_the_files_added_before_it() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let fresh = write(&wc, "a-fresh.txt", "f\n");
+    let bad = write(&wc, "z\nbad.txt", "b\n");
+    let options = chosen(&wc, &[fresh.clone(), bad]);
+    assert!(wc.commit("both", &options, &|_: &Path| Ok(utf8())).is_err());
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("?       a-fresh.txt"), "{status}");
+}
+
+/// Second review of #7266, item 3: a commit that fails takes back only what it scheduled itself;
+/// a folder added before it (`svn add --depth empty`) stays added. It became unversioned.
+#[cfg(unix)]
+#[test]
+fn m4_a_failed_commit_keeps_what_was_scheduled_before_it() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    let p = |n: &str| wc.root().join(n);
+    std::fs::create_dir(p("dir")).unwrap();
+    repo.svn(wc.root(), &["add", "-q", "--depth", "empty", "dir"]);
+    let fresh = write(&wc, "dir/a-fresh.txt", "f\n");
+    let bad = write(&wc, "dir/z\nbad.txt", "b\n");
+    let options = chosen(&wc, &[fresh, bad]);
+    assert!(wc.commit("both", &options, &|_: &Path| Ok(utf8())).is_err());
+    let status = svn_status(&repo, &wc);
+    assert!(status.contains("A       dir\n"), "{status}");
+    assert!(status.contains("?       dir/a-fresh.txt"), "{status}");
 }

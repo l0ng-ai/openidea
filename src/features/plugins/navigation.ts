@@ -15,7 +15,7 @@ import { useProject } from "@/platform/project";
 import { notifications, registerDocumentIndexSync } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
-import { invalidatePluginMarkers } from "./markerStore";
+import { invalidatePluginMarkers, settlePluginMarkers } from "./markerStore";
 import { usePlugins } from "./store";
 
 export function startPluginNavigation(): () => void {
@@ -103,6 +103,7 @@ export function startPluginNavigation(): () => void {
           failed.delete(p);
           if (!pending.has(p)) dirty.delete(p);
         });
+        settlePluginMarkers(paths.filter((p) => !pending.has(p)));
         notify();
       }
     } catch (error) {
@@ -114,6 +115,7 @@ export function startPluginNavigation(): () => void {
           dirty.delete(p);
           failed.add(p);
         });
+        settlePluginMarkers(paths);
         report(error);
       }
     } finally {

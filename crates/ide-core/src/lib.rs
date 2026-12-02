@@ -6,6 +6,7 @@
 
 pub mod build_jobs;
 pub mod cli_process;
+pub mod cmake_file_api;
 pub mod editor_settings;
 pub mod error;
 pub mod event;

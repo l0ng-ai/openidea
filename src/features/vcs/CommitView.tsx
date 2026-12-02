@@ -90,8 +90,9 @@ import { DEFAULT_LIST_NAME, useChangelists, withListDefaults } from "./changelis
 import {
   bulkStagePaths,
   inclusionChecks,
-  isCommitAll,
+  commitsAll,
   ROLLBACK_UNSTAGED,
+  rollbackOfSelection,
   STAGE_ALL_TRACKED,
   STAGE_WITHOUT_CONTENT,
   STASH_SILENTLY,
@@ -1044,7 +1045,8 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const selectedNodes = () => [...selected].map((k) => byKey.get(k)).filter((n): n is ChangeNode => !!n);
   const stagedRepository = (node: ChangeNode) =>
     staging && node.group === "staged" && node.repository && stageScope?.has(node.repository) ? node.repository : null;
-  const rollbackPaths = staging ? unstagedSelection(selectedNodes()).map((file) => file.path) : undefined;
+  const rollbackOf = staging ? rollbackOfSelection(selectedNodes()) : null;
+  const rollbackPaths = rollbackOf?.paths;
 
   return (
     <div className={styles.changes}>
@@ -1062,7 +1064,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
           {mode === "local" && <IconButton icon="commit" action="vcs.commit" size="small" />}
           <IconButton
             icon="undo"
-            action={staging ? ROLLBACK_UNSTAGED : "vcs.rollback"}
+            action={rollbackOf?.action ?? "vcs.rollback"}
             actionArg={rollbackPaths}
             disabled={rollbackPaths?.length === 0}
             size="small"
@@ -1744,7 +1746,15 @@ function CommitPanel({ included }: { included: number }) {
   const fixup = useCommit((s) => pendingFixup(s.message, s.fixupTarget));
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
-  const commitAll = useVcs((s) => staging && allowCommitAll && isCommitAll(s.status));
+  const status = useVcs((s) => s.status);
+  const root = useVcs((s) => s.root);
+  const checks = useCommit((s) => s.checks);
+  const lists = useChangelists((s) => s.state);
+  // Git's Commit All: not when a working copy's file is what was chosen (a mixed project).
+  const commitAll = useMemo(
+    () => staging && allowCommitAll && commitsAll(status, root ?? "", lists, checks, allowCommitAll),
+    [staging, allowCommitAll, status, root, lists, checks],
+  );
 
   return (
     <div className={styles.commit}>

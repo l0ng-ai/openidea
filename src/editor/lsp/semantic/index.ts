@@ -16,6 +16,7 @@ import { syntaxTree } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
 import { Prec, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import type { EditorDocContext } from "@/editor/api";
 import { commands, type SemanticTokens } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
@@ -34,6 +35,7 @@ import "./go";
 import "./java";
 import "./javascript";
 import "./cpp";
+import "./razor";
 
 const semanticBackoff = featureBackoff();
 
@@ -334,7 +336,8 @@ const semanticPlugin = ViewPlugin.fromClass(
   },
 );
 
-export function semanticExtension(): Extension {
+export function semanticExtension(ctx?: Pick<EditorDocContext, "large">): Extension {
+  if (ctx?.large) return [];
   // Higher-precedence decoration sources create the *inner* DOM nodes, so this
   // must outrank Lezer's highlighter for Color Scheme attributes to win.
   // `Prec.highest`, not `Prec.high`: the

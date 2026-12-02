@@ -138,6 +138,8 @@ Settings › Appearance & Behavior › Appearance, unless noted.
 | `inlayHints`                             | `true`                           | Show inlay hints.                                                                                      |
 | `formatOnSave`                           | `false`                          | Reformat code on save (Tools › Actions on Save).                                                       |
 
+In **Editor › General**, `maxCodeInsightFileSizeMb` sets the largest file eligible for syntax highlighting and language-server features. The default is 5 MiB. Choose a whole number from 1 to 50 and reopen the file. For example, set `maxCodeInsightFileSizeMb = 10` in `[editor]` to enable highlighting in a 9 MiB generated Go file.
+
 Sub-tables such as `[editor.general]`, `[editor.appearance]`, `[editor.completion]`, `[editor.tabs]`, `[editor.codeStyle]` and `[editor.encodings]` hold the options of the matching Editor pages.
 
 `[editor.encodings.mappings]` in a project's `.openidea/settings.toml` gives a file or a folder its own encoding. Keys are paths relative to the project, with `/` separators. Choosing an encoding in the status bar adds the file here; after **Convert**, once the file is saved.

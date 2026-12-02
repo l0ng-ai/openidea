@@ -195,7 +195,7 @@
   "menu.completion": "코드 완성",
   "menu.folding": "접기",
   "menu.code.foldSelection": "선택 영역 접기/영역 제거",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "도움말",
   "menu.mainMenu": "메인 메뉴",
   "window.caption.minimize": "최소화",

@@ -5,7 +5,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { hasPrimaryModifier } from "@/platform/keymap";
 import { IconButton, SearchField, T, Tree, copyText, showContextMenu, type MenuItem } from "@/ui";
-import { useContext, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
   branchFolderKeys,
   branchGroupKeys,
@@ -146,30 +146,49 @@ export function BranchesPanel() {
   const { branches: filterBranches, branchTargets } = filters;
   const [query, setQuery] = useState("");
   const [tags, setTags] = useState<string[]>([]);
+  const kinds = useVcs((s) => s.kinds);
+  // Tags are Git's (a working copy's tags/ folder is one of its lines); its lines are read from the
+  // server (`svn list`), not on every refresh that moves Git's refs.
+  const isGit = useCallback((repo: string | null) => (repo ? (kinds[repo] ?? "git") : "git") === "git", [kinds]);
+  const queriedGit = useMemo(() => queriedRepositories.filter(isGit), [queriedRepositories, isGit]);
+  const queriedOther = useMemo(() => queriedRepositories.filter((repo) => !isGit(repo)), [queriedRepositories, isGit]);
   // Branches reload when refs move (fetch, new tag…): the tags are re-read with them.
   useEffect(() => {
-    if (allUnavailable) return;
+    const repo = availableRepositories[0] ?? currentRepo();
+    if (allUnavailable || !isGit(repo)) return;
     let live = true;
-    call(commands.vcsTags(availableRepositories[0] ?? currentRepo())).then(
+    call(commands.vcsTags(repo)).then(
       (t) => live && setTags(t),
       () => live && setTags([]),
     );
     return () => {
       live = false;
     };
-  }, [root, selectedBranches, availableRepositories, allUnavailable]);
+  }, [root, selectedBranches, availableRepositories, allUnavailable, isGit]);
   useEffect(() => {
     let live = true;
-    void branchesByRepo(queriedRepositories)
-      .then((value) => live && setAllBranches(value))
+    void branchesByRepo(queriedGit)
+      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
       .catch(() => undefined);
-    void Promise.all(queriedRepositories.map(async (r) => [r, await call(commands.vcsTags(r))] as const))
+    // One repository's failure leaves the others' tags.
+    void Promise.all(
+      queriedGit.map(async (r) => [r, await call(commands.vcsTags(r)).catch(() => [] as string[])] as const),
+    )
       .then((value) => live && setAllTags(Object.fromEntries(value)))
       .catch(() => undefined);
     return () => {
       live = false;
     };
-  }, [queriedRepositories, version, logGeneration]);
+  }, [queriedGit, version, logGeneration]);
+  useEffect(() => {
+    let live = true;
+    void branchesByRepo(queriedOther)
+      .then((value) => live && setAllBranches((all) => ({ ...all, ...value })))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [queriedOther, logGeneration]);
   const merged = repositories.length > 1 && !grouped;
   // A Subversion root lists its lines of development (trunk, branches, tags), not Git's groups.
   const lines = useVcsKind(listedRepo ?? scopedRepo ?? currentRepository) === "subversion" && repositories.length < 2;
@@ -210,8 +229,52 @@ export function BranchesPanel() {
     lines,
   ]);
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
-  // While searching every match is shown expanded.
-  const searchExpanded = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
+  // A new search shows every match expanded; within that search the user can still collapse and
+  // expand (IDEA), and clearing it brings back the expansion from before the search.
+  const allMatches = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
+  const [searchKeys, setSearchKeys] = useState<ReadonlySet<string>>();
+  const searchExpanded = allMatches && (searchKeys ?? allMatches);
+  const setExpanded = (keys: ReadonlySet<string>) => (allMatches ? setSearchKeys(keys) : setExpandedKeys(keys));
+  const search = (next: string) => {
+    setQuery(next);
+    setSearchKeys(undefined);
+  };
+  const defaultExpanded = useMemo(
+    () => [
+      ...branchGroupKeys(allRoots),
+      "g:local",
+      "g:remote",
+      "f:branches",
+      "f:tags",
+      ...roots.flatMap((r) => r.children?.filter((c) => c.kind === "remote").map((c) => c.key) ?? []),
+      ...(current ? branchFolderKeys(roots, current) : []),
+    ],
+    [allRoots, roots, current],
+  );
+  // Expand All / Collapse All own the expansion; the tree's own identity (repository, grouping,
+  // reload) puts back the default set, as the `key` prop used to do on its own.
+  const treeId = JSON.stringify([root, branchesLoaded, grouped, repositories]);
+  const [shownTree, setShownTree] = useState(treeId);
+  const [expandedKeys, setExpandedKeys] = useState<ReadonlySet<string>>(() => new Set(defaultExpanded));
+  if (shownTree !== treeId) {
+    setShownTree(treeId);
+    setExpandedKeys(new Set(defaultExpanded));
+  }
+  const expandable = useMemo(() => {
+    const keys: string[] = [];
+    const parents = new Map<string, string>();
+    const walk = (nodes: readonly BranchTreeNode[], parent?: string) => {
+      for (const n of nodes) {
+        if (parent) parents.set(n.key, parent);
+        if (n.children) {
+          keys.push(n.key);
+          walk(n.children, n.key);
+        }
+      }
+    };
+    walk(roots);
+    return { keys, parents };
+  }, [roots]);
   // Highlighted rows: a click only selects (IDEA), and only a double click or
   // Enter switches the log, so the selection is the pane's own state. It still
   // follows the filter when something else changes it (Show Log, the filter bar).
@@ -265,7 +328,32 @@ export function BranchesPanel() {
   // The selected branch in each repository it was picked in (a merged branch: all of them).
   const favoriteTargets = targets.filter((t) => t.branch && t.ref === target?.ref);
   const favorite = favoriteTargets.some((t) => isFavoriteBranch(t.branch!, favoritesOf(t.repo)));
+  const expandAll = () => setExpanded(new Set(expandable.keys));
+  // Collapse All keeps the selected rows reachable: their ancestors stay open, so the selection
+  // does not end up inside a collapsed group.
+  const collapseAll = () => {
+    const keep = new Set<string>();
+    for (const key of selected) {
+      for (let parent = expandable.parents.get(key); parent; parent = expandable.parents.get(parent)) keep.add(parent);
+    }
+    setExpanded(keep);
+  };
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and
+    // Linux also Ctrl+= and the numeric keypad, as IDEA binds them. Not while typing a filter.
+    if (
+      hasPrimaryModifier(e) &&
+      !e.altKey &&
+      !e.shiftKey &&
+      !(e.target as HTMLElement).closest("input, textarea") &&
+      (e.key === "+" || e.key === "=" || e.key === "-")
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "-") collapseAll();
+      else expandAll();
+      return;
+    }
     if ((e.key !== "c" && e.key !== "C") || !hasPrimaryModifier(e) || e.altKey || e.shiftKey) return;
     // The branch search keeps the browser's own copy.
     if ((e.target as HTMLElement).closest("input, textarea")) return;
@@ -339,13 +427,15 @@ export function BranchesPanel() {
           size="small"
           onClick={() => (readOnly ? void reloadLog({ preserve: true }) : void loadBranches())}
         />
+        <IconButton icon="expand-all" title="Expand All" size="small" onClick={expandAll} />
+        <IconButton icon="collapse-all" title="Collapse All" size="small" onClick={collapseAll} />
       </div>
       <div className={styles.branchesMain}>
         <div className={styles.branchesBar}>
           <SearchField
             className={styles.branchSearch}
             value={query}
-            onChange={setQuery}
+            onChange={search}
             placeholder="Branch or tag"
             aria-label="Filter branches and tags"
           />
@@ -357,16 +447,9 @@ export function BranchesPanel() {
           getLabel={(n) => (n.kind === "head" || n.kind === "group" ? tx(n.label) : n.label)}
           getChildren={(n) => n.children}
           isExpandable={(n) => !!n.children}
-          defaultExpanded={[
-            ...branchGroupKeys(allRoots),
-            "g:local",
-            "g:remote",
-            "f:branches",
-            "f:tags",
-            ...roots.flatMap((r) => r.children?.filter((c) => c.kind === "remote").map((c) => c.key) ?? []),
-            ...(current ? branchFolderKeys(roots, current) : []),
-          ]}
-          expanded={searchExpanded}
+          defaultExpanded={defaultExpanded}
+          expanded={searchExpanded ?? expandedKeys}
+          onExpandedChange={setExpanded}
           getIcon={(n) =>
             n.kind === "head"
               ? "commit"

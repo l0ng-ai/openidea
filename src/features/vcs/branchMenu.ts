@@ -310,11 +310,13 @@ export function showTagContextMenu(at: { clientX: number; clientY: number }, tag
  */
 export function commonBranchMenu(
   b: CommonBranch,
-  roots: readonly string[],
+  all: readonly string[],
   current: string | null = null,
   done: () => void = () => {},
   checkedOutInWorktree = false,
 ): MenuItem[] {
+  // A Git branch: a working copy among the roots takes no part.
+  const roots = all.filter((root) => vcsKindOf(root) === "git");
   const run = (fn: () => unknown) => () => {
     done();
     void fn();

@@ -7,8 +7,8 @@
 
 use crate::{
     COMPOSE_DIR, COMPOSE_FILES, COMPOSE_PROJECT, COMPOSE_SERVICE, ContainerOp, DockerAvailability, DockerContainer,
-    DockerEndpoint, DockerImage, DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject, DockerProcessList,
-    DockerSnapshot, DockerVolume, split_csv,
+    DockerEndpoint, DockerHostResources, DockerImage, DockerImageLayer, DockerLogLine, DockerNetwork, DockerObject,
+    DockerProcessList, DockerSnapshot, DockerVolume, parse_info, split_csv,
 };
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::Deserialize;
@@ -354,6 +354,21 @@ fn server_version(addr: &Address, timeout: Duration) -> IdeResult<String> {
     serde_json::from_str::<ApiVersion>(&body)
         .map(|v| v.version)
         .map_err(|e| IdeError::internal(format!("the Docker daemon version is not JSON: {e}")))
+}
+
+/// CPU and memory capacity of `ep`'s Docker daemon / VM (`GET /info`).
+pub(crate) fn info(ep: &DockerEndpoint, timeout: Duration) -> Option<IdeResult<DockerHostResources>> {
+    let addr = address(ep)?;
+    Some((|| {
+        let body = check(request(&addr, "GET", "/info", timeout)?)?;
+        parse_info(&body).ok_or_else(|| IdeError::internal("the Docker daemon info is not JSON"))
+    })())
+}
+
+/// Containers of `ep`'s daemon (`GET /containers/json?all=1`).
+pub(crate) fn containers(ep: &DockerEndpoint, timeout: Duration) -> Option<IdeResult<Vec<DockerContainer>>> {
+    let addr = address(ep)?;
+    Some(list_containers(&addr, timeout))
 }
 
 /// Everything the Services tree shows, fetched straight from the Engine API.

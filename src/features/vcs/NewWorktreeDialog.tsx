@@ -233,6 +233,7 @@ function WorktreeForm({
         level: "warning",
         title: tx("Some worktree configuration could not be copied"),
         body: result.copyWarning,
+        userInitiated: true,
       });
     }
     if (result.setupWarning) {
