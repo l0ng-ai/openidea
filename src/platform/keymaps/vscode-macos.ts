@@ -439,6 +439,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "vcs.shelveSilently": [],
   "vcs.unshelveSilently": [],
   "vcs.changelist.edit": [],
+  "vcs.shelf.rename": [],
   "vcs.log.copyRevision": [],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.refresh": [],
