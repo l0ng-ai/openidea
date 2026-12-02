@@ -2951,6 +2951,11 @@ export const commands = {
 	path: string,
 } | null>("wsl_resolve", { path }),
 	/**
+	 *  The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
+	 *  Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+	 */
+	xcodeAppIcon: () => __TAURI_INVOKE<string | null>("xcode_app_icon"),
+	/**
 	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
 	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 	 */
@@ -9208,9 +9213,13 @@ export type Field = {
 	/**  Shown only while each listed field has one of its values. */
 	visible: { [key in string]: string[] },
 	hint: string,
+	/**  The UI offers the value last used as the default. */
+	remember: boolean,
 };
 
-export type FieldKind = { type: "text"; pattern: string | null; placeholder: string } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
+export type FieldKind = { type: "text"; pattern: string | null; placeholder: string; 
+/**  Always its default. */
+readonly: boolean } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
 /**
  *  An installed SDK of this kind (`jdk`); the value is its home (its version when
  *  `version`), empty = automatic. SDKs older than `min` are not offered.
@@ -9677,6 +9686,12 @@ export type GeneratorInfo = {
 	icon: string,
 	order: number,
 	description: string,
+	/**  Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators. */
+	platforms: string[],
+	/**  Its section in that chooser. */
+	section: string,
+	/**  A regex the project name must match. */
+	namePattern: string | null,
 	/**  Offer "Create Git repository". */
 	git: boolean,
 	fields: Field[],

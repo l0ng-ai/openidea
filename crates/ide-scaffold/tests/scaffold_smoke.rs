@@ -90,6 +90,9 @@ smoke! {
     dart: "dart", [], ["dart", "analyze"];
     flutter: "flutter", [], ["flutter", "analyze"];
     swift: "swift", [], ["swift", "build"];
+    apple_app_ios: "apple-app", [("platform", "ios")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "generic/platform=iOS Simulator", "build"];
+    apple_app_macos: "apple-app", [("platform", "macos")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "platform=macOS", "build"];
+    apple_framework: "apple-framework", [("platform", "ios")], ["xcodebuild", "-scheme", "smoke-app", "-destination", "generic/platform=iOS Simulator", "build"];
     elixir: "elixir", [], ["mix", "compile"];
     phoenix: "phoenix", [("database", "none")], [];
     haskell: "haskell", [], ["cabal", "build"];

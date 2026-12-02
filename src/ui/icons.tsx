@@ -69,8 +69,11 @@ const ICONS = {
   "project-spring-boot": "brands/spring-boot",
   "project-sveltekit": "brands/sveltekit",
   "project-swift": "brands/swift",
+  "project-apple-app": "openidea/projects/appleApp",
+  "project-apple-framework": "openidea/projects/appleFramework",
   "project-symfony": "brands/symfony",
   "project-vue": "brands/vue",
+  "project-xcode": "brands/xcode",
   "project-zig": "brands/zig",
   // Files & folders
   folder: "nodes/folder",
