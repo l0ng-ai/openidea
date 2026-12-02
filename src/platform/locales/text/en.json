@@ -1628,6 +1628,7 @@
   "(whitespace)": "(whitespace)",
   "Copied {text}": "Copied {text}",
   "Add Imports": "Add Imports",
+  "Resolving WAR artifact…": "Resolving WAR artifact…",
   "Resolving reference…": "Resolving reference…",
   "Insert imports on paste": "Insert imports on paste",
   "Path with line number": "Path with line number",

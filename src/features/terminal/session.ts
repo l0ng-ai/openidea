@@ -5,7 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { noteCopySource } from "@/platform/clipboardSource";
-import { Terminal, type IDisposable, type ILink, type ILinkHandler, type IMarker } from "@xterm/xterm";
+import type { Terminal, IDisposable, ILink, ILinkHandler, IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon, type ISearchOptions } from "@xterm/addon-search";
 import screenCss from "./sessionScreen.css?inline";
@@ -61,6 +61,7 @@ import {
   MIN_CONTRAST_RATIO,
 } from "./theme";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { createXterm } from "./xterm";
 
 export const ACTIVE_SEARCH_DECORATION_CLASS = "xterm-find-active-result-decoration";
 
@@ -364,7 +365,7 @@ export class TerminalSession {
 
     const settings = workflowSettings().terminal;
     const font = fontFor(settings);
-    this.term = new Terminal({
+    this.term = createXterm({
       ...windowsPtyOptions(),
       fontFamily: font.family,
       fontSize: font.size,
@@ -376,7 +377,6 @@ export class TerminalSession {
       cursorStyle: CURSOR[settings.cursorShape],
       cursorWidth: 2,
       cursorInactiveStyle: "outline",
-      allowProposedApi: true,
       scrollback: 10_000,
       macOptionIsMeta: settings.optionAsMeta,
       macOptionClickForcesSelection: true,
