@@ -550,7 +550,8 @@ function extractChildSourceAttr(children: React.ReactNode): {
 }
 
 export function createGuestDocsComponents(options: {
-  onOpenLink: (href: string, event?: Event) => void;
+  /** Called when a link's own click handler cancelled the click, so the frame-level link handler skips it. */
+  onLinkSuppressed?: (event: Event) => void;
   resolveImage?: (src: string) => Promise<string | null>;
   resolveMedia?: (src: string) => Promise<MdxMediaPayload | null>;
   renderMermaid?: (source: string) => Promise<MdxMermaidResult | null>;
@@ -778,15 +779,18 @@ export function createGuestDocsComponents(options: {
         {...rest}
         onClick={(e) => {
           onClick?.(e);
-          if (e.defaultPrevented || !href) return;
+          if (e.defaultPrevented || !href) {
+            options.onLinkSuppressed?.(e.nativeEvent);
+            return;
+          }
           e.preventDefault();
           if (href.startsWith("#")) {
             const raw = decodeURIComponent(href.slice(1));
             const target = document.getElementById(raw) ?? document.getElementById(`user-content-${raw}`);
             target?.scrollIntoView({ behavior: "smooth" });
-            return;
           }
-          options.onOpenLink(href, e.nativeEvent);
+          // Opening the link is left to the frame-level click listener (see startSandboxGuest), which
+          // only acts on a real click whose target is inside this anchor.
         }}
       >
         {children}
@@ -821,7 +825,6 @@ export function createGuestDocsComponents(options: {
                 href={href}
                 onClick={(e) => {
                   e.preventDefault();
-                  options.onOpenLink(href, e.nativeEvent);
                 }}
               >
                 {title}
@@ -1015,18 +1018,32 @@ function startSandboxGuest(): void {
   const initNonce = typeof win.__OPENIDEA_MDX_NONCE__ === "string" ? win.__OPENIDEA_MDX_NONCE__ : "";
   delete win.__OPENIDEA_MDX_NONCE__;
 
-  // Capture native APIs before any untrusted MDX module runs in this realm.
+  // Capture native APIs before any untrusted MDX module runs in this realm, so guest code cannot
+  // patch them to forge link clicks or to reach the private MessagePort through an event object.
   const parentPost = window.parent.postMessage.bind(window.parent);
-  const nativeIsTrustedGetter = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get;
-  const isTrustedEvent = (ev: Event | undefined): boolean => {
-    if (!ev) return false;
+  const apply = Reflect.apply;
+  const ownDescriptor = Object.getOwnPropertyDescriptor;
+  const nativeGetter = <T,>(proto: object, key: string): ((target: T) => unknown) | null => {
+    const get = ownDescriptor(proto, key)?.get;
+    return get ? (target: T) => apply(get, target, []) : null;
+  };
+  const eventType = nativeGetter<Event>(Event.prototype, "type");
+  const eventTarget = nativeGetter<Event>(Event.prototype, "target");
+  const messageData = nativeGetter<MessageEvent>(MessageEvent.prototype, "data");
+  const nativeClosest = Element.prototype.closest;
+  const nativeGetAttribute = Element.prototype.getAttribute;
+  const nativePreventDefault = Event.prototype.preventDefault;
+  const readMessageData = (ev: MessageEvent): unknown => (messageData ? messageData(ev) : null);
+  // `isTrusted` is an unforgeable (non-configurable) own accessor of every event instance.
+  const isTrustedEvent = (ev: Event): boolean => {
     try {
-      return nativeIsTrustedGetter ? Boolean(nativeIsTrustedGetter.call(ev)) : Boolean(ev.isTrusted);
+      const get = ownDescriptor(ev, "isTrusted")?.get;
+      return get !== undefined && apply(get, ev, []) === true;
     } catch {
       return false;
     }
   };
-  const usedClickEvents = new WeakSet<Event>();
+  const suppressedClicks = new WeakSet<Event>();
 
   const reactRoot = ReactDOMClient.createRoot(mountEl);
   let seq = 0;
@@ -1041,13 +1058,28 @@ function startSandboxGuest(): void {
     portPost?.({ tag: MDX_FRAME_TAG, ...payload });
   };
 
+  // Links open only from a real user click whose target is inside the anchor. The listener is
+  // registered on window in the bubble phase before any MDX runs, so it sees the click after the
+  // anchor's own handlers and cannot be invoked by guest code with an event of its choosing.
+  window.addEventListener("click", (ev) => {
+    if (!isTrustedEvent(ev) || eventType?.(ev) !== "click") return;
+    let anchor: Element | null;
+    try {
+      anchor = apply(nativeClosest, eventTarget?.(ev), ["a[href]"]) as Element | null;
+    } catch {
+      return;
+    }
+    if (!anchor) return;
+    apply(nativePreventDefault, ev, []);
+    if (suppressedClicks.has(ev)) return;
+    const href = apply(nativeGetAttribute, anchor, ["href"]) as string | null;
+    if (!href || href.startsWith("#")) return;
+    const clickId = clickSeq++;
+    postToHost({ op: "openLink", href, clickId });
+  });
+
   const components = createGuestDocsComponents({
-    onOpenLink: (href, ev) => {
-      if (!ev || !isTrustedEvent(ev) || usedClickEvents.has(ev)) return;
-      usedClickEvents.add(ev);
-      const clickId = clickSeq++;
-      postToHost({ op: "openLink", href, clickId });
-    },
+    onLinkSuppressed: (ev) => suppressedClicks.add(ev),
     resolveImage: (src) =>
       new Promise((resolve) => {
         const reqId = reqSeq++;
@@ -1069,7 +1101,7 @@ function startSandboxGuest(): void {
   });
 
   const handleHostMessage = (event: MessageEvent) => {
-    const data = event.data as {
+    const data = readMessageData(event) as {
       tag?: unknown;
       op?: unknown;
       theme?: { dark: boolean; vars: Record<string, string> };

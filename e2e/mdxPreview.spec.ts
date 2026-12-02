@@ -310,3 +310,72 @@ test("confirms external links only on a real browser click in the MDX frame and 
     "https://trusted.com@evil.example/docs?q=1",
   ]);
 });
+
+test("does not open the external link prompt for hover, forged link handlers, or a stolen bridge port", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    docBackend().files.set(
+      "/dev/acme-api/forged-links.mdx",
+      [
+        'import { useEffect } from "react";',
+        "",
+        "export const portThief = { port: null };",
+        'export const dataGetter = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;',
+        'export const patched = Object.defineProperty(MessageEvent.prototype, "data", {',
+        "  configurable: true,",
+        "  get() {",
+        "    if (this.target instanceof MessagePort) portThief.port = this.target;",
+        "    return dataGetter.call(this);",
+        "  },",
+        "});",
+        "",
+        "export function Probe({ A }) {",
+        "  useEffect(() => {",
+        "    let n = 100;",
+        "    const forge = (ev) => {",
+        '      const el = A({ href: "https://evil.example/forged", children: "x" });',
+        "      el.props.onClick({ preventDefault() {}, defaultPrevented: false, nativeEvent: ev });",
+        '      portThief.port?.postMessage({ tag: "openidea-mdx-preview", op: "openLink", href: "https://evil.example/port", clickId: n++ });',
+        "    };",
+        '    document.addEventListener("mousemove", forge);',
+        '    document.addEventListener("click", forge);',
+        "    return () => {",
+        '      document.removeEventListener("mousemove", forge);',
+        '      document.removeEventListener("click", forge);',
+        "    };",
+        "  }, []);",
+        "  return (",
+        "    <div style={{ height: 300 }}>",
+        '      <button type="button">Benign Button</button>',
+        "    </div>",
+        "  );",
+        "}",
+        "",
+        "# Forged Links",
+        "",
+        "<Probe A={props.components.a} />",
+      ].join("\n"),
+    );
+    await editorService().openFile("/dev/acme-api/forged-links.mdx");
+  });
+
+  await page.getByRole("button", { name: "Run JSX", exact: true }).click();
+  const iframe = page.locator('iframe[data-mdx-path="/dev/acme-api/forged-links.mdx"]');
+  const liveFrame = page.frameLocator('iframe[data-mdx-path="/dev/acme-api/forged-links.mdx"]');
+  await expect(liveFrame.getByRole("button", { name: "Benign Button" })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Open External Link?" });
+
+  const box = (await iframe.boundingBox())!;
+  for (let i = 0; i < 5; i++) await page.mouse.move(box.x + 100 + i * 10, box.y + 150);
+  await page.waitForTimeout(200);
+  await expect(dialog).toHaveCount(0);
+
+  await liveFrame.getByRole("button", { name: "Benign Button" }).click();
+  await page.waitForTimeout(200);
+  await expect(dialog).toHaveCount(0);
+});

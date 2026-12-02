@@ -257,7 +257,7 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
     expect(evaluated.Component).toBeTypeOf("function");
     expect(evaluated.styles).toEqual([{ id: "/repo/packages/ui/counter.css", cssText: ".cnt { font-weight: 700; }" }]);
 
-    const guestComponents = createGuestDocsComponents({ onOpenLink: () => {} });
+    const guestComponents = createGuestDocsComponents({});
     const Comp = evaluated.Component!;
     const hostDiv = document.createElement("div");
     document.body.appendChild(hostDiv);
@@ -321,7 +321,7 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
     const evaluated = evaluateMdxBundle(bundle, document);
     expect(evaluated.styles.some((s) => s.id === "/repo/docs/home.css")).toBe(true);
 
-    const guestComponents = createGuestDocsComponents({ onOpenLink: () => {} });
+    const guestComponents = createGuestDocsComponents({});
     const Comp = evaluated.Component!;
     const hostDiv = document.createElement("div");
     document.body.appendChild(hostDiv);
@@ -370,7 +370,6 @@ describe("Sandboxed MDX bundler and guest evaluation", () => {
 
     const evaluated = evaluateMdxBundle(bundle, document);
     const guestComponents = createGuestDocsComponents({
-      onOpenLink: () => {},
       resolveMedia: (src) => resolveMdxMediaBytes(fs, entryPath, src),
       renderMermaid: async (source) => ({
         svg: `<svg data-testid="mermaid-svg"><text>${source.includes("Host --> MCP") ? "Host-MCP" : "other"}</text></svg>`,
