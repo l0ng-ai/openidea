@@ -68,7 +68,7 @@ test("the solution node adds an existing project with dotnet sln add", async ({ 
   await stubHost(page, ["Lib/Lib.csproj"]);
   const solution = page.getByRole("treeitem", { name: /Solution 'Acme'/ });
   await solution.click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "Build" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Build .NET Project" })).toBeVisible();
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/b1-solution-menu.png`, animations: "disabled" });
   await page.getByRole("menuitem", { name: "Add Existing Project…" }).click();
   await expect
