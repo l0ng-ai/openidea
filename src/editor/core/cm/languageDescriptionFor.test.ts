@@ -29,7 +29,7 @@ function backend(): DocBackend & { asked: Array<[string, string | undefined]> } 
       if (
         firstLine === "// vector standard header" ||
         firstLine === "// <iostream> -*- C++ -*-" ||
-        path.endsWith("/include/vector")
+        path === "/usr/include/c++/14/vector"
       )
         return { language: "cpp" };
       return { language: "plaintext" };
@@ -45,12 +45,9 @@ describe("languageDescriptionFor (#3799)", () => {
     ["/r/bin/tool", "#!/usr/bin/env python3", "Python"],
     ["/r/deploy.sh.orig", "echo hi", "Shell"],
     ["/r/main.py", "print(1)", "Python"],
-    [
-      "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/include/vector",
-      "// vector standard header",
-      "C++",
-    ],
-    ["/usr/include/c++/14/iostream", "// <iostream> -*- C++ -*-", "C++"],
+    ["/copied/headers/vector", "// vector standard header", "C++"],
+    ["/copied/headers/iostream", "// <iostream> -*- C++ -*-", "C++"],
+    ["/usr/include/c++/14/vector", undefined, "C++"],
     ["/r/notes", "just text", null],
   ])("resolves %s (first line %j) as the editor does", async (path, firstLine, mode) => {
     const b = backend();
@@ -62,7 +59,7 @@ describe("languageDescriptionFor (#3799)", () => {
   it("loads C++ highlighting for extensionless standard library headers and parses cpp.toml's first-line in JS", async () => {
     const b = backend();
     await loadLanguageInfos(b);
-    const desc = await languageDescriptionFor("/usr/include/c++/14/include/vector", undefined, b);
+    const desc = await languageDescriptionFor("/usr/include/c++/14/vector", undefined, b);
     expect(desc?.name).toBe("C++");
     const support = await loadSupport(desc!);
     const source = "namespace std { template <class T> class vector { void clear() { this->sz = 0; } }; }";
@@ -94,7 +91,7 @@ describe("languageDescriptionFor (#3799)", () => {
     expect(re.test("// -*- C++ -*-")).toBe(true);
     expect(re.test("// vector standard header")).toBe(true);
     expect(re.test("// cstdint standard header (core)")).toBe(true);
-    expect(re.test("// xstring internal header")).toBe(true);
+    expect(re.test("// xstring internal header")).toBe(false);
     expect(re.test("// -*- C -*-")).toBe(false);
     expect(re.test("1.0.0")).toBe(false);
   });

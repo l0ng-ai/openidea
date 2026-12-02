@@ -338,6 +338,13 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let promptHeld = false;
   let batchAborted = false;
   let frozen: (() => void) | undefined;
+  const acquirePromptTurn = async () => {
+    if (!promptHeld) {
+      promptHeld = await commands.windowBeginPrompt();
+      batchAborted = !promptHeld;
+    }
+    return promptHeld;
+  };
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -359,14 +366,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       deps = {
         ...deps,
         ask: async (request) => {
-          if (!promptHeld) {
-            const proceed = await commands.windowBeginPrompt();
-            if (!proceed) {
-              batchAborted = true;
-              return { button: "cancel", checked: false };
-            }
-            promptHeld = true;
-          }
+          if (!(await acquirePromptTurn())) return { button: "cancel", checked: false };
           await raiseWindowForPrompts();
           return baseAsk(request);
         },
@@ -421,6 +421,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         });
         return await cancel();
       }
+    }
+    // Returning to Welcome detaches and focuses this window. Wait for any peer's dialog
+    // before doing that, and hold the turn until the native transition is complete.
+    if (welcome && ctx.batch && !(await acquirePromptTurn())) {
+      maybeEditorService()?.cancelClose?.();
+      return false;
     }
     forgot = forgetTabs();
     if (!forgot && (!welcome || remote.session)) maybeEditorService()?.flushSession?.();

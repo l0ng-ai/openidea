@@ -8,7 +8,7 @@ export function SubmitButton({
   variant = "primary",
   ...props
 }: Pick<ButtonProps, "disabled" | "onClick" | "variant"> & {
-  label: "Start" | "Starting…" | "Send" | "Queue";
+  label: "Start" | "Starting…" | "Send" | "Queue" | "Stop";
   pending?: boolean;
 }) {
   const tx = useTx();
@@ -22,7 +22,7 @@ export function SubmitButton({
       aria-label={name}
       {...tooltipAttrs(name)}
     >
-      {pending ? <Spinner size={12} /> : <Icon name="arrow-up" size={14} />}
+      {pending ? <Spinner size={12} /> : <Icon name={label === "Stop" ? "stop" : "arrow-up"} size={14} />}
     </Button>
   );
 }

@@ -442,13 +442,17 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await page.setViewportSize({ width: 1320, height: 860 });
   await installAutomationDesktopHarness(page);
 
-  // Open Agents tool window and click the Automations header button
+  // Open Agents tool window and use the existing Automations options entry
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
     await executeAction("agents.showToolWindow");
   });
-  await page.getByRole("button", { name: "Agent Automations" }).click();
+  const header = page.locator('[data-toolwindow="agents"] header');
+  await expect(header.getByRole("button", { name: "Agent Automations", exact: true })).toHaveCount(0);
+  await expect(header.getByRole("button", { name: "Agent Settings", exact: true })).toBeVisible();
+  await header.getByRole("button", { name: "Options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Automations…", exact: true }).click();
 
   const editor = page.getByTestId("automations-editor");
   await expect(editor).toBeVisible();
@@ -612,6 +616,42 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await expect(taskTree).toContainText("Refactor auth middleware");
   await expect(taskTree).not.toContainText("Rolling PR Labeler (#1)");
   await expect(taskTree).not.toContainText("Quiet Clean Sweep (#1)");
+});
+
+test("running composer replaces Send with Stop and keeps the Agents header focused", async ({
+  workbench: page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await installAutomationDesktopHarness(page);
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/agents/store.ts";
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    const store = await import(/* @vite-ignore */ storeModule);
+    await executeAction("agents.showToolWindow");
+    const task = store.useAgents.getState().tasks.get("manual-session-1");
+    store.useAgents.setState((s: { tasks: Map<string, AgentTask> }) => ({
+      tasks: new Map(s.tasks).set(task.id, { ...task, status: "running" }),
+    }));
+    store.openTask(task.id);
+  });
+  await expect(page.getByRole("button", { name: "Agent Settings", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Agent Automations", exact: true })).toHaveCount(0);
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
+  await expect(stop).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Queue", exact: true })).toHaveCount(0);
+  await page.locator('[data-toolwindow="agents"] header').hover();
+  await page.screenshot({ path: testInfo.outputPath("running-composer.png"), animations: "disabled" });
+  const before = (await stop.boundingBox())!;
+  await page.getByRole("textbox", { name: "Message" }).fill("Follow up");
+  const queue = page.getByRole("button", { name: "Queue", exact: true });
+  await expect(queue).toBeEnabled();
+  await expect(stop).toHaveCount(0);
+  const after = (await queue.boundingBox())!;
+  expect(after.x).toBeCloseTo(before.x, 0);
+  expect(after.width).toBeCloseTo(before.width, 0);
+  await page.getByRole("button", { name: "Message Actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Stop", exact: true })).toBeVisible();
 });
 
 test("schedules in-session Send Later, /loop recurring prompts, and /automate from SessionComposer", async ({

@@ -1983,7 +1983,7 @@ pub async fn lsp_source_action_text(
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(IdeError::invalid("a text snapshot requires a file path"));
     }
-    if text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD {
+    if text.len() as u64 > project.documents.max_code_insight_bytes() {
         return Ok(Vec::new());
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
@@ -2005,7 +2005,7 @@ pub async fn lsp_snapshot_diagnostics(
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(IdeError::invalid("a text snapshot requires a file path"));
     }
-    if text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD {
+    if text.len() as u64 > project.documents.max_code_insight_bytes() {
         return Ok(Vec::new());
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
@@ -2028,7 +2028,7 @@ pub async fn lsp_snapshot_completion(
     if !path.is_absolute() || path.file_name().is_none() {
         return Err(IdeError::invalid("a text snapshot requires a file path"));
     }
-    if text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD {
+    if text.len() as u64 > project.documents.max_code_insight_bytes() {
         return Ok(Vec::new());
     }
     let language = project.documents.language_of(&path, text.lines().next()).language;
@@ -2186,6 +2186,11 @@ pub async fn lsp_prepare_type_hierarchy(
 #[command(trust = always)]
 pub fn lsp_servers(host: &Host, window: &str) -> IdeResult<Vec<ServerInfo>> {
     Ok(host.project(window)?.lsp.servers())
+}
+
+#[command(trust = always)]
+pub fn lsp_document_servers(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<ServerId>> {
+    Ok(host.project(window)?.lsp.document_servers(doc))
 }
 
 /// Answers a server's `window/showMessageRequest` question (`null`: dismissed). It runs where the
@@ -3462,6 +3467,7 @@ ide_command::domain!(
     lsp_stop,
     lsp_semantic_tokens,
     lsp_servers,
+    lsp_document_servers,
     lsp_signature_help,
     lsp_signature_info,
     lsp_type_hierarchy,

@@ -5,6 +5,7 @@ import { foldedRanges, indentUnit, language as languageFacet } from "@codemirror
 import { HEAVY_LIMIT, onEditorEvent, registerSaveParticipant, remoteChange, shownAgain } from "@/editor/api";
 import { createMemoryBackend, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
+import { heavyExtension } from "../cm/setup";
 import { DocumentManager, ModifiedRanges, saveCleanupChanges, useDocMeta } from "./document";
 import { EditorSlot, type SlotHost } from "./slot";
 import { formatOptionsOf } from "@/editor/lsp/format";
@@ -146,12 +147,97 @@ describe("DocumentManager + slots", () => {
   });
 
   it.each([
-    ["Palette.kt", "fun greet() {}", 1],
-    ["demo.py", "def greet(): pass", 0],
-    ["demo.ex", "defmodule Demo do\nend", 1],
-    ["Large.kt", " ".repeat(HEAVY_LIMIT + 1), 1],
-  ])("debounces backend highlights after an edit burst in %s", async (name, text, requests) => {
+    ["allowed by the backend", HEAVY_LIMIT + 1, false, true],
+    ["blocked by the backend", 128, true, false],
+  ] as const)("loads Go syntax for documents %s", async (_case, size, large, allowed) => {
+    const path = "/p/service.pb.go";
+    const { backend, manager, frame } = setup({ [path]: "package p\n".padEnd(size, " ") });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), uiMode: "Go", large }));
+    const folding = vi.spyOn(backend, "folding");
+    try {
+      const model = await manager.acquire(path);
+      await model.loadLanguage();
+      await frame();
+      expect(Boolean(model.language)).toBe(allowed);
+      expect(!!model.ctx().large).toBe(large);
+      expect(model.getMeta().readOnly).toBe(false);
+      expect(model.getMeta().banner).toBe(allowed ? null : "codeInsightDisabled");
+      if (large) expect(folding).not.toHaveBeenCalled();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("retains the per-line decoration limit independently of language support", () => {
+    expect(heavyExtension(HEAVY_LIMIT)).not.toEqual([]);
+    expect(heavyExtension(HEAVY_LIMIT + 1)).toEqual([]);
+  });
+
+  it.each([
+    [false, "codeInsightDisabled"],
+    [true, "tooLarge"],
+  ] as const)("distinguishes the editing limit from the insight limit (tooLarge=%s)", async (tooLarge, banner) => {
+    const path = "/p/generated.go";
+    const { backend, manager } = setup({ [path]: "package p" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      readOnly: true,
+      large: true,
+      tooLarge,
+    }));
+    try {
+      const model = await manager.acquire(path);
+      expect(model.getMeta().banner).toBe(banner);
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it.each([false, true])("honours the backend size flag in a read-only virtual document (large=%s)", async (large) => {
+    const uri = "git:/project/logic.pb.go";
+    const { backend, manager } = setup({ [uri]: "package p" });
+    const openVirtual = backend.openVirtual.bind(backend);
+    vi.spyOn(backend, "openVirtual").mockImplementation(async (path) => ({
+      ...(await openVirtual(path)),
+      uiMode: "Go",
+      large,
+    }));
+    try {
+      const model = await manager.acquire(uri);
+      await model.loadLanguage();
+      expect(Boolean(model.language)).toBe(!large);
+      expect(model.ctx().virtual).toBe(true);
+      expect(model.getMeta().banner).toBeNull();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it("enables language support for an untitled buffer without a size flag", async () => {
+    const { backend, manager } = setup({});
+    try {
+      const model = manager.adopt(await backend.openUntitled(null));
+      model.setLanguage("go", "Go");
+      await model.loadLanguage();
+      expect(model.language).not.toBeNull();
+      expect(model.ctx().large).toBeFalsy();
+      expect(model.ctx().virtual).toBeFalsy();
+    } finally {
+      manager.stop();
+    }
+  });
+
+  it.each([
+    ["Palette.kt", "fun greet() {}", 1, false],
+    ["demo.py", "def greet(): pass", 0, false],
+    ["demo.ex", "defmodule Demo do\nend", 1, false],
+    ["Large.kt", " ".repeat(HEAVY_LIMIT + 1), 0, true],
+  ] as const)("debounces backend highlights after an edit burst in %s", async (name, text, requests, large) => {
     const { backend, manager, frame } = setup({ [`/p/${name}`]: text });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({ ...(await open(file)), large }));
     const highlights = vi.spyOn(backend, "highlights");
     try {
       const model = await manager.acquire(`/p/${name}`);

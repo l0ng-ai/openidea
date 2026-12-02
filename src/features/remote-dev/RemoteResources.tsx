@@ -2,13 +2,21 @@ import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
-import { isTauri, type HostMetrics, type HostProcess } from "@/platform/ipc";
+import { isTauri, type DevContainerResourceStatus, type HostMetrics, type HostProcess } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { useRemote } from "@/platform/remote";
 import { BarButton, Button, Dialog, IconButton, Popup, showContextMenu, T } from "@/ui";
 import { formatBytes, formatMs, formatPercent, formatSize, formatUptime } from "@/features/perf/format";
 import { memorySections, type BreakdownRow } from "@/features/perf/memory";
 import { startPolling } from "@/features/perf/poll";
+import {
+  formatCpuLimit,
+  formatMemoryLimit,
+  limitSourceLabel,
+  openDevContainerConfig,
+  resolveDevContainerLimits,
+  type DevContainerLimitAction,
+} from "@/workbench/devcontainerResources";
 import { remoteBadge } from "./RemoteStatus";
 import {
   canMonitorRemoteHost,
@@ -91,6 +99,7 @@ export function RemoteResources() {
   const session = useRemote((s) => s.session);
   const lost = useRemote((s) => s.lost !== null);
   const metrics = useRemoteResources((s) => s.metrics);
+  const devContainerResources = useRemoteResources((s) => s.devContainerResources);
   const rttMs = useRemoteResources((s) => s.rttMs);
   const history = useRemoteResources((s) => s.history);
   const open = useRemoteResources((s) => s.popupOpen);
@@ -106,10 +115,13 @@ export function RemoteResources() {
 
   if (!active || !session) return null;
 
+  const devStatus = session.target.kind === "devContainer" ? devContainerResources : null;
+  const devLimits = resolveDevContainerLimits(devStatus);
+  const devFolder = session.target.kind === "devContainer" ? session.target.folder : null;
   const pressure = summarizePressure(metrics, rttMs);
   const memPct = memoryPercent(metrics);
-  const tooltip = resourceTooltip(metrics, rttMs);
-  const compact = compactResourceText(metrics);
+  const tooltip = resourceTooltip(metrics, rttMs, devStatus);
+  const compact = compactResourceText(metrics, devStatus);
 
   return (
     <>
@@ -130,6 +142,14 @@ export function RemoteResources() {
           e.preventDefault();
           showContextMenu(e, [
             { kind: "action", action: "remote.showResources" },
+            ...(devLimits?.configPath
+              ? [
+                  {
+                    label: tx("Open Dev Container Configuration"),
+                    run: () => void openDevContainerConfig(devLimits.configPath!, devFolder),
+                  },
+                ]
+              : []),
             { kind: "action", action: "remote.reloadEnvironment" },
             { kind: "separator" },
             { kind: "action", action: "remote.disconnect" },
@@ -171,7 +191,14 @@ export function RemoteResources() {
         onClose={() => useRemoteResources.setState({ popupOpen: false })}
         aria-label="Remote Host Resources"
       >
-        <RemoteResourcesDashboard hostLabel={remoteBadge(session)} metrics={metrics} rttMs={rttMs} history={history} />
+        <RemoteResourcesDashboard
+          hostLabel={remoteBadge(session)}
+          metrics={metrics}
+          devContainerResources={devStatus}
+          localFolder={devFolder}
+          rttMs={rttMs}
+          history={history}
+        />
       </Popup>
     </>
   );
@@ -224,11 +251,17 @@ function ExternalProcessRow({ proc }: { proc: HostProcess }) {
 export function RemoteResourcesDashboard({
   hostLabel,
   metrics: m,
+  devContainerResources,
+  localFolder,
+  extraLimitActions,
   rttMs,
   history,
 }: {
   hostLabel: string;
   metrics: HostMetrics | null;
+  devContainerResources?: DevContainerResourceStatus | null;
+  localFolder?: string | null;
+  extraLimitActions?: ReadonlyArray<DevContainerLimitAction>;
   rttMs: number | null;
   history: ReadonlyArray<ResourceSample>;
 }) {
@@ -240,15 +273,27 @@ export function RemoteResourcesDashboard({
   const diskPct = diskUsedPercent(m);
   const sections = memorySections(m?.processes ?? []);
   const external = m?.externalProcesses ?? [];
+  const devLimits = resolveDevContainerLimits(devContainerResources);
+  const devCpuLimit = formatCpuLimit(devLimits?.cpus);
+  const devMemLimit = formatMemoryLimit(devLimits?.memoryBytes);
+  const devVmCpu = formatCpuLimit(devLimits?.dockerVmCpus);
+  const devVmMem = formatMemoryLimit(devLimits?.dockerVmMemoryBytes);
+  const devSource = devLimits ? limitSourceLabel(devLimits.source, devLimits.configPath) : null;
 
   const loadText =
     m?.loadAverage && m.loadAverage.every((v) => v != null)
       ? m.loadAverage.map((v) => v!.toFixed(2)).join(" · ")
       : null;
   const cpuCores = m?.cpuCores ?? 0;
-  const cpuSub =
-    cpuCores <= 0
-      ? tx("Sampling…")
+  const cpuValue = m?.cpuPercent != null ? formatPercent(m.cpuPercent) : (devContainerResources?.usage?.cpuPerc ?? "–");
+  const cpuSub = devCpuLimit
+    ? loadText
+      ? tx`Limit ${devCpuLimit} · load ${loadText}`
+      : tx`Limit ${devCpuLimit}`
+    : cpuCores <= 0
+      ? devVmCpu
+        ? tx`Docker VM ${devVmCpu}`
+        : tx("Sampling…")
       : loadText
         ? cpuCores === 1
           ? tx`1 core · load ${loadText}`
@@ -260,12 +305,25 @@ export function RemoteResourcesDashboard({
   const memValue =
     m?.memoryTotalBytes != null
       ? `${formatBytes(m.memoryUsedBytes)} / ${formatBytes(m.memoryTotalBytes)}`
-      : formatSize(m?.memoryUsedBytes);
+      : devContainerResources?.usage?.memUsage
+        ? devContainerResources.usage.memUsage
+        : devMemLimit
+          ? tx`Limit ${devMemLimit}`
+          : formatSize(m?.memoryUsedBytes);
   const memAvail =
     m?.memoryTotalBytes != null && m.memoryUsedBytes != null
       ? Math.max(0, m.memoryTotalBytes - m.memoryUsedBytes)
       : null;
-  const memSub = memPct != null && memAvail != null ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free` : "–";
+  const memSub =
+    memPct != null && memAvail != null
+      ? devSource
+        ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free · ${devSource}`
+        : tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free`
+      : devContainerResources?.usage?.memPerc
+        ? devSource
+          ? `${devContainerResources.usage.memPerc} · ${devSource}`
+          : devContainerResources.usage.memPerc
+        : "–";
 
   const hasNetRates = m?.netRxBytesPerSec != null || m?.netTxBytesPerSec != null;
   const netTotal = hasNetRates ? (m?.netRxBytesPerSec ?? 0) + (m?.netTxBytesPerSec ?? 0) : null;
@@ -326,7 +384,7 @@ export function RemoteResourcesDashboard({
               <T>CPU</T>
             </span>
             <span className={clsx(styles.cardValue, pressure.cpuLevel === "danger" && styles.levelDanger)}>
-              {formatPercent(m?.cpuPercent)}
+              {cpuValue}
             </span>
           </div>
           <span className={styles.cardSub}>{cpuSub}</span>
@@ -391,6 +449,56 @@ export function RemoteResourcesDashboard({
           )}
         </div>
       </div>
+
+      {devContainerResources?.oom?.oomKilled && (
+        <div className={styles.oomAlert} role="alert">
+          <span>{devContainerResources.oom.message}</span>
+          {devContainerResources.oom.configPath && (
+            <Button
+              size="small"
+              onClick={() => void openDevContainerConfig(devContainerResources.oom!.configPath!, localFolder)}
+            >
+              <T>Open Configuration</T>
+            </Button>
+          )}
+        </div>
+      )}
+
+      {devLimits && (
+        <div className={styles.limitsBar} role="group" aria-label={tx("Dev Container Limits")}>
+          <div className={styles.limitsMeta}>
+            <span className={styles.limitsTitle}>
+              <T>Container Limits</T>
+            </span>
+            <span>
+              {devCpuLimit
+                ? tx`CPU: ${devCpuLimit}`
+                : devVmCpu
+                  ? tx`CPU: Unlimited (${devVmCpu} VM)`
+                  : tx("CPU: Unlimited")}
+              {" · "}
+              {devMemLimit
+                ? tx`Memory: ${devMemLimit}`
+                : devVmMem
+                  ? tx`Memory: Unlimited (${devVmMem} VM)`
+                  : tx("Memory: Unlimited")}
+              {devSource ? ` · ${devSource}` : ""}
+            </span>
+          </div>
+          <div className={styles.limitsActions}>
+            {devLimits.configPath && (
+              <Button size="small" onClick={() => void openDevContainerConfig(devLimits.configPath!, localFolder)}>
+                <T>Open Configuration</T>
+              </Button>
+            )}
+            {extraLimitActions?.map((action) => (
+              <Button key={action.id} size="small" onClick={() => void action.run()}>
+                {action.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {(sections.length > 0 || external.length > 0) && (
         <div className={styles.section}>

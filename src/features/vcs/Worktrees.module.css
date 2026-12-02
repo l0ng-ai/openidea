@@ -30,48 +30,47 @@
   min-height: 0;
 }
 
+/* A single repository's worktrees are a flat list: no expander column before the check. */
+.flat [data-tree-toggle] {
+  display: none;
+}
+
 .icon {
   flex: none;
   color: var(--fg-muted);
 }
 
-.leading {
-  align-self: flex-start;
-  margin-block-start: var(--space-1);
+/* The check column stays when a worktree isn't current, so names line up. */
+.blank {
+  width: 16px;
+  height: 16px;
 }
 
-.details {
+/* Name, branch and path are columns: the first two take the widest entry's width, up to a cap. */
+.name {
   display: flex;
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  gap: var(--space-0-5);
-  min-width: 0;
-  line-height: 1.25;
-}
-
-.line,
-.secondary {
-  display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
+  width: calc(var(--worktree-name-width) + var(--space-4) * 2);
+  max-width: 35%;
   min-width: 0;
 }
 
-.line > svg,
-.secondary > svg {
+.name > svg {
   flex: none;
 }
 
-.secondary {
-  color: var(--fg-secondary);
+.branch {
+  flex: none;
+  width: calc(var(--worktree-branch-width) + var(--space-4) * 2);
+  max-width: 30%;
+  color: var(--fg-muted);
 }
 
 .path {
   flex: 1 1 0;
-  margin-inline-start: var(--space-1);
   color: var(--fg-muted);
-  font-size: var(--fs-small);
 }
 
 .truncated {

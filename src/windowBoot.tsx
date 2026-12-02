@@ -13,6 +13,7 @@ import { installReorderedTapClick } from "./platform/reordered-tap-click";
 import { hideSplash } from "./platform/splash";
 import { isWebMode } from "./platform/webBridge";
 import { installMiddleClickPasteGuard, installWebKitClipboardGuard } from "./platform/webkitClipboard";
+import { installMacCmdInputGuard } from "./platform/webkitCmdInput";
 import { prefetchLazyComponents } from "./ui";
 import { installFullscreenDragGuard, installWindowDrag, trackFullscreen } from "./workbench/window-drag";
 
@@ -43,10 +44,13 @@ export async function installCommonWindowBoot(): Promise<void> {
   }
 
   installRepeatedDoubleClick();
-  // WebKit only (bug 219670). In Chromium (the e2e browser) a scripted double-click stamps its
-  // second press like the release before it, which the shim would take for a reordered tap and
-  // click twice.
-  if (os === "macos" && !/Chrome|Firefox/.test(navigator.userAgent)) installReorderedTapClick();
+  // WebKit only (bug 219670 and spurious ⌘-punctuation text insertion). In Chromium (the e2e
+  // browser) a scripted double-click stamps its second press like the release before it, which the
+  // shim would take for a reordered tap and click twice.
+  if (os === "macos" && !/Chrome|Firefox/.test(navigator.userAgent)) {
+    installReorderedTapClick();
+    installMacCmdInputGuard();
+  }
   if (os === "linux" && desktop) {
     installWebKitClipboardGuard();
     installMiddleClickPasteGuard();
