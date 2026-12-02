@@ -44,6 +44,18 @@ test("Gradle keeps the local installation with Distribution and saves edits in p
 
   await expect(distribution).toHaveText("Gradle wrapper");
   await expect(installation).toHaveCount(0);
+  const fields = userHome.or(runUsing).or(distribution).or(jvm);
+  for (const width of [1120, 800, 520]) {
+    await page.setViewportSize({ width, height: 760 });
+    const edges = await fields.evaluateAll((elements) =>
+      elements.map((element) => {
+        const { left, right } = element.getBoundingClientRect();
+        return [Math.round(left), Math.round(right)];
+      }),
+    );
+    expect(edges).toHaveLength(4);
+    for (const edge of edges.slice(1)) expect(edge).toEqual(edges[0]);
+  }
   await distribution.click();
   await page.getByRole("option", { name: "Local installation", exact: true }).click();
   const browse = installation.locator("..").getByRole("button", { name: /^Browse/ });
