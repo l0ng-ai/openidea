@@ -513,6 +513,10 @@ const richCopy = (byDefault: boolean) =>
 const richCopyByDefault = richCopy(true);
 const plainCopyByDefault = richCopy(false);
 
+export function richTextCopyExtension(byDefault: boolean): Extension {
+  return byDefault ? richCopyByDefault : plainCopyByDefault;
+}
+
 // --- caret / scrolling / mouse ----------------------------------------------
 
 /**
@@ -916,7 +920,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.caretScroll === "center") out.push(centerCaret);
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
-  out.push(g.richTextCopy ? richCopyByDefault : plainCopyByDefault);
+  out.push(richTextCopyExtension(g.richTextCopy));
   if (!g.highlightModifiedLines || !g.highlightModifiedLinesInScrollbar)
     out.push(
       changeMarkerDisplay.of({
