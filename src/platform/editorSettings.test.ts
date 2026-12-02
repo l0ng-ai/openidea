@@ -1,6 +1,16 @@
 import { expect, it } from "vitest";
 import { EDITOR_EXTRA_DEFAULTS, validateEditorExtras } from "./editorSettings";
 
+it("reads whole-number code insight limits from 1 to 50 MiB and defaults to 5", () => {
+  expect(validateEditorExtras(undefined).maxCodeInsightFileSizeMb).toBe(5);
+  for (const value of [1, 10, 50]) {
+    expect(validateEditorExtras({ maxCodeInsightFileSizeMb: value }).maxCodeInsightFileSizeMb).toBe(value);
+  }
+  for (const value of [0, 51, 3.5, "10"]) {
+    expect(validateEditorExtras({ maxCodeInsightFileSizeMb: value }).maxCodeInsightFileSizeMb).toBe(5);
+  }
+});
+
 it("has no encoding mappings unless the settings name some", () => {
   expect(EDITOR_EXTRA_DEFAULTS.encodings.mappings).toEqual({});
   expect(validateEditorExtras(undefined).encodings.mappings).toEqual({});

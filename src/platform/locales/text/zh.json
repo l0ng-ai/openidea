@@ -1,6 +1,10 @@
 {
   "Not verified": "未验证",
   "No loaded code at this line yet. If it stays unbound after its module loads, the debug info may record this file under another path (through a symlink, or /tmp for /private/tmp): set a source map from that path to this one": "此行的代码尚未加载。如果模块加载后仍未绑定，调试信息可能以另一条路径记录了此文件（经过符号链接，或以 /tmp 代替 /private/tmp）：请设置从该路径到此路径的源映射",
+  "Large Files": "大文件",
+  "Maximum file size for code insight": "启用代码分析的最大文件大小",
+  "Reopen files to apply the new limit.": "重新打开文件后，新的大小限制生效。",
+  "Code insight is disabled for this file because of its size.": "此文件超过大小限制，已停用代码分析。",
   "{name} ({runtime} Simulator)": "{name}（{runtime} 模拟器）",
   "App.xcodeproj": "App.xcodeproj",
   "Xcode App": "Xcode 应用",
@@ -8526,6 +8530,7 @@
   "(whitespace)": "（空白）",
   "Nothing to paste: the clipboard history is empty": "没有可粘贴的内容：剪贴板历史为空",
   "Escape text on paste in string literals": "粘贴到字符串字面量时转义文本",
+  "Resolving WAR artifact…": "正在解析 WAR 构建产物…",
   "Resolving reference…": "正在解析引用…",
   "Clipboard history": "剪贴板历史",
   "Select imports to add to the pasted code:": "选择要为粘贴的代码添加的导入：",
