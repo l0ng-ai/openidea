@@ -28,6 +28,7 @@ import { saveVcsSettingOrThrow } from "./settingsUi";
 import {
   notifySvnProjectUpdated,
   notifySvnWorkingCopiesChanged,
+  otherSystemLines,
   refreshNow,
   repoName,
   repoOf,
@@ -516,6 +517,7 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
         branchLocations: locations,
       };
       await saveVcsSettingOrThrow("vcs.svn.branchConfigurations", existing);
+      otherSystemLines.delete(repo);
       await refreshNow();
       notifications().notify({
         group: "vcs",
@@ -843,6 +845,7 @@ export function SvnSwitchUrlDialog({
     logConsole("cmd", `svn switch ${targetUrl}`);
     try {
       await call(commands.svnSwitchUrl(nextRequestId(), switchTarget, targetUrl, rev, setDepth, ignoreAncestry));
+      otherSystemLines.delete(repo);
       await refreshNow();
       notifySvnProjectUpdated();
       notifications().notify({
