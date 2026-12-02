@@ -561,11 +561,7 @@ pub fn plugin_trusted_only(state: State<'_, AppState>) -> bool {
 #[specta::specta]
 pub async fn plugin_set_trusted_only(state: State<'_, AppState>, enabled: bool) -> IdeResult<()> {
     let host = state.plugins.clone();
-    blocking(move || {
-        host.set_trusted_only(enabled);
-        Ok(())
-    })
-    .await
+    blocking(move || host.set_trusted_only(enabled)).await
 }
 
 /// Sets the marketplace index URL (an `https://…/index.json` or a local path; `None` for the default).

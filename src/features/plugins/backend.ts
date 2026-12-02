@@ -373,7 +373,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   },
   trustedOnly: () => commands.pluginTrustedOnly(),
   setTrustedOnly: async (enabled) => {
-    await commands.pluginSetTrustedOnly(enabled);
+    await call(commands.pluginSetTrustedOnly(enabled));
   },
   marketDownload: (id) => call(commands.pluginMarketDownload(id)),
   unpackPackage: (path) => call(commands.pluginUnpackPackage(path)),
