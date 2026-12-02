@@ -17324,6 +17324,8 @@ export type ToolDownloadSettings = {
 	 *  crates.io). Off by default.
 	 */
 	configuredRegistriesOnly?: boolean,
+	/**  The managed Vue Language Server release. Empty selects it from the project's Vue dependency. */
+	vueLanguageServerVersion?: string,
 };
 
 /**  UI-facing state of one tool. */

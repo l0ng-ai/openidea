@@ -9700,5 +9700,8 @@
   "Remove from Solution '{name}'": "從方案 '{name}' 中移除",
   "Analyzers": "分析器",
   "The project was not added to the solution": "專案未加入方案",
-  "The solution already contains a project with the same name as {names}.": "方案中已有與 {names} 同名的專案。"
+  "The solution already contains a project with the same name as {names}.": "方案中已有與 {names} 同名的專案。",
+  "Vue Language Server version": "Vue 語言伺服器版本",
+  "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自動選擇時，Vue 2 專案使用 3.0.x，Vue 3 專案使用最新版本。",
+  "Enter latest, 3.0.x, or an exact Vue Language Server version.": "請輸入 latest、3.0.x 或 Vue 語言伺服器的確切版本。"
 }
