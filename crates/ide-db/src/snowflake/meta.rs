@@ -259,7 +259,8 @@ pub(crate) async fn catalog(pool: &SnowflakePool, database: &str) -> IdeResult<V
 pub(crate) async fn session(pool: &SnowflakePool) -> IdeResult<crate::SessionContext> {
     // The consoles' session: `USE WAREHOUSE` / `USE ROLE` there is what the pickers show.
     let sql = "SELECT CURRENT_WAREHOUSE(), CURRENT_ROLE(), CURRENT_AVAILABLE_ROLES()";
-    let current = pool.execute(sql, 1, &CancellationToken::new()).await?.rows;
+    // It names no table: the role just switched to may not use this target's schema.
+    let current = pool.execute_here(sql, 1, &CancellationToken::new()).await?.rows;
     let cell = |i: usize| current.first().and_then(|r| r.get(i).cloned().flatten()).unwrap_or_default();
     let mut roles: Vec<String> = serde_json::from_str(&cell(2)).unwrap_or_default();
     roles.sort();

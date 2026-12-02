@@ -1933,14 +1933,15 @@ async function run(
 /**
  * Runs statements the tree's object actions generated (Drop, Rename, Modify
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
+ * With `schema` and `path`, they run as that console's statements do.
  */
-export async function runSql(id: string, texts: string[]): Promise<boolean> {
+export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
   });
   try {
-    const outcomes = await run(id, statements, nextRequestId());
+    const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
     if (failed) {
       notifications().notify({
