@@ -2,6 +2,7 @@
 //! servers' `typescript.format.*` / `typescript.preferences.*` settings (`javascript.*` for
 //! JavaScript and JSX). tsserver applies them to Reformat Code and to the code it writes:
 //! quick fixes, auto-imports, refactorings and organize imports.
+//! Editor › Inlay Hints › JavaScript and TypeScript types as their variable type hint preference.
 
 use ide_core::editor_settings::LanguageCodeStyle;
 use ide_core::settings::Settings;
@@ -51,6 +52,26 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
         layer.insert(language.into(), Value::Object(section));
     }
     let mut merged = Value::Object(layer);
+    if let Some(own) = cfg.settings.take() {
+        ide_sdk::apply::merge(&mut merged, own);
+    }
+    cfg.settings = Some(merged);
+}
+
+/// Turns the servers' inferred variable type hints on only while Editor › Inlay Hints shows
+/// types and JavaScript and TypeScript types; WebStorm leaves them off, and they can run to a
+/// whole object type. Sent either way, so turning them off reaches a running server; the
+/// server's own settings win.
+pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings) {
+    let inlay = &settings.editor.inlay;
+    let on = inlay.types && inlay.js_ts_types;
+    // vtsls reads VS Code's names, typescript-language-server tsserver's.
+    let hints = match cfg.name.as_str() {
+        "vtsls" => json!({ "variableTypes": { "enabled": on } }),
+        "typescript-language-server" => json!({ "includeInlayVariableTypeHints": on }),
+        _ => return,
+    };
+    let mut merged = json!({ "typescript": { "inlayHints": hints }, "javascript": { "inlayHints": hints } });
     if let Some(own) = cfg.settings.take() {
         ide_sdk::apply::merge(&mut merged, own);
     }
@@ -213,6 +234,42 @@ mod tests {
                 } },
             })
         );
+    }
+
+    #[test]
+    fn variable_type_hints_follow_the_inlay_settings() {
+        let hints = |name: &str, types: bool, js_ts_types: bool, own: Option<Value>| {
+            let mut settings = Settings::default();
+            settings.editor.inlay.types = types;
+            settings.editor.inlay.js_ts_types = js_ts_types;
+            let mut cfg = server(name);
+            cfg.settings = own;
+            configure_inlay_hints(&mut cfg, &settings);
+            cfg.settings
+        };
+        // Off by default, as in WebStorm, and sent so that a running server turns them off.
+        let off = json!({ "variableTypes": { "enabled": false } });
+        assert_eq!(
+            hints("vtsls", true, false, None),
+            Some(json!({ "typescript": { "inlayHints": off }, "javascript": { "inlayHints": off } }))
+        );
+        let on = json!({ "variableTypes": { "enabled": true } });
+        assert_eq!(
+            hints("vtsls", true, true, None),
+            Some(json!({ "typescript": { "inlayHints": on }, "javascript": { "inlayHints": on } }))
+        );
+        // Type hints off as a whole: none asked for.
+        assert_eq!(hints("vtsls", false, true, None).unwrap()["typescript"]["inlayHints"], off);
+        let tls = hints("typescript-language-server", true, true, None).unwrap();
+        assert_eq!(tls["javascript"]["inlayHints"], json!({ "includeInlayVariableTypeHints": true }));
+        // The server's own settings win, and keep their other keys.
+        let own = json!({ "typescript": { "inlayHints": { "variableTypes": { "enabled": true }, "x": 1 } } });
+        let s = hints("vtsls", true, false, Some(own)).unwrap();
+        assert_eq!(s["typescript"]["inlayHints"], json!({ "variableTypes": { "enabled": true }, "x": 1 }));
+        assert_eq!(s["javascript"]["inlayHints"], off);
+        // Other servers (Rust, Kotlin, ESLint…) keep their own defaults.
+        assert_eq!(hints("rust-analyzer", true, false, None), None);
+        assert_eq!(hints("eslint", true, false, None), None);
     }
 
     #[test]

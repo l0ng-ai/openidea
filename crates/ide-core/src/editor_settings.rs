@@ -401,6 +401,8 @@ impl Default for CodeEditingSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct InlayHintsSettings {
     pub types: bool,
+    /// Inferred variable types from the JavaScript and TypeScript servers (off, as in WebStorm).
+    pub js_ts_types: bool,
     pub parameters: bool,
     /// Hints of other kinds (chaining, closing labels…).
     pub other: bool,
@@ -436,6 +438,7 @@ impl Default for InlayHintsSettings {
     fn default() -> Self {
         Self {
             types: true,
+            js_ts_types: false,
             parameters: true,
             other: true,
             closing_labels: true,

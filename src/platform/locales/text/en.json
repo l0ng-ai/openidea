@@ -4303,6 +4303,7 @@
   "Copy Image": "Copy Image",
   "Couldn't copy the image": "Couldn't copy the image",
   "Closing labels": "Closing labels",
+  "JavaScript and TypeScript types": "JavaScript and TypeScript types",
   "Roll Back to Here": "Roll Back to Here",
   "Couldn't roll back": "Couldn't roll back",
   "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.": "This message and the ones after it are removed, and the files the agent changed since go back to how they were before it was sent. The message returns to the composer.",

@@ -248,6 +248,7 @@ export const EDITOR_EXTRA_DEFAULTS = {
   },
   inlay: {
     types: true,
+    jsTsTypes: false,
     parameters: true,
     other: true,
     closingLabels: true,
