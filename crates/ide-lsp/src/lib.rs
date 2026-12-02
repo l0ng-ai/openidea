@@ -4797,6 +4797,11 @@ impl LspManager {
             .collect()
     }
 
+    /// Servers associated with this open document, including ones still starting or stopped.
+    pub fn document_servers(&self, doc: DocId) -> Vec<ide_core::ServerId> {
+        self.docs.lock().get(&doc).map(|d| d.servers.iter().map(|a| a.server.id).collect()).unwrap_or_default()
+    }
+
     pub async fn restart(&self, server: ide_core::ServerId) -> IdeResult<()> {
         let s = {
             // Only the restart itself holds the lock: a start can take minutes (a Gradle or

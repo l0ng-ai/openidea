@@ -313,11 +313,11 @@ const OWN_MODES = [
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { VERSIONED_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: VERSIONED_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.

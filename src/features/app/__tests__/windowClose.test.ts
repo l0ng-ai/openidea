@@ -125,6 +125,50 @@ describe("native window close", () => {
     expect(forget).not.toHaveBeenCalled();
   });
 
+  it("keeps a tab returning to Welcome from covering a peer's close dialog", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    let releasePeer!: (proceed: boolean) => void;
+    vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
+
+    const closing = close({});
+    await vi.waitFor(() => expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce());
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+
+    releasePeer(true);
+    expect(await closing).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledBefore(vi.mocked(ipc.commands.windowGroupCancelClose));
+  });
+
+  it("keeps the agent task's tab visible through confirmation and the transition to Welcome", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    deps.runningAgentTasks = async () => [{ id: "t1", title: "Refactor auth" }];
+    let answer!: (result: { button: string; checked: boolean }) => void;
+    deps.ask = vi.fn(() => new Promise<{ button: string; checked: boolean }>((resolve) => (answer = resolve)));
+
+    const closing = close({});
+    await vi.waitFor(() => expect(deps.ask).toHaveBeenCalledOnce());
+    expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledBefore(vi.mocked(deps.ask));
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+    expect(ipc.commands.windowEndPrompt).not.toHaveBeenCalled();
+
+    answer({ button: "pause", checked: false });
+    expect(await closing).toHaveBeenCalledOnce();
+    expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+  });
+
   it("closes the Welcome window without the exit prompt when confirm exit is on", async () => {
     const prevented = await close({ confirmExit: true }, false, true);
     expect(prevented).not.toHaveBeenCalled();

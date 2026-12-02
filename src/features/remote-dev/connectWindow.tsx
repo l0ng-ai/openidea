@@ -17,6 +17,7 @@ import { openRemoteProject } from "@/workbench/projectWindow";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { ConnectDialog } from "./ConnectDialog";
+import { openDevContainer } from "./container";
 import { openConnectDialog, useConnectDialog } from "./model";
 
 const REQUEST = "openidea://connect/request";
@@ -61,11 +62,19 @@ export function installConnectHandoff(): () => void {
       const relay = useRemoteProgress.subscribe((s) => void emitTo(from, PROGRESS, s.progress).catch(() => {}));
       useConnectDialog.setState({ inWindow: true });
       const reply = async (result: ConnectResult) => {
-        if (await Window.getByLabel(from)) return emitTo(from, RESULT, result);
+        const dialog = await Window.getByLabel(from);
+        if (dialog) {
+          if (!result.opened) await dialog.setFocus().catch(() => {});
+          return emitTo(from, RESULT, result);
+        }
         // The window is gone (closed, or with this window's old project): tell it here.
         if (result.error) await showError("Cannot connect to the remote host", result.error);
       };
-      void openRemoteProject(target, path)
+      void (
+        target.kind === "devContainer"
+          ? openDevContainer(target.folder, target.config)
+          : openRemoteProject(target, path)
+      )
         .then(
           (opened) => reply({ id, opened }),
           (e: unknown) => reply(isCancelled(e) ? { id, opened: false } : { id, opened: false, error: errorText(e) }),
