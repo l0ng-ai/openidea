@@ -656,6 +656,21 @@ export function typeFor(kind: string): RunConfigTypeContribution | undefined {
   return useRunConfigTypes.getState().types.get(kind);
 }
 
+/** Resolves the contribution for `config`, matching `kind: "plugin"` entries via `matches`. */
+export function typeForConfig(
+  config: Pick<RunConfig, "id" | "kind">,
+  map = useRunConfigTypes.getState().types,
+): RunConfigTypeContribution | undefined {
+  const exact = map.get(config.kind);
+  if (exact) return exact;
+  if (config.kind === "plugin" && config.id.startsWith("plugin:")) {
+    for (const t of map.values()) {
+      if (t.matches?.(config as RunConfig)) return t;
+    }
+  }
+  return undefined;
+}
+
 /** Only Debug applies to `c` (Remote JVM Debug, Go Remote…): it attaches and launches no process. */
 export const isDebugOnly = (c: Pick<RunConfig, "kind">, type = typeFor(c.kind)) => !!type?.debugOnly;
 
@@ -663,8 +678,9 @@ export const isDebugOnly = (c: Pick<RunConfig, "kind">, type = typeFor(c.kind)) 
  * The params the type form edits for `config`: its own, else derived from its command
  * line; null when the type can't reproduce that command line (edited as a plain command).
  */
-export function formParams(config: RunConfig, type = typeFor(config.kind)): Record<string, string> | null {
+export function formParams(config: RunConfig, type = typeForConfig(config)): Record<string, string> | null {
   if (!type) return null;
+  if (type.customForm) return { ...(config.params ?? {}) };
   if (config.params && Object.keys(config.params).length && (type.id !== "go" || config.params.goKind))
     return { ...config.params };
   if (type.id === COMPOUND) return {};
@@ -686,7 +702,10 @@ export function formParams(config: RunConfig, type = typeFor(config.kind)): Reco
 export function withParams(config: RunConfig, params: Record<string, string>, type = typeFor(config.kind)): RunConfig {
   const line = type?.commandLine(params);
   const { stopCommand: _previous, ...rest } = config;
-  if (!line) return { ...rest, params, command: "", args: [] };
+  if (!line) {
+    if (type?.customForm) return { ...rest, params };
+    return { ...rest, params, command: "", args: [] };
+  }
   return {
     ...rest,
     ...(config.kind === "dotnet" && config.beforeLaunch === undefined
@@ -828,6 +847,11 @@ export function newConfigOfType(
     for (const key of TEMPLATE_KEYS) {
       const v = template[key];
       if (v !== undefined) (copied as Record<string, unknown>)[key] = structuredClone(v);
+    }
+    if (type.customForm) {
+      if (template.command) copied.command = template.command;
+      if (template.args.length) copied.args = [...template.args];
+      if (template.stopCommand !== undefined) copied.stopCommand = template.stopCommand;
     }
   }
   const params = { ...newConfigDefaults(type), ...(template?.params ?? {}) };

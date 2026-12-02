@@ -74,7 +74,7 @@ import { buildCMake, isCMakeBuild } from "./cmake";
 import { compoundChildren } from "./configs";
 import { remoteLabel, startWithRemedies } from "./remote";
 import { TerminalOutput } from "./terminalOutput";
-import { typeFor } from "./types";
+import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
 import { startedServer } from "@/platform/serverPort";
@@ -832,7 +832,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
-      : framework === "phpunit" || framework === "jvm" || framework === "cypress" // Cypress: its `teamcity` reporter
+      : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
         : framework === "ruby" && config.kind !== "rspec"
           ? new RubyTestOutput(feed)
@@ -955,6 +955,8 @@ interface StartRunOptions {
   onExit?: (exitCode: number | null, stopped: boolean) => void;
   /** Before launch tasks already ran (or must not run). */
   prepared?: boolean;
+  /** Type-level `prepareLaunch` already ran before fallback to `startRun`. */
+  typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
   /** Runs before the stop signal when the user stops this run (run executors). */
@@ -1203,9 +1205,10 @@ async function startRunIn(
       launch = resolved;
     }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
-    const prepare =
-      typeFor(launch.kind)?.prepareLaunch ??
-      (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined);
+    const prepare = options.typePrepared
+      ? undefined
+      : (typeForConfig(launch)?.prepareLaunch ??
+        (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
       launch = await prepare(launch, {
         report: (text, kind = "system") => {

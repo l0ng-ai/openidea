@@ -178,11 +178,12 @@ struct FlutterOutline {
 }
 
 impl DocState {
-    fn did_open_params(&self) -> Value {
+    /// `language_id`: what the receiving server knows the document's language as.
+    fn did_open_params(&self, language_id: &str) -> Value {
         json!({
             "textDocument": {
                 "uri": self.uri,
-                "languageId": self.language.as_str(),
+                "languageId": language_id,
                 "version": self.version,
                 "text": self.text.as_str(),
             }
@@ -808,6 +809,10 @@ impl LspManager {
     /// only files below one, and stands in for no other. One that a server before
     /// it `replaces` is left out while that server serves the file.
     fn servers_for(&self, language: &LanguageId, path: &Path) -> Vec<Arc<Server>> {
+        self.declared_servers_for(language, path, true)
+    }
+
+    fn declared_servers_for(&self, language: &LanguageId, path: &Path, allow_joins: bool) -> Vec<Arc<Server>> {
         let path = &*self.in_project_spelling(path);
         if let Some(servers) = self.arduino_servers(language, path) {
             return servers;
@@ -816,12 +821,21 @@ impl LspManager {
         let mut available_before = false;
         let mut replaced: Vec<String> = Vec::new();
         for sc in &self.language_servers(language) {
-            if (sc.fallback && available_before) || replaced.contains(&sc.name) {
+            if !self.in_scope(sc, path) {
                 continue;
             }
-            if sc.require_root_marker
-                && launch::marked_root(&self.project_root_for(path), path, &sc.root_markers).is_none()
-            {
+            if let Some(host) = sc.joins.as_deref().map(LanguageId::new).filter(|host| host != language) {
+                // The instance that serves the other language here, when this server is that one.
+                if allow_joins
+                    && let Some(server) =
+                        self.declared_servers_for(&host, path, false).into_iter().find(|s| s.name == sc.name)
+                {
+                    server.add_language(language);
+                    out.push(server);
+                }
+                continue;
+            }
+            if (sc.fallback && available_before) || replaced.contains(&sc.name) {
                 continue;
             }
             let server = self.server_for(sc, language, path);
@@ -832,6 +846,45 @@ impl LspManager {
             out.push(server);
         }
         out
+    }
+
+    /// Whether `sc` may serve `path` at all: below a root marker when it needs one
+    /// (also when it only joins another language's server), and among its `files`.
+    fn in_scope(&self, sc: &LanguageServerConfig, path: &Path) -> bool {
+        if (sc.require_root_marker || sc.joins.is_some())
+            && launch::marked_root(&self.project_root_for(path), path, &sc.root_markers).is_none()
+        {
+            return false;
+        }
+        sc.files.is_empty() || {
+            let path = path.to_string_lossy().replace('\\', "/");
+            sc.files.iter().any(|pattern| {
+                globset::GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .is_ok_and(|glob| glob.compile_matcher().is_match(&path))
+            })
+        }
+    }
+
+    /// Starts the servers a language of `path` joins, and the ones listed before
+    /// them there: whether a joined server serves the file is known once those
+    /// before it run or turn out to be missing.
+    fn wake_joined(&self, language: &LanguageId, path: &Path) {
+        let path = &*self.in_project_spelling(path);
+        for sc in self.language_servers(language).iter().filter(|sc| sc.joins.is_some() && self.in_scope(sc, path)) {
+            let host = LanguageId::new(sc.joins.as_deref().unwrap_or_default());
+            if &host == language {
+                continue;
+            }
+            let chain = self.language_servers(&host);
+            let upto = chain.iter().position(|c| c.name == sc.name).map_or(0, |at| at + 1);
+            for server in self.declared_servers_for(&host, path, false) {
+                if chain[..upto].iter().any(|c| c.name == server.name) {
+                    self.ensure_started(&server);
+                }
+            }
+        }
     }
 
     /// The definitions of the servers `language` uses.
@@ -873,7 +926,8 @@ impl LspManager {
                     let mut attached = Attached { server: server.clone(), opened_gen: None };
                     if let Some(run) = server.running() {
                         if run.caps.read().open_close {
-                            user_did_open(server, &run, &d.path, &d.uri, d.did_open_params());
+                            let language_id = self.languages.server_language_id(&d.language, &server.name);
+                            user_did_open(server, &run, &d.path, &d.uri, d.did_open_params(&language_id));
                         }
                         attached.opened_gen = Some(run.generation);
                         opened.push((id, server.clone()));
@@ -1148,7 +1202,7 @@ impl LspManager {
             } else {
                 let open_close = run.caps.read().open_close;
                 for (id, d) in docs.iter_mut().filter(|(_, d)| d.notebook.is_none()) {
-                    let params = d.did_open_params();
+                    let params = d.did_open_params(&self.languages.server_language_id(&d.language, &server.name));
                     for a in
                         d.servers.iter_mut().filter(|a| a.server.id == server.id && a.opened_gen != Some(generation))
                     {
@@ -1338,6 +1392,7 @@ impl LspManager {
             self.open_razor_document(uri.as_str(), true);
         }
         self.attach(doc, path.to_owned(), uri, language, version, text, servers);
+        self.wake_joined(language, path);
         self.schedule_injections(doc);
     }
 
@@ -1392,15 +1447,18 @@ impl LspManager {
             let mut docs = self.docs.lock();
             let already_detected =
                 compose_detected && docs.values().any(|d| d.compose_detected && d.path == state.path);
-            let params = state.did_open_params();
-            for a in &mut state.servers {
+            let mut servers = std::mem::take(&mut state.servers);
+            for a in &mut servers {
                 if let Some(run) = a.server.running() {
                     if run.caps.read().open_close {
-                        user_did_open(&a.server, &run, &state.path, &state.uri, params.clone());
+                        let language_id = self.languages.server_language_id(&state.language, &a.server.name);
+                        let params = state.did_open_params(&language_id);
+                        user_did_open(&a.server, &run, &state.path, &state.uri, params);
                     }
                     a.opened_gen = Some(run.generation);
                 }
             }
+            state.servers = servers;
             docs.insert(doc, state);
             compose_detected && !already_detected
         };
@@ -4632,7 +4690,7 @@ impl LspManager {
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
-                        && (configs.iter().any(|c| c.fallback && c.name == a.server.name)
+                        && (configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
                             || (a.server.name == "clangd" && wanted.iter().any(|s| s.name == arduino::SERVER)))
                 })
