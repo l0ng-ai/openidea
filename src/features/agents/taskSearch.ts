@@ -2,13 +2,19 @@
 import type { AgentTask } from "@/bindings";
 import { fuzzyMatch, wordMatch } from "@/ui";
 import { basename } from "@/platform/project";
+import { taskDisplayTitle } from "./model";
 
-/** Indices of `query` in the task's title to highlight ([] when another field matched), or null when it doesn't match. */
+/** Indices of `query` in the task's displayed title to highlight ([] when another field matched), or null when it doesn't match. */
 export function matchTask(task: AgentTask, query: string): number[] | null {
   const q = query.trim();
   if (!q) return [];
-  const title = fuzzyMatch(task.title, q);
+  const title = fuzzyMatch(taskDisplayTitle(task), q);
   if (title) return title;
-  const others = [task.projectRoot ? basename(task.projectRoot) : null, task.branch];
+  const others = [
+    task.projectRoot ? basename(task.projectRoot) : null,
+    task.branch,
+    task.automation ? `#${task.automation.runNumber}` : null,
+    task.automation?.automationName ?? null,
+  ];
   return others.some((text) => text && wordMatch(text, q)) ? [] : null;
 }

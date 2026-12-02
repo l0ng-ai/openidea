@@ -32,7 +32,13 @@ import {
   useAgents,
 } from "./store";
 import { focusedTaskListSelection } from "./taskListFocus";
-import { useAutomations } from "./automationsModel";
+import {
+  defaultAutomationsBackend,
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 
 /** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
@@ -52,7 +58,7 @@ export function useAgentsHeaderMenu(): MenuItem[] {
         {
           kind: "action",
           action: "agents.automatedRunsAttention",
-          label: "Active & Needs Input",
+          label: "Latest & Active",
           icon: "",
           checked: runFilter === "attention",
         },
@@ -263,6 +269,20 @@ export function groupMenu(group: OrganizeGroup): MenuItem[] {
   return [
     { kind: "action", action: "agents.renameTaskGroup", label: "Rename Group…", icon: "edit", arg: group.id },
     { kind: "action", action: "agents.removeTaskGroup", label: "Remove Group", icon: "close", arg: group.id },
+  ];
+}
+
+/** The `Automations` status group header's context menu. */
+export function automationsGroupMenu(): MenuItem[] {
+  return [
+    { kind: "item", id: "automations:open", label: "Open Automations", icon: "clock", run: () => openAutomations() },
+    {
+      kind: "item",
+      id: "automations:new",
+      label: "New Automation",
+      icon: "plus",
+      run: () => openAutomationDialog(),
+    },
   ];
 }
 
@@ -522,6 +542,10 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
   const interrupted = tasks.filter(isInterrupted);
   const archivable = tasks.filter(canArchive).length;
   const archivableBelow = multiple ? [] : below.filter(canArchive);
+  const parentAutomation =
+    !multiple && task.automation
+      ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
+      : undefined;
   return [
     ...(interrupted.length
       ? ([
@@ -538,6 +562,29 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
             label: "Dismiss Interrupted State",
             icon: "close",
             arg: interrupted.map((t) => t.id),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
+    ...(parentAutomation
+      ? ([
+          {
+            kind: "item",
+            id: "automation:open",
+            label: "Open Automation",
+            icon: "clock",
+            run: () => openAutomations({ automationId: parentAutomation.id }),
+          },
+          {
+            kind: "item",
+            id: "automation:toggle",
+            label: parentAutomation.enabled ? "Pause Schedule" : "Resume Schedule",
+            icon: parentAutomation.enabled ? "pause" : "resume",
+            run: () =>
+              void defaultAutomationsBackend
+                .setEnabled(parentAutomation.id, !parentAutomation.enabled)
+                .then(() => refreshAutomations())
+                .catch((e: unknown) => showError(tx("Couldn't update automation"), String(e))),
           },
           { kind: "separator" },
         ] satisfies MenuItem[])

@@ -1973,7 +1973,11 @@ impl AutomationService {
             AutomationWorkspace::ChatOnly => (Isolation::Local, None, None),
         };
 
-        let title = format!("{} (#{run_number})", auto.name);
+        let title = if auto.continuity == AutomationContinuity::SameTask {
+            auto.name.clone()
+        } else {
+            format!("{} (#{run_number})", auto.name)
+        };
         let created = agents
             .create_automated(
                 NewAgentTask {
