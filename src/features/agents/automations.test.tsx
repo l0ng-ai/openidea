@@ -103,6 +103,7 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
         skillOverrides: input.skillOverrides ?? {},
         memoryOverrides: input.memoryOverrides ?? null,
         trigger: input.trigger,
+        allowAgentSchedule: input.allowAgentSchedule ?? false,
         misfirePolicy: input.misfirePolicy ?? null,
         disableAfterMs: input.disableAfterMs ?? null,
         maxRuns: input.maxRuns ?? null,
@@ -343,5 +344,40 @@ describe("Agent Automations model & UI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Mark All as Read" }));
     await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, null));
+  });
+
+  it("renders pending one-time agent overrides without clobbering the base schedule or prompt", async () => {
+    const overrideMs = Date.now() + 3_600_000;
+    const { backend } = makeMockBackend({
+      automations: [
+        {
+          id: "auto-game",
+          name: "Daily Game Bot",
+          enabled: true,
+          prompt: { text: "Base daily instructions.", files: [], images: [] },
+          workspace: { kind: "chatOnly" },
+          continuity: "sameTask",
+          provider: "claude",
+          config: [],
+          permissions: "allowAll",
+          trigger: { kind: "daily", hour: 9, minute: 0, timeZone: "UTC" },
+          allowAgentSchedule: true,
+          nextRunMs: overrideMs,
+          nextRunOverrideMs: overrideMs,
+          nextPromptOverride: "Harvest Starfruit on plots 1-6.",
+          runCount: 2,
+          unreadRuns: 0,
+          createdMs: 1_000,
+          updatedMs: 2_000,
+        },
+      ],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Game Bot")).toBeTruthy());
+    expect(screen.getByText("Base daily instructions.")).toBeTruthy();
+    expect(screen.getByText("Self-scheduling")).toBeTruthy();
+    const overrideEl = screen.getByTestId("automation-override-auto-game");
+    expect(overrideEl.textContent).toContain("Next run override:");
+    expect(overrideEl.textContent).toContain("Harvest Starfruit on plots 1-6.");
   });
 });

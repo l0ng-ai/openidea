@@ -432,6 +432,11 @@ pub(crate) fn server_info(idle_policy: Option<RemoteIdlePolicy>) -> ServerInfo {
 }
 
 impl Handler for ServerHandler {
+    fn trace_payloads(&self) -> bool {
+        // Remote invocations and channels carry credentials and interactive sign-in output.
+        false
+    }
+
     fn on_notification(&self, _method: &str, _params: Value) {}
 
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
