@@ -59,8 +59,6 @@ export interface ProjectNode {
   icon?: string;
   /** Grey text after the label ("library root"). */
   detail?: string;
-  /** CSS color of a small dot before `detail`. */
-  dot?: string;
   /** Untranslated text after `detail`. */
   note?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
@@ -299,7 +297,6 @@ export interface ExtraRoot {
   file?: boolean;
   children?: readonly ExtraRoot[];
   detail?: string;
-  dot?: string;
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
   leaf?: boolean;
@@ -425,7 +422,6 @@ export function withExtraRoots(
         symlink: false,
         icon: extra.icon,
         detail: extra.detail,
-        dot: extra.dot,
         note: extra.note,
       };
       if (ro) node.readOnly = true;
@@ -455,7 +451,6 @@ export function withExtraRoots(
         root: !parentKey,
         icon: extra.icon,
         detail: extra.detail,
-        dot: extra.dot,
         note: extra.note,
       };
       if (ro) rootNode.readOnly = true;
@@ -509,7 +504,6 @@ export function withExtraRoots(
       symlink: false,
       icon: extra.icon,
       detail: extra.detail,
-      dot: extra.dot,
       note: extra.note,
       group: true,
       menuPath: extra.menuPath,

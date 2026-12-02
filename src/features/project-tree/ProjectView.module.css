@@ -107,14 +107,6 @@
   white-space: nowrap;
   color: var(--fg-subtle);
 }
-.dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-inline-end: 4px;
-  border-radius: 50%;
-  vertical-align: middle;
-}
 .badge {
   flex: none;
   margin-left: auto;

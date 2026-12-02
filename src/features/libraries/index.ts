@@ -146,8 +146,6 @@ function sortedGroups(groups: readonly LibraryGroup[]): LibraryGroup[] {
   );
 }
 
-const SAME_NAME_DOTS = ["var(--accent)", "var(--warning)", "var(--success)", "var(--info)", "var(--danger)"];
-
 /** Last folder name of the directory holding `path` (`/a/.venv/Lib` or `E:\a\.venv\Lib` → `.venv`). */
 function parentName(path: string): string {
   const parts = path.split(/[\\/]+/).filter(Boolean);
@@ -156,21 +154,16 @@ function parentName(path: string): string {
 
 /**
  * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
- * base interpreter's, #7444) the parent folder (`note`) and a dot colored per parent.
+ * base interpreter's, #7444) also the parent folder (`note`), as IDEA shows a root's location.
  */
 export function rootDetail(
   roots: readonly { name: string; path: string }[],
   root: { name: string; path: string },
-): { detail: string; note?: string; dot?: string } {
+): { detail: string; note?: string } {
   const same = roots.filter((r) => r.name === root.name);
   if (same.length < 2) return { detail: "library root" };
-  const parents = [...new Set(same.map((r) => parentName(r.path)))];
   const parent = parentName(root.path);
-  return {
-    detail: "library root",
-    note: parent || undefined,
-    dot: SAME_NAME_DOTS[parents.indexOf(parent) % SAME_NAME_DOTS.length],
-  };
+  return parent ? { detail: "library root", note: parent } : { detail: "library root" };
 }
 
 /** The "External Libraries" node for `groups` (`< Python 3.12 (.venv) >` › `python3.12`, `site-packages`). */

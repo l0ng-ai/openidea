@@ -1077,7 +1077,7 @@ describe("ProjectView", () => {
     }
   });
 
-  it("tells same-named library roots apart with their parent folder and a colored dot (#7444)", async () => {
+  it("tells same-named library roots apart with their parent folder (#7444)", async () => {
     for (const d of ["/base/Lib", "/p/.venv/Lib", "/p/.venv/Lib/site-packages"]) fs.nodes.set(d, { kind: "dir" });
     const remove = registerProjectViewRoot({
       id: "externalLibraries",
@@ -1095,7 +1095,6 @@ describe("ProjectView", () => {
               path: "/base/Lib",
               detail: "library root",
               note: "base",
-              dot: "red",
             },
             {
               label: "Lib",
@@ -1103,7 +1102,6 @@ describe("ProjectView", () => {
               path: "/p/.venv/Lib",
               detail: "library root",
               note: ".venv",
-              dot: "blue",
             },
             {
               label: "site-packages",
@@ -1128,8 +1126,6 @@ describe("ProjectView", () => {
       const details = [...tree.querySelectorAll(`.${styles.detail}`)].map((d) => d.textContent);
       // The project root shows its path first.
       expect(details.slice(1)).toEqual(["library root · base", "library root · .venv", "library root"]);
-      const dots = [...tree.querySelectorAll<HTMLElement>(`.${styles.dot}`)].map((d) => d.style.background);
-      expect(dots).toEqual(["red", "blue"]);
       // The `.venv/Lib` listing holds `site-packages` too: every row keeps its own key.
       fireEvent.mouseDown(
         within(tree)

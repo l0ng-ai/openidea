@@ -39,7 +39,7 @@ const LIBS = {
       icon: "file-python",
       children: [
         { label: "python3.12", icon: "folder-library", path: "/py/lib/python3.12", detail: "library root" },
-        { label: "site-packages", icon: "folder-library", path: "/p/.venv/lib/site-packages", dot: "red" },
+        { label: "site-packages", icon: "folder-library", path: "/p/.venv/lib/site-packages" },
       ],
     },
   ],
@@ -82,7 +82,6 @@ describe("withExtraRoots groups", () => {
       ["python3.12", "library root", true, false, pyKey("/py/lib/python3.12"), "/py/lib/python3.12"],
       ["site-packages", undefined, true, false, pyKey("/p/.venv/lib/site-packages"), "/p/.venv/lib/site-packages"],
     ]);
-    expect(folders.map((n) => n.dot)).toEqual([undefined, "red"]);
     const os = m.byKey.get(pyKey("/py/lib/python3.12/os.py"))!;
     expect([os.readOnly, os.path, pathOfKey(os.key)]).toEqual([
       true,
