@@ -16,7 +16,7 @@ import {
   openDevContainerConfig,
   resolveDevContainerLimits,
   type DevContainerLimitAction,
-} from "./devcontainerResources";
+} from "@/workbench/devcontainerResources";
 import { remoteBadge } from "./RemoteStatus";
 import {
   canMonitorRemoteHost,

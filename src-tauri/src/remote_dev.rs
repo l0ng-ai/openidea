@@ -89,6 +89,8 @@ pub struct Connection {
     session: Option<Arc<ide_ssh::Session>>,
     /// How to reach a dev container's ports; `None` for SSH and WSL.
     exec: Option<Arc<ide_remote::container_tunnel::Exec>>,
+    /// Marks a dev container's container as open in a window for as long as the connection lives.
+    _attached: Option<ide_host::devcontainer::AttachedContainer>,
     /// Remote ports forwarded to this machine (Ports tool window), by host (`None`: the remote
     /// host itself) and remote port.
     forwards: Mutex<Vec<(ForwardKey, Forward)>>,
@@ -738,6 +740,7 @@ pub async fn remote_connect(
     });
     let tail = crate::remote_wsl::Tail::default();
     let mut exec = None;
+    let mut attached = None;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
@@ -774,6 +777,8 @@ pub async fn remote_connect(
             let (peer, root, run) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
+            // The MCP tools leave this container alone while a window is open in it.
+            attached = Some(state.host.dev_containers_attached.hold(run.container()));
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
@@ -847,6 +852,7 @@ pub async fn remote_connect(
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
         exec,
+        _attached: attached,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
     if let RemoteTarget::DevContainer { folder, config } = &target {
@@ -881,6 +887,10 @@ pub async fn remote_connect(
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
                 let oom = if !taken_over { inspect_devcontainer_oom(&connection).await } else { None };
+                let current = app.state::<AppState>().remote_dev.get(&auth_window);
+                if !current.is_some_and(|c| Arc::ptr_eq(&c, &connection)) {
+                    return;
+                }
                 tracing::info!(
                     host = connection.host,
                     taken_over,
@@ -1043,7 +1053,7 @@ pub async fn remote_devcontainer_resources(
     let RemoteTarget::DevContainer { folder, config } = c.target.clone() else {
         return Ok(None);
     };
-    let container_id = c.exec.as_ref().map(|e| e.container_id().to_owned());
+    let container_id = c.exec.as_ref().map(|e| e.container().to_owned());
     let status = tokio::task::spawn_blocking(move || {
         ide_host::ops::devcontainer::inspect_status(
             &ide_docker::DockerEndpoint::Default,
@@ -1057,11 +1067,10 @@ pub async fn remote_devcontainer_resources(
     Ok(Some(status))
 }
 
-/// Checks if a dev container window's unexpected disconnect was caused by the OOM killer
-/// (`OOMKilled` or exit 137). Retries once briefly if the container state has not settled yet.
+/// Checks Docker's OOM flag after a disconnect, retrying once if the container is still running.
 async fn inspect_devcontainer_oom(c: &Connection) -> Option<ide_host::ops::devcontainer::DevContainerOomReport> {
     let RemoteTarget::DevContainer { folder, config } = &c.target else { return None };
-    let container_id = c.exec.as_ref()?.container_id().to_owned();
+    let container_id = c.exec.as_ref()?.container().to_owned();
     let folder = std::path::PathBuf::from(folder);
     let config = config.clone();
     for attempt in 0..2 {
@@ -1711,6 +1720,7 @@ mod tests {
             next_channel: std::sync::atomic::AtomicU64::new(1),
             session: None,
             exec: None,
+            _attached: None,
             forwards: Mutex::new(Vec::new()),
             web_forwards: Mutex::new(Vec::new()),
         }

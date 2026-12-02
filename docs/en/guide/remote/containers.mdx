@@ -68,7 +68,7 @@ Language servers and debuggers that OpenIDEA installs go into the container, und
   widget show the container's CPU and memory limits next to current usage (`docker stats`), together with where the
   limit is set (`devcontainer.json`, Docker Compose, or the Docker VM). The MCP `devcontainer_status` tool returns the
   same limits, usage, `hostRequirements` check and OOM state.
-- **When the container hits its memory limit:** If Docker reports `OOMKilled` (or exit code `137`), OpenIDEA explains
+- **When the container hits its memory limit:** If Docker reports `OOMKilled`, OpenIDEA explains
   it in plain words (for example, _"The dev container ran out of its 4 GB memory limit."_) in the disconnect
   notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
   file that sets the limit.

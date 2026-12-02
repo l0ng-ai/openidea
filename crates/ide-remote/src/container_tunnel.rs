@@ -20,11 +20,8 @@ impl Exec {
         Self { docker, up, bin }
     }
 
-    pub fn docker(&self) -> &std::path::Path {
-        &self.docker
-    }
-
-    pub fn container_id(&self) -> &str {
+    /// The id of the container.
+    pub fn container(&self) -> &str {
         &self.up.container
     }
 

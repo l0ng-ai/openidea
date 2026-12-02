@@ -24,7 +24,7 @@ import {
   formatMemoryLimit,
   limitSourceLabel,
   resolveDevContainerLimits,
-} from "./devcontainerResources";
+} from "@/workbench/devcontainerResources";
 
 export const REMOTE_METRICS_POLL_MS = 3000;
 export const REMOTE_DASHBOARD_POLL_MS = 2000;
@@ -102,6 +102,7 @@ let sessionEpoch = 0;
 let activeIdentity: string | null = sessionIdentity(useRemote.getState().session);
 let inFlightLight = false;
 let inFlightDetailed = false;
+let lastContainerPollAt = -Infinity;
 
 /** Resets state and invalidates in-flight RPCs whenever the window switches or leaves a remote host. */
 export function syncRemoteResourcesSession(session: RemoteSession | null = useRemote.getState().session): void {
@@ -111,6 +112,7 @@ export function syncRemoteResourcesSession(session: RemoteSession | null = useRe
   sessionEpoch += 1;
   inFlightLight = false;
   inFlightDetailed = false;
+  lastContainerPollAt = -Infinity;
   useRemoteResources.setState({ ...INITIAL_STATE });
 }
 
@@ -334,12 +336,17 @@ export async function refreshRemoteResources(includeProcesses: boolean): Promise
   const isDevContainer =
     session.target.kind === "devContainer" && typeof commands.remoteDevcontainerResources === "function";
   const t0 = performance.now();
+  const pollContainer = isDevContainer && (includeProcesses || t0 - lastContainerPollAt >= 15_000);
+  if (pollContainer) lastContainerPollAt = t0;
   try {
-    const [fresh, devContainerResources] = await Promise.all([
-      hasHostMetrics ? call(commands.hostMetrics(includeProcesses)) : Promise.resolve(null),
-      isDevContainer ? call(commands.remoteDevcontainerResources()).catch(() => null) : Promise.resolve(null),
+    const [sample, devContainerResources] = await Promise.all([
+      hasHostMetrics
+        ? call(commands.hostMetrics(includeProcesses)).then((fresh) => ({ fresh, rttMs: performance.now() - t0 }))
+        : Promise.resolve(null),
+      pollContainer ? call(commands.remoteDevcontainerResources()).catch(() => null) : Promise.resolve(null),
     ]);
-    const rttMs = hasHostMetrics ? performance.now() - t0 : null;
+    const fresh = sample?.fresh;
+    const rttMs = sample?.rttMs ?? null;
     if (epoch !== sessionEpoch || useRemote.getState().lost !== null) return;
 
     useRemoteResources.setState((prev) => {

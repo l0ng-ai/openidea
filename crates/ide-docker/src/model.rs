@@ -170,7 +170,7 @@ pub struct DockerContainerLimits {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DockerContainerOomState {
-    /// True when `State.OOMKilled` is true or the container exited with code 137.
+    /// A stopped container whose `State.OOMKilled` flag is set.
     pub oom_killed: bool,
     /// Raw `State.OOMKilled` flag reported by Docker.
     pub oom_killed_flag: bool,
@@ -601,7 +601,7 @@ pub fn parse_container_resource_inspect(text: &str) -> Option<DockerContainerRes
     let memory_bytes = (raw.host_config.memory > 0).then_some(raw.host_config.memory as u64);
     let memory_swap_bytes = (raw.host_config.memory_swap > 0).then_some(raw.host_config.memory_swap as u64);
     let oom_killed_flag = raw.state.oom_killed;
-    let oom_killed = oom_killed_flag || (!raw.state.running && raw.state.exit_code == Some(137));
+    let oom_killed = !raw.state.running && oom_killed_flag;
     let finished_at = (!raw.state.finished_at.is_empty() && !raw.state.finished_at.starts_with("0001-01-01"))
         .then_some(raw.state.finished_at);
     Some(DockerContainerResourceInspect {
@@ -887,7 +887,7 @@ mod tests {
         assert!(parsed.oom.oom_killed_flag);
         assert_eq!(parsed.oom.exit_code, Some(137));
 
-        // CpuQuota/CpuPeriod fallback + exit 137 detection even when OOMKilled flag is false.
+        // CpuQuota/CpuPeriod fallback. A SIGKILL alone does not identify an OOM exit.
         let inspect_quota = r#"{
             "HostConfig": { "NanoCpus": 0, "CpuQuota": 150000, "CpuPeriod": 100000, "Memory": 0, "MemorySwap": -1 },
             "State": { "Status": "exited", "Running": false, "OOMKilled": false, "ExitCode": 137, "FinishedAt": "0001-01-01T00:00:00Z" },
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(parsed_quota.limits.cpus, Some(1.5));
         assert_eq!(parsed_quota.limits.memory_bytes, None);
         assert_eq!(parsed_quota.limits.memory_swap_bytes, None);
-        assert!(parsed_quota.oom.oom_killed);
+        assert!(!parsed_quota.oom.oom_killed);
         assert!(!parsed_quota.oom.oom_killed_flag);
         assert_eq!(parsed_quota.oom.finished_at, None);
     }

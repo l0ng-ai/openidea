@@ -24,7 +24,7 @@ import {
   openDevContainerConfig,
   resolveDevContainerLimits,
   type DevContainerLimitAction,
-} from "@/features/remote-dev/devcontainerResources";
+} from "@/workbench/devcontainerResources";
 import { isDevContainer } from "./model";
 import { endpointOf } from "./store";
 import styles from "./Services.module.css";
@@ -86,15 +86,13 @@ export function useDevContainerResourceStatus(
   return state.scope === scope ? state.data : null;
 }
 
-/** Whether a container exited because of the OOM killer (`OOMKilled` or exit 137). */
+/** Whether Docker confirmed that an exited container was OOM-killed. */
 export function isContainerOomKilled(
   running: boolean,
   inspect: ContainerInspectLimits | null | undefined,
   devStatus: DevContainerResourceStatus | null | undefined,
 ): boolean {
-  if (devStatus?.oom?.oomKilled) return true;
-  if (!inspect) return false;
-  return inspect.oomKilled || (!running && inspect.exitCode === 137);
+  return !running && (devStatus?.oom?.oomKilled === true || inspect?.oomKilled === true);
 }
 
 /** Plain-language OOM alert with a direct link to the file that sets the memory limit. */

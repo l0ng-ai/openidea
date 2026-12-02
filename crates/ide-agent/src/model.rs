@@ -71,6 +71,7 @@ pub enum InterruptionReason {
     BackendStop,
     UnexpectedExit,
     NetworkTimeout,
+    CursorCapacity,
 }
 
 impl From<AgentShutdownReason> for InterruptionReason {
@@ -641,6 +642,9 @@ pub enum AgentEntry {
         /// Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn.
         #[serde(default)]
         recovery: Option<InterruptionReason>,
+        /// One-based automatic retry number for this continuation.
+        #[serde(default)]
+        retry_attempt: Option<u32>,
     },
     Agent {
         text: String,

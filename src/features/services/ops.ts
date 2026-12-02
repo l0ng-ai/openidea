@@ -18,7 +18,7 @@ import {
   type DockerTarget,
   type ServiceNode,
 } from "./model";
-import { openDevContainerConfig } from "@/features/remote-dev/devcontainerResources";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 import {
   busyOp,
   composeOp,

@@ -72,7 +72,7 @@ pub struct HostRequirementsCheck {
     pub shortfalls: Vec<RequirementShortfall>,
 }
 
-/// Plain-language report when a dev container exited from the OOM killer (`OOMKilled` or exit 137).
+/// Plain-language report when Docker confirms an OOM exit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DevContainerOomReport {
@@ -260,7 +260,7 @@ pub fn evaluate_host_requirements(
     }
 }
 
-/// Builds a plain-language OOM report when a container exited from the OOM killer (`OOMKilled` or exit 137).
+/// Builds a plain-language report from Docker's OOM status.
 pub fn build_oom_report(
     oom: &DockerContainerOomState,
     container_limits: &DockerContainerLimits,
@@ -271,11 +271,13 @@ pub fn build_oom_report(
     if !oom.oom_killed {
         return None;
     }
-    let container_mem = container_limits.memory_bytes.or_else(|| configured.and_then(|c| c.memory_bytes));
+    let container_mem = container_limits.memory_bytes;
     let (memory_limit_bytes, limit_source, config_path) = match container_mem {
         Some(bytes) => {
-            let source =
-                configured.filter(|c| c.memory_bytes.is_some()).map(|c| c.source).unwrap_or(ResourceLimitSource::None);
+            let source = configured
+                .filter(|c| c.memory_bytes == Some(bytes))
+                .map(|c| c.source)
+                .unwrap_or(ResourceLimitSource::None);
             let path =
                 configured.and_then(|c| c.config_path.clone()).or_else(|| fallback_config_path.map(str::to_owned));
             (Some(bytes), source, path)

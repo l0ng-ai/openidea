@@ -29,10 +29,14 @@ pub struct DocumentInfo {
     /// (archive entries, JDT sources with an editable attachment encoding,
     /// Git revisions); false for server-generated content (decompiled code).
     pub can_reload_encoding: bool,
-    /// Marks files above `ide_vfs::LARGE_FILE_THRESHOLD` for reduced editor
+    /// Marks files above the editor's code insight size limit for reduced editor
     /// features such as disabling language servers and folding.
     #[specta(optional)]
     pub large: bool,
+    /// File exceeds the hard editing limit independently of the code insight preference.
+    #[serde(default)]
+    #[specta(optional)]
+    pub too_large: bool,
     /// Effective `.editorconfig` properties, when any section applies.
     #[specta(optional)]
     pub editorconfig: Option<EditorConfigProps>,
@@ -159,7 +163,9 @@ struct DocState {
     has_bom: bool,
     native_to_ascii: bool,
     read_only: bool,
+    /// Analysis observers register when the document opens, so this stays fixed until close.
     large: bool,
+    too_large: bool,
     editorconfig: Option<EditorConfigProps>,
     /// Observers were told about this document (not binary / too large).
     observed: bool,
@@ -180,7 +186,7 @@ struct DocState {
     /// undo of a refactoring can tell a write by another program from the IDE's own saves.
     external_writes: u64,
     /// Text as of that disk state: an edit that returns to it (undo) leaves the document clean.
-    /// `None` for large files (no second copy), virtual documents, and once a pending encoding,
+    /// `None` above the fixed snapshot budget, for virtual documents, and once a pending encoding,
     /// line-ending or BOM change makes the buffer differ from the file whatever the text.
     clean_text: Option<Document>,
     closed: bool,
@@ -190,11 +196,11 @@ struct DocState {
 
 impl DocState {
     /// The buffer matches the file on disk again, read or written at `mtime`.
-    fn synced(&mut self, mtime: f64) {
+    fn synced(&mut self, mtime: f64, source_bytes: u64) {
         self.disk_mtime = mtime;
-        self.disk_len = disk_len(&self.path);
+        self.disk_len = source_bytes;
         self.disk_conflict = false;
-        self.clean_text = (!self.large).then(|| self.doc.clone());
+        self.clean_text = clean_snapshot(&self.doc, source_bytes);
     }
 
     /// The bytes saving `doc` with this document's encoding, BOM and conversion would write.
@@ -225,6 +231,12 @@ impl DocState {
         }
         !same_bytes
     }
+}
+
+const CLEAN_SNAPSHOT_LIMIT: u64 = 5 * 1024 * 1024;
+
+fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
+    (source_bytes <= CLEAN_SNAPSHOT_LIMIT).then(|| doc.clone())
 }
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
@@ -337,14 +349,15 @@ impl Documents {
     pub fn reload_properties(&self) {
         for id in self.open_documents() {
             let result = self.with_doc(id, |st| {
-                let enabled = self.file_defaults().native_to_ascii_for(&st.path);
+                let defaults = self.file_defaults();
+                let enabled = defaults.native_to_ascii_for(&st.path);
                 if st.dirty || st.uri.is_some() || st.binary || enabled == st.native_to_ascii {
                     return Ok(());
                 }
                 let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
-                st.synced(loaded.mtime_ms);
+                st.synced(loaded.mtime_ms, loaded.source_bytes);
                 Ok(())
             });
             if let Err(e) = result {
@@ -427,11 +440,13 @@ impl Documents {
         if !loaded.binary && defaults.native_to_ascii_for(path) {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok(loaded)
+        Ok(loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
     }
 
     pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        Self::load_as(path, encoding, self.native_to_ascii_for(path))
+        let defaults = self.file_defaults();
+        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
+            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this
@@ -444,7 +459,8 @@ impl Documents {
         let path_abs = absolute(path);
         let configured = defaults.configured_encoding_for(&path_abs);
         if configured.source == EncodingSource::File {
-            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?;
+            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?
+                .with_code_insight_limit(defaults.max_code_insight_bytes);
             // The bytes are not text in that encoding (the file changed outside the IDE):
             // open it as if nothing was chosen, rather than show and save broken characters.
             // A single-byte encoding decodes any bytes, so this only catches the others.
@@ -457,11 +473,16 @@ impl Documents {
         if !loaded.binary && defaults.native_to_ascii_for(path) {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok((loaded, false))
+        Ok((loaded.with_code_insight_limit(defaults.max_code_insight_bytes), false))
     }
 
     pub fn file_defaults(&self) -> FileDefaults {
         self.defaults.read().clone()
+    }
+
+    /// Maximum source bytes for analysis of a disk file or an in-memory snapshot.
+    pub fn max_code_insight_bytes(&self) -> u64 {
+        self.defaults.read().max_code_insight_bytes
     }
 
     pub fn add_observer(&self, observer: std::sync::Arc<dyn DocumentObserver>) {
@@ -515,6 +536,7 @@ impl Documents {
             dirty: st.dirty,
             can_reload_encoding: st.can_reload_encoding,
             large: st.large,
+            too_large: st.too_large,
             editorconfig: st.editorconfig.clone(),
             uri: st.uri.clone(),
             ui_mode: st.ui_mode.clone(),
@@ -578,6 +600,7 @@ impl Documents {
         // The loaded text doubles as the IPC copy when normalization had nothing
         // to do, so a huge file is held at most twice (rope + response).
         let ipc_text = (!loaded.text.contains('\r')).then_some(loaded.text);
+        let clean_text = clean_snapshot(&doc, loaded.source_bytes);
         let state = DocState {
             path: path.to_path_buf(),
             doc,
@@ -588,6 +611,7 @@ impl Documents {
             native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
             read_only: !observed || !writable,
             large: loaded.large,
+            too_large: loaded.too_large,
             editorconfig,
             observed,
             binary: loaded.binary,
@@ -596,15 +620,13 @@ impl Documents {
             encoding_chosen,
             encoding_unsaved: false,
             disk_mtime: loaded.mtime_ms,
-            disk_len: disk_len(path),
+            disk_len: loaded.source_bytes,
             disk_conflict: false,
             external_writes: 0,
-            clean_text: None,
+            clean_text,
             closed: false,
             uri: None,
         };
-        let mut state = state;
-        state.clean_text = (!state.large).then(|| state.doc.clone());
         let slot: Slot = Arc::new(Mutex::new(state));
         let st = slot.lock();
         let id = {
@@ -655,7 +677,7 @@ impl Documents {
         if let Some(info) = self.reopen(&key) {
             return Ok(info);
         }
-        let large = text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD;
+        let max_code_insight_bytes = self.max_code_insight_bytes();
         let state = DocState {
             path: key.clone(),
             doc: Document::new(text),
@@ -665,7 +687,8 @@ impl Documents {
             has_bom,
             native_to_ascii: false,
             read_only: true,
-            large,
+            large: text.len() as u64 > max_code_insight_bytes,
+            too_large: false,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -728,6 +751,7 @@ impl Documents {
             native_to_ascii: false,
             read_only: false,
             large: false,
+            too_large: false,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -1060,7 +1084,7 @@ impl Documents {
             } else {
                 ide_vfs::save_text(&st.path, &text, &st.encoding, st.has_bom)?
             };
-            st.synced(mtime);
+            st.synced(mtime, disk_len(&st.path));
             self.set_dirty(doc, st, false);
             if st.observed {
                 let text = st.doc.text();
@@ -1143,7 +1167,7 @@ impl Documents {
             st.ui_mode = ui_mode;
             st.editorconfig = if defaults.editorconfig { self.editorconfig.resolve(&st.path) } else { None };
             st.native_to_ascii = defaults.native_to_ascii_for(&st.path);
-            st.synced(mtime);
+            st.synced(mtime, disk_len(&st.path));
             self.set_dirty(doc, st, false);
             let info = Self::info(doc, st);
             if st.observed {
@@ -1359,14 +1383,15 @@ impl Documents {
                 if st.dirty {
                     return Err(IdeError::invalid("save or revert the unsaved changes before reloading"));
                 }
-                let enabled = self.file_defaults().native_to_ascii_for(&st.path);
+                let defaults = self.file_defaults();
+                let enabled = defaults.native_to_ascii_for(&st.path);
                 let loaded = Self::load_as(&st.path, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
                 st.encoding_chosen = true;
                 st.has_bom = loaded.has_bom;
                 self.replace_locked(doc, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms);
+                st.synced(loaded.mtime_ms, loaded.source_bytes);
                 // Reloading is not an edit: the buffer matches the file again.
                 self.set_dirty(doc, st, false);
                 return Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom });
@@ -1443,7 +1468,7 @@ impl Documents {
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
             self.replace_locked(doc, st, &loaded.text)?;
-            st.synced(loaded.mtime_ms);
+            st.synced(loaded.mtime_ms, loaded.source_bytes);
             self.set_dirty(doc, st, false);
             self.announce_encoding(doc, st, before);
             Ok(())
@@ -1511,7 +1536,6 @@ impl Documents {
             self.replace_locked(doc, st, text)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
-            st.large = text.len() as u64 > ide_vfs::LARGE_FILE_THRESHOLD;
             // Reloading is not an edit: the buffer matches its source again.
             self.set_dirty(doc, st, false);
             Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
@@ -1606,10 +1630,10 @@ impl Documents {
                     self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
+                let defaults = self.file_defaults();
                 let loaded = if force_clean {
                     Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?
                 } else {
-                    let defaults = self.file_defaults();
                     let native_to_ascii = defaults.native_to_ascii_for(&st.path);
                     let loaded = if st.encoding_chosen {
                         Self::load_as(&st.path, &st.encoding, native_to_ascii)?
@@ -1633,11 +1657,10 @@ impl Documents {
                 let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
-                st.large = loaded.large;
                 let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;
-                st.synced(loaded.mtime_ms);
+                st.synced(loaded.mtime_ms, loaded.source_bytes);
                 self.announce_encoding(id, st, before);
                 Ok(())
             });

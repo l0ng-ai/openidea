@@ -9,7 +9,7 @@ import { tx } from "@/platform/i18n";
 import { reconnectRemote, useRemote } from "@/platform/remote";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { openDevContainerConfig } from "./devcontainerResources";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 
 /** Waits before each automatic attempt, as VS Code Remote and Gateway retry with back-off. */
 export const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];

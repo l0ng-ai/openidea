@@ -147,8 +147,9 @@ mod tests {
         let root = tmp.path();
         assert_eq!(xcode_build_root(root), None);
         let dd = root.join("DerivedData/App-abc");
+        // Built as JSON, not by formatting: a Windows path's backslashes need escaping.
         let config =
-            |kind: &str| format!(r#"{{"name":"xcode build server","kind":"{kind}","build_root":"{}"}}"#, dd.display());
+            |kind: &str| serde_json::json!({"name": "xcode build server", "kind": kind, "build_root": dd}).to_string();
         std::fs::write(root.join("buildServer.json"), config("manual")).unwrap();
         assert_eq!(xcode_build_root(root), None, "a hand-written .compile config");
         std::fs::write(root.join("buildServer.json"), r#"{"name":"sourcekit-xcode-bsp","argv":["x"]}"#).unwrap();

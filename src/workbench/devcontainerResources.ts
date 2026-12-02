@@ -98,13 +98,17 @@ export function resolveDevContainerLimits(
   status: DevContainerResourceStatus | null | undefined,
 ): EffectiveDevContainerLimits | null {
   if (!status) return null;
-  const cpus = status.limits.cpus ?? status.configuredLimits?.cpus ?? null;
-  const memoryBytes = status.limits.memoryBytes ?? status.configuredLimits?.memoryBytes ?? null;
+  const configured = status.configuredLimits;
+  const running = status.container?.running === true;
+  const cpus = status.limits.cpus ?? (running ? null : configured?.cpus) ?? null;
+  const memoryBytes = status.limits.memoryBytes ?? (running ? null : configured?.memoryBytes) ?? null;
   const dockerVmCpus = status.hostRequirements.environment.dockerCpus ?? null;
   const dockerVmMemoryBytes = status.hostRequirements.environment.dockerMemoryBytes ?? null;
   const source: ResourceLimitSource =
-    status.configuredLimits && (status.configuredLimits.cpus != null || status.configuredLimits.memoryBytes != null)
-      ? status.configuredLimits.source
+    configured &&
+    (configured.cpus != null || configured.memoryBytes != null) &&
+    (!running || (configured.cpus === cpus && configured.memoryBytes === memoryBytes))
+      ? configured.source
       : dockerVmCpus != null || dockerVmMemoryBytes != null
         ? "dockerVm"
         : "none";
