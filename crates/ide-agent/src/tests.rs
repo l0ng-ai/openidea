@@ -4906,13 +4906,20 @@ async fn delete_running_agent(no_load: bool) {
 fn mcp_servers_follow_server_state_and_agent_capabilities() {
     let root = std::path::Path::new("/project");
     let exe = std::path::Path::new("/app/openidea");
-    assert!(super::stdio_mcp_servers(None, true, root).is_empty());
-    assert!(super::stdio_mcp_servers(Some(exe), false, root).is_empty());
-    let servers = super::stdio_mcp_servers(Some(exe), true, root);
+    assert!(super::stdio_mcp_servers(None, true, root, None).is_empty());
+    assert!(super::stdio_mcp_servers(Some(exe), false, root, None).is_empty());
+    let servers = super::stdio_mcp_servers(Some(exe), true, root, None);
     assert_eq!(
         servers,
         vec![json!({"name":"OpenIDEA","command":"/app/openidea",
         "args":["--mcp-stdio","--project","/project"],"env":[]})]
+    );
+    let task_servers = super::stdio_mcp_servers(Some(exe), true, root, Some("task-42"));
+    assert_eq!(
+        task_servers,
+        vec![json!({"name":"OpenIDEA","command":"/app/openidea",
+        "args":["--mcp-stdio","--project","/project"],
+        "env":[{"name": ide_mcp::TASK_ENV, "value":"task-42"}]})]
     );
 }
 

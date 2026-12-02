@@ -39,6 +39,10 @@ use std::path::{Path, PathBuf};
 
 /// The header naming the project a request is about (an absolute path).
 pub const PROJECT_HEADER: &str = "x-openidea-project";
+/// Optional header naming the `AgentTask` ID inside OpenIDEA that initiated the request.
+pub const TASK_HEADER: &str = "x-openidea-task";
+/// Environment variable passed to `--mcp-stdio` for sessions spawned by OpenIDEA's `AgentManager`.
+pub const TASK_ENV: &str = "OPENIDEA_MCP_TASK";
 /// The command-line flag that runs the executable as the stdio bridge.
 pub const STDIO_FLAG: &str = "--mcp-stdio";
 
@@ -95,6 +99,18 @@ pub trait ToolRegistry: Send + Sync + 'static {
         _client: &str,
     ) -> Result<String, ToolCallError> {
         self.call(project, name, arguments, cancel)
+    }
+
+    fn call_from(
+        &self,
+        project: &Path,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        client: &str,
+        _caller_task: Option<&str>,
+    ) -> Result<String, ToolCallError> {
+        self.call_with_client(project, name, arguments, cancel, client)
     }
 
     /// Runs tool `name` with `arguments` (a JSON object, as text) for `project`.

@@ -63,6 +63,7 @@ pub(crate) fn error_response(id: Value, code: i64, message: &str) -> Value {
 pub(crate) fn handle_body(
     registry: &dyn ToolRegistry,
     project: Option<&str>,
+    caller_task: Option<&str>,
     body: &[u8],
     requests: &Requests,
     scope: &str,
@@ -70,7 +71,7 @@ pub(crate) fn handle_body(
 ) -> Result<Option<Value>, Value> {
     let message: Value = serde_json::from_slice(body)
         .map_err(|e| error_response(Value::Null, PARSE_ERROR, &format!("not JSON: {e}")))?;
-    let session = Session { registry, project, requests, scope, cancel };
+    let session = Session { registry, project, caller_task, requests, scope, cancel };
     Ok(match message {
         Value::Array(batch) if batch.is_empty() => Some(error_response(Value::Null, INVALID_REQUEST, "an empty batch")),
         Value::Array(batch) => {
@@ -84,6 +85,7 @@ pub(crate) fn handle_body(
 struct Session<'a> {
     registry: &'a dyn ToolRegistry,
     project: Option<&'a str>,
+    caller_task: Option<&'a str>,
     requests: &'a Requests,
     scope: &'a str,
     cancel: CancellationToken,
@@ -221,7 +223,7 @@ impl Session<'_> {
         } else {
             let client =
                 self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
-            self.registry.call_with_client(&project, name, &arguments, cancel, &client)
+            self.registry.call_from(&project, name, &arguments, cancel, &client, self.caller_task)
         };
         let (text, is_error) = match outcome {
             Ok(text) => (text, false),

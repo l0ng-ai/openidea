@@ -739,6 +739,25 @@ pub fn preview_trigger_runs(trigger: &AutomationTrigger, from_ms: f64, count: us
     }
 }
 
+/// Formats an epoch-millisecond timestamp in `trigger`'s timezone (or system local timezone for
+/// `OneShot` / `Manual`) as an ISO-8601 zoned string.
+pub fn format_trigger_timestamp(trigger: &AutomationTrigger, ms: f64) -> Option<String> {
+    if !ms.is_finite() {
+        return None;
+    }
+    let ts = jiff::Timestamp::from_millisecond(ms.round() as i64).ok()?;
+    let tz_name = match trigger {
+        AutomationTrigger::Hourly { time_zone, .. }
+        | AutomationTrigger::Daily { time_zone, .. }
+        | AutomationTrigger::Weekdays { time_zone, .. }
+        | AutomationTrigger::Weekly { time_zone, .. }
+        | AutomationTrigger::Cron { time_zone, .. } => time_zone.as_str(),
+        AutomationTrigger::Manual | AutomationTrigger::OneShot { .. } => "local",
+    };
+    let tz = resolve_time_zone(tz_name).ok()?;
+    Some(ts.to_zoned(tz).to_string())
+}
+
 /// Parses an interval string such as `"10m"`, `"90s"`, `"2h"`, `"1d"`, `"15 minutes"` into seconds.
 pub fn parse_interval_secs(raw: &str, min_secs: u64, max_secs: u64) -> IdeResult<u64> {
     let trimmed = raw.trim().to_ascii_lowercase();

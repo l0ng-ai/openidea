@@ -1,4 +1,5 @@
 //! Built-in IDE tools. Transport and discovery live in `ide-mcp`.
+mod automations;
 mod background;
 mod check;
 mod debug;
@@ -57,6 +58,7 @@ fn tools(local_desktop: bool) -> Vec<tool::Tool> {
     if local_desktop {
         tools.extend(devcontainer::tools());
     }
+    tools.extend(automations::tools());
     tools
 }
 
@@ -211,6 +213,17 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         client: &str,
     ) -> Result<String, ToolCallError> {
+        self.call_from(root, name, arguments, cancel, client, None)
+    }
+    fn call_from(
+        &self,
+        root: &Path,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        client: &str,
+        caller_task: Option<&str>,
+    ) -> Result<String, ToolCallError> {
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
         // Before the project loads, so the refusal neither loads a background project nor
         // unloads an idle one at the limit to make room.
@@ -240,6 +253,7 @@ impl ToolRegistry for Registry {
             args,
             cancel: cancel.clone(),
             client: client.to_owned(),
+            caller_task: caller_task.map(str::to_owned),
             tool: name.to_owned(),
         };
         if cancel.is_cancelled() {
@@ -285,6 +299,7 @@ impl Registry {
                 args,
                 cancel: cancel.clone(),
                 client: client.into(),
+                caller_task: None,
                 tool: metadata.name,
             };
             if cancel.is_cancelled() {

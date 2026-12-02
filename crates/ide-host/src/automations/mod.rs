@@ -978,8 +978,31 @@ impl AutomationService {
     }
 
     pub fn preview_schedule(&self, trigger: &AutomationTrigger, count: Option<u32>) -> IdeResult<Vec<f64>> {
-        let n = count.unwrap_or(3).clamp(1, 10) as usize;
+        let n = count.unwrap_or(3).clamp(1, 20) as usize;
         preview_trigger_runs(trigger, self.now_ms(), n)
+    }
+
+    /// Returns `true` when `task_id` is currently executing an unattended scheduled turn (in this
+    /// host's managers or in another worker process recorded in `state.json`).
+    pub fn is_task_in_scheduled_execution(&self, host: &Host, task_id: &str) -> bool {
+        for p in host.projects() {
+            if p.agents.has_active_scheduled_turn(task_id) {
+                return true;
+            }
+        }
+        if self.headless_agents.lock().values().any(|mgr| mgr.has_active_scheduled_turn(task_id)) {
+            return true;
+        }
+        if self.chat_agents.lock().as_ref().is_some_and(|mgr| mgr.has_active_scheduled_turn(task_id)) {
+            return true;
+        }
+        self.reconcile_abandoned_claims(None);
+        self.reload_from_disk();
+        let state = self.state.lock();
+        state.runs.iter().any(|r| {
+            r.task_id.as_deref() == Some(task_id)
+                && matches!(r.status, AutomationRunStatus::Running | AutomationRunStatus::NeedsInput)
+        }) || state.session_schedules.iter().any(|s| s.task_id == task_id && s.claimed_occurrence_id.is_some())
     }
 
     // -----------------------------------------------------------------------
@@ -2882,7 +2905,7 @@ impl AutomationService {
     }
 }
 
-fn check_workspace_trust(host: &Host, workspace: &AutomationWorkspace) -> Result<(), String> {
+pub(crate) fn check_workspace_trust(host: &Host, workspace: &AutomationWorkspace) -> Result<(), String> {
     let AutomationWorkspace::Project { root, isolation, .. } = workspace else {
         return Ok(());
     };
