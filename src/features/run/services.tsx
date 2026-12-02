@@ -33,6 +33,7 @@ import { CATEGORY_ORDER, categoryOf, commandLine, configIcon, KIND_OPTIONS, kind
 import { openUrl } from "./navigate";
 import { showApplicationUpdate } from "./applicationUpdate";
 import { isUpdatable } from "./updatePolicies";
+import { tomcatBrowserUrl } from "./tomcat";
 import {
   configRemoved,
   loadConfigs,
@@ -91,7 +92,8 @@ function configItems(items: readonly ServiceTreeItem[] | undefined): ServiceTree
 const STORAGE_KEY = "openidea.services.runTypes:";
 /** Docker run kinds whose containers/deployments are already shown under the Docker provider in Services. */
 const DOCKER_PROVIDER_KINDS: ReadonlySet<string> = new Set(["docker-compose", "docker-dockerfile", "docker-image"]);
-
+/** Run configuration kinds shown in Services by default when no saved Services type list exists yet. */
+const DEFAULT_SERVICE_TYPES: readonly string[] = ["spring-boot", "tomcat"];
 // ---------------------------------------------------------------------------
 // Types added to Services, per project
 
@@ -110,7 +112,7 @@ function storedTypes(root: string): string[] | null {
 }
 
 export function readTypes(root: string): string[] {
-  return storedTypes(root) ?? ["spring-boot"];
+  return storedTypes(root) ?? [...DEFAULT_SERVICE_TYPES];
 }
 
 function addedTypes(root: string | null): string[] {
@@ -273,8 +275,7 @@ async function pickForKind(kind: string) {
  * Docker kinds are left out: their containers show under the Docker provider.
  */
 export function runningServiceCount(): number | null {
-  const root = useProject.getState().project?.root ?? null;
-  const kinds = addedTypes(root).filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
+  const kinds = currentTypes().filter((kind) => !DOCKER_PROVIDER_KINDS.has(kind));
   if (!kinds.length) return null;
   const hidden = currentHidden();
   const executions = serviceSessions(useRun.getState().sessions, useDebugRunSessions.getState().serviceSessions);
@@ -293,7 +294,7 @@ export function watchServiceRunningCount(): () => void {
   update();
   const disposers = [
     useRun.subscribe((s, prev) => {
-      if (s.sessions !== prev.sessions) update();
+      if (s.sessions !== prev.sessions || s.configs !== prev.configs) update();
     }),
     useDebugRunSessions.subscribe((s, prev) => {
       if (s.serviceSessions !== prev.serviceSessions) update();
@@ -423,6 +424,7 @@ function useRoots(): ServiceTreeItem[] {
   const location = projectLocation(root);
   const order = useServiceOrder(location);
   const configs = useRun((s) => s.configs);
+  const loaded = useRun((s) => s.loaded);
   const sessions = useRun((s) => s.sessions);
   const debug = useDebugRunSessions((s) => s.serviceSessions);
   const types = useAddedTypes((s) => s.types);
@@ -430,9 +432,10 @@ function useRoots(): ServiceTreeItem[] {
   const hidden = useHiddenConfigs((s) => s.hidden);
   const hiddenLocation = useHiddenConfigs((s) => s.location);
   useEffect(() => {
+    if (root && !loaded && !configs.length) void loadConfigs();
     if (typesRoot !== root) useAddedTypes.setState({ root, types: root ? readTypes(root) : [] });
     if (hiddenLocation !== location) useHiddenConfigs.setState({ location, hidden: readHidden(location) });
-  }, [root, typesRoot, hiddenLocation, location]);
+  }, [root, loaded, configs.length, typesRoot, hiddenLocation, location]);
   return useMemo(() => {
     const implicit = root !== null && storedTypes(root) === null;
     const groups = runServiceItems(
@@ -576,7 +579,9 @@ function browserActions(sessions: readonly ServiceSession[]): ServiceItemAction[
     if (!port || !Number.isInteger(port) || port <= 0 || port >= 65536) continue;
     // The context path the embedded server announced: "/api" → http://localhost:8080/api/.
     const path = (s.run && isLive(s.run) ? s.run.httpPath : undefined) ?? serviceDebugger(s)?.httpPath ?? "";
-    urls.set(`http://localhost:${port}${path ? `${path}/` : ""}`, s.config.name);
+    const url =
+      s.config.kind === "tomcat" ? tomcatBrowserUrl(s.config) : `http://localhost:${port}${path ? `${path}/` : ""}`;
+    urls.set(url, s.config.name);
   }
   return [
     {
@@ -632,10 +637,11 @@ function itemActions(item: ServiceTreeItem): ServiceItemAction[] {
       ...browserActions(r.sessions),
     ];
   }
-  const stop = {
+  const stop: ServiceItemAction = {
     id: "stop",
     title: "Stop",
     icon: "stop",
+    tone: running.length ? "danger" : "default",
     disabled: !running.length,
     run: () => void stopServiceSessions(running),
   };
@@ -712,6 +718,71 @@ export function registerRunServiceActions(): () => void {
       },
     },
   ]);
+}
+
+function rowActions(item: ServiceTreeItem): ServiceItemAction[] {
+  const r = resolve(item);
+  const running = r.sessions.filter(liveServiceSession);
+  if (!r.config && r.kind) {
+    const { kind, folder } = r;
+    const entries = groupConfigs(kind, folder).filter((c) => !isDebugOnly(c));
+    if (running.length) {
+      return [
+        {
+          id: "stop-all",
+          title: "Stop All",
+          icon: "stop",
+          tone: "danger",
+          run: () => void stopServiceSessions(running),
+        },
+      ];
+    }
+    return [
+      {
+        id: "run-all",
+        title: "Run All",
+        icon: "run",
+        disabled: !entries.length,
+        run: () => void startAll(kind, false, folder),
+      },
+    ];
+  }
+  if (!r.config) return [];
+  const live = !!r.session && liveServiceSession(r.session);
+  const debugging = serviceDebugger(r.session);
+  if (live) {
+    return [
+      {
+        id: "run",
+        title: "Rerun",
+        icon: "rerun",
+        disabled: debugging ? !debugging.rerun : isDebugOnly(r.config),
+        run: () => run(r),
+      },
+      {
+        id: "stop",
+        title: "Stop",
+        icon: "stop",
+        tone: "danger",
+        run: () => void stopServiceSessions(running),
+      },
+    ];
+  }
+  return [
+    {
+      id: "run",
+      title: "Run",
+      icon: "run",
+      disabled: isDebugOnly(r.config),
+      run: () => run(r),
+    },
+    {
+      id: "debug",
+      title: "Debug",
+      icon: "debug",
+      run: () => debug(r),
+    },
+  ];
 }
 
 function actions(item: ServiceTreeItem): ServiceItemAction[] {
@@ -825,9 +896,9 @@ function RunDetail({ item }: { item: ServiceTreeItem }) {
   const runConsole = execution && <SessionPanel key={execution.id} session={execution} showLifecycle={false} />;
   const d = r.session?.debug[0];
   // Being debugged: the whole debugger in place, as in IDEA's Services (#4773); the console of a
-  // run the debugger is attached to stays its Console tab.
+  // run the debugger is attached to stays its Console tab (Tomcat builds its own tabs via DebugSessionExtension).
   if (d && View && (d.status !== "terminated" || !execution))
-    return <View key={d.id} sessionId={d.id} console={runConsole} />;
+    return <View key={d.id} sessionId={d.id} console={r.config.kind === "tomcat" ? undefined : runConsole} />;
   if (runConsole) return runConsole;
   if (d && Console)
     return (
@@ -951,6 +1022,7 @@ export const runServiceProvider: ServiceProviderContribution = {
   order: 0,
   useRoots,
   actions,
+  rowActions,
   menu,
   context: (item) => {
     const { config, session } = resolve(item);
