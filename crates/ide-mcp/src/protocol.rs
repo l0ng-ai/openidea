@@ -63,6 +63,7 @@ pub(crate) fn error_response(id: Value, code: i64, message: &str) -> Value {
 pub(crate) fn handle_body(
     registry: &dyn ToolRegistry,
     project: Option<&str>,
+    session_nonce: Option<&str>,
     body: &[u8],
     requests: &Requests,
     scope: &str,
@@ -70,7 +71,7 @@ pub(crate) fn handle_body(
 ) -> Result<Option<Value>, Value> {
     let message: Value = serde_json::from_slice(body)
         .map_err(|e| error_response(Value::Null, PARSE_ERROR, &format!("not JSON: {e}")))?;
-    let session = Session { registry, project, requests, scope, cancel };
+    let session = Session { registry, project, session_nonce, requests, scope, cancel };
     Ok(match message {
         Value::Array(batch) if batch.is_empty() => Some(error_response(Value::Null, INVALID_REQUEST, "an empty batch")),
         Value::Array(batch) => {
@@ -84,6 +85,7 @@ pub(crate) fn handle_body(
 struct Session<'a> {
     registry: &'a dyn ToolRegistry,
     project: Option<&'a str>,
+    session_nonce: Option<&'a str>,
     requests: &'a Requests,
     scope: &'a str,
     cancel: CancellationToken,
@@ -152,14 +154,24 @@ impl Session<'_> {
             "tools/list" => {
                 let tools = match self.project() {
                     Ok(project) => self.registry.tools(&project).map_err(|e| RpcError::new(NOT_OPEN, e))?,
-                    Err(_) => self.registry.tools_without_project(),
+                    Err(_) => match self.session_nonce.and_then(|n| self.registry.tools_for_session_nonce(n)) {
+                        Some(tools) => tools,
+                        None => self.registry.tools_without_project(),
+                    },
                 };
                 Ok(json!({ "tools": tools.iter().map(tool_json).collect::<Vec<_>>() }))
             }
             "tools/call" => self.call(params, cancel),
             SERVES_FOLDER => {
-                // A root without tools here (a remote window's) is another server's to serve.
-                let root = self.project().ok().filter(|root| self.registry.tools(root).is_ok());
+                // A root without tools here (a remote window's) is another server's to serve;
+                // a headless or ChatOnly automation session owned by this server claims its folder.
+                let root = match self.session_nonce {
+                    Some(nonce) => self
+                        .project
+                        .filter(|_| self.registry.tools_for_session_nonce(nonce).is_some())
+                        .map(PathBuf::from),
+                    None => self.project().ok().filter(|root| self.registry.tools(root).is_ok()),
+                };
                 Ok(json!({ "root": root.map(|root| root.display().to_string()) }))
             }
             _ => Err(RpcError::new(METHOD_NOT_FOUND, format!("no method {method:?}"))),
@@ -215,13 +227,19 @@ impl Session<'_> {
         if requested.is_some_and(|v| !v.is_string()) {
             return Err(RpcError::new(INVALID_PARAMS, "projectPath must be a string"));
         }
-        let project = self.resolve_project(requested.and_then(Value::as_str).or(self.project))?;
+        let client =
+            self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
         let outcome = if cancel.is_cancelled() {
             Err(ToolCallError::Failed("cancelled".into()))
+        } else if let Some(nonce) = self.session_nonce
+            && requested.is_none()
+            && let Some(handled) =
+                self.registry.call_for_session_nonce(nonce, name, &arguments, cancel.clone(), &client)
+        {
+            handled
         } else {
-            let client =
-                self.requests.0.lock().unwrap().clients.get(self.scope).cloned().unwrap_or_else(|| "MCP client".into());
-            self.registry.call_with_client(&project, name, &arguments, cancel, &client)
+            let project = self.resolve_project(requested.and_then(Value::as_str).or(self.project))?;
+            self.registry.call_from(&project, name, &arguments, cancel, &client, self.session_nonce)
         };
         let (text, is_error) = match outcome {
             Ok(text) => (text, false),

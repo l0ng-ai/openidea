@@ -186,6 +186,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       : toDatetimeLocalValue(Date.now() + 3_600_000),
   );
   const [misfirePolicy, setMisfirePolicy] = useState<string>(() => editing?.misfirePolicy ?? "default");
+  const [allowAgentSchedule, setAllowAgentSchedule] = useState(() => editing?.allowAgentSchedule ?? false);
   const [maxRunsStr, setMaxRunsStr] = useState(() => (editing?.maxRuns != null ? String(editing.maxRuns) : ""));
   const [disableAfterStr, setDisableAfterStr] = useState(() =>
     editing?.disableAfterMs ? toDatetimeLocalValue(editing.disableAfterMs).slice(0, 10) : "",
@@ -194,7 +195,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const [advancedOpen, setAdvancedOpen] = useState(() =>
     Boolean(
       editing &&
-      (editing.permissions !== "assisted" ||
+      (editing.allowAgentSchedule ||
+        editing.permissions !== "assisted" ||
         editing.continuity !== "newTask" ||
         editing.misfirePolicy != null ||
         editing.maxRuns != null ||
@@ -355,6 +357,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         skillOverrides,
         memoryOverrides,
         trigger: currentTrigger,
+        allowAgentSchedule,
         misfirePolicy: misfirePolicy === "default" ? null : (misfirePolicy as AutomationMisfirePolicy),
         maxRuns: maxRunsNum && maxRunsNum > 0 ? Math.round(maxRunsNum) : null,
         disableAfterMs: disableAfterMs && Number.isFinite(disableAfterMs) ? disableAfterMs : null,
@@ -646,55 +649,76 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             {!advancedOpen && (
               <span className={styles.advancedSummary}>
                 {permissionSummary} · {continuitySummary}
+                {allowAgentSchedule ? ` · ${tx("Self-scheduling")}` : ""}
               </span>
             )}
           </button>
 
           {advancedOpen && (
             <div className={styles.advancedBody}>
-              <div className={styles.fieldRow}>
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Unattended Permissions</T>
-                  </span>
-                  <Select
-                    aria-label={tx("Unattended Permissions")}
-                    value={permissions}
-                    options={PERMISSION_OPTIONS}
-                    onChange={(v) => setPermissions(v)}
-                  />
-                </div>
+              <div className={styles.fieldGroup}>
+                <Checkbox
+                  checked={allowAgentSchedule}
+                  onChange={setAllowAgentSchedule}
+                  label="Allow agent to schedule its next run (unattended)"
+                />
 
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Session Continuity</T>
-                  </span>
-                  <Select
-                    aria-label={tx("Session Continuity")}
-                    value={continuity}
-                    options={CONTINUITY_OPTIONS}
-                    onChange={(v) => setContinuity(v)}
-                  />
-                </div>
+                {allowAgentSchedule && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Active runs of this automation can call schedule_next_run over MCP to set a one-time next-run
+                      override (keeping the base schedule and prompt intact; 60s minimum delay, respects Stop After Runs
+                      and Disable After Date).
+                    </T>
+                  </div>
+                )}
               </div>
 
-              {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
-                <div className={styles.fieldHint}>
-                  <T>
-                    Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask
-                    before edits and commands.
-                  </T>
-                </div>
-              )}
+              <div className={styles.fieldGroup}>
+                <div className={styles.fieldRow}>
+                  <div className={styles.fieldGroup}>
+                    <span className={styles.fieldLabel}>
+                      <T>Unattended Permissions</T>
+                    </span>
+                    <Select
+                      aria-label={tx("Unattended Permissions")}
+                      value={permissions}
+                      options={PERMISSION_OPTIONS}
+                      onChange={(v) => setPermissions(v)}
+                    />
+                  </div>
 
-              {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
-                <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
-                  <T>
-                    Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an
-                    isolated Git worktree.
-                  </T>
+                  <div className={styles.fieldGroup}>
+                    <span className={styles.fieldLabel}>
+                      <T>Session Continuity</T>
+                    </span>
+                    <Select
+                      aria-label={tx("Session Continuity")}
+                      value={continuity}
+                      options={CONTINUITY_OPTIONS}
+                      onChange={(v) => setContinuity(v)}
+                    />
+                  </div>
                 </div>
-              )}
+
+                {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask
+                      before edits and commands.
+                    </T>
+                  </div>
+                )}
+
+                {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
+                  <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
+                    <T>
+                      Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an
+                      isolated Git worktree.
+                    </T>
+                  </div>
+                )}
+              </div>
 
               {workspaceMode === "project" && isolation === "worktree" && continuity === "newTask" && (
                 <Checkbox
