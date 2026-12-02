@@ -788,8 +788,12 @@ impl LspManager {
                     "reusing language server for external file"
                 );
             }
-            s.add_language(language);
-            return s.clone();
+            let s = s.clone();
+            drop(servers);
+            if s.add_language(language) {
+                s.announce_languages(&self.sink);
+            }
+            return s;
         }
         let server = Arc::new(Server::new(cfg.clone(), root, language.clone()));
         tracing::debug!(
