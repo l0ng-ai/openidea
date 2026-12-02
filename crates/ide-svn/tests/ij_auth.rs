@@ -753,3 +753,35 @@ fn the_password_prompt_after_the_user_name_names_the_server() {
         }
     }
 }
+
+/// A server that authorizes by path (issue #7433): the repository root cannot be read, the
+/// project's lines can. A revision's details, its files, annotations and the branch list read
+/// only what the user may.
+#[test]
+fn reads_of_a_server_that_refuses_the_repository_root() {
+    if !have(&["svnserve"]) {
+        return;
+    }
+    let Some(repo) = repo() else { return };
+    let setup = repo.checkout("setup");
+    write(&setup, "a.txt", "one\n");
+    repo.svn(setup.root(), &["add", "-q", "a.txt"]);
+    assert_eq!(commit(&setup, &[], "first line"), "2");
+    let (trunk, branch) = (format!("{}/trunk", repo.url), format!("{}/branches/b1", repo.url));
+    repo.svn(&repo.base, &["copy", "-q", "-m", "branch", &trunk, &branch]);
+    let dir = repo.base.join("repo");
+    std::fs::write(dir.join("conf/authz"), "[/]\n* =\n[/trunk]\n* = r\n[/branches]\n* = r\n").unwrap();
+    std::fs::write(dir.join("conf/svnserve.conf"), "[general]\nanon-access = read\nauthz-db = authz\n").unwrap();
+    let (_server, url) = svnserve(&dir);
+    let dest = repo.base.join("wc");
+    repo.svn(&repo.base, &["checkout", "-q", &format!("{url}/trunk"), dest.to_str().unwrap()]);
+    let wc = WorkingCopy::discover(&dest, ctx()).unwrap().expect("a working copy");
+
+    assert_eq!(wc.log_details("2").unwrap().message, "first line");
+    let files: Vec<String> = wc.commit_files("2").unwrap().into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["a.txt"]);
+    let blame = wc.blame(&dest.join("a.txt"), None, None, utf8()).unwrap();
+    assert_eq!((blame[0].commit.as_str(), blame[0].summary.as_str()), ("2", "first line"));
+    let lines: Vec<String> = wc.lines(&CancellationToken::new()).unwrap().into_iter().map(|b| b.name).collect();
+    assert_eq!(lines, ["trunk", "branches/b1"]);
+}

@@ -24,6 +24,11 @@ describe("Settings › Git › Enable Git integration off (Review #2 P1 14)", ()
       expect(getAction(id), id).toBeDefined();
     }
     expect(hiddenMenuEntries(undefined, useOtherVcsRoots.getState().present)).toEqual(["vcs.cloneProject"]);
+    // The menu is named after the project's system (issue #7433): SVN, VCS with Git beside it.
+    expect(useOtherVcsRoots.getState().menu).toBe("svn");
+    useVcs.setState({ roots: ["/p", "/p/app"], kinds: { "/p": "subversion", "/p/app": "git" } });
+    expect(useOtherVcsRoots.getState().menu).toBe("vcs");
+    useVcs.setState({ roots: ["/p"], kinds: { "/p": "subversion" } });
 
     // No working copy (and Git's repositories not looked for): nothing of it is left.
     useVcs.setState({ roots: [], kinds: {}, repo: null });

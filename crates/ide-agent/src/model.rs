@@ -71,6 +71,7 @@ pub enum InterruptionReason {
     BackendStop,
     UnexpectedExit,
     NetworkTimeout,
+    CursorCapacity,
 }
 
 impl From<AgentShutdownReason> for InterruptionReason {
@@ -431,6 +432,9 @@ pub struct AgentImage {
     /// Base64, without a `data:` prefix.
     pub data: String,
     pub name: Option<String>,
+    /// The `[Image #n]` label in the prompt text for an inline attachment.
+    #[specta(optional)]
+    pub inline_number: Option<u32>,
 }
 
 impl AgentImage {
@@ -638,6 +642,9 @@ pub enum AgentEntry {
         /// Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn.
         #[serde(default)]
         recovery: Option<InterruptionReason>,
+        /// One-based automatic retry number for this continuation.
+        #[serde(default)]
+        retry_attempt: Option<u32>,
     },
     Agent {
         text: String,

@@ -356,6 +356,11 @@ impl ClientHandler {
         if self.server.initialized_gen(self.generation).is_some_and(|run| !run.caps.read().restriction.diagnostics()) {
             return;
         }
+        // The HTML of a Razor document, open or closed since (a late report): Roslyn reports that
+        // document's problems, and the URI is no real file's.
+        if params.get("uri").and_then(Value::as_str).is_some_and(crate::razor::is_projection_uri) {
+            return;
+        }
         let mut params = params;
         crate::virtual_doc::normalize_uris(&mut params);
         // One malformed diagnostic must not take the others of the file with it.
@@ -640,8 +645,14 @@ impl ClientHandler {
                 }
                 watchers_changed = true;
             } else if register {
-                caps.register(method, reg.get("registerOptions"));
-            } else {
+                let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
+                // Roslyn's Razor features, for Razor documents only (see `razor.rs`).
+                let scoped = self.server.name == crate::razor::ROSLYN
+                    && caps.register_scoped(id, method, reg.get("registerOptions"));
+                if !scoped {
+                    caps.register(method, reg.get("registerOptions"));
+                }
+            } else if !caps.unregister_scoped(reg.get("id").and_then(Value::as_str).unwrap_or_default()) {
                 caps.unregister(method);
             }
         }
@@ -829,6 +840,18 @@ impl Handler for ClientHandler {
             // reports a missing library or configuration; diagnostics already say what's wrong.
             "eslint/confirmESLintExecution" => Ok(json!(4)),
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
+            // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
+            "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
+                if mgr.update_razor_html(&self.server, self.generation, &params) {
+                    Ok(Value::Null)
+                } else {
+                    // For an open of the document closed since: Roslyn publishes it again.
+                    Err((codes::CONTENT_MODIFIED, "the Razor document was closed since".into()))
+                }
+            }
+            _ if self.server.name == crate::razor::ROSLYN && crate::razor::is_forwarded(&params) => {
+                Ok(mgr.forward_razor_html(&self.server, self.generation, method, &params))
+            }
             other => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {other}"))),
         }
     }

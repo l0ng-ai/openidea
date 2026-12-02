@@ -142,6 +142,11 @@ function relativePath(from: string, path: string): string {
   return "../".repeat(source.length - common) + target.slice(common).join("/");
 }
 
+/** `Name <email>`, or the name alone for an author without one (a Subversion author). */
+export function authorLabel(author: string, email: string | null | undefined): string {
+  return email ? `${author} <${email}>` : author;
+}
+
 /** List timestamp per Settings › System Settings › Date Formats. */
 export function formatTime(ms: number | null | undefined, now = Date.now()): string {
   return ms ? formatTimestamp(ms, now) : "";

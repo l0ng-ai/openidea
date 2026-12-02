@@ -135,6 +135,8 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  /** Build an Xcode project in the background until it has a build log for code insight. */
+  xcodeIndexBuild: boolean;
 }
 
 export interface ConsoleSettingsValid {
@@ -390,6 +392,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
   build: {
     openToolWindow: "always",
     focusToolWindow: "never",
+    xcodeIndexBuild: true,
   },
   console: {
     softWrap: false,
@@ -608,6 +611,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
   };
 }
 

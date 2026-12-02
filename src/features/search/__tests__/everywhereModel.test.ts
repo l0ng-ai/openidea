@@ -394,6 +394,7 @@ describe("parseCommand", () => {
       "/classes",
       "/files",
       "/symbols",
+      "/endpoints",
       "/actions",
       "/text",
     ]);

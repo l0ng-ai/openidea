@@ -75,13 +75,18 @@ pub async fn svn_unlock(host: &Host, window: &str, paths: Vec<PathBuf>, force: b
     .await
 }
 
-/// Where a working copy points: VCS › Subversion › Relocate shows the current URL.
+/// Where a working copy points (VCS › Subversion › Relocate shows the current URL), and what
+/// the Working Copies tab shows of it.
 #[derive(Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SvnRepositoryInfo {
     pub url: String,
     pub root_url: String,
+    pub uuid: String,
     pub revision: Option<u32>,
+    pub depth: String,
+    /// The oldest svn release that reads the working copy (`1.8`); `None` before svn 1.15.
+    pub format: Option<String>,
 }
 
 #[command(trust = trusted)]
@@ -93,7 +98,10 @@ pub async fn svn_repository_info(host: &Host, window: &str, repo: Option<PathBuf
             Ok(SvnRepositoryInfo {
                 url: r.url,
                 root_url: r.root_url,
+                uuid: r.uuid,
                 revision: r.revision.and_then(|r| u32::try_from(r).ok()),
+                depth: r.depth,
+                format: r.format,
             })
         })
     })
