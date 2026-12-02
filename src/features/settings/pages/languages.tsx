@@ -35,8 +35,9 @@ const PythonProfilerPage = lazyPage("python.profiler", () =>
 const DocstringsPage = lazyPage("python.docstrings", () =>
   import("../languages/DocstringsPage").then((m) => m.DocstringsPage),
 );
-const RuffPage = lazyPage("python.ruff", () => import("../languages/FormatterPage").then((m) => m.RuffPage));
-const BlackPage = lazyPage("python.black", () => import("../languages/FormatterPage").then((m) => m.BlackPage));
+const PythonFormattingPage = lazyPage("python.formatting", () =>
+  import("../languages/PythonFormattingPage").then((m) => m.PythonFormattingPage),
+);
 const PhpPage = lazyPage("languages.php", () => import("../languages/LanguagePages").then((m) => m.PhpPage));
 const RubyPage = lazyPage("languages.ruby", () => import("../languages/LanguagePages").then((m) => m.RubyPage));
 const RustPage = lazyPage("languages.rust", () => import("../languages/LanguagePages").then((m) => m.RustPage));
@@ -309,34 +310,29 @@ export const LANGUAGE_PAGES: PageSpec[] = [
     component: PythonProfilerPage,
   },
   {
-    id: "python.ruff",
+    id: "python.formatting",
     projectScope: true,
     defaultScope: "project",
-    title: "Ruff",
+    title: "Formatting",
     group: LANGUAGES_GROUP,
     order: 403.3,
     keywords: [
       "formatter",
+      "formatting",
       "ruff",
+      "black",
       "python",
+      "formatting provider",
       "configuration directory",
       "pyproject.toml",
       "ruff.toml",
+      "tool.black",
       "format on save",
       "fix on save",
       "safe lint fixes",
+      "enabled languages",
     ],
-    component: RuffPage,
-  },
-  {
-    id: "python.black",
-    projectScope: true,
-    defaultScope: "project",
-    title: "Black formatter",
-    group: LANGUAGES_GROUP,
-    order: 403.4,
-    keywords: ["formatter", "black", "python", "pyproject.toml", "tool.black", "format on save"],
-    component: BlackPage,
+    component: PythonFormattingPage,
   },
   {
     id: "languages.php",

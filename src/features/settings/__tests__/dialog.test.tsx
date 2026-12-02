@@ -270,7 +270,8 @@ describe("Settings dialog", () => {
 
   it("keeps Ruff safe fixes on save separate from formatting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
-    const dialog = await openDialog("python.ruff");
+    const dialog = await openDialog("python.formatting");
+    fireEvent.click(within(dialog).getByRole("tab", { name: "Ruff" }));
     const format = within(dialog).getByRole("checkbox", { name: "Format on save" });
     const fix = within(dialog).getByRole("checkbox", { name: "Fix safe lint issues on save" });
     expect(format).not.toBeChecked();
@@ -280,6 +281,15 @@ describe("Settings dialog", () => {
     expect(format).not.toBeChecked();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("stages the formatting provider on the General tab onto both prefer keys", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    const dialog = await openDialog("python.formatting");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Formatting provider" }));
+    fireEvent.click(screen.getByRole("option", { name: "Ruff" }));
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
+    expect(settingsSet).toHaveBeenCalledWith("project", "languages.ruff.prefer", "true");
   });
 
   it("offers Ruff safe fixes as a distinct before-commit modification", async () => {

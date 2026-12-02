@@ -427,8 +427,7 @@ describe("language pages", () => {
       "Docstrings",
       "Testing",
       "Profiler",
-      "Ruff",
-      "Black formatter",
+      "Formatting",
     ]);
     expect(python.children.map((n) => n.key)).toEqual([
       "python.interpreters",
@@ -436,8 +435,7 @@ describe("language pages", () => {
       "python.docstrings",
       "python.testing",
       "python.profiler",
-      "python.ruff",
-      "python.black",
+      "python.formatting",
     ]);
     // The folder itself has no page body: it links to the pages below it.
     expect(python.page?.component).toBeUndefined();
