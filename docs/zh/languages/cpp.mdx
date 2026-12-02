@@ -34,6 +34,15 @@ clangd 需要知道每个文件的编译参数，否则只能猜测，常见的�
 使用 CMake 配置或启用的预设时，clangd 读取**当前配置**的 `compile_commands.json`：OpenIDEA 启动 clangd 时把 `--compile-commands-dir` 设为该配置的构建目录，并在标题栏切换配置或当前配置的目录首次完成配置后重启 clangd。项目根目录下的 `compile_commands.json`、指定了 `CompilationDatabase` 的 `.clangd` 文件或服务器参数中的 `--compile-commands-dir` 优先。其他情况下，clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录里查找 `compile_commands.json`；如需使用其他目录，添加一个 `.clangd` 文件，写上 `CompileFlags: { CompilationDatabase: <目录> }`。
 </Tip>
 
+### 未定义的函数
+
+声明了但没有函数体（在头文件、命名空间或类中）、且 clangd 找不到定义的函数会显示为灰色，悬停时提示“函数 'name' 已声明但从未定义”。纯虚函数、默认和删除的函数、运算符以及 Qt 类的 `signals:`（由 moc 生成）不在此列。clangd 仍在建立索引时不作判断，因为尚未索引的文件中的定义会被误认为缺失。
+
+这是 **已声明但从未定义的函数** 检查（位于 **设置 › 编辑器 › 检查** 的 C/C++ 分组，默认为弱警告），因此也会显示在“问题”工具窗口中。`⌥↵` / `Alt+Enter` 中的修复：
+
+- **创建定义**：在头文件对应的源文件（与 **切换头文件/源文件** 的查找方式相同）末尾写入一个空的定义，带上命名空间和类的限定、去掉默认参数，并把光标放到函数体中；当前文件本身是源文件时写在它的末尾。模板不提供此修复。
+- **内联实现**：在原位置为声明加上空的函数体（头文件中的自由函数会加上 `inline`）。
+
 ### Xcode 项目
 
 文件夹里有 `buildServer.json`（Xcode 项目的构建服务器配置，见 [Swift › Xcode 项目](/zh/languages/swift#xcode-项目)）时，C、C++、Objective-C 和 Objective-C++ 文件改由 sourcekit-lsp 处理，不再用 clangd。sourcekit-lsp 从构建服务器拿到每个文件的编译参数，再交给它自带的 clangd，因此 target 搜索路径里的头文件和生成的 `<Module>-Swift.h` 都能找到。同一项目的 Swift 文件和 C 系文件共用一个 sourcekit-lsp。只放在 `.bsp/` 下的构建服务器配置不在此列，因为 sbt、Mill 和 Bazel 也会写这个文件夹。没有 `buildServer.json`，或者没有安装 sourcekit-lsp 时，仍由 clangd 处理，方式同上。
