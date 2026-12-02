@@ -108,6 +108,10 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
     if manifest.exists() {
         fs::remove_file(&manifest)?;
     }
+    let synced = cache.join("synced-files.json");
+    if synced.exists() {
+        fs::remove_file(&synced)?;
+    }
     fs::write(cache.join("artifact-id.txt"), id)?;
     if let Some(pom) = id.strip_prefix("maven:") {
         let p = model

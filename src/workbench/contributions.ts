@@ -2000,7 +2000,10 @@ export interface RunConfigTypeContribution {
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
-  prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  prepareLaunch?(
+    config: RunConfig,
+    options?: { report?: (text: string, kind?: "system" | "stderr") => void },
+  ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
    * command line: a detached container keeps running, so its log is shown in the Services

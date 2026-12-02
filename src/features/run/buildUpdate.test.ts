@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import type { RunConfig } from "@/platform/ipc";
+import { useTasks } from "@/workbench/tasks";
 
-vi.mock("./store", () => ({ startRun: vi.fn() }));
-import { compileErrorCollector } from "./buildUpdate";
+const mocks = vi.hoisted(() => ({
+  startRun: vi.fn(),
+  stopSession: vi.fn(),
+}));
+vi.mock("./store", () => ({ startRun: mocks.startRun, stopSession: mocks.stopSession }));
+import { compileErrorCollector, runUpdateBuild } from "./buildUpdate";
 
 describe("compileErrorCollector", () => {
   it("keeps the compiler errors of Maven, javac and Kotlin output without colour codes", () => {
@@ -27,5 +33,31 @@ describe("compileErrorCollector", () => {
     expect(lines).toHaveLength(11);
     expect(lines[9]).toBe("[ERROR] /p/A.java:[10,1] cannot find symbol");
     expect(lines[10]).toBe("… and 3 more");
+  });
+});
+
+describe("runUpdateBuild", () => {
+  it("reports build progress in background tasks while running and marks done on exit", async () => {
+    useTasks.setState({ tasks: [] });
+    mocks.startRun.mockImplementationOnce(async (_build, _reuse, _base, opts) => {
+      opts.onLine("[INFO] Compiling 5 source files with javac\n");
+      expect(useTasks.getState().tasks.some((t) => t.message === "Compiling 5 source files with javac")).toBe(true);
+      queueMicrotask(() => opts.onExit(0, false));
+      return { id: "run1", status: "running" };
+    });
+    const build: RunConfig = {
+      id: "tomcat-build:demo",
+      name: "Build Tomcat",
+      kind: "maven",
+      command: "mvn",
+      args: ["package"],
+      cwd: null,
+      env: {},
+      detected: false,
+      isTest: false,
+      debugAdapter: null,
+    };
+    await runUpdateBuild(build);
+    expect(useTasks.getState().tasks.find((t) => t.id === "update-build:tomcat-build:demo")?.done).toBe(true);
   });
 });
