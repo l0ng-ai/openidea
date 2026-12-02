@@ -49,9 +49,21 @@ const SCHEDULE_KIND_OPTIONS: ReadonlyArray<SelectOption<TriggerKind>> = [
 ];
 
 const PERMISSION_OPTIONS: ReadonlyArray<SelectOption<AutomationPermissionMode>> = [
-  { value: "assisted", label: "Accept edits (edit workspace files without asking; ask before commands)" },
-  { value: "allowAll", label: "Allow all (capped by your interactive approval setting)" },
-  { value: "default", label: "Ask for approval (ask before edits and commands)" },
+  {
+    value: "assisted",
+    label: "Accept edits",
+    detail: "Edit workspace files without asking; ask before commands",
+  },
+  {
+    value: "allowAll",
+    label: "Allow all",
+    detail: "Capped by your interactive approval setting",
+  },
+  {
+    value: "default",
+    label: "Ask for approval",
+    detail: "Ask before edits and commands",
+  },
 ];
 
 const CONTINUITY_OPTIONS: ReadonlyArray<SelectOption<AutomationContinuity>> = [
@@ -178,6 +190,18 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const [disableAfterStr, setDisableAfterStr] = useState(() =>
     editing?.disableAfterMs ? toDatetimeLocalValue(editing.disableAfterMs).slice(0, 10) : "",
   );
+  // Expand Advanced automatically when editing a schedule with non-default advanced options.
+  const [advancedOpen, setAdvancedOpen] = useState(() =>
+    Boolean(
+      editing &&
+      (editing.permissions !== "assisted" ||
+        editing.continuity !== "newTask" ||
+        editing.misfirePolicy != null ||
+        editing.maxRuns != null ||
+        editing.disableAfterMs != null ||
+        (editing.workspace.kind === "project" && !editing.workspace.autoCleanWorktree)),
+    ),
+  );
 
   const [fetchedBranches, setFetchedBranches] = useState<{ root: string; list: Branch[] }>({ root: "", list: [] });
   const [previewState, setPreviewState] = useState<{ runs: number[]; error: string | null }>({
@@ -249,12 +273,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const previewError = currentTrigger.kind === "manual" ? null : previewState.error;
 
   const selectedProvider = providers.find((p) => p.id === providerId) ?? providers[0];
+  // Exclude interactive permission/approval controls here so they don't conflict with Unattended Permissions.
   const providerConfig = useMemo(
     () =>
-      (selectedProvider?.config ?? []).map((opt) => ({
-        ...opt,
-        current: configMap[opt.id] ?? opt.current,
-      })),
+      (selectedProvider?.config ?? [])
+        .filter((opt) => opt.category !== "permissions" && opt.category !== "approval" && opt.category !== "mode")
+        .map((opt) => ({
+          ...opt,
+          current: configMap[opt.id] ?? opt.current,
+        })),
     [selectedProvider, configMap],
   );
 
@@ -274,6 +301,9 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     () => [{ value: "", label: tx("Current HEAD") }, ...branches.map((b) => ({ value: b.name, label: b.name }))],
     [branches, tx],
   );
+
+  const permissionSummary = tx(PERMISSION_OPTIONS.find((o) => o.value === permissions)?.label ?? "Accept edits");
+  const continuitySummary = continuity === "sameTask" ? tx("Rolling session") : tx("Fresh session");
 
   const toggleWeekday = (day: number) => {
     setWeeklyDays((cur) =>
@@ -343,7 +373,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       open={dialog.open}
       onClose={closeAutomationDialog}
       title={editing ? tx("Edit Automation") : tx("New Automation")}
-      width={620}
+      width={560}
       maxHeight={760}
       resizable="both"
       footerStart={<Checkbox checked={enabled} onChange={setEnabled} label="Active schedule" />}
@@ -395,107 +425,25 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
           <label className={styles.fieldLabel} htmlFor="automation-prompt-input">
             <T>Prompt Instructions</T>
           </label>
-          <textarea
-            id="automation-prompt-input"
-            className={styles.promptTextarea}
-            value={promptText}
-            onChange={(e) => setPromptText(e.target.value)}
-            placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}
-          />
-          <div className={styles.pickerBar}>
-            <ConfigPickers
-              config={providerConfig}
-              onChange={(id, val) => setConfigMap((prev) => ({ ...prev, [id]: val }))}
+          <div className={styles.promptBox}>
+            <textarea
+              id="automation-prompt-input"
+              className={styles.promptTextarea}
+              value={promptText}
+              onChange={(e) => setPromptText(e.target.value)}
+              placeholder={tx("Describe what the agent should inspect, verify, or report on each run…")}
             />
-            <McpPicker provider={providerId} overrides={mcpOverrides} onChange={setMcpOverrides} />
-            <SkillsPicker provider={providerId} overrides={skillOverrides} onChange={setSkillOverrides} />
-            <MemoryPicker provider={providerId} overrides={memoryOverrides} onChange={setMemoryOverrides} />
-          </div>
-        </div>
-
-        <div className={styles.fieldRow}>
-          <div className={styles.fieldGroup}>
-            <span className={styles.fieldLabel}>
-              <T>Workspace Target</T>
-            </span>
-            <Select
-              aria-label={tx("Workspace Target")}
-              value={workspaceMode}
-              options={[
-                ...(projectRoot ? [{ value: "project", label: tx("Project workspace") }] : []),
-                { value: "chatOnly", label: tx("No workspace (chat only)") },
-              ]}
-              onChange={(v) => setWorkspaceMode(v as "project" | "chatOnly")}
-            />
-          </div>
-
-          <div className={styles.fieldGroup}>
-            <span className={styles.fieldLabel}>
-              <T>Session Continuity</T>
-            </span>
-            <Select
-              aria-label={tx("Session Continuity")}
-              value={continuity}
-              options={CONTINUITY_OPTIONS}
-              onChange={(v) => setContinuity(v)}
-            />
-          </div>
-        </div>
-
-        {workspaceMode === "project" && projectRoot && (
-          <div className={styles.fieldRow}>
-            {workspaceProjects.length > 1 ? (
-              <div className={styles.fieldGroup}>
-                <span className={styles.fieldLabel}>
-                  <T>Repository</T>
-                </span>
-                <Select
-                  aria-label={tx("Repository")}
-                  value={projectRoot}
-                  options={workspaceProjects.map((p) => ({ value: p, label: basename(p) }))}
-                  onChange={setProjectRoot}
-                />
-              </div>
-            ) : null}
-
-            <div className={styles.fieldGroup}>
-              <span className={styles.fieldLabel}>
-                <T>Checkout Isolation</T>
-              </span>
-              <Select
-                aria-label={tx("Checkout Isolation")}
-                value={isolation}
-                options={[
-                  { value: "worktree", label: tx("Isolated Git worktree (Recommended)") },
-                  { value: "local", label: tx("Local checkout") },
-                ]}
-                onChange={(v) => setIsolation(v as Isolation)}
+            <div className={styles.promptBar}>
+              <ConfigPickers
+                config={providerConfig}
+                onChange={(id, val) => setConfigMap((prev) => ({ ...prev, [id]: val }))}
               />
+              <McpPicker provider={providerId} overrides={mcpOverrides} onChange={setMcpOverrides} />
+              <SkillsPicker provider={providerId} overrides={skillOverrides} onChange={setSkillOverrides} />
+              <MemoryPicker provider={providerId} overrides={memoryOverrides} onChange={setMemoryOverrides} />
             </div>
-
-            {isolation === "worktree" && (
-              <div className={styles.fieldGroup}>
-                <span className={styles.fieldLabel}>
-                  <T>Base Branch</T>
-                </span>
-                <Select
-                  aria-label={tx("Base Branch")}
-                  value={baseBranch}
-                  options={branchOptions}
-                  onChange={setBaseBranch}
-                />
-              </div>
-            )}
           </div>
-        )}
-
-        {workspaceMode === "project" && isolation === "worktree" && continuity === "newTask" && (
-          <Checkbox
-            checked={autoCleanWorktree}
-            onChange={setAutoCleanWorktree}
-            label="Auto-delete temporary worktree when the run makes zero file changes"
-          />
-        )}
+        </div>
 
         <div className={styles.fieldRow}>
           <div className={styles.fieldGroup}>
@@ -604,15 +552,15 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         )}
 
         {triggerKind !== "manual" && (
-          <div className={styles.previewBox} data-testid="automation-schedule-preview">
+          <div className={styles.previewLine} data-testid="automation-schedule-preview">
             {previewError ? (
-              <span style={{ color: "var(--danger)" }}>{previewError}</span>
+              <span className={styles.previewError}>{previewError}</span>
             ) : previewRuns.length > 0 ? (
               <>
-                <strong>
+                <span className={styles.previewLabel}>
                   <T>Upcoming runs:</T>
-                </strong>
-                <span>{previewRuns.map((ms) => formatShortTimestamp(ms)).join("  ·  ")}</span>
+                </span>
+                <span>{previewRuns.map((ms) => formatShortTimestamp(ms)).join(" · ")}</span>
               </>
             ) : (
               <span>
@@ -622,76 +570,183 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
           </div>
         )}
 
-        <div className={styles.fieldRow}>
+        <div className={styles.workspaceRow}>
           <div className={styles.fieldGroup}>
             <span className={styles.fieldLabel}>
-              <T>Unattended Permissions</T>
+              <T>Workspace Target</T>
             </span>
             <Select
-              aria-label={tx("Unattended Permissions")}
-              value={permissions}
-              options={PERMISSION_OPTIONS}
-              onChange={(v) => setPermissions(v)}
+              aria-label={tx("Workspace Target")}
+              value={workspaceMode}
+              options={[
+                ...(projectRoot ? [{ value: "project", label: tx("Project workspace") }] : []),
+                { value: "chatOnly", label: tx("No workspace (chat only)") },
+              ]}
+              onChange={(v) => setWorkspaceMode(v as "project" | "chatOnly")}
             />
           </div>
 
-          <div className={styles.fieldGroup}>
-            <span className={styles.fieldLabel}>
-              <T>Missed Schedule Policy</T>
-            </span>
-            <Select
-              aria-label={tx("Missed Schedule Policy")}
-              value={misfirePolicy}
-              options={MISFIRE_OPTIONS}
-              onChange={setMisfirePolicy}
-            />
-          </div>
+          {workspaceMode === "project" && projectRoot && workspaceProjects.length > 1 && (
+            <div className={styles.fieldGroup}>
+              <span className={styles.fieldLabel}>
+                <T>Repository</T>
+              </span>
+              <Select
+                aria-label={tx("Repository")}
+                value={projectRoot}
+                options={workspaceProjects.map((p) => ({ value: p, label: basename(p) }))}
+                onChange={setProjectRoot}
+              />
+            </div>
+          )}
+
+          {workspaceMode === "project" && projectRoot && (
+            <div className={styles.fieldGroup}>
+              <span className={styles.fieldLabel}>
+                <T>Checkout Isolation</T>
+              </span>
+              <Select
+                aria-label={tx("Checkout Isolation")}
+                value={isolation}
+                options={[
+                  { value: "worktree", label: tx("Isolated Git worktree"), detail: tx("Recommended") },
+                  { value: "local", label: tx("Local checkout") },
+                ]}
+                onChange={(v) => setIsolation(v as Isolation)}
+              />
+            </div>
+          )}
+
+          {workspaceMode === "project" && projectRoot && isolation === "worktree" && (
+            <div className={styles.fieldGroup}>
+              <span className={styles.fieldLabel}>
+                <T>Base Branch</T>
+              </span>
+              <Select
+                aria-label={tx("Base Branch")}
+                value={baseBranch}
+                options={branchOptions}
+                onChange={setBaseBranch}
+              />
+            </div>
+          )}
         </div>
 
-        {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
-          <div className={styles.fieldHint}>
-            <T>
-              Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask before
-              edits and commands.
-            </T>
-          </div>
-        )}
+        <div className={styles.advancedSection}>
+          <button
+            type="button"
+            className={styles.advancedToggle}
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((v) => !v)}
+          >
+            <span className={styles.advancedTitle}>
+              <Icon name={advancedOpen ? "chevron-down" : "chevron-right"} size={13} />
+              <T>Advanced</T>
+            </span>
+            {!advancedOpen && (
+              <span className={styles.advancedSummary}>
+                {permissionSummary} · {continuitySummary}
+              </span>
+            )}
+          </button>
 
-        {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
-          <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
-            <T>
-              Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an isolated
-              Git worktree.
-            </T>
-          </div>
-        )}
+          {advancedOpen && (
+            <div className={styles.advancedBody}>
+              <div className={styles.fieldRow}>
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>
+                    <T>Unattended Permissions</T>
+                  </span>
+                  <Select
+                    aria-label={tx("Unattended Permissions")}
+                    value={permissions}
+                    options={PERMISSION_OPTIONS}
+                    onChange={(v) => setPermissions(v)}
+                  />
+                </div>
 
-        <div className={styles.fieldRow}>
-          <div className={styles.fieldGroup}>
-            <label className={styles.fieldLabel} htmlFor="automation-max-runs-input">
-              <T>Stop After Runs (optional)</T>
-            </label>
-            <Input
-              id="automation-max-runs-input"
-              type="number"
-              min={1}
-              value={maxRunsStr}
-              onChange={(e) => setMaxRunsStr(e.target.value)}
-              placeholder="50"
-            />
-          </div>
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>
+                    <T>Session Continuity</T>
+                  </span>
+                  <Select
+                    aria-label={tx("Session Continuity")}
+                    value={continuity}
+                    options={CONTINUITY_OPTIONS}
+                    onChange={(v) => setContinuity(v)}
+                  />
+                </div>
+              </div>
 
-          <div className={styles.fieldGroup}>
-            <label className={styles.fieldLabel} htmlFor="automation-disable-after-input">
-              <T>Disable After Date (optional)</T>
-            </label>
-            <Input
-              id="automation-disable-after-input"
-              type="date"
-              value={disableAfterStr}
-              onChange={(e) => setDisableAfterStr(e.target.value)}
-            />
-          </div>
+              {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
+                <div className={styles.fieldHint}>
+                  <T>
+                    Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask
+                    before edits and commands.
+                  </T>
+                </div>
+              )}
+
+              {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
+                <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
+                  <T>
+                    Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an
+                    isolated Git worktree.
+                  </T>
+                </div>
+              )}
+
+              {workspaceMode === "project" && isolation === "worktree" && continuity === "newTask" && (
+                <Checkbox
+                  checked={autoCleanWorktree}
+                  onChange={setAutoCleanWorktree}
+                  label="Auto-delete temporary worktree when the run makes zero file changes"
+                />
+              )}
+
+              <div className={styles.fieldRow}>
+                <div className={styles.fieldGroup}>
+                  <span className={styles.fieldLabel}>
+                    <T>Missed Schedule Policy</T>
+                  </span>
+                  <Select
+                    aria-label={tx("Missed Schedule Policy")}
+                    value={misfirePolicy}
+                    options={MISFIRE_OPTIONS}
+                    onChange={setMisfirePolicy}
+                  />
+                </div>
+
+                <div className={styles.fieldGroup}>
+                  <label className={styles.fieldLabel} htmlFor="automation-max-runs-input">
+                    <T>Stop After Runs (optional)</T>
+                  </label>
+                  <Input
+                    id="automation-max-runs-input"
+                    type="number"
+                    min={1}
+                    value={maxRunsStr}
+                    onChange={(e) => setMaxRunsStr(e.target.value)}
+                    placeholder="50"
+                  />
+                </div>
+              </div>
+
+              <div className={styles.fieldRow}>
+                <div className={styles.fieldGroup}>
+                  <label className={styles.fieldLabel} htmlFor="automation-disable-after-input">
+                    <T>Disable After Date (optional)</T>
+                  </label>
+                  <Input
+                    id="automation-disable-after-input"
+                    type="date"
+                    value={disableAfterStr}
+                    onChange={(e) => setDisableAfterStr(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </Dialog>
