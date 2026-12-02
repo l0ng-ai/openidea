@@ -64,6 +64,11 @@ export interface SdkFieldProps {
   minJava?: number | null;
   /** The configured value no longer exists (PyCharm's "Invalid" SDK): kept selectable, marked as such. */
   invalid?: boolean;
+  /**
+   * Let the user type a path the detection did not find. IDEA's editable combo for a home
+   * directory (Maven, Gradle): the typed path becomes the value.
+   */
+  typedPath?: boolean;
 }
 
 /** The "Download JDK…" entry of JDK combos (not a value). */
@@ -83,6 +88,7 @@ export function SdkField({
   optionIcon,
   minJava,
   invalid,
+  typedPath,
   ...aria
 }: SdkFieldProps) {
   const { list, loading, refresh } = useDetected(kind);
@@ -122,6 +128,10 @@ export function SdkField({
         value={value}
         options={options}
         onChange={(v) => (v === DOWNLOAD_JDK ? setDownloading(true) : onChange(v))}
+        searchable={typedPath}
+        customOption={
+          typedPath ? (query) => ({ value: query, label: tildify(query), detail: "typed path", keywords: "custom" }) : undefined
+        }
         aria-label={aria["aria-label"]}
         placeholder={loading ? "Detecting…" : "<No interpreter>"}
       />
