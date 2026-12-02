@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Files above this size open with reduced editor features.
+/// Default size limit for callers loading text without project editor settings.
 pub const LARGE_FILE_THRESHOLD: u64 = 5 * 1024 * 1024;
 /// Files above this size open read-only.
 pub const READ_ONLY_THRESHOLD: u64 = 50 * 1024 * 1024;
@@ -226,19 +226,9 @@ fn archive_bytes(path: &Path) -> IdeResult<Option<(Vec<u8>, f64)>> {
     crate::read_archive_entry(&archive, &entry).map(Some)
 }
 
-pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
-    if let Some((bytes, mtime_ms)) = archive_bytes(path)? {
-        let len = bytes.len() as u64;
-        let (text, enc, has_bom, binary) = decode_owned(bytes);
-        return Ok(LoadedText {
-            text,
-            encoding: encoding_label(enc),
-            has_bom,
-            binary,
-            large: len > LARGE_FILE_THRESHOLD,
-            too_large: len > READ_ONLY_THRESHOLD,
-            mtime_ms,
-        });
+fn source_bytes(path: &Path) -> IdeResult<(Vec<u8>, f64)> {
+    if let Some(entry) = archive_bytes(path)? {
+        return Ok(entry);
     }
     let meta = fs::metadata(path)?;
     if meta.is_dir() {
@@ -251,17 +241,22 @@ pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
             meta.len() / (1024 * 1024)
         )));
     }
-    let bytes = fs::read(path)?;
+    Ok((fs::read(path)?, mtime_ms(&meta)))
+}
+
+pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
+    let (bytes, mtime_ms) = source_bytes(path)?;
     let len = bytes.len() as u64;
     let (text, enc, has_bom, binary) = decode_owned(bytes);
     Ok(LoadedText {
+        source_bytes: len,
         text,
         encoding: encoding_label(enc),
         has_bom,
         binary,
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
-        mtime_ms: mtime_ms(&meta),
+        mtime_ms,
     })
 }
 
@@ -300,6 +295,7 @@ pub(crate) fn load_text_bounded(
         return Err(IdeError::invalid("decoded document is too large"));
     }
     Ok(LoadedText {
+        source_bytes: len,
         text,
         encoding: encoding_label(enc),
         has_bom,
@@ -315,21 +311,23 @@ pub(crate) fn load_text_bounded(
 pub(crate) fn load_text_as(path: &Path, encoding: &str) -> IdeResult<LoadedText> {
     let enc = Encoding::for_label(encoding.trim().as_bytes())
         .ok_or_else(|| IdeError::invalid(format!("unknown encoding {encoding:?}")))?;
-    let mut loaded = load_text(path)?;
-    let bytes = match archive_bytes(path)? {
-        Some((bytes, _)) => bytes,
-        None => fs::read(path)?,
-    };
+    let (bytes, mtime_ms) = source_bytes(path)?;
+    let len = bytes.len() as u64;
     let (body, has_bom) = match Encoding::for_bom(&bytes) {
         Some((bom_enc, len)) if bom_enc == enc => (&bytes[len..], true),
         _ => (&bytes[..], false),
     };
     let (text, _) = enc.decode_without_bom_handling(body);
-    loaded.text = text.into_owned();
-    loaded.encoding = encoding_label(enc);
-    loaded.has_bom = has_bom;
-    loaded.binary = false;
-    Ok(loaded)
+    Ok(LoadedText {
+        text: text.into_owned(),
+        source_bytes: len,
+        encoding: encoding_label(enc),
+        has_bom,
+        binary: false,
+        large: len > LARGE_FILE_THRESHOLD,
+        too_large: len > READ_ONLY_THRESHOLD,
+        mtime_ms,
+    })
 }
 
 /// Encodes `text` to bytes in `encoding` (a WHATWG label). Fails rather than

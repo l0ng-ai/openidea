@@ -47,6 +47,13 @@ async function editor(extensions: Extension[]) {
 }
 
 describe("semantic decorations vs the syntax highlighter", () => {
+  it("skips semantic highlighting for documents above the backend's code insight limit", async () => {
+    vi.useFakeTimers();
+    const view = await editor([semanticExtension({ large: true })]);
+    expect(lspSemanticTokens).not.toHaveBeenCalled();
+    expect(view.contentDOM.querySelector(".cm-sem-property")).toBeNull();
+  });
+
   it("keeps semantic roles inside supplemental backend syntax marks", async () => {
     vi.useFakeTimers();
     const view = await editor([syntaxHighlightField, syntaxHighlighting(openideaHighlightStyle), semanticExtension()]);

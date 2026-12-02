@@ -1127,12 +1127,12 @@ export function registerEditorActions(): () => void {
       icon: "paste",
     }),
     // Copy once in the format Settings › Editor › General › Rich-Text Copy doesn't give.
-    text("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
+    caret("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
       category: "Edit",
       icon: "copy",
       keywords: ["without formatting", "rich text"],
     }),
-    text("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
+    caret("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
       category: "Edit",
       icon: "copy",
       keywords: ["html", "syntax colors", "formatting"],

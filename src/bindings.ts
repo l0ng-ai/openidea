@@ -8681,10 +8681,12 @@ export type DocumentInfo = {
 	 */
 	canReloadEncoding: boolean,
 	/**
-	 *  Marks files above `ide_vfs::LARGE_FILE_THRESHOLD` for reduced editor
+	 *  Marks files above the editor's code insight size limit for reduced editor
 	 *  features such as disabling language servers and folding.
 	 */
 	large?: boolean,
+	/**  File exceeds the hard editing limit independently of the code insight preference. */
+	tooLarge?: boolean,
 	/**  Effective `.editorconfig` properties, when any section applies. */
 	editorconfig?: EditorConfigProps | null,
 	/**
@@ -8928,6 +8930,8 @@ export type EditorSettings = EditorSettings_Serialize | EditorSettings_Deseriali
 export type EditorSettings_Deserialize = {
 	fontFamily?: string,
 	fontSize?: number | null,
+	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
+	maxCodeInsightFileSizeMb?: number,
 	lineHeight?: number | null,
 	tabSize?: number,
 	insertSpaces?: boolean,
@@ -8988,6 +8992,8 @@ export type EditorSettings_Deserialize = {
 export type EditorSettings_Serialize = {
 	fontFamily: string,
 	fontSize: number | null,
+	/**  Largest document (in MiB) eligible for syntax analysis and language-server features. */
+	maxCodeInsightFileSizeMb: number,
 	lineHeight: number | null,
 	tabSize: number,
 	insertSpaces: boolean,
@@ -12484,6 +12490,8 @@ export type MavenSettings = {
 	activeProfiles?: string,
 	/**  Delegate IDE build/run actions to Maven: launches build with Maven (`javac`) instead of jdtls (ECJ). */
 	delegateBuild?: boolean,
+	/**  Maven goals (`groupId:artifactId:goal`) the IDE may skip in compile phases. Empty by default. */
+	ignoredCompileGoals?: string[],
 	/**
 	 *  Download `-sources.jar` of dependencies when the Java language server imports the
 	 *  project (jdtls `java.maven.downloadSources`). Off: sources are fetched on demand

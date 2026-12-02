@@ -58,7 +58,6 @@ import {
   readOnlyExtension,
   stickyExtension,
   wrapExtension,
-  HEAVY_LIMIT,
 } from "../cm/setup";
 import { localAppearanceField, setMethodLines, softWrapActive } from "../cm/prefs";
 import type { EditorSlot } from "./slot";
@@ -114,7 +113,7 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "readOnly" | "library" | null;
+export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | "library" | null;
 
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
@@ -156,11 +155,10 @@ function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
   if (isLibraryPath(info.path)) return "library";
-  if (!info.readOnly) return null;
-  if (!info.text.length) return "binary";
-  // The backend makes files above its size limit read-only and flags them `large`.
-  if (info.large) return "tooLarge";
-  return "readOnly";
+  if (info.readOnly && !info.text.length) return "binary";
+  if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
+  if (info.large) return "codeInsightDisabled";
+  return info.readOnly ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -301,8 +299,8 @@ export class DocModel {
   editorconfig: EditorConfigProps | null = null;
   desc: LanguageDescription | null;
   language: LanguageSupport | null;
-  /** Too large for language support (no CodeMirror language, backend highlighting only). */
-  private large: boolean;
+  /** The backend's code insight size decision when the document was opened. */
+  private readonly large: boolean;
   /** The backend's mode for this file over its language's (an Angular project's templates). */
   private ownUiMode: string | null;
   lastFocused: EditorSlot | null = null;
@@ -328,13 +326,11 @@ export class DocModel {
     this.virtual = !!info.uri && !isUntitledUri(info.path);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
-    // `large`: the backend skips LSP and syntax trees for it; heavy UI features follow.
-    const large = !!info.large || info.text.length > HEAVY_LIMIT;
-    this.large = large;
+    this.large = !!info.large;
     // The document's own mode (an Angular project's templates) wins over the language's.
     this.ownUiMode = info.uiMode ?? null;
     const uiMode = this.ownUiMode ?? this.info?.uiMode ?? null;
-    this.desc = large ? null : findLanguageDescription(uiMode, info.path);
+    this.desc = this.large ? null : findLanguageDescription(uiMode, info.path);
     this.language = loadedSupport(this.desc);
     this.meta = {
       doc: info.id,
@@ -429,6 +425,7 @@ export class DocModel {
       language: this.meta.language,
       uiMode: this.meta.uiMode,
       readOnly: this.meta.readOnly,
+      ...(this.large ? { large: true } : {}),
       ...(this.virtual ? { virtual: true } : {}),
     };
   }
@@ -698,7 +695,7 @@ export class DocModel {
   // --- background refresh (folding ranges, outline) -------------------------
 
   scheduleRefresh(delay = REFRESH_DELAY) {
-    if (this.meta.banner === "binary" || this.meta.banner === "tooLarge") return;
+    if (this.large || this.meta.banner === "binary") return;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => void this.refresh(), delay);
   }
