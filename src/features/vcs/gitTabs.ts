@@ -53,6 +53,8 @@ export interface GitTabsInput extends StashTabsInput {
   /** Modal commit interface: the Git window also shows the local changes, shelves and stashes. */
   modal: boolean;
   logTabs: readonly LogTab[];
+  /** The project has a Subversion working copy: its information has a tab, as in IDEA. */
+  workingCopies?: boolean;
 }
 
 export function gitTabs(input: GitTabsInput): ContentTab[] {
@@ -64,6 +66,7 @@ export function gitTabs(input: GitTabsInput): ContentTab[] {
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
     { id: "console", label: "Console" },
     ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
+    ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
   ];
 }
 

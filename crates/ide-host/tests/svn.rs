@@ -217,6 +217,10 @@ async fn a_working_copy_through_the_shared_commands() {
     svn::svn_unlock(&host, "main", vec![a.clone()], false).await.unwrap();
     let info = svn::svn_repository_info(&host, "main", None).await.unwrap();
     assert!(info.url.ends_with("/repo/trunk"), "{}", info.url);
+    // What the Working Copies tab shows (issue #7433).
+    assert!(info.root_url.ends_with("/repo") && !info.uuid.is_empty(), "{} {}", info.root_url, info.uuid);
+    assert_eq!(info.depth, "infinity");
+    assert!(info.format.is_none() || info.format.as_deref().is_some_and(|f| f.starts_with("1.")), "{:?}", info.format);
     svn::svn_cleanup(&host, "main", None).await.unwrap();
     assert!(svn::svn_version(&host, "main", String::new()).await.unwrap().version.is_some());
     let fresh = fx.base.join("fresh");
