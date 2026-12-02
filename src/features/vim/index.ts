@@ -43,11 +43,13 @@ export function activate(): () => void {
       setContext("vim.mode", "");
       contribution?.();
       contribution = null;
+      void engine?.then((e) => e.setLineNumberOptionsActive(false));
       return;
     }
     const e = await loadEngine();
     if (!rcApplied) await reloadRc(true).catch((err) => console.error("vimrc failed", err));
     if (gen !== generation || contribution) return;
+    e.setLineNumberOptionsActive(true);
     contribution = registerEditorContribution({
       id: "vim",
       order: 0,
