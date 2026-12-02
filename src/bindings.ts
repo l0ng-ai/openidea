@@ -2087,7 +2087,8 @@ export const commands = {
 	sdkDetect: (kind: SdkKind) => typedError<Sdk[], IdeError>(__TAURI_INVOKE("sdk_detect", { kind })),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
-	 *  search path when `path` is empty; `None` when there is no Flutter SDK.
+	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
+	 *  the Welcome screen, as the SDK list.
 	 */
 	sdkFlutterAt: (path: string) => typedError<{
 	/**  SDK root (not part of Flutter's answer). */
@@ -2096,7 +2097,10 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
-	/**  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. */
+	/**
+	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
+	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
+	 */
 	sdkJdkAt: (path: string) => typedError<{
 	/**
 	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
@@ -2116,7 +2120,10 @@ export const commands = {
 	/**  Rust standard library sources, Go default GOPATH. */
 	extra: IpcPath | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_jdk_at", { path })),
-	/**  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path. */
+	/**
+	 *  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.
+	 *  Also from Settings on the Welcome screen (the PHP interpreter).
+	 */
 	sdkLocateTools: (names: string[], near: string | null) => typedError<LocatedTools, IdeError>(__TAURI_INVOKE("sdk_locate_tools", { names, near })),
 	/**  The Composer project `path` belongs to, when its dependencies need `composer install`. */
 	sdkPhpComposerInstall: (path: string) => typedError<{
@@ -2129,7 +2136,7 @@ export const commands = {
 	sdkPhpLanguageLevel: (path: string) => typedError<PhpLanguageLevels, IdeError>(__TAURI_INVOKE("sdk_php_language_level", { path })),
 	/**
 	 *  The version of the PHP interpreter `php` and of the Xdebug it loads, run in `cwd` (default: the
-	 *  project root).
+	 *  project root). Also from Settings on the Welcome screen.
 	 */
 	sdkPhpXdebug: (php: string, cwd: string | null) => typedError<PhpXdebug, IdeError>(__TAURI_INVOKE("sdk_php_xdebug", { php, cwd })),
 	/**
