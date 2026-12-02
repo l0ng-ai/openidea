@@ -4,6 +4,11 @@
   max-width: 760px;
 }
 
+.alignedFields button[aria-haspopup="listbox"] {
+  width: min(320px, 100%);
+  min-width: 0;
+}
+
 .check {
   display: flex;
   align-items: center;
