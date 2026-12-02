@@ -1138,4 +1138,7 @@ fn a_base_size_without_pristine_copies() {
     let a = bare.root().join("a.bin");
     std::fs::write(&a, "12").unwrap();
     assert_eq!(bare.file_size_at(&a, Some("HEAD")).unwrap(), Some(7));
+    // Moved and not committed: its base is the source's (second review of #7266, item 5).
+    repo.svn(bare.root(), &["move", "-q", "a.bin", "moved.bin"]);
+    assert_eq!(bare.file_size_at(&bare.root().join("moved.bin"), Some("HEAD")).unwrap(), Some(7));
 }

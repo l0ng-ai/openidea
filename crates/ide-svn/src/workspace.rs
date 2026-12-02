@@ -511,10 +511,9 @@ impl WorkingCopy {
                     return Ok(Some(meta.len()));
                 }
                 // No pristine copy (svn 1.15's `--store-pristine=no`): the server's size of the
-                // file at its base revision.
-                let Some(rev) = info.revision else { return Ok(None) };
-                let at = format!("{}@{rev}", info.url);
-                match self.remote(&[args(["list", "--xml", "--"]), vec![at.into()]].concat(), None) {
+                // file's base, found through its local path (a moved file follows its history).
+                let argv = [args(["list", "--xml", "-r", "BASE"]), vec![target(path)]].concat();
+                match self.remote(&argv, None) {
                     Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
                     Err(e) if is_absent(&e) => Ok(None),
                     Err(e) => Err(e),
