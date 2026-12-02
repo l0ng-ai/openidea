@@ -315,6 +315,19 @@ export const DEFAULT_SETTINGS: ValidSettings = {
       providers: {},
       entries: {},
     },
+    plugins: {
+      marketplaces: [],
+      entries: {},
+    },
+    automations: {
+      autoStartService: false,
+      keepAliveInBackground: true,
+      keepRemoteDaemonAlive: true,
+      preventSleep: "ac",
+      misfirePolicy: "runOnce",
+      autoCleanWorktrees: true,
+      maxDirtyWorktrees: 5,
+    },
   },
   mcpServer: {
     enabled: false,
@@ -416,6 +429,38 @@ function agentMemorySettings(v: unknown): Required<AgentSettings>["memory"] {
     autoMemory: oneOf(m.autoMemory, autoModes, "inherit"),
     providers,
     entries,
+  };
+}
+
+function agentPluginSettings(v: unknown): Required<AgentSettings>["plugins"] {
+  const p = obj(v);
+  const marketplaces = stringList(p.marketplaces);
+  const entries: NonNullable<Required<AgentSettings>["plugins"]["entries"]> = {};
+  for (const [id, raw] of Object.entries(obj(p.entries))) {
+    if (!id.trim()) continue;
+    const r = obj(raw);
+    const config = stringMap(r.config);
+    entries[id] = {
+      ...(Object.keys(config).length ? { config } : {}),
+    };
+  }
+  return {
+    marketplaces,
+    entries,
+  };
+}
+
+function agentAutomationSettings(v: unknown): Required<Required<AgentSettings>["automations"]> {
+  const a = obj(v);
+  const d = DEFAULT_SETTINGS.agents.automations;
+  return {
+    autoStartService: bool(a.autoStartService, d.autoStartService ?? false),
+    keepAliveInBackground: bool(a.keepAliveInBackground, d.keepAliveInBackground ?? true),
+    keepRemoteDaemonAlive: bool(a.keepRemoteDaemonAlive, d.keepRemoteDaemonAlive ?? true),
+    preventSleep: oneOf(a.preventSleep, ["ac", "always", "never"] as const, d.preventSleep ?? "ac"),
+    misfirePolicy: oneOf(a.misfirePolicy, ["runOnce", "skip"] as const, d.misfirePolicy ?? "runOnce"),
+    autoCleanWorktrees: bool(a.autoCleanWorktrees, d.autoCleanWorktrees ?? true),
+    maxDirtyWorktrees: num(a.maxDirtyWorktrees, d.maxDirtyWorktrees ?? 5, { min: 1, max: 50 }, true),
   };
 }
 
@@ -587,6 +632,8 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       mcpServers: agentMcpServers(agents.mcpServers),
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
+      plugins: agentPluginSettings(agents.plugins),
+      automations: agentAutomationSettings(agents.automations),
     },
     mcpServer: {
       enabled: bool(obj(root.mcpServer).enabled, d.mcpServer.enabled),

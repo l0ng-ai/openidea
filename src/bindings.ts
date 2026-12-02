@@ -15,6 +15,31 @@ export const commands = {
 	/**  Answers a non-blocking question, without cancelling the current turn. */
 	agentAnswerQuestion: (task: string, question: string, answer: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_answer_question", { task, question, answer })),
 	agentArchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_archive", { task })),
+	/**  Deletes an automation and its run history entries. */
+	agentAutomationDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_delete", { id })),
+	/**  Exports automation `id` into portable `.automation.md` text. */
+	agentAutomationExportMarkdown: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("agent_automation_export_markdown", { id })),
+	/**  Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`. */
+	agentAutomationImportMarkdown: (markdown: string, chatOnly: boolean, provider: string) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_import_markdown", { markdown, chatOnly, provider })),
+	/**  Marks one run, one automation's runs, or all runs in the current window's scope as read. */
+	agentAutomationMarkRead: (runId: string | null, automationId: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_automation_mark_read", { runId, automationId })),
+	/**  Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true). */
+	agentAutomationPauseAll: (allProjects: boolean) => typedError<number, IdeError>(__TAURI_INVOKE("agent_automation_pause_all", { allProjects })),
+	/**  Previews the next `count` firing timestamps (epoch ms) for a schedule trigger. */
+	agentAutomationPreviewSchedule: (trigger: AutomationTrigger, count: number | null) => typedError<(number | null)[], IdeError>(__TAURI_INVOKE("agent_automation_preview_schedule", { trigger, count })),
+	/**  Immediately triggers a manual run of automation `id`. */
+	agentAutomationRunNow: (id: string) => typedError<AutomationRun_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_run_now", { id })),
+	/**  Lists paginated automation run history. */
+	agentAutomationRuns: (automationId: string | null, cursor: number | null, limit: number | null) => typedError<AutomationRunsPage_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_runs", { automationId, cursor, limit })),
+	/**  Creates or updates an [`AgentAutomation`]. Project-scoped automations require a trusted project. */
+	agentAutomationSave: (input: SaveAutomationInput_Deserialize) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_save", { input })),
+	/**  Enables or pauses an automation schedule. */
+	agentAutomationSetEnabled: (id: string, enabled: boolean) => typedError<AgentAutomation_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_set_enabled", { id, enabled })),
+	/**
+	 *  Returns the current project's automations, first page of run history, active session schedules,
+	 *  and scheduler/boot-service status.
+	 */
+	agentAutomationSnapshot: (remote: boolean) => typedError<AutomationSnapshot_Serialize, IdeError>(__TAURI_INVOKE("agent_automation_snapshot", { remote })),
 	/**  Content of `path` as `view` compares it (without: when the task started), the left side of its diff. */
 	agentBaseText: (task: string, path: IpcPath, view: 
 /**  Everything since the commit the task started from. */
@@ -92,22 +117,22 @@ export const commands = {
 	/**  Discovers external MCP configuration files on disk (CLI user configs + workspace `.mcp.json`). */
 	agentMcpDiscoverSources: () => typedError<McpExternalSource[], IdeError>(__TAURI_INVOKE("agent_mcp_discover_sources")),
 	/**  Copies MCP servers from `.mcp.json` and `.vscode/mcp.json` into the workspace settings once. */
-	agentMcpImport: () => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_import")),
+	agentMcpImport: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import")),
 	/**  Imports selected servers from discovered external MCP configuration files into User or Workspace scope. */
-	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
+	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
 	/**  Lists configured and discovered MCP servers across User, Workspace, Plugin, and Built-In scopes. */
-	agentMcpList: () => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
+	agentMcpList: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
 	/**  Removes a User or Workspace MCP server and returns the updated list. */
-	agentMcpRemove: (id: string) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
+	agentMcpRemove: (id: string) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
 	/**  Creates or updates a User or Workspace MCP server and returns the updated list. */
-	agentMcpSave: (input: McpServerInput) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_save", { input })),
+	agentMcpSave: (input: McpServerInput) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_save", { input })),
 	/**
 	 *  Parses and saves one or more MCP servers from a pasted JSON snippet (`{"mcpServers": {...}}` or
 	 *  single server object).
 	 */
-	agentMcpSaveJson: (scope: McpScope, rawJson: string, fallbackName: string | null, agents: string[]) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_save_json", { scope, rawJson, fallbackName, agents })),
+	agentMcpSaveJson: (scope: McpScope, rawJson: string, fallbackName: string | null, agents: string[]) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_save_json", { scope, rawJson, fallbackName, agents })),
 	/**  Enables or disables an MCP server and returns the updated list. */
-	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
+	agentMcpSetEnabled: (id: string, enabled: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_set_enabled", { id, enabled })),
 	/**  Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`). */
 	agentMcpTest: (id: string) => typedError<McpProbeResult, IdeError>(__TAURI_INVOKE("agent_mcp_test", { id })),
 	/**  Creates a new instruction or path-scoped rule file on disk. */
@@ -133,6 +158,20 @@ export const commands = {
 	 *  never modifying the file on disk.
 	 */
 	agentMemorySetMode: (id: string, scope: McpScope, mode: AgentMemoryMode, agents: string[]) => typedError<AgentMemoryCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_memory_set_mode", { id, scope, mode, agents })),
+	/**  Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`. */
+	agentPluginsAddMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_add_marketplace", { scope, source })),
+	/**  Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest). */
+	agentPluginsBrowseMarketplace: (source: string, request: RequestId) => typedError<AgentMarketplaceBrowseResult_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_browse_marketplace", { source, request })),
+	/**  Atomically installs a previewed agent plugin into the selected harness's native plugin directory. */
+	agentPluginsInstall: (input: InstallAgentPluginRequest, request: RequestId) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_install", { input, request })),
+	/**  Lists all discovered agent plugin bundles, registered/discovered marketplaces, and projection counts. */
+	agentPluginsList: () => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_list")),
+	/**  Previews an agent plugin bundle from GitHub or a local folder before installation, scanning files and capabilities. */
+	agentPluginsPreview: (source: string, subpath: string | null, marketplace: string | null, request: RequestId) => typedError<AgentPluginPreview_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_preview", { source, subpath, marketplace, request })),
+	/**  Removes a registered marketplace source from `scope`. */
+	agentPluginsRemoveMarketplace: (scope: McpScope, source: string) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_remove_marketplace", { scope, source })),
+	/**  Enables or disables an installed plugin in that harness's native configuration. */
+	agentPluginsSetEnabled: (id: string, scope: McpScope, enabled: boolean, approveCapabilities: boolean, capabilityHash: string | null) => typedError<AgentPluginCatalog_Serialize, IdeError>(__TAURI_INVOKE("agent_plugins_set_enabled", { id, scope, enabled, approveCapabilities, capabilityHash })),
 	/**  Wakes any task waiting in the transient network outage loop so reachability is probed now. */
 	agentPokeNetwork: () => typedError<null, IdeError>(__TAURI_INVOKE("agent_poke_network")),
 	/**  Probes Copilot's model catalog for a staged GitHub account without persisting until Apply. */
@@ -197,6 +236,14 @@ export const commands = {
 "lastTurn" | null) => typedError<null, IdeError>(__TAURI_INVOKE("agent_rollback_changes", { task, paths, view })),
 	/**  Sends a queued message now, interrupting the current turn. */
 	agentSendQueuedNow: (task: string, queued: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_send_queued_now", { task, queued })),
+	/**  Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session. */
+	agentSessionScheduleCreate: (input: CreateSessionScheduleInput) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_create", { input })),
+	/**  Cancels and deletes an in-session `Send Later` or `/loop` schedule. */
+	agentSessionScheduleDelete: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_delete", { id })),
+	/**  Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately. */
+	agentSessionScheduleRunNow: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_session_schedule_run_now", { id })),
+	/**  Pauses or resumes an in-session `/loop` or `Send Later` schedule. */
+	agentSessionScheduleSetPaused: (id: string, paused: boolean) => typedError<SessionSchedule_Serialize, IdeError>(__TAURI_INVOKE("agent_session_schedule_set_paused", { id, paused })),
 	/**  Sets additional launch arguments for a built-in ACP agent; an empty list resets them. */
 	agentSetAdditionalArgs: (id: string, args: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_additional_args", { id, args })),
 	/**  Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close. */
@@ -254,7 +301,7 @@ export const commands = {
 	agentSubscribe: (onEvent: Channel<AgentEvent_Deserialize>, subscriber: string) => typedError<AgentTask_Serialize[], IdeError>(__TAURI_INVOKE("agent_subscribe", { onEvent, subscriber })),
 	agentUnarchive: (task: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unarchive", { task })),
 	/**  Drops a queued message and returns it (to edit it). */
-	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
+	agentUnqueue: (task: string, queued: string) => typedError<AgentQueued_Serialize, IdeError>(__TAURI_INVOKE("agent_unqueue", { task, queued })),
 	/**  Stops the events of a window that closed. */
 	agentUnsubscribe: (subscriber: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_unsubscribe", { subscriber })),
 	/**  Locate Duplicates over the files of `scope`. */
@@ -824,6 +871,12 @@ export const commands = {
 	 *  the next request.
 	 */
 	flutterWidgetPreviewUrl: () => typedError<string, IdeError>(__TAURI_INVOKE("flutter_widget_preview_url")),
+	/**
+	 *  Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+	 *  Rejects relative paths, `..` parent traversal, and paths outside those roots before touching
+	 *  the filesystem, and rejects symlink targets that canonicalize outside those roots.
+	 */
+	fsCanonicalize: (path: string) => typedError<IpcPath, IdeError>(__TAURI_INVOKE("fs_canonicalize", { path })),
 	fsCompareDirectories: (left: string, right: string, mode: DirectoryCompareMode, request: RequestId, onProgress: Channel<DirectoryCompareProgress>) => typedError<DirectoryCompareEntry[], IdeError>(__TAURI_INVOKE("fs_compare_directories", { left, right, mode, request, onProgress })),
 	fsCopy: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_copy", { from, to })),
 	fsCopyMerge: (sourceRoot: string, destinationRoot: string, path: string, overwrite: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("fs_copy_merge", { sourceRoot, destinationRoot, path, overwrite })),
@@ -1113,6 +1166,12 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	lspGotoImplementation: (request: RequestId, doc: DocId, pos: Pos, onPartial: Channel<Location[]>) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto_implementation", { request, doc, pos, onPartial })),
+	/**
+	 *  Go-to `kind` (declaration, definition) of the symbols at `positions`, one list per position:
+	 *  the editor's "implements" gutter markers for languages without a type hierarchy (Rust).
+	 *  Cancel with `cancel_request(request)`.
+	 */
+	lspGotos: (request: RequestId, doc: DocId, kind: GotoKind, positions: Pos[]) => typedError<Location[][], IdeError>(__TAURI_INVOKE("lsp_gotos", { request, doc, kind, positions })),
 	/**  The class at `pos` and the members Pull Members Up / Push Members Down can move. */
 	lspHierarchyMembers: (request: RequestId, doc: DocId, pos: Pos, kind: HierarchyRefactoring) => typedError<HierarchyMembers, IdeError>(__TAURI_INVOKE("lsp_hierarchy_members", { request, doc, pos, kind })),
 	/**  Checks Pull Members Up / Push Members Down and computes the edit without applying it. */
@@ -2035,7 +2094,8 @@ export const commands = {
 	sdkDetect: (kind: SdkKind) => typedError<Sdk[], IdeError>(__TAURI_INVOKE("sdk_detect", { kind })),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
-	 *  search path when `path` is empty; `None` when there is no Flutter SDK.
+	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
+	 *  the Welcome screen, as the SDK list.
 	 */
 	sdkFlutterAt: (path: string) => typedError<{
 	/**  SDK root (not part of Flutter's answer). */
@@ -2044,7 +2104,10 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
-	/**  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. */
+	/**
+	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
+	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
+	 */
 	sdkJdkAt: (path: string) => typedError<{
 	/**
 	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
@@ -2064,7 +2127,10 @@ export const commands = {
 	/**  Rust standard library sources, Go default GOPATH. */
 	extra: IpcPath | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_jdk_at", { path })),
-	/**  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path. */
+	/**
+	 *  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.
+	 *  Also from Settings on the Welcome screen (the PHP interpreter).
+	 */
 	sdkLocateTools: (names: string[], near: string | null) => typedError<LocatedTools, IdeError>(__TAURI_INVOKE("sdk_locate_tools", { names, near })),
 	/**  The Composer project `path` belongs to, when its dependencies need `composer install`. */
 	sdkPhpComposerInstall: (path: string) => typedError<{
@@ -2077,7 +2143,7 @@ export const commands = {
 	sdkPhpLanguageLevel: (path: string) => typedError<PhpLanguageLevels, IdeError>(__TAURI_INVOKE("sdk_php_language_level", { path })),
 	/**
 	 *  The version of the PHP interpreter `php` and of the Xdebug it loads, run in `cwd` (default: the
-	 *  project root).
+	 *  project root). Also from Settings on the Welcome screen.
 	 */
 	sdkPhpXdebug: (php: string, cwd: string | null) => typedError<PhpXdebug, IdeError>(__TAURI_INVOKE("sdk_php_xdebug", { php, cwd })),
 	/**
@@ -2899,6 +2965,11 @@ export const commands = {
 	path: string,
 } | null>("wsl_resolve", { path }),
 	/**
+	 *  The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
+	 *  Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+	 */
+	xcodeAppIcon: () => __TAURI_INVOKE<string | null>("xcode_app_icon"),
+	/**
 	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
 	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
 	 */
@@ -3024,6 +3095,132 @@ export type AgentAutoMemoryStatus_Serialize = {
 	supportsAutoControl: boolean,
 	supportsFileExclusion: boolean,
 	supportsReset: boolean,
+};
+
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation = AgentAutomation_Serialize | AgentAutomation_Deserialize;
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings = AgentAutomationSettings_Serialize | AgentAutomationSettings_Deserialize;
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings_Deserialize = {
+	/**
+	 *  Automatically register the headless login/boot scheduler service while at least one
+	 *  automation is enabled, and unregister it when none remain enabled.
+	 */
+	autoStartService?: boolean,
+	/**
+	 *  Keep the local OpenIDEA host alive in the background when windows close while local
+	 *  automations are enabled.
+	 */
+	keepAliveInBackground?: boolean,
+	/**  Prevent system idle sleep while an automated turn is running. */
+	preventSleep?: AutomationPreventSleep,
+	/**  Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot. */
+	misfirePolicy?: AutomationMisfirePolicy,
+	/**
+	 *  Keep `openidea-server --daemon` alive across disconnects while the remote host has
+	 *  enabled scheduled automations.
+	 */
+	keepRemoteDaemonAlive?: boolean,
+	/**
+	 *  Automatically remove temporary automation worktrees when a run finishes with zero diff
+	 *  and zero commits.
+	 */
+	autoCleanWorktrees?: boolean,
+	/**
+	 *  Maximum retained non-clean automation worktrees per automation before pruning oldest
+	 *  finished ones.
+	 */
+	maxDirtyWorktrees?: number,
+};
+
+/**  Agent automation and headless scheduler settings (`[agents.automations]`). */
+export type AgentAutomationSettings_Serialize = {
+	/**
+	 *  Automatically register the headless login/boot scheduler service while at least one
+	 *  automation is enabled, and unregister it when none remain enabled.
+	 */
+	autoStartService: boolean,
+	/**
+	 *  Keep the local OpenIDEA host alive in the background when windows close while local
+	 *  automations are enabled.
+	 */
+	keepAliveInBackground: boolean,
+	/**  Prevent system idle sleep while an automated turn is running. */
+	preventSleep: AutomationPreventSleep,
+	/**  Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot. */
+	misfirePolicy: AutomationMisfirePolicy,
+	/**
+	 *  Keep `openidea-server --daemon` alive across disconnects while the remote host has
+	 *  enabled scheduled automations.
+	 */
+	keepRemoteDaemonAlive: boolean,
+	/**
+	 *  Automatically remove temporary automation worktrees when a run finishes with zero diff
+	 *  and zero commits.
+	 */
+	autoCleanWorktrees: boolean,
+	/**
+	 *  Maximum retained non-clean automation worktrees per automation before pruning oldest
+	 *  finished ones.
+	 */
+	maxDirtyWorktrees: number,
+};
+
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation_Deserialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Deserialize,
+	continuity: AutomationContinuity,
+	lastTaskId?: string | null,
+	provider: string,
+	config?: AgentConfigChoice[],
+	permissions?: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+	nextRunMs?: number | null,
+	pausedReason?: string | null,
+	runCount?: number,
+	unreadRuns?: number,
+	createdMs: number | null,
+	updatedMs: number | null,
+};
+
+/**  Persistent automation definition owned by `ide-host`. */
+export type AgentAutomation_Serialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Serialize,
+	continuity: AutomationContinuity,
+	lastTaskId?: string | null,
+	provider: string,
+	config: AgentConfigChoice[],
+	permissions: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+	nextRunMs?: number | null,
+	pausedReason?: string | null,
+	runCount: number,
+	unreadRuns: number,
+	createdMs: number | null,
+	updatedMs: number | null,
 };
 
 /**  A task the agent runs in the background while the conversation goes on. */
@@ -3402,6 +3599,76 @@ export type AgentLimit = {
 /**  Output and completion of an interactive sign-in PTY started by the IDE. */
 export type AgentLoginEvent = { type: "output"; data: string } | { type: "exited"; code: number | null };
 
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult = AgentMarketplaceBrowseResult_Serialize | AgentMarketplaceBrowseResult_Deserialize;
+
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult_Deserialize = {
+	source: string,
+	marketplaceName: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	candidates: AgentMarketplaceCandidate_Deserialize[],
+};
+
+/**  Result of browsing a marketplace (`owner/repo`, local marketplace path, or direct plugin repo). */
+export type AgentMarketplaceBrowseResult_Serialize = {
+	source: string,
+	marketplaceName: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	candidates: AgentMarketplaceCandidate_Serialize[],
+};
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate = AgentMarketplaceCandidate_Serialize | AgentMarketplaceCandidate_Deserialize;
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate_Deserialize = {
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	marketplace?: string | null,
+	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
+	sourceSpec: string,
+	subpath: string,
+	keywords?: string[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  One installable plugin entry listed inside a marketplace or repository. */
+export type AgentMarketplaceCandidate_Serialize = {
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	marketplace?: string | null,
+	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
+	sourceSpec: string,
+	subpath: string,
+	keywords?: string[],
+	alreadyInstalledUser: boolean,
+	alreadyInstalledWorkspace: boolean,
+};
+
+/**  Summary of a configured or repository-discovered plugin marketplace. */
+export type AgentMarketplaceInfo = {
+	id: string,
+	name: string,
+	source: string,
+	scope: McpScope,
+	/**  True when discovered from a harness-native marketplace/configuration file. */
+	discovered: boolean,
+};
+
 /**  An MCP server passed to coding agents in `session/new`, `session/load` and `session/fork`. */
 export type AgentMcpServer = AgentMcpServer_Serialize | AgentMcpServer_Deserialize;
 
@@ -3512,6 +3779,10 @@ export type AgentMemoryEntry_Deserialize = {
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
+	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One discovered instruction file, rule file, or learned auto-memory note. */
@@ -3539,6 +3810,10 @@ export type AgentMemoryEntry_Serialize = {
 	writable: boolean,
 	valid: boolean,
 	warnings?: string[],
+	/**  Parent agent plugin ID when this rule/instruction is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  Kind of discovered agent memory entry. */
@@ -3684,6 +3959,362 @@ export type AgentPlanItem = {
 	status: string,
 };
 
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin = AgentPlugin_Serialize | AgentPlugin_Deserialize;
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities = AgentPluginCapabilities_Serialize | AgentPluginCapabilities_Deserialize;
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities_Deserialize = {
+	skillCount: number,
+	skillNames?: string[],
+	mcpCount: number,
+	mcpNames?: string[],
+	ruleCount: number,
+	subagentCount: number,
+	commandCount: number,
+	hookFiles?: string[],
+	stdioCommands?: string[],
+	hasLsp?: boolean,
+	hasCanvasOrApp?: boolean,
+	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
+	nativeHarnesses?: string[],
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	capabilityHash?: string | null,
+	requiresConsent?: boolean,
+};
+
+/**  Summary of components and executable capabilities bundled inside an agent plugin. */
+export type AgentPluginCapabilities_Serialize = {
+	skillCount: number,
+	skillNames?: string[],
+	mcpCount: number,
+	mcpNames?: string[],
+	ruleCount: number,
+	subagentCount: number,
+	commandCount: number,
+	hookFiles?: string[],
+	stdioCommands?: string[],
+	hasLsp: boolean,
+	hasCanvasOrApp: boolean,
+	/**  Harnesses that have native non-portable components (hooks, subagents, canvases/apps, LSP) in this bundle. */
+	nativeHarnesses?: string[],
+	/**  Deterministic BLAKE3 hex digest of executable capabilities (`stdio_commands` + `hook_files` contents). */
+	capabilityHash?: string | null,
+	requiresConsent: boolean,
+};
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog = AgentPluginCatalog_Serialize | AgentPluginCatalog_Deserialize;
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog_Deserialize = {
+	plugins: AgentPluginState_Deserialize[],
+	marketplaces: AgentMarketplaceInfo[],
+	projectedSkills: number,
+	projectedMcpServers: number,
+	projectedRules: number,
+};
+
+/**  Full catalog returned to Settings › Agents › Plugins. */
+export type AgentPluginCatalog_Serialize = {
+	plugins: AgentPluginState_Serialize[],
+	marketplaces: AgentMarketplaceInfo[],
+	projectedSkills: number,
+	projectedMcpServers: number,
+	projectedRules: number,
+};
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField = AgentPluginConfigField_Serialize | AgentPluginConfigField_Deserialize;
+
+/**  Data type of a plugin `userConfig` / `variables` / `settings` option. */
+export type AgentPluginConfigFieldKind = "string" | "number" | "boolean" | "secret";
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField_Deserialize = {
+	key: string,
+	title: string,
+	description?: string,
+	kind: AgentPluginConfigFieldKind,
+	defaultValue?: string | null,
+	required?: boolean,
+	envVar?: string | null,
+	/**  Current non-sensitive value (always empty when `kind == Secret`). */
+	value?: string,
+	/**  True when a secret is stored in OS Keychain for this field. */
+	hasSecret?: boolean,
+};
+
+/**  One configurable option declared by an agent plugin (`userConfig`, `variables`, or Gemini `settings`). */
+export type AgentPluginConfigField_Serialize = {
+	key: string,
+	title: string,
+	description: string,
+	kind: AgentPluginConfigFieldKind,
+	defaultValue?: string | null,
+	required: boolean,
+	envVar?: string | null,
+	/**  Current non-sensitive value (always empty when `kind == Secret`). */
+	value: string,
+	/**  True when a secret is stored in OS Keychain for this field. */
+	hasSecret: boolean,
+};
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy = AgentPluginEntryPolicy_Serialize | AgentPluginEntryPolicy_Deserialize;
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy_Deserialize = {
+	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
+	config?: { [key in string]: string },
+};
+
+/**
+ *  One agent plugin bundle's policy in Settings › Agents › Plugins
+ *  (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+ */
+export type AgentPluginEntryPolicy_Serialize = {
+	/**  Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain. */
+	config?: { [key in string]: string },
+};
+
+/**  Manifest format(s) recognized inside an agent plugin directory. */
+export type AgentPluginFormat = 
+/**  Vendor-neutral Agent Plugins 1.0 / 1.1 (`plugin.json` with `$schema`). */
+"agentPluginsV1" | 
+/**  `.openidea/plugin.json`. */
+"openIdea" | 
+/**  `.claude-plugin/plugin.json`. */
+"claude" | 
+/**  `.plugin/plugin.json`, `.github/plugin/plugin.json`, or legacy root `plugin.json`. */
+"copilot" | 
+/**  `.codex-plugin/plugin.json`. */
+"codex" | 
+/**  `gemini-extension.json`. */
+"geminiExtension";
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget = AgentPluginInstallTarget_Serialize | AgentPluginInstallTarget_Deserialize;
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget_Deserialize = {
+	harness: string,
+	supported: boolean,
+	/**  Why the harness cannot install this plugin. */
+	reason?: string | null,
+	/**  Whether this harness can enable the plugin for just one workspace. */
+	workspaceSupported: boolean,
+	/**  This harness already records the plugin for the user / for the current workspace. */
+	installedUser: boolean,
+	installedWorkspace: boolean,
+	/**  The harness store already holds this plugin version's folder, so installing replaces it. */
+	overwriteRequired: boolean,
+};
+
+/**  Whether a previewed plugin can be installed for one harness, and where it is already installed. */
+export type AgentPluginInstallTarget_Serialize = {
+	harness: string,
+	supported: boolean,
+	/**  Why the harness cannot install this plugin. */
+	reason?: string | null,
+	/**  Whether this harness can enable the plugin for just one workspace. */
+	workspaceSupported: boolean,
+	/**  This harness already records the plugin for the user / for the current workspace. */
+	installedUser: boolean,
+	installedWorkspace: boolean,
+	/**  The harness store already holds this plugin version's folder, so installing replaces it. */
+	overwriteRequired: boolean,
+};
+
+/**  Which policy layer decided an [`AgentPluginState::enabled`] status. */
+export type AgentPluginOrigin = 
+/**  Native harness configuration owns the enabled state. */
+"none" | 
+/**  Locked `Off` because the workspace is untrusted. */
+"trust" | 
+/**  Locked `Off` until executable capabilities (stdio MCP / lifecycle hooks) are approved. */
+"consent";
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview = AgentPluginPreview_Serialize | AgentPluginPreview_Deserialize;
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview_Deserialize = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath?: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	formats: AgentPluginFormat[],
+	capabilities: AgentPluginCapabilities_Deserialize,
+	files: RemoteSkillFile[],
+	scanWarnings: SkillScanWarning[],
+	/**  Per-harness install eligibility and existing installs for this plugin and marketplace. */
+	targets: AgentPluginInstallTarget_Deserialize[],
+};
+
+/**  Security and capability preview of an agent plugin bundle before installation. */
+export type AgentPluginPreview_Serialize = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	formats: AgentPluginFormat[],
+	capabilities: AgentPluginCapabilities_Serialize,
+	files: RemoteSkillFile[],
+	scanWarnings: SkillScanWarning[],
+	/**  Per-harness install eligibility and existing installs for this plugin and marketplace. */
+	targets: AgentPluginInstallTarget_Serialize[],
+};
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings = AgentPluginSettings_Serialize | AgentPluginSettings_Deserialize;
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings_Deserialize = {
+	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
+	marketplaces?: string[],
+	/**  Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`. */
+	entries?: { [key in string]: AgentPluginEntryPolicy_Deserialize },
+};
+
+/**  Agent plugin bundle settings (`[agents.plugins]`). */
+export type AgentPluginSettings_Serialize = {
+	/**  Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path). */
+	marketplaces?: string[],
+	/**  Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`. */
+	entries?: { [key in string]: AgentPluginEntryPolicy_Serialize },
+};
+
+/**  Which workspace, user, or CLI store an agent plugin bundle was discovered in. */
+export type AgentPluginSource = 
+/**  `~/.copilot/installed-plugins/{<marketplace>,_direct}/*`. */
+"copilotUser" | 
+/**  `~/.claude/plugins/installed_plugins.json` & `~/.claude/plugins/cache/*`. */
+"claudeUser" | 
+/**  `~/.codex/plugins/cache/*`. */
+"codexUser" | 
+/**  `~/.gemini/extensions/*`. */
+"geminiUser";
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState = AgentPluginState_Serialize | AgentPluginState_Deserialize;
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState_Deserialize = {
+	plugin: AgentPlugin_Deserialize,
+	enabled: boolean,
+	origin: AgentPluginOrigin,
+	/**  True when executable stdio MCP / hook capabilities require user approval before enabling. */
+	consentRequired: boolean,
+};
+
+/**  Resolved agent plugin state paired with its policy origin and consent status. */
+export type AgentPluginState_Serialize = {
+	plugin: AgentPlugin_Serialize,
+	enabled: boolean,
+	origin: AgentPluginOrigin,
+	/**  True when executable stdio MCP / hook capabilities require user approval before enabling. */
+	consentRequired: boolean,
+};
+
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin_Deserialize = {
+	id: string,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	repository?: string | null,
+	license?: string | null,
+	marketplace?: string | null,
+	source: AgentPluginSource,
+	/**
+	 *  Scope this bundle is installed in. Native plugin folders and enablement config are
+	 *  resolved relative to this scope.
+	 */
+	scope: McpScope,
+	/**  Workspace whose native configuration owns this row's enablement (workspace scope only). */
+	workspaceRoot?: IpcPath | null,
+	alsoIn?: AgentPluginSource[],
+	formats: AgentPluginFormat[],
+	rootPath: IpcPath,
+	manifestPath?: IpcPath | null,
+	readmePath?: IpcPath | null,
+	defaultEnabled: boolean,
+	approxTokens: number,
+	capabilities: AgentPluginCapabilities_Deserialize,
+	configFields?: AgentPluginConfigField_Deserialize[],
+	valid: boolean,
+	warnings?: string[],
+};
+
+/**  One discovered agent plugin bundle on disk (or built-in). */
+export type AgentPlugin_Serialize = {
+	id: string,
+	name: string,
+	displayName: string,
+	version?: string | null,
+	description: string,
+	author?: string | null,
+	homepage?: string | null,
+	repository?: string | null,
+	license?: string | null,
+	marketplace?: string | null,
+	source: AgentPluginSource,
+	/**
+	 *  Scope this bundle is installed in. Native plugin folders and enablement config are
+	 *  resolved relative to this scope.
+	 */
+	scope: McpScope,
+	/**  Workspace whose native configuration owns this row's enablement (workspace scope only). */
+	workspaceRoot?: IpcPath | null,
+	alsoIn?: AgentPluginSource[],
+	formats: AgentPluginFormat[],
+	rootPath: IpcPath,
+	manifestPath?: IpcPath | null,
+	readmePath?: IpcPath | null,
+	defaultEnabled: boolean,
+	approxTokens: number,
+	capabilities: AgentPluginCapabilities_Serialize,
+	configFields?: AgentPluginConfigField_Serialize[],
+	valid: boolean,
+	warnings?: string[],
+};
+
 /**
  *  What an agent says about itself when it starts (`initialize` only: no session, so no
  *  MCP servers, hooks or sign-in run).
@@ -3806,7 +4437,14 @@ export type AgentQuestionOption = {
 	preview?: string | null,
 };
 
-export type AgentQueued = {
+export type AgentQueued = AgentQueued_Serialize | AgentQueued_Deserialize;
+
+export type AgentQueued_Deserialize = {
+	id: string,
+	prompt: AgentPrompt,
+};
+
+export type AgentQueued_Serialize = {
 	id: string,
 	prompt: AgentPrompt,
 };
@@ -3947,6 +4585,13 @@ export type AgentSettings_Deserialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory?: AgentMemorySettings_Deserialize,
+	/**
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+	 *  config. Enablement lives in each harness's native config; capability consent is stored per machine.
+	 */
+	plugins?: AgentPluginSettings_Deserialize,
+	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
+	automations?: AgentAutomationSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -4024,6 +4669,13 @@ export type AgentSettings_Serialize = {
 	 *  MCP memory bridge, and per-entry modes; tracked files on disk are never modified.
 	 */
 	memory: AgentMemorySettings_Serialize,
+	/**
+	 *  Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+	 *  config. Enablement lives in each harness's native config; capability consent is stored per machine.
+	 */
+	plugins: AgentPluginSettings_Serialize,
+	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
+	automations: AgentAutomationSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4139,6 +4791,10 @@ export type AgentSkill_Deserialize = {
 	valid: boolean,
 	/**  What validation found (`name` mismatch, missing or over-long description…). */
 	warnings: string[],
+	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -4165,6 +4821,10 @@ export type AgentSkill_Serialize = {
 	valid: boolean,
 	/**  What validation found (`name` mismatch, missing or over-long description…). */
 	warnings: string[],
+	/**  Parent agent plugin ID when this skill comes from an agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
 };
 
 /**  Where an agent comes from. */
@@ -4192,6 +4852,33 @@ export type AgentSubagentStatus = "running" |
 "needsInput" | "done" | "cancelled" | "failed";
 
 export type AgentTask = AgentTask_Serialize | AgentTask_Deserialize;
+
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation = AgentTaskAutomation_Serialize | AgentTaskAutomation_Deserialize;
+
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation_Deserialize = {
+	automationId: string,
+	automationName: string,
+	runId: string,
+	runNumber: number,
+	triggerSummary: string,
+	permissions?: AutomationPermissionMode | null,
+	scheduledForMs?: number | null,
+	catchUp?: boolean,
+};
+
+/**  Metadata linking an [`crate::AgentTask`] to the scheduled or manual automation run that started it. */
+export type AgentTaskAutomation_Serialize = {
+	automationId: string,
+	automationName: string,
+	runId: string,
+	runNumber: number,
+	triggerSummary: string,
+	permissions?: AutomationPermissionMode | null,
+	scheduledForMs?: number | null,
+	catchUp: boolean,
+};
 
 export type AgentTask_Deserialize = {
 	/**  Original project folder; absent in tasks saved before per-task roots. */
@@ -4226,7 +4913,7 @@ export type AgentTask_Deserialize = {
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
-	queue: AgentQueued[],
+	queue: AgentQueued_Deserialize[],
 	capabilities?: AgentCapabilities,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs?: number | null,
@@ -4254,6 +4941,8 @@ export type AgentTask_Deserialize = {
 	unread?: boolean,
 	/**  Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global). */
 	recoveryWindowMins?: number | null,
+	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
+	automation?: AgentTaskAutomation_Deserialize | null,
 };
 
 export type AgentTask_Serialize = {
@@ -4289,7 +4978,7 @@ export type AgentTask_Serialize = {
 	/**  Context window use, when the agent reports it. */
 	usage: AgentUsage | null,
 	/**  Messages waiting for the current turn to end, oldest first. */
-	queue: AgentQueued[],
+	queue: AgentQueued_Serialize[],
 	capabilities: AgentCapabilities,
 	/**  When a [`AgentStatus::Limited`] task's limit resets (ms since the epoch), if the agent said. */
 	resetsMs: number | null,
@@ -4317,6 +5006,8 @@ export type AgentTask_Serialize = {
 	unread?: boolean,
 	/**  Per-session recovery / network auto-retry window override in minutes (`0` = Off; `None` = inherit global). */
 	recoveryWindowMins?: number | null,
+	/**  Provenance metadata when this task was created or continued by an [`crate::automation::AgentAutomation`]. */
+	automation?: AgentTaskAutomation_Serialize | null,
 };
 
 /**  Token pricing (Credits per 1M tokens) and context window capacity for one tier. */
@@ -4683,6 +5374,143 @@ export type AutoUpload = "never" |
 "onExplicitSave" | 
 /**  Every save, including autosave and external changes. */
 "always";
+
+/**  Whether each scheduled firing starts a fresh task or continues the previous task's conversation. */
+export type AutomationContinuity = "newTask" | "sameTask";
+
+/**  What the scheduler does when one or more scheduled occurrences fell due while asleep or offline. */
+export type AutomationMisfirePolicy = 
+/**  Coalesce all missed occurrences into at most one catch-up run once awake and online. */
+"runOnce" | 
+/**  Skip missed occurrences and advance to the next future slot. */
+"skip";
+
+/**  Unattended approval level applied to sessions started by an automation. */
+export type AutomationPermissionMode = 
+/**  Ask before file edits and commands (pauses the task in `NeedsInput` and notifies the user). */
+"default" | 
+/**
+ *  Accept workspace file edits automatically while asking before commands (capped by the
+ *  user's interactive approval setting).
+ */
+"assisted" | 
+/**
+ *  Auto-approve tool and command requests when allowed by the user's interactive approval
+ *  setting and `Settings › Agents › Command Rules`.
+ */
+"allowAll";
+
+/**  When OpenIDEA holds an OS idle-sleep assertion during active automation turns. */
+export type AutomationPreventSleep = 
+/**  Prevent idle sleep while plugged into AC power. */
+"ac" | 
+/**  Prevent idle sleep whenever an automated turn is running. */
+"always" | 
+/**  Never hold an idle-sleep assertion. */
+"never";
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun = AutomationRun_Serialize | AutomationRun_Deserialize;
+
+/**  How an [`AutomationRun`] was initiated. */
+export type AutomationRunOrigin = { kind: "manual" } | { kind: "scheduled"; scheduledForMs: number | null; catchUp?: boolean };
+
+/**  Lifecycle state of an [`AutomationRun`]. */
+export type AutomationRunStatus = "running" | "needsInput" | "completed" | "failed" | "cancelled";
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun_Deserialize = {
+	id: string,
+	automationId: string,
+	automationName: string,
+	runNumber: number,
+	taskId?: string | null,
+	projectRoot?: IpcPath | null,
+	provider: string,
+	origin: AutomationRunOrigin,
+	occurrenceId?: string | null,
+	status: AutomationRunStatus,
+	startedMs: number | null,
+	finishedMs?: number | null,
+	error?: string | null,
+	unread?: boolean,
+	added?: number,
+	removed?: number,
+	branch?: string | null,
+	worktreeCleaned?: boolean,
+};
+
+/**  Historical record of a single automation firing. */
+export type AutomationRun_Serialize = {
+	id: string,
+	automationId: string,
+	automationName: string,
+	runNumber: number,
+	taskId?: string | null,
+	projectRoot?: IpcPath | null,
+	provider: string,
+	origin: AutomationRunOrigin,
+	occurrenceId?: string | null,
+	status: AutomationRunStatus,
+	startedMs: number | null,
+	finishedMs?: number | null,
+	error?: string | null,
+	unread: boolean,
+	added: number,
+	removed: number,
+	branch?: string | null,
+	worktreeCleaned: boolean,
+};
+
+/**  Paginated run history result. */
+export type AutomationRunsPage = AutomationRunsPage_Serialize | AutomationRunsPage_Deserialize;
+
+/**  Paginated run history result. */
+export type AutomationRunsPage_Deserialize = {
+	runs: AutomationRun_Deserialize[],
+	nextCursor?: number | null,
+};
+
+/**  Paginated run history result. */
+export type AutomationRunsPage_Serialize = {
+	runs: AutomationRun_Serialize[],
+	nextCursor?: number | null,
+};
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot = AutomationSnapshot_Serialize | AutomationSnapshot_Deserialize;
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot_Deserialize = {
+	automations: AgentAutomation_Deserialize[],
+	runs: AutomationRun_Deserialize[],
+	runsNextCursor?: number | null,
+	sessionSchedules: SessionSchedule_Deserialize[],
+	host: SchedulerHostStatus_Deserialize,
+};
+
+/**  Full automation state snapshot returned to the UI. */
+export type AutomationSnapshot_Serialize = {
+	automations: AgentAutomation_Serialize[],
+	runs: AutomationRun_Serialize[],
+	runsNextCursor?: number | null,
+	sessionSchedules: SessionSchedule_Serialize[],
+	host: SchedulerHostStatus_Serialize,
+};
+
+/**  Schedule or manual trigger of an [`AgentAutomation`]. */
+export type AutomationTrigger = { kind: "manual" } | { kind: "hourly"; minute: number; timeZone: string } | { kind: "daily"; hour: number; minute: number; timeZone: string } | { kind: "weekdays"; hour: number; minute: number; timeZone: string } | { kind: "weekly"; 
+/**  Days of week (`0` = Sunday .. `6` = Saturday). */
+days: number[]; hour: number; minute: number; timeZone: string } | { kind: "cron"; expression: string; timeZone: string } | { kind: "oneShot"; runAtMs: number | null };
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace = AutomationWorkspace_Serialize | AutomationWorkspace_Deserialize;
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace_Deserialize = { kind: "project"; root: IpcPath; isolation?: Isolation; base?: string | null; autoCleanWorktree?: boolean } | ({ kind: "chatOnly" }) & { autoCleanWorktree?: never; base?: never; isolation?: never; root?: never };
+
+/**  Where an automation runs: in a project folder (checkout or fresh worktree) or as a standalone chat. */
+export type AutomationWorkspace_Serialize = { kind: "project"; root: IpcPath; isolation: Isolation; base?: string | null; autoCleanWorktree: boolean } | ({ kind: "chatOnly" }) & { autoCleanWorktree?: never; base?: never; isolation?: never; root?: never };
 
 /**
  *  A changelist a version control system keeps itself (`svn changelist`, a Perforce
@@ -6203,6 +7031,13 @@ export type CreateRequest = {
 	name: string,
 	git: boolean,
 	values: { [key in string]: string },
+};
+
+/**  Request to attach a `Send Later` or `/loop` schedule to an existing session. */
+export type CreateSessionScheduleInput = {
+	taskId: string,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
 };
 
 /**  A custom property declaration (`--accent: #3b82f6`), for `var(--…)` completion and hover. */
@@ -8507,9 +9342,13 @@ export type Field = {
 	/**  Shown only while each listed field has one of its values. */
 	visible: { [key in string]: string[] },
 	hint: string,
+	/**  The UI offers the value last used as the default. */
+	remember: boolean,
 };
 
-export type FieldKind = { type: "text"; pattern: string | null; placeholder: string } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
+export type FieldKind = { type: "text"; pattern: string | null; placeholder: string; 
+/**  Always its default. */
+readonly: boolean } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
 /**
  *  An installed SDK of this kind (`jdk`); the value is its home (its version when
  *  `version`), empty = automatic. SDKs older than `min` are not offered.
@@ -8976,6 +9815,12 @@ export type GeneratorInfo = {
 	icon: string,
 	order: number,
 	description: string,
+	/**  Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators. */
+	platforms: string[],
+	/**  Its section in that chooser. */
+	section: string,
+	/**  A regex the project name must match. */
+	namePattern: string | null,
 	/**  Offer "Create Git repository". */
 	git: boolean,
 	fields: Field[],
@@ -9764,6 +10609,8 @@ export type IdeEvent =
 { type: "windowGroupsChanged" } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
 { type: "mcpBackgroundProjectsChanged" } | 
+/**  Agent automations, run history, or session schedules changed on the host. */
+{ type: "automationsChanged" } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
 { type: "windowFullscreenChanged" } | 
 /**  This remote window's connection ended or another window took over the session. */
@@ -10070,6 +10917,8 @@ export type InlayHint = {
 /**  Editor › Inlay Hints. */
 export type InlayHintsSettings = {
 	types?: boolean,
+	/**  Inferred variable and field types from the JavaScript and TypeScript servers (on, as in WebStorm). */
+	jsTsTypes?: boolean,
 	parameters?: boolean,
 	/**  Hints of other kinds (chaining, closing labels…). */
 	other?: boolean,
@@ -10188,6 +11037,34 @@ export type InspectionSettings = {
 	ideProfiles?: { [key in string]: CustomInspectionProfile },
 	/**  Profiles copied at project level (project settings), by key. */
 	projectProfiles?: { [key in string]: CustomInspectionProfile },
+};
+
+/**  Request payload to install a previewed agent plugin into a selected harness's native plugin directory. */
+export type InstallAgentPluginRequest = {
+	/**  `"github"` or `"local"`. */
+	sourceKind: string,
+	owner?: string | null,
+	repo?: string | null,
+	gitRef?: string | null,
+	/**  Pinned root tree SHA from preview when `source_kind == "github"`. */
+	treeSha?: string | null,
+	/**  Pinned commit SHA from preview when `source_kind == "github"`. */
+	commitSha?: string | null,
+	subpath?: string,
+	localPath?: string | null,
+	marketplace?: string | null,
+	marketplaceSource?: string | null,
+	scope: McpScope,
+	/**  Native harness the plugin is installed for (`claude`, `copilot`, `codex`, or `gemini`). */
+	harness: string,
+	approveCapabilities?: boolean,
+	/**
+	 *  The preview's `capabilityHash` the user approved; the install is refused if the installed
+	 *  folder resolves to different executable capabilities.
+	 */
+	approvedCapabilityHash?: string | null,
+	confirmWarnings?: boolean,
+	overwrite?: boolean,
 };
 
 /**  A command line that installs a missing tool (run in the Run tool window). */
@@ -11412,6 +12289,11 @@ export type MarkdownSettings = {
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
 	/**
+	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+	 *  trusted projects, or stay in static safe mode.
+	 */
+	mdxExecution?: MdxExecutionPolicy,
+	/**
 	 *  "Detect commands that can be run right from Markdown files": gutter run icons on
 	 *  shell code blocks and on command lines in code blocks.
 	 */
@@ -11712,22 +12594,7 @@ export type McpProbeResult = {
 export type McpScope = "user" | "workspace";
 
 /**  One configured Model Context Protocol (MCP) server. */
-export type McpServer = {
-	id: string,
-	name: string,
-	scope: McpScope,
-	transport: McpTransport,
-	enabled: boolean,
-	command: string | null,
-	args: string[],
-	env: McpKeyValue[],
-	url: string | null,
-	headers: McpKeyValue[],
-	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
-	agents?: string[],
-	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
-	unapproved?: boolean,
-};
+export type McpServer = McpServer_Serialize | McpServer_Deserialize;
 
 /**  Payload for creating or updating a user or workspace MCP server. */
 export type McpServerInput = {
@@ -11869,6 +12736,50 @@ export type McpServerStatus = {
 	stdioCommand: string[],
 };
 
+/**  One configured Model Context Protocol (MCP) server. */
+export type McpServer_Deserialize = {
+	id: string,
+	name: string,
+	scope: McpScope,
+	transport: McpTransport,
+	enabled: boolean,
+	command: string | null,
+	args: string[],
+	env: McpKeyValue[],
+	url: string | null,
+	headers: McpKeyValue[],
+	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
+	agents?: string[],
+	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
+	unapproved?: boolean,
+	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
+};
+
+/**  One configured Model Context Protocol (MCP) server. */
+export type McpServer_Serialize = {
+	id: string,
+	name: string,
+	scope: McpScope,
+	transport: McpTransport,
+	enabled: boolean,
+	command: string | null,
+	args: string[],
+	env: McpKeyValue[],
+	url: string | null,
+	headers: McpKeyValue[],
+	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
+	agents: string[],
+	/**  True when this Workspace server was added outside OpenIDEA and has not been approved yet. */
+	unapproved: boolean,
+	/**  Parent agent plugin ID when this server is live-projected from an enabled agent plugin bundle. */
+	pluginId?: string | null,
+	/**  Display name of the parent agent plugin. */
+	pluginName?: string | null,
+};
+
 /**  One tool advertised by an MCP server during `tools/list`. */
 export type McpToolSummary = {
 	name: string,
@@ -11907,6 +12818,8 @@ background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null;
 { type: "removeBreakpoints"; path: string | null; line: number | null } | 
 /**  Flushes the editor's pending breakpoint syncs before an agent reads the backend list. */
 { type: "flushBreakpoints" };
+
+export type MdxExecutionPolicy = "ask" | "trusted" | "off";
 
 /**  Answer of `readMemory`: `data` starts at `address`; the `unreadable_bytes` after it could not be read. */
 export type MemoryBlock = {
@@ -12367,6 +13280,10 @@ export type OutlineItem = {
 	children: OutlineItem[],
 	/**  Unknown (`None`) for language-server symbols and languages without the notion. */
 	visibility?: Visibility | null,
+	/**  Rust `impl Trait for Type`: the trait's name in the header (its last path segment, where go-to-definition lands), from the syntax tree. */
+	implements?: Range | null,
+	/**  Rust `impl [Trait for] Type`: the implementing type's name (its last path segment), from the syntax tree. */
+	self_type?: Range | null,
 };
 
 export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; text: string } | 
@@ -14326,6 +15243,11 @@ export type ReplaceSummary = {
 	files: number,
 	replacements: number,
 	failed: number,
+	/**
+	 *  Files changed in the editor but not saved because the file changed on disk first;
+	 *  counted in `files` too.
+	 */
+	unsaved: number,
 	cancelled: boolean,
 	elapsedMs: number,
 };
@@ -14762,6 +15684,49 @@ export type RustSettings = {
 	rustfmtArgs?: string,
 };
 
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput = SaveAutomationInput_Serialize | SaveAutomationInput_Deserialize;
+
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput_Deserialize = {
+	id?: string | null,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Deserialize,
+	continuity?: AutomationContinuity,
+	provider: string,
+	config?: AgentConfigChoice[],
+	permissions?: AutomationPermissionMode,
+	mcpOverrides?: { [key in string]: boolean },
+	skillOverrides?: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+};
+
+/**  Input payload for creating or updating an [`AgentAutomation`]. */
+export type SaveAutomationInput_Serialize = {
+	id?: string | null,
+	name: string,
+	enabled: boolean,
+	prompt: AgentPrompt,
+	workspace: AutomationWorkspace_Serialize,
+	continuity: AutomationContinuity,
+	provider: string,
+	config: AgentConfigChoice[],
+	permissions: AutomationPermissionMode,
+	mcpOverrides: { [key in string]: boolean },
+	skillOverrides: { [key in string]: AgentSkillMode },
+	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
+	trigger: AutomationTrigger,
+	misfirePolicy?: AutomationMisfirePolicy | null,
+	disableAfterMs?: number | null,
+	maxRuns?: number | null,
+};
+
 export type SbtBuild = {
 	/**  Folder of `build.sbt`, relative to the project root (`""` for the root itself). */
 	dir: string,
@@ -14788,6 +15753,41 @@ export type ScaffoldEvent =
 { type: "step"; text: string } | 
 /**  A line of a tool's output. */
 { type: "line"; text: string };
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus = SchedulerHostStatus_Serialize | SchedulerHostStatus_Deserialize;
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus_Deserialize = {
+	remote: boolean,
+	hostLabel: string,
+	activeSchedules: number,
+	runningRuns: number,
+	needsInputRuns: number,
+	unreadRuns: number,
+	nextRunMs?: number | null,
+	bootServiceKind: string,
+	bootServiceRegistered: boolean,
+	bootServicePath?: IpcPath | null,
+	bootServiceError?: string | null,
+	linuxLingerEnabled?: boolean | null,
+};
+
+/**  Live status of the host's automation scheduler and OS boot/login service. */
+export type SchedulerHostStatus_Serialize = {
+	remote: boolean,
+	hostLabel: string,
+	activeSchedules: number,
+	runningRuns: number,
+	needsInputRuns: number,
+	unreadRuns: number,
+	nextRunMs?: number | null,
+	bootServiceKind: string,
+	bootServiceRegistered: boolean,
+	bootServicePath?: IpcPath | null,
+	bootServiceError?: string | null,
+	linuxLingerEnabled?: boolean | null,
+};
 
 export type Scope = {
 	name: string,
@@ -14983,6 +15983,40 @@ export type SessionInfo = {
 	adapter: string,
 	/**  Set for child sessions started by the adapter (`startDebugging`). */
 	parent: DebugSessionId | null,
+};
+
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule = SessionSchedule_Serialize | SessionSchedule_Deserialize;
+
+/**  In-session lightweight schedule (`Send Later` one-shot or `/loop` recurring prompt). */
+export type SessionScheduleKind = { kind: "sendLater"; runAtMs: number | null } | { kind: "loop"; intervalSecs: number };
+
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule_Deserialize = {
+	id: string,
+	taskId: string,
+	projectRoot: IpcPath,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
+	paused?: boolean,
+	pausedReason?: string | null,
+	nextRunMs: number | null,
+	runs?: number,
+	createdMs: number | null,
+};
+
+/**  Active schedule attached to a specific [`crate::AgentTask`] session. */
+export type SessionSchedule_Serialize = {
+	id: string,
+	taskId: string,
+	projectRoot: IpcPath,
+	prompt: AgentPrompt,
+	kind: SessionScheduleKind,
+	paused: boolean,
+	pausedReason?: string | null,
+	nextRunMs: number | null,
+	runs: number,
+	createdMs: number | null,
 };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;

@@ -77,7 +77,7 @@ import { TerminalOutput } from "./terminalOutput";
 import { typeFor } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedPort } from "@/platform/serverPort";
+import { startedServer } from "@/platform/serverPort";
 import { tomcatBrowserUrl } from "./tomcat";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
@@ -112,6 +112,8 @@ export interface RunSession {
   terminal?: boolean;
   /** The HTTP port the application's embedded web server reported it started on. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the server reported one. */
+  httpPath?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
@@ -335,15 +337,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       const rt = newRuntime(config);
       generation = rt.generation;
       if (attached.info.pty) rt.terminal = new TerminalOutput();
-      rt.lineListeners.push((line) => {
-        const port = startedPort(line);
-        if (
-          port !== null &&
-          runtimes.get(sessionId)?.generation === generation &&
-          getSession(sessionId)?.httpPort !== port
-        )
-          patchSession(sessionId, { httpPort: port });
-      });
+      rt.lineListeners.push((line) => noteStartedServer(sessionId, generation, line));
       runtimes.set(sessionId, rt);
       const session: RunSession = {
         id: sessionId,
@@ -369,11 +363,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   }
 }
 
-/** IDEA picks an application config first; prefer a run/dev/start target over builds and tests. */
+/**
+ * IDEA picks an application config first; prefer a run/dev/start target over builds and tests.
+ * In an Xcode project the root's first scheme wins, as it does for the backend's builds.
+ */
 export function defaultSelection(configs: readonly RunConfig[]): RunConfig | undefined {
   const score = (c: RunConfig) => {
     if (c.isTest) return 1;
-    if (c.kind === "spring-boot") return 4;
+    // A root Xcode scheme has no cwd; one in a subfolder runs there.
+    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -693,6 +691,15 @@ function patchSession(id: string, patch: Partial<RunSession>) {
 
 function getSession(id: string): RunSession | undefined {
   return useRun.getState().sessions.find((s) => s.id === id);
+}
+
+/** Keeps the port and context path a console line announced, for Open in Browser. */
+function noteStartedServer(sessionId: string, generation: number, line: string) {
+  const started = startedServer(line);
+  if (!started || runtimes.get(sessionId)?.generation !== generation) return;
+  const session = getSession(sessionId);
+  if (session?.httpPort === started.port && session.httpPath === started.path) return;
+  patchSession(sessionId, { httpPort: started.port, httpPath: started.path });
 }
 
 function flush(sessionId: string) {
@@ -1071,6 +1078,7 @@ async function startRunIn(
       stdinClosed: false,
       stopped: false,
       httpPort: undefined,
+      httpPath: undefined,
       backgroundCheck: undefined,
       watching: undefined,
     };
@@ -1117,9 +1125,7 @@ async function startRunIn(
         void openUrl(tomcatBrowserUrl(config));
       }
     }
-    const port = startedPort(line);
-    if (port !== null && runtimes.get(sessionId)?.generation === generation && getSession(sessionId)?.httpPort !== port)
-      patchSession(sessionId, { httpPort: port });
+    noteStartedServer(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
@@ -1418,6 +1424,15 @@ function finishSession(sessionId: string, code: number | null) {
         rt.onExit?.(code, !!getSession(sessionId)?.stopped);
       } catch (e) {
         console.error("run exit listener failed", e);
+      }
+      // A Docker run's container outlives the command line that started it (detached): the
+      // type takes over what the Run console would otherwise show.
+      if (code === 0 && !session.backgroundCheck) {
+        try {
+          typeFor(session.config.kind)?.exited?.(session.config, code);
+        } catch (e) {
+          console.error("run exit hook failed", e);
+        }
       }
     })();
   }, 30);

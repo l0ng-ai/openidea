@@ -5,13 +5,24 @@
  * They launch docker command lines in the Run tool window against the Docker
  * connection chosen from the Services tool window's connections. Stop stops the
  * attached container or takes the Compose project down. Detached containers keep running.
+ *
+ * Dockerfile and Docker Image runs build (or pull) and then start the container detached
+ * by default, as IDEA does: the build is its own step, the container lives in the Docker
+ * daemon rather than in the Run window, and once the command line returns the container is
+ * opened in the Services tool window with its log. Closing the Run window or the IDE
+ * therefore leaves the container running — it is stopped from the Services tool window (or
+ * by unchecking the option, which runs `docker stop` on Stop).
  */
 import { splitCommandLine } from "@/platform/commandLine";
 import { call, commands, type RunConfig } from "@/platform/ipc";
-import { registerRunConfigType, type RunConfigTypeContribution } from "@/workbench/contributions";
+import { registerRunConfigType, showServiceView, type RunConfigTypeContribution } from "@/workbench/contributions";
 import { hostOs } from "@/platform/remote";
 import { imageTag, targetTitle, type DockerTarget } from "./compose";
-import { connections, endpointOf, loadSettings, useServices } from "./store";
+import { connectionState, connections, endpointOf, loadSettings, refresh, useServices } from "./store";
+import { isDevContainer, connectionKey, treeKey } from "./model";
+import { useServicesTree, SERVICES_TREE_VIEW } from "./tree";
+import { showDetail } from "./ops";
+import { openContainerLogInEditor } from "./logEditor";
 import { tx } from "@/platform/i18n";
 
 export const DOCKERFILE = "docker-dockerfile";
@@ -62,23 +73,22 @@ export function containerName(p: Readonly<Record<string, string>>, image: string
 }
 
 /**
- * Redeploys a container of the same name. Detached runs follow the new container's logs.
+ * Redeploys a container of the same name. A detached one outlives the command line: its log
+ * goes to the Services tool window (`revealContainer`), not to the Run console.
  */
 function runContainer(name: string, image: string, p: Readonly<Record<string, string>>, windows: boolean): string {
   const remove = `${line(["docker", "rm", "-f", name], windows)} ${windows ? ">nul 2>&1 &" : ">/dev/null 2>&1;"}`;
-  const detach = on(p.detach);
   const run = [
     "docker",
     "run",
-    ...(detach ? ["-d"] : []),
+    ...(on(p.detach) ? ["-d"] : []),
     "--name",
     name,
     ...(on(p.pull) ? ["--pull", "always"] : []),
     ...containerArgs(p),
     image,
   ];
-  const redeploy = `(${remove} ${line(run, windows)}${p.command?.trim() ? ` ${p.command.trim()}` : ""})`;
-  return detach ? `${redeploy} && ${line(["docker", "logs", "--tail", "500", "-f", name], windows)}` : redeploy;
+  return `(${remove} ${line(run, windows)}${p.command?.trim() ? ` ${p.command.trim()}` : ""})`;
 }
 
 /** The servers the form offers: the saved connections, else the default daemon ("Docker"). */
@@ -127,6 +137,9 @@ async function withConnection(config: RunConfig): Promise<RunConfig> {
 async function prepareDockerImport(config: RunConfig): Promise<{ config: RunConfig; unmapped?: string[] }> {
   await loadSettings();
   const params: Record<string, string> = { ...config.params };
+  // JetBrains has no such option: the imported configuration starts the container in the
+  // background, so the form and the command line agree.
+  params.detach ??= "true";
   const matches = servers().filter((c) => c.name === params.serverName);
   params.connection = matches.length === 1 ? matches[0]!.id : "";
   const line = dockerfileType.commandLine(params)!;
@@ -144,13 +157,80 @@ async function prepareDockerImport(config: RunConfig): Promise<{ config: RunConf
   };
 }
 
+/** The tag a Dockerfile configuration builds: its own, else one derived from the context folder. */
+function buildTag(p: Readonly<Record<string, string>>): string {
+  const file = p.dockerfile?.trim() || "Dockerfile";
+  const slash = file.replace(/\\/g, "/").lastIndexOf("/");
+  const context = p.context?.trim() || (slash > 0 ? file.slice(0, slash) : ".");
+  return p.tag?.trim() || imageTag(`${context === "." ? "" : context}/Dockerfile`);
+}
+
+/**
+ * The container a Dockerfile or Docker Image run starts, as `commandLine` names it: the
+ * connection to look it up on and its name. Null for a build-only or attached run, whose
+ * container belongs to the command line and therefore to the Run console.
+ */
+export function startedContainer(config: RunConfig): { conn: string; name: string } | null {
+  const p = config.params ?? {};
+  if (!on(p.detach)) return null;
+  if (config.kind === DOCKERFILE) {
+    if (!on(p.runImage)) return null;
+    return { conn: p.connection || "default", name: containerName(p, buildTag(p)) };
+  }
+  if (config.kind === DOCKER_IMAGE) return { conn: p.connection || "default", name: containerName(p, p.image ?? "") };
+  return null;
+}
+
+/**
+ * Shows a container the run started where IDEA does: selected in the Services tree with its
+ * **Log** tab, or in a log editor tab when its server has no node there (the CLI's default
+ * daemon). The Run console keeps the build output, which is all the command line printed.
+ */
+async function revealContainer(conn: string, name: string): Promise<void> {
+  await refresh(conn);
+  const container = connectionState(conn).snapshot?.containers.find((c) => c.name === name);
+  if (!container) return;
+  if (!connections().some((c) => c.id === conn)) {
+    openContainerLogInEditor(conn, container);
+    return;
+  }
+  const devContainer = isDevContainer(container);
+  const group = devContainer ? "devContainers" : "containers";
+  const parent = container.composeProject
+    ? treeKey(conn, {
+        kind: "compose",
+        key: `compose:${container.composeProject}`,
+        project: container.composeProject,
+        containers: [container],
+      })
+    : treeKey(conn, { kind: "group", key: `group:${group}`, group, count: 0 });
+  const key = treeKey(conn, { kind: "container", key: `container:${container.id}`, container });
+  useServicesTree.setState((s) => ({
+    selectedKey: key,
+    selectedKeys: new Set([key]),
+    expanded: new Set([...s.expanded, connectionKey(conn), parent]),
+  }));
+  showDetail("log");
+  try {
+    showServiceView(SERVICES_TREE_VIEW, true);
+  } catch {
+    /* no workbench (tests) */
+  }
+}
+
+/** `exited` of the Dockerfile and Docker Image types: the detached container is up, show it. */
+function showStartedContainer(config: RunConfig): void {
+  const started = startedContainer(config);
+  if (started) void revealContainer(started.conn, started.name);
+}
+
 export const dockerfileType: RunConfigTypeContribution = {
   id: DOCKERFILE,
   label: "Dockerfile",
   group: GROUP,
   icon: "file-docker",
   description: "Build an image from a Dockerfile and run a container from it",
-  defaults: { connection: "default", dockerfile: "Dockerfile", runImage: "true" },
+  defaults: { connection: "default", dockerfile: "Dockerfile", runImage: "true", detach: "true" },
   ownsWorkingDirectory: true,
   fields: [
     connectionField,
@@ -188,7 +268,7 @@ export const dockerfileType: RunConfigTypeContribution = {
     const file = p.dockerfile?.trim() || "Dockerfile";
     const slash = file.replace(/\\/g, "/").lastIndexOf("/");
     const context = p.context?.trim() || (slash > 0 ? file.slice(0, slash) : ".");
-    const tag = p.tag?.trim() || imageTag(`${context === "." ? "" : context}/Dockerfile`);
+    const tag = buildTag(p);
     const build = ["docker", "build", "-f", file, "-t", tag];
     if (p.target?.trim()) build.push("--target", p.target.trim());
     for (const arg of list(p.buildArgs, /[;\n]+/)) build.push("--build-arg", arg);
@@ -204,6 +284,7 @@ export const dockerfileType: RunConfigTypeContribution = {
   },
   prepareLaunch: withConnection,
   prepareImport: prepareDockerImport,
+  exited: showStartedContainer,
 };
 
 export const dockerImageType: RunConfigTypeContribution = {
@@ -212,7 +293,7 @@ export const dockerImageType: RunConfigTypeContribution = {
   group: GROUP,
   icon: "file-docker",
   description: "Run a container from an image",
-  defaults: { connection: "default" },
+  defaults: { connection: "default", detach: "true" },
   ownsWorkingDirectory: true,
   fields: [
     connectionField,
@@ -233,6 +314,7 @@ export const dockerImageType: RunConfigTypeContribution = {
     };
   },
   prepareLaunch: withConnection,
+  exited: showStartedContainer,
 };
 
 export const dockerComposeType: RunConfigTypeContribution = {
@@ -330,7 +412,11 @@ export function gutterActions(
       return [
         {
           title: targetTitle(t, path),
-          config: typedConfig(dockerfileType, `docker:dockerfile:${file}`, file, { ...params, runImage: "true" }),
+          config: typedConfig(dockerfileType, `docker:dockerfile:${file}`, file, {
+            ...params,
+            runImage: "true",
+            detach: "true",
+          }),
         },
         {
           title: tx`Build Image '${params.tag}'`,

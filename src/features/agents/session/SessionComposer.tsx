@@ -1,9 +1,28 @@
-import type { AgentChange, AgentCommit, AgentConfigOption, AgentEntry, AgentQueued, AgentTask } from "@/bindings";
+import type {
+  AgentChange,
+  AgentCommand,
+  AgentCommit,
+  AgentConfigOption,
+  AgentEntry,
+  AgentQueued,
+  AgentTask,
+  SessionSchedule_Serialize as SessionSchedule,
+} from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, useTx } from "@/platform/i18n";
 import { isErrorKind } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Icon, IconButton, Select, T, type IconName, type SelectOption } from "@/ui";
+import {
+  Button,
+  Icon,
+  IconButton,
+  Select,
+  T,
+  showContextMenu,
+  type IconName,
+  type MenuItem,
+  type SelectOption,
+} from "@/ui";
 import { notifications, useEditorShown } from "@/workbench/contributions";
 import clsx from "clsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -14,9 +33,20 @@ import { McpPicker } from "../McpPicker";
 import { MemoryPicker } from "../MemoryPicker";
 import { SkillsPicker } from "../SkillsPicker";
 import styles from "../Session.module.css";
+import autoStyles from "../Automations.module.css";
 import { SessionAssets } from "../SessionAssets";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "../agentSettings";
+import {
+  defaultAutomationsBackend,
+  formatLoopInterval,
+  formatShortTimestamp,
+  openAutomationDialog,
+  parseScheduleSlashCommand,
+  refreshAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "../automationsModel";
 import { canSend, emptyDraft, retryParts } from "../composerModel";
 import { formatDuration } from "../conversation";
 import { useEffortFocus } from "../effortFocus";
@@ -37,6 +67,7 @@ import {
   setTaskRecoveryWindow,
   setTaskSkillOverrides,
   stopBackgroundTask,
+  updateComposer,
   useAgentCommands,
   useAgents,
 } from "../store";
@@ -326,7 +357,34 @@ export function SessionComposer({
   const [skillsOpenRequest, setSkillsOpenRequest] = useState(0);
   const [memoryOpenRequest, setMemoryOpenRequest] = useState(0);
   const [assetFocus, setAssetFocus] = useState(0);
-  const agentCommands = useAgentCommands(task.provider, task.id, task.commands);
+  useAutomationsSync();
+  const sessionSchedules = useAutomations((s) => s.snapshot.sessionSchedules);
+  const taskSchedules = useMemo(
+    () => sessionSchedules.filter((sc) => sc.taskId === task.id),
+    [sessionSchedules, task.id],
+  );
+  const rawAgentCommands = useAgentCommands(task.provider, task.id, task.commands);
+  const agentCommands = useMemo<AgentCommand[]>(() => {
+    const builtins: AgentCommand[] = [
+      {
+        name: "loop",
+        description: tx("Repeat a prompt in this session on an interval"),
+        hint: "<10m|1h> <prompt>",
+      },
+      {
+        name: "after",
+        description: tx("Send a prompt later after a delay"),
+        hint: "<15m|2h> <prompt>",
+      },
+      {
+        name: "automate",
+        description: tx("Create a persistent scheduled automation from this session"),
+        hint: "<prompt>",
+      },
+    ];
+    const existing = new Set(rawAgentCommands.map((c) => c.name));
+    return [...rawAgentCommands, ...builtins.filter((b) => !existing.has(b.name))];
+  }, [rawAgentCommands]);
   const busy = isBusy(task.status);
   const shellRunning = useAgents((s) => s.shellRunning.has(task.id));
   // ↑ recalls this conversation's messages, newest first (excluding synthetic recovery turns).
@@ -343,6 +401,41 @@ export function SessionComposer({
     (composer.images.length === 0 || !!task.capabilities.images);
   const send = (now: boolean) => {
     if (!canSend(composer) || sending || configChange.current || task.status === "archived") return;
+    const rawSlashName = /^\/([a-z0-9_-]+)/i.exec(composer.text.trim())?.[1]?.toLowerCase();
+    const providerOwnsSlash = !!rawSlashName && rawAgentCommands.some((c) => c.name.toLowerCase() === rawSlashName);
+    const parsedSchedule =
+      composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
+    if (parsedSchedule) {
+      if (parsedSchedule.kind === "automate") {
+        updateComposer(task.id, emptyDraft());
+        openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillTask: task });
+        return;
+      }
+      setSending(true);
+      const kind =
+        parsedSchedule.kind === "loop"
+          ? ({ kind: "loop", intervalSecs: parsedSchedule.intervalSecs } as const)
+          : ({ kind: "sendLater", runAtMs: Date.now() + parsedSchedule.delaySecs * 1000 } as const);
+      void defaultAutomationsBackend
+        .createSessionSchedule({
+          taskId: task.id,
+          prompt: { text: parsedSchedule.prompt, files: [], images: [] },
+          kind,
+        })
+        .then(async () => {
+          updateComposer(task.id, emptyDraft());
+          await refreshAutomations();
+        })
+        .catch((e: unknown) =>
+          notifications().notify({
+            level: "error",
+            title: "Couldn't schedule message",
+            body: String(e),
+          }),
+        )
+        .finally(() => setSending(false));
+      return;
+    }
     setSending(true);
     sendMessage(task.id, now && (whileRunning !== "steer" || steers))
       .catch((e: unknown) =>
@@ -406,6 +499,7 @@ export function SessionComposer({
         {task.queue.length > 0 && <Queue task={task} />}
       </Tray>
       <SessionAssets task={task} entries={entries} head={head} onFocusComposer={() => setAssetFocus((n) => n + 1)} />
+      {taskSchedules.length > 0 && <SessionScheduleStrip schedules={taskSchedules} />}
       <Composer
         id={task.id}
         focusRequest={focusRequest + assetFocus}
@@ -511,6 +605,7 @@ export function SessionComposer({
         actions={
           <>
             {(busy || shellRunning) && <IconButton icon="stop" title="Stop" onClick={() => void stopTask(task.id)} />}
+            <ScheduleSendButton task={task} draftText={composer.text} disabled={task.status === "archived"} />
             <SubmitButton
               label={busy ? "Queue" : "Send"}
               pending={sending}
@@ -608,6 +703,215 @@ function QueueRow({ task, item }: { task: string; item: AgentQueued }) {
       <IconButton icon="arrow-up" title="Send now" disabled={pending} onClick={() => void run(sendQueuedNow)} />
       <IconButton icon="edit" title="Edit" disabled={pending} onClick={() => void run(editQueued)} />
       <IconButton icon="close" title="Remove" disabled={pending} onClick={() => void run(removeQueued)} />
+    </div>
+  );
+}
+
+function ScheduleSendButton({ task, draftText, disabled }: { task: AgentTask; draftText: string; disabled?: boolean }) {
+  const tx = useTx();
+  const hasDraft = !!draftText.trim();
+
+  const scheduleDelayed = async (delaySecs: number) => {
+    const text = draftText.trim();
+    if (!text) return;
+    try {
+      await defaultAutomationsBackend.createSessionSchedule({
+        taskId: task.id,
+        prompt: { text, files: [], images: [] },
+        kind: { kind: "sendLater", runAtMs: Date.now() + delaySecs * 1000 },
+      });
+      updateComposer(task.id, emptyDraft());
+      await refreshAutomations();
+    } catch (e: unknown) {
+      notifications().notify({
+        level: "error",
+        title: "Couldn't schedule message",
+        body: String(e),
+      });
+    }
+  };
+
+  const scheduleLoop = async (intervalSecs: number) => {
+    const text = draftText.trim();
+    if (!text) return;
+    try {
+      await defaultAutomationsBackend.createSessionSchedule({
+        taskId: task.id,
+        prompt: { text, files: [], images: [] },
+        kind: { kind: "loop", intervalSecs },
+      });
+      updateComposer(task.id, emptyDraft());
+      await refreshAutomations();
+    } catch (e: unknown) {
+      notifications().notify({
+        level: "error",
+        title: "Couldn't schedule message",
+        body: String(e),
+      });
+    }
+  };
+
+  const items: MenuItem[] = [
+    {
+      kind: "item",
+      id: "later-15m",
+      label: "Send in 15 minutes",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => void scheduleDelayed(15 * 60),
+    },
+    {
+      kind: "item",
+      id: "later-1h",
+      label: "Send in 1 hour",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => void scheduleDelayed(60 * 60),
+    },
+    {
+      kind: "item",
+      id: "later-tomorrow",
+      label: "Send tomorrow at 09:00",
+      icon: "clock",
+      disabled: !hasDraft,
+      run: () => {
+        const next = new Date();
+        next.setDate(next.getDate() + 1);
+        next.setHours(9, 0, 0, 0);
+        const delaySecs = Math.max(10, Math.round((next.getTime() - Date.now()) / 1000));
+        void scheduleDelayed(delaySecs);
+      },
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      id: "loop-10m",
+      label: "Loop every 10 minutes (/loop 10m)",
+      icon: "refresh",
+      disabled: !hasDraft,
+      run: () => void scheduleLoop(10 * 60),
+    },
+    {
+      kind: "item",
+      id: "loop-1h",
+      label: "Loop every 1 hour (/loop 1h)",
+      icon: "refresh",
+      disabled: !hasDraft,
+      run: () => void scheduleLoop(60 * 60),
+    },
+    { kind: "separator" },
+    {
+      kind: "item",
+      id: "save-automation",
+      label: "Save as Persistent Automation…",
+      icon: "plus",
+      run: () => {
+        const prefill = draftText.trim();
+        if (prefill) updateComposer(task.id, emptyDraft());
+        openAutomationDialog({ prefillPrompt: prefill, prefillTask: task });
+      },
+    },
+  ];
+
+  return (
+    <IconButton
+      icon="clock"
+      size="small"
+      title={tx("Schedule or Loop Message")}
+      aria-label={tx("Schedule or Loop Message")}
+      disabled={disabled}
+      onClick={(e) => showContextMenu(e, items)}
+    />
+  );
+}
+
+function SessionScheduleStrip({ schedules }: { schedules: readonly SessionSchedule[] }) {
+  return (
+    <div className={autoStyles.sessionSchedules} data-testid="session-schedule-strip">
+      {schedules.map((sc) => (
+        <div key={sc.id} className={autoStyles.sessionScheduleRow} data-testid={`session-schedule-${sc.id}`}>
+          <div className={autoStyles.sessionScheduleInfo}>
+            <Icon name={sc.kind.kind === "loop" ? "refresh" : "clock"} size={12} />
+            <strong>
+              {sc.kind.kind === "loop" ? (
+                <>
+                  <T>Every</T> {formatLoopInterval(sc.kind.intervalSecs)}
+                </>
+              ) : (
+                <>
+                  <T>Send at</T> {formatShortTimestamp(sc.kind.runAtMs)}
+                </>
+              )}
+            </strong>
+            {sc.paused && (
+              <span className={autoStyles.tag} title={sc.pausedReason ?? undefined}>
+                <T>Paused</T>
+              </span>
+            )}
+            <span className={autoStyles.sessionSchedulePrompt} title={sc.prompt.text}>
+              {sc.prompt.text}
+            </span>
+            {sc.pausedReason && (
+              <span className={autoStyles.fieldHint} style={{ color: "var(--warning)" }}>
+                {sc.pausedReason}
+              </span>
+            )}
+          </div>
+          <div className={autoStyles.rowActions}>
+            <IconButton
+              icon="arrow-up"
+              size="small"
+              title="Send Now"
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .runSessionScheduleNow(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+            <IconButton
+              icon={sc.paused ? "resume" : "pause"}
+              size="small"
+              title={sc.paused ? "Resume" : "Pause"}
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .setSessionSchedulePaused(sc.id, !sc.paused)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+            <IconButton
+              icon="close"
+              size="small"
+              title="Cancel Schedule"
+              onClick={() =>
+                void defaultAutomationsBackend
+                  .deleteSessionSchedule(sc.id)
+                  .then(() => refreshAutomations())
+                  .catch((e: unknown) =>
+                    notifications().notify({
+                      level: "error",
+                      title: "Couldn't schedule message",
+                      body: String(e),
+                    }),
+                  )
+              }
+            />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

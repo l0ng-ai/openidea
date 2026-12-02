@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorState, Prec } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { selectAll } from "@codemirror/commands";
+import { history, selectAll } from "@codemirror/commands";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import {
   adjacentEditor,
@@ -211,6 +211,25 @@ describe("Vim engine", () => {
     Vim.handleKey(cm as never, "j", "user");
     Vim.handleKey(cm as never, "k", "user");
     expect(cm.state.vim?.insertMode).toBe(false);
+    view.destroy();
+  });
+
+  it("breaks insert undo at <C-g>u instead of inserting it literally", () => {
+    const view = makeView([vimExtension(), history()]);
+    const cm = getCM(view)!;
+    applyRcCommands(parseVimrc("inoremap . .<C-g>u").commands);
+    Vim.handleKey(cm as never, "i", "user");
+    cm.replaceSelection("a");
+    Vim.handleKey(cm as never, ".", "user");
+    view.dispatch({ changes: { from: view.state.selection.main.head, insert: "b" }, userEvent: "input.type" });
+    expect(view.state.doc.toString()).toBe("a.bone two\nthree");
+
+    Vim.handleKey(cm as never, "<Esc>", "user");
+    Vim.handleKey(cm as never, "u", "user");
+    expect(view.state.doc.toString()).toBe("a.one two\nthree");
+    Vim.handleKey(cm as never, "u", "user");
+    expect(view.state.doc.toString()).toBe("one two\nthree");
+    applyRcCommands([]);
     view.destroy();
   });
 

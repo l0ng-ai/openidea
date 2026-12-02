@@ -32,14 +32,46 @@ import {
   useAgents,
 } from "./store";
 import { focusedTaskListSelection } from "./taskListFocus";
+import { useAutomations } from "./automationsModel";
 
 /** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
+  const runFilter = useAutomations((s) => s.automatedRunFilter);
   return [
     // A radio pair: check marks only, no action icons beside them.
     { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
     { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+    { kind: "separator" },
+    { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    {
+      kind: "item",
+      id: "automated-runs-filter",
+      label: "Automated Runs",
+      submenu: [
+        {
+          kind: "action",
+          action: "agents.automatedRunsAttention",
+          label: "Active & Needs Input",
+          icon: "",
+          checked: runFilter === "attention",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsAll",
+          label: "Show All",
+          icon: "",
+          checked: runFilter === "all",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsHidden",
+          label: "Hide All",
+          icon: "",
+          checked: runFilter === "hidden",
+        },
+      ],
+    },
     { kind: "separator" },
     { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
     { kind: "action", action: "agents.importSessions", icon: "download" },

@@ -30,7 +30,7 @@ import {
   T,
 } from "@/ui";
 import { SettingsFormContext } from "@/workbench/contributions";
-import { call, commands, isTauri, nextRequestId, type FileEntry } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, type FileEntry, type Sdk } from "@/platform/ipc";
 import { mergeLibraryGroups } from "@/platform/libraries";
 import type { BuildModel, LibraryGroup, WebArtifact } from "@/bindings";
 import { relativePath, useProject } from "@/platform/project";
@@ -1926,7 +1926,14 @@ function SdksSection() {
     setAddError(null);
     const picked = await choosePath({ directory: true, title: tx("Select Home Directory for JDK") });
     if (!picked) return;
-    const sdk = await call(commands.sdkJdkAt(picked)).catch(() => null);
+    let sdk: Sdk | null;
+    try {
+      sdk = await call(commands.sdkJdkAt(picked));
+    } catch (e) {
+      // Not a verdict on the directory: say what failed instead of calling it invalid.
+      setAddError(e instanceof Error ? e.message : String(e));
+      return;
+    }
     if (!sdk) {
       setAddError(tx`The selected directory is not a valid home for JDK: ${tildify(picked)}`);
       return;

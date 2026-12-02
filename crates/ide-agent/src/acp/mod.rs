@@ -53,6 +53,24 @@ pub(crate) fn auth_required(code: i64, message: &str) -> bool {
             .any(|w| w == ["logged", "out"] || w == ["sign", "in"] || w == ["log", "in"] || w == ["login", "required"])
 }
 
+/// Whether a failed request only means the agent hasn't finished starting up: OpenCode
+/// rejects session opens until the location's plugins and MCP servers finish activating
+/// (`ServiceUnavailableError`, "Location plugins did not finish activating") and reports
+/// an unavailable server as `ServerUnavailable`. Both arrive as internal errors naming
+/// the cause in `data.errorName`; retrying them once activation completes succeeds.
+pub(crate) fn service_warming_up(error: &RpcError) -> bool {
+    let RpcError::Server { code: codes::INTERNAL_ERROR, message, data } = error else {
+        return false;
+    };
+    if let Some(name) = data.as_ref().and_then(|d| d.get("errorName")).and_then(Value::as_str)
+        && matches!(name, "ServiceUnavailableError" | "ServerUnavailable")
+    {
+        return true;
+    }
+    let lower = message.to_lowercase();
+    lower.contains("did not finish activating") || lower.contains("opencode server is unavailable")
+}
+
 /// The capabilities this client offers, in v1 form.
 fn client_capabilities() -> Value {
     json!({

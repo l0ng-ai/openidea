@@ -60,6 +60,25 @@ export function inlayMenuItems(kind: InlayHint["kind"]): MenuItem[] {
   ];
 }
 
+/** The longest label shown in full; longer ones end in "…" with the full text on hover, as in IDEA. */
+export const MAX_LABEL_LENGTH = 50;
+
+/** `values` cut to `max` characters in all, the last one kept ending in "…"; parts past it dropped. */
+export function truncateParts(values: readonly string[], max = MAX_LABEL_LENGTH): string[] {
+  if (values.reduce((n, v) => n + v.length, 0) <= max) return [...values];
+  const out: string[] = [];
+  let left = max - 1;
+  for (const value of values) {
+    if (value.length >= left) {
+      out.push(`${value.slice(0, left)}…`);
+      break;
+    }
+    out.push(value);
+    left -= value.length;
+  }
+  return out;
+}
+
 class InlayWidget extends WidgetType {
   constructor(readonly hint: InlayHint) {
     super();
@@ -70,10 +89,16 @@ class InlayWidget extends WidgetType {
     return (
       a.label === b.label &&
       a.kind === b.kind &&
+      a.tooltip === b.tooltip &&
       a.paddingLeft === b.paddingLeft &&
       a.paddingRight === b.paddingRight &&
       (a.parts?.length ?? 0) === (b.parts?.length ?? 0) &&
-      (a.parts ?? []).every((p, i) => p.location?.path === b.parts[i]?.location?.path && p.value === b.parts[i]?.value)
+      (a.parts ?? []).every(
+        (p, i) =>
+          p.location?.path === b.parts[i]?.location?.path &&
+          p.value === b.parts[i]?.value &&
+          p.tooltip === b.parts[i]?.tooltip,
+      )
     );
   }
   toDOM(view: EditorView) {
@@ -82,11 +107,15 @@ class InlayWidget extends WidgetType {
     if (this.hint.paddingLeft) el.classList.add("cm-lsp-inlay-pl");
     if (this.hint.paddingRight) el.classList.add("cm-lsp-inlay-pr");
     const parts = this.hint.parts ?? [];
+    const cut = this.hint.label.length > MAX_LABEL_LENGTH;
     if (parts.some((p) => p.location || p.tooltip)) {
-      for (const part of parts) {
+      const shown = truncateParts(parts.map((p) => p.value));
+      for (const [i, value] of shown.entries()) {
+        const part = parts[i]!;
         const span = document.createElement("span");
-        span.textContent = part.value;
-        if (part.tooltip) span.title = part.tooltip;
+        span.textContent = value;
+        // A part's own tooltip hides the hint's: put the full label above it when the label is cut.
+        if (part.tooltip) span.title = cut ? `${this.hint.label}\n\n${part.tooltip}` : part.tooltip;
         if (part.location) {
           span.className = "cm-lsp-inlay-part";
           const loc = part.location;
@@ -100,7 +129,7 @@ class InlayWidget extends WidgetType {
         }
         el.appendChild(span);
       }
-    } else el.textContent = this.hint.label;
+    } else el.textContent = truncateParts([this.hint.label])[0] ?? "";
     // A plain type hint (basedpyright's `: Series`) names no location: ⌘-click opens the preceding identifier's type.
     if (
       this.hint.kind === "type" &&
@@ -117,7 +146,9 @@ class InlayWidget extends WidgetType {
         void gotoTargets(view, "typeDefinition", offset);
       });
     }
-    if (this.hint.tooltip) el.title = this.hint.tooltip;
+    // A cut label shows in full on hover, above the server's own tooltip.
+    const title = [cut ? this.hint.label : "", this.hint.tooltip ?? ""].filter(Boolean).join("\n\n");
+    if (title) el.title = title;
     el.setAttribute("aria-hidden", "true");
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();

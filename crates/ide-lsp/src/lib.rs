@@ -41,6 +41,7 @@ mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
+mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod uri;
@@ -1874,11 +1875,28 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
-        let (method, cap, feature) = goto_method(GotoKind::Implementation);
+        self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
+    }
+
+    /// The same `kind` of go-to request at each of `positions`, with the answers of
+    /// [`Self::implementations`] (the ↑ gutter markers of languages without a type hierarchy).
+    pub async fn goto_each(
+        &self,
+        kind: GotoKind,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
         let requests = positions.iter().copied().map(|pos| {
             let (snap, targets, cancel) = (&snap, &targets, &cancel);
-            async move { self.goto_in(snap, targets, method, pos, Some(cancel), None).await }
+            async move {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                self.goto_in(snap, targets, method, pos, Some(cancel), None).await
+            }
         });
         let results: Vec<IdeResult<Vec<Location>>> =
             futures::stream::iter(requests).buffered(IMPLEMENTATION_CONCURRENCY).collect().await;
@@ -3557,9 +3575,20 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
+                    let tsserver = t.server.config.tsserver_project;
+                    let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
-                        hints.unwrap_or_default().into_iter().map(|h| convert::inlay_hint(&conv, &snap.path, h)),
+                        hints
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| convert::inlay_hint(&conv, &snap.path, h))
+                            // The TypeScript servers send all parameter names: keep WebStorm's.
+                            .filter(|h| {
+                                !tsserver
+                                    || h.kind != InlayKind::Parameter
+                                    || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
+                            }),
                     );
                 }
                 Err(e) => out.fail(e),

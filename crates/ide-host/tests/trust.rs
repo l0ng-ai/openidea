@@ -199,9 +199,8 @@ async fn malicious_project_stays_editable_then_starts_in_place_after_trust() {
         )
     };
     assert!(sync().await.is_err(), "restricted build marker: {}", root.join("build.marker").exists());
-    assert!(
-        ops::sdk::sdk_locate_tools(&host, "missing-window", vec!["server".into()], Some(root.clone())).await.is_err()
-    );
+    // SDK lookups run from the Welcome screen too (#7389), but a restricted project still refuses them.
+    assert!(ops::sdk::sdk_locate_tools(&host, "main", vec!["server".into()], Some(root.clone())).await.is_err());
     assert!(host.authorize("main", TrustClass::Trusted).is_err());
     tokio::time::sleep(Duration::from_millis(200)).await;
     for marker in ["hook.marker", "lsp.marker", "build.marker"] {
@@ -416,4 +415,58 @@ async fn a_project_created_with_new_project_is_trusted() {
     let sibling = tmp.path().join("projects/other");
     std::fs::create_dir(&sibling).unwrap();
     assert!(!host.trust.status(&sibling).unwrap().trusted);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attached_container_member_trust_change_emits_event_for_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let container = base.join("ws");
+    let member_a = base.join("member-a");
+    let member_b = base.join("member-b");
+    for path in [&container, &member_a, &member_b] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    ide_workspace::workspace::Workspace::save(&container, "WS", vec![member_a.clone(), member_b.clone()], true)
+        .unwrap();
+
+    let events = Arc::new(parking_lot::Mutex::new(Vec::<ide_core::IdeEvent>::new()));
+    let captured = events.clone();
+    let mut cfg = common::host_config(&base.join("app"));
+    cfg.sink_for = Box::new(move |_window| {
+        let captured = captured.clone();
+        Arc::new(move |ev| captured.lock().push(ev))
+    });
+    let host = Arc::new(Host::new(cfg));
+
+    host.trust.decide(&container, true, false).unwrap();
+    host.trust.decide(&member_a, true, false).unwrap();
+    host.trust.decide(&member_b, true, false).unwrap();
+    host.open_project("main", &container).unwrap();
+    events.lock().clear();
+
+    // Revoking trust on an attached-only member keeps the container window trusted, yet still emits
+    // ProjectTrustChanged for that member so open previews recheck its trust immediately.
+    host.set_project_trust(&member_b, false, false).await.unwrap();
+    assert!(
+        events.lock().iter().any(|ev| matches!(
+            ev,
+            ide_core::IdeEvent::ProjectTrustChanged { root, trusted: false } if root.0 == member_b
+        )),
+        "expected ProjectTrustChanged(member_b, false), got {:?}",
+        *events.lock()
+    );
+
+    events.lock().clear();
+    host.set_project_trust(&member_b, true, false).await.unwrap();
+    assert!(
+        events.lock().iter().any(|ev| matches!(
+            ev,
+            ide_core::IdeEvent::ProjectTrustChanged { root, trusted: true } if root.0 == member_b
+        )),
+        "expected ProjectTrustChanged(member_b, true), got {:?}",
+        *events.lock()
+    );
+
+    host.shutdown().await;
 }
