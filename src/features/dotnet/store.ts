@@ -124,7 +124,7 @@ async function contextProject(): Promise<DotnetProject | null> {
   return isDotnetProjectPath(path) ? evaluateProject(path, s.configuration, "") : null;
 }
 
-async function task(work: (signal: AbortSignal) => Promise<Partial<State>>) {
+async function task(work: (signal: AbortSignal) => Promise<Partial<State>>, afterSuccess?: () => Promise<unknown>) {
   controller?.abort();
   const current = ++generation;
   const abort = new AbortController();
@@ -132,7 +132,10 @@ async function task(work: (signal: AbortSignal) => Promise<Partial<State>>) {
   useDotnet.setState({ busy: true, error: "" });
   try {
     const patch = await work(abort.signal);
-    if (current === generation && !abort.signal.aborted) useDotnet.setState(patch);
+    if (current === generation && !abort.signal.aborted) {
+      useDotnet.setState(patch);
+      await afterSuccess?.();
+    }
   } catch (e) {
     if (current === generation && !abort.signal.aborted) useDotnet.setState({ error: String(e) });
   } finally {
@@ -202,7 +205,11 @@ export function selectDotnet(path: string, configuration?: string, framework?: s
   });
 }
 
-export async function buildDotnet(operation: "build" | "restore" | "clean", arg?: unknown) {
+export async function buildDotnet(
+  operation: "build" | "restore" | "clean",
+  arg?: unknown,
+  afterRestore?: (target: string) => Promise<unknown>,
+) {
   const target = await contextTarget(arg);
   if (!target) return;
   // A solution builds as a whole: `dotnet` takes the `.sln` directly, there is no
@@ -223,11 +230,13 @@ export async function buildDotnet(operation: "build" | "restore" | "clean", arg?
   }
   const selected = selectedProject();
   const { framework, configuration } = useDotnet.getState();
+  const afterSuccess = operation === "restore" && afterRestore ? () => afterRestore(target) : undefined;
   // The selected project keeps its chosen configuration and framework; another
   // project builds with its own defaults.
   if (selected?.path !== target)
     return task(async (signal) => {
-      const output = await dotnet([operation, target, "--configuration", "Debug"], dirname(target), signal);
+      const options = operation === "restore" ? ["-p:Configuration=Debug"] : ["--configuration", "Debug"];
+      const output = await dotnet([operation, target, ...options], dirname(target), signal);
       const model = useDotnet.getState().model;
       if (!model.projects.some((p) => p.path === target)) return { output };
       const project = await evaluateProject(target, "Debug", "", signal);
@@ -235,7 +244,7 @@ export async function buildDotnet(operation: "build" | "restore" | "clean", arg?
         output,
         model: { ...model, projects: model.projects.map((item) => (item.path === target ? project : item)) },
       };
-    });
+    }, afterSuccess);
   return task(async (signal) => {
     const output = await dotnet(
       [
@@ -254,7 +263,7 @@ export async function buildDotnet(operation: "build" | "restore" | "clean", arg?
       output,
       model: { ...model, projects: model.projects.map((item) => (item.path === target ? project : item)) },
     };
-  });
+  }, afterSuccess);
 }
 
 interface PackageJson {

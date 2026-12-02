@@ -424,6 +424,7 @@ export const intellijWindows: Record<string, string[]> = {
   "vcs.shelveSilently": ["Ctrl+Shift+H"],
   "vcs.unshelveSilently": ["Ctrl+Alt+U"],
   "vcs.changelist.edit": ["F2", "Shift+F6"],
+  "vcs.shelf.rename": ["F2", "Shift+F6"],
   "vcs.log.copyRevision": ["Ctrl+Alt+Shift+C"],
   "vcs.log.maximizeCommitMessage": [],
   "vcs.log.copyCommitSubject": [],
