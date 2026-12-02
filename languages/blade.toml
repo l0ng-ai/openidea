@@ -42,6 +42,7 @@ language-id = "php"
 # Completion, hover, signature help, navigation and problems inside the view.
 [[language-servers]]
 name = "phoxite"
+dynamic-documents = true
 fallback = true
 command = "phoxite-lsp"
 args = []

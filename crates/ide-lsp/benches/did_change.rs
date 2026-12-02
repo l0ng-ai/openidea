@@ -66,6 +66,7 @@ fn server_config() -> LanguageServerConfig {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
         language_id: None,
         joins: None,
         files: Vec::new(),

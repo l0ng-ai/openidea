@@ -198,6 +198,10 @@ pub struct LanguageServerConfig {
     /// this one serves the file.
     #[serde(default)]
     pub replaces: Vec<String>,
+    /// The server registers for the documents of other languages it reads (a framework's
+    /// configuration files), by document selector: it is sent those too, wherever it runs.
+    #[serde(default)]
+    pub dynamic_documents: bool,
     /// The `languageId` this server is told for the language's documents, when it
     /// knows them under another one (`php` for a PHP server on a Blade view).
     #[serde(default)]
