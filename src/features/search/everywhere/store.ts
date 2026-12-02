@@ -31,6 +31,20 @@ interface SeState {
 
 const PREVIEW_KEY = "openidea.search.everywherePreview.v1";
 const FILTERS_KEY = "openidea.search.everywhereFilters.v1";
+const SIZE_KEY = "openidea.search.everywhereSize.v1";
+export const SE_MIN_WIDTH = 480;
+export const SE_MIN_HEIGHT = 240;
+
+export function loadSearchEverywhereSize(): { w: number; h: number } | null {
+  const v = loadJson<{ w?: unknown; h?: unknown } | null>(SIZE_KEY, null);
+  return typeof v?.w === "number" && typeof v.h === "number" && Number.isFinite(v.w + v.h) && v.w > 0 && v.h > 0
+    ? { w: Math.max(SE_MIN_WIDTH, v.w), h: Math.max(SE_MIN_HEIGHT, v.h) }
+    : null;
+}
+
+export function saveSearchEverywhereSize(size: { w: number; h: number }) {
+  saveJson(SIZE_KEY, size);
+}
 
 export const useSearchEverywhere = create<SeState>(() => ({
   open: false,
