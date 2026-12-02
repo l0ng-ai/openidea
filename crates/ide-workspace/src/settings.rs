@@ -949,6 +949,36 @@ mod tests {
     }
 
     #[test]
+    fn maven_compile_goal_overrides_are_loaded_per_project_and_can_be_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let project = tmp.path().join("project");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[languages.java.maven]\nignoredCompileGoals = [\"org.apache.maven.plugins:maven-jar-plugin:jar\"]\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&cfg, Some(&project));
+        assert_eq!(
+            store.effective().languages.java.maven.ignored_compile_goals,
+            ["org.apache.maven.plugins:maven-jar-plugin:jar"]
+        );
+        assert!(!store.effective().languages.java.maven.delegate_build);
+        assert!(
+            SettingsStore::load(&cfg, Some(&other)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
+        store
+            .set(SettingsScope::Global, "languages.java.maven.ignoredCompileGoals", json!(["org.example:checks:check"]))
+            .unwrap();
+        store.set(SettingsScope::Project, "languages.java.maven.ignoredCompileGoals", json!([])).unwrap();
+        assert!(
+            SettingsStore::load(&cfg, Some(&project)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
+    }
+
+    #[test]
     fn the_interpreter_list_and_its_view_options_are_user_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
