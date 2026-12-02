@@ -8,7 +8,7 @@
 //! statement valid, which the ignored live test does for the commands that only read.
 
 use super::tests::{CLOSED_OK, LOGIN_OK, bind, ok, result, serve, source};
-use super::{first_word, is_write};
+use super::{Use, first_word, is_write, use_kind};
 use crate::conn::Pool;
 use crate::source::DbDriver;
 use crate::split::split;
@@ -106,11 +106,16 @@ async fn every_command_reaches_the_server_as_written_and_its_answer_is_read() {
     let mut replies = vec![ok(LOGIN_OK)];
     let mut entered = true;
     for c in commands.iter().filter(|c| !transfers(c)) {
-        if !entered && first_word(&c.sql) != "USE" {
+        // A role switch enters the schema first, like a statement that runs in it.
+        let switch = use_kind(&c.sql);
+        if !entered && matches!(switch, None | Some(Use::Role)) {
             replies.push(ok(status.clone()));
         }
         // These leave the session wherever they went: its schema is entered again afterwards.
-        entered = !matches!(first_word(&c.sql).as_str(), "USE" | "CALL" | "EXECUTE");
+        // A warehouse leaves it as it was.
+        if switch != Some(Use::Warehouse) {
+            entered = switch != Some(Use::Place) && !matches!(first_word(&c.sql).as_str(), "CALL" | "EXECUTE");
+        }
         let dml = matches!(first_word(&c.sql).as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE");
         replies.push(ok(if c.reads && first_word(&c.sql) != "USE" {
             rows.clone()
