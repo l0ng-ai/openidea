@@ -255,6 +255,13 @@ impl Helper {
             "TEMP",
             "TMP",
             "SSH_AUTH_SOCK",
+            // kubectl, gcloud and other cloud CLIs find their configuration here.
+            "KUBECONFIG",
+            "CLOUDSDK_CONFIG",
+            "AWS_PROFILE",
+            "AWS_CONFIG_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AZURE_CONFIG_DIR",
             "NO_PROXY",
             "no_proxy",
         ] {
