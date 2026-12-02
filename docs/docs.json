@@ -81,6 +81,7 @@
                 "group": "Tools",
                 "pages": [
                   "en/guide/vcs",
+                  "en/guide/perforce",
                   "en/guide/github",
                   "en/guide/terminal",
                   "en/guide/database",
@@ -311,6 +312,7 @@
                 "group": "工具",
                 "pages": [
                   "zh/guide/vcs",
+                  "zh/guide/perforce",
                   "zh/guide/github",
                   "zh/guide/terminal",
                   "zh/guide/database",

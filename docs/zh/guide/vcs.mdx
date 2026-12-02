@@ -3,7 +3,7 @@ title: "版本控制"
 description: "使用内置的 Git 集成进行提交、分支、合并、变基、贮藏和查看历史，并在 Subversion 工作副本中工作。"
 ---
 
-OpenIDEA 内置 Git 支持，也可以用同样的窗口和快捷键在 [Subversion](#subversion) 工作副本中工作。除非另有说明，本页讲的都是 Git。
+OpenIDEA 内置 Git 支持，也可以用同样的窗口和快捷键在 [Subversion](#subversion) 工作副本和 [Perforce](/zh/guide/perforce) 客户端工作区中工作。除非另有说明，本页讲的都是 Git。
 
 仓库状态（状态、差异、Blame、日志）在进程内读取；所有修改仓库的操作都调用 `git` 可执行文件完成，因此钩子、凭据、签名和你的 Git 配置都和命令行下的行为一致。你需要先安装 Git。OpenIDEA 依次在 `OPENIDEA_GIT`、`PATH` 和常见安装位置中查找；也可以在 **设置 › 版本控制 › Git › Git 可执行文件路径** 中指定路径，并点击 **测试** 检查。
 
@@ -321,5 +321,5 @@ Subversion 暂时没有的功能：选区历史、只提交文件的部分改动
 
 ## 暂不支持
 
-- Mercurial、Perforce 等其他版本控制系统。
+- Mercurial 等其他版本控制系统。
 - 除大文件警告外的 Git LFS 支持。
