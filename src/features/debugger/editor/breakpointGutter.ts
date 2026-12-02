@@ -251,7 +251,7 @@ export function breakpointGutter(ctx: EditorDocContext): Extension {
         const bp = line == null ? undefined : breakpointsOf(path).find((b) => b.line === line);
         const st = bp && useBreakpoints.getState().status[bp.id];
         const reason = sessionsRunning() && st && !st.verified ? st.message : undefined;
-        if (reason) el.title = reason;
+        if (reason) el.title = tx(reason);
         else el.removeAttribute("title");
       };
 
