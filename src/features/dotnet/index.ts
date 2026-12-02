@@ -3,6 +3,7 @@ import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import {
+  useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
@@ -10,6 +11,7 @@ import {
   installTrx,
   listPackages,
   reloadDotnet,
+  ensureDotnetModel,
   resetDotnet,
   runTests,
   searchPackages,
@@ -19,6 +21,14 @@ import {
 import { cancelAudit, resetAudit, runAudit } from "./audit";
 import { cancelCentral, checkUpdates, refreshCentral, resetCentral, useCentral } from "./central";
 import { cancelSources, changeSource, loadSources, resetSources, type SourceOperation } from "./sources";
+import {
+  addProjectReference,
+  addProjectsToSolution,
+  cancelDotnetEdit,
+  editItems,
+  removeProjectFromSolution,
+  removeProjectReference,
+} from "./edit";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { activateTree } from "./tree";
 
@@ -53,6 +63,48 @@ export function activate() {
           cancelSources();
           cancelCentral();
           cancelAudit();
+          cancelDotnetEdit();
+        },
+      },
+      // #7421: solution and project-reference edits; the Project view menu passes the paths.
+      {
+        id: "dotnet.solution.addProject",
+        title: "Add Existing Project to Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; projects?: string[] };
+          return addProjectsToSolution(a.solution, a.projects);
+        },
+      },
+      {
+        id: "dotnet.solution.removeProject",
+        title: "Remove Project from Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; project: string };
+          return removeProjectFromSolution(a.solution, a.project);
+        },
+      },
+      {
+        id: "dotnet.project.addReference",
+        title: "Add Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference?: string };
+          return addProjectReference(a.project, a.reference);
+        },
+      },
+      {
+        id: "dotnet.project.removeReference",
+        title: "Remove Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference: string };
+          return removeProjectReference(a.project, a.reference);
         },
       },
       {
@@ -70,13 +122,7 @@ export function activate() {
         title: op === "build" ? "Build .NET Project" : op === "restore" ? "Restore .NET Project" : "Clean .NET Project",
         category: "Build",
         when: "projectOpen",
-        run: async ({ arg }: { arg?: unknown }) => {
-          await buildDotnet(op, arg);
-          // A restore may bring in other versions: audit that project again (never on build or clean).
-          if (op !== "restore") return;
-          const target = typeof arg === "string" && arg ? arg : selectedProject()?.path;
-          if (target && !isDotnetSolutionPath(target)) await runAudit(target);
-        },
+        run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
       })),
       {
         id: "dotnet.audit",
@@ -85,8 +131,8 @@ export function activate() {
         when: "projectOpen",
         run: async () => {
           toolWindowService().show(NUGET, true);
-          // Vulnerable and deprecated packages, then the outdated check: one command each, as the CLI allows one filter at a time.
-          if (await runAudit()) await checkUpdates();
+          const project = selectedProject()?.path;
+          if (project && (await runAudit(project)) && selectedProject()?.path === project) await checkUpdates();
         },
       },
       {
@@ -117,9 +163,11 @@ export function activate() {
         run: ({ arg }) => {
           const a = arg as { id: string; version: string | null };
           // A change can write Directory.Packages.props or the project: re-read where versions live.
+          const project = useDotnet.getState().selected;
+          const checked = useCentral.getState().project === project && useCentral.getState().checked;
           return Promise.resolve(changePackage(a.id, a.version))
-            .then(() => refreshCentral())
-            .then(() => (useCentral.getState().checked ? checkUpdates() : undefined));
+            .then(() => (useDotnet.getState().selected === project ? refreshCentral() : undefined))
+            .then(() => (checked && useDotnet.getState().selected === project ? checkUpdates() : undefined));
         },
       },
       {
@@ -134,9 +182,28 @@ export function activate() {
         title: "Check NuGet Package Updates",
         category: "Build",
         when: "projectOpen",
-        run: () => {
+        run: async () => {
           toolWindowService().show(NUGET, true);
-          return checkUpdates();
+          const root = useProject.getState().project?.root;
+          await ensureDotnetModel();
+          if (useProject.getState().project?.root === root) return checkUpdates();
+        },
+      },
+      {
+        id: "dotnet.sources",
+        title: "Refresh NuGet Package Sources",
+        category: "Build",
+        hidden: true,
+        run: () => loadSources(),
+      },
+      {
+        id: "dotnet.sourceChange",
+        title: "Change NuGet Package Source",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { op: SourceOperation; name: string; url?: string };
+          return changeSource(a.op, a.name, a.url);
         },
       },
       {
@@ -200,6 +267,7 @@ export function activate() {
           { kind: "action", action: "dotnet.build", arg: path },
           { kind: "action", action: "dotnet.restore", arg: path },
           { kind: "action", action: "dotnet.clean", arg: path },
+          ...editItems(path),
         ];
       },
     }),

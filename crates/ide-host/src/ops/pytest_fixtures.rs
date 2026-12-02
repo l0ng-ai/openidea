@@ -709,7 +709,7 @@ fn module_of(project: &Project, syntax: &Syntax, path: &Path) -> Option<Arc<Pyte
     }
     static CACHE: LazyLock<Mutex<HashMap<PathBuf, Cached>>> = LazyLock::new(Default::default);
     let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    if meta.len() > ide_vfs::LARGE_FILE_THRESHOLD {
+    if meta.len() > project.documents.max_code_insight_bytes() {
         return None;
     }
     let stamp = (meta.modified().ok()?, meta.len());

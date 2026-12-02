@@ -46,6 +46,7 @@ import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
+import { SvnWorkingCopies } from "./SvnWorkingCopies";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
@@ -57,7 +58,8 @@ function useGitTabs() {
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit });
+  const workingCopies = useVcs((s) => s.roots.some((root) => s.kinds[root] === "subversion"));
+  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 
@@ -120,6 +122,8 @@ export function GitToolWindow() {
         <ConsoleView />
       ) : shown === "worktrees" ? (
         <WorktreesPanel className={styles.worktrees} listClassName={styles.worktreeList} />
+      ) : shown === "svnInfo" ? (
+        <SvnWorkingCopies />
       ) : null}
       {keptLog && (
         <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>
@@ -226,7 +230,7 @@ export function LogView() {
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
-    if (!readOnly) void loadBranches().catch(() => undefined);
+    if (!readOnly) void loadBranches(false).catch(() => undefined);
   }, [root, repo, readOnly, scope]);
 
   // Once the repository's branches are known, settle the branch filter (the

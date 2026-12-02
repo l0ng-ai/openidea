@@ -6,10 +6,10 @@
 import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { Button, Input } from "@/ui";
-import { openExternalUrl } from "@/platform/openUrl";
-import { useAudit } from "./audit";
-import { useCentral } from "./central";
+import { auditPackageKey, useAudit } from "./audit";
+import { compareVersions, useCentral } from "./central";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { SourcesPanel } from "./SourcesPanel";
 import styles from "./Nuget.module.css";
@@ -24,24 +24,30 @@ export function NugetView() {
   for (const p of s.found) results.set(p.id, [...new Set([...(results.get(p.id) ?? []), p.version])]);
   const project = s.model.projects.find((p) => p.path === s.selected);
   const central = useCentral();
-  const info = central.project === s.selected ? central.info : null;
+  const matches =
+    central.project === s.selected && central.framework === s.framework && central.configuration === s.configuration;
+  const info = matches ? central.info : null;
   const audit = useAudit();
-  const result = audit.results[s.selected];
+  const findings = audit.results[s.selected];
   const working = s.busy || central.busy || audit.busy;
-  const note = (p: { id: string; transitive?: boolean }) => {
+  const knownLatest = (p: { id: string; version: string }) => {
+    const latest = matches ? central.latest[p.id.toLowerCase()] : undefined;
+    return latest && compareVersions(latest, p.version) > 0 ? latest : undefined;
+  };
+  const note = (p: { id: string; version: string; transitive?: boolean }) => {
     const key = p.id.toLowerCase();
     const override = info?.overrides[key];
     const file = baseName(info?.versions[key]?.file ?? "");
-    const latest = central.latest[key];
-    const found = result?.deprecated[key];
-    const reasons = found?.reasons.join(", ") ?? "";
-    const alternative = found?.alternative;
-    const deprecation = alternative ? tx`${reasons}, use ${alternative}` : reasons;
+    const latest = knownLatest(p);
+    const deprecation = findings?.deprecated[auditPackageKey(p.id, p.version)];
+    const reasons = deprecation?.reasons.join(", ");
+    const alternative = deprecation?.alternative;
+    const replacement = reasons && alternative ? tx`${reasons}, use ${alternative}` : reasons;
     return [
       override ? tx`Version override ${override} in the project` : "",
       !override && file ? (p.transitive ? tx`Pinned in ${file}` : tx`Defined in ${file}`) : "",
       latest ? tx`Newer version available: ${latest}` : "",
-      deprecation ? tx`Deprecated: ${deprecation}` : "",
+      replacement ? tx`Deprecated: ${replacement}` : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -55,7 +61,7 @@ export function NugetView() {
   // Where versions live (Directory.Packages.props, VersionOverride) follows the selected project.
   useEffect(() => {
     if (s.selected) void executeAction("dotnet.centralRefresh");
-  }, [s.selected]);
+  }, [s.selected, s.framework, s.configuration]);
   return (
     <div className={styles.view}>
       <div className={styles.toolbar}>
@@ -69,6 +75,7 @@ export function NugetView() {
           <input
             type="checkbox"
             checked={central.prerelease}
+            disabled={working}
             onChange={(e) => useCentral.setState({ prerelease: e.target.checked })}
           />
           {tx("Include prereleases")}
@@ -78,18 +85,18 @@ export function NugetView() {
         </Button>
         {working && <Button onClick={() => action("cancel")}>{tx("Cancel")}</Button>}
       </div>
-      {central.error && (
+      {audit.error && (
+        <div role="alert" className={styles.error}>
+          {audit.error}
+        </div>
+      )}
+      {matches && central.error && (
         <div role="alert" className={styles.error}>
           {central.error}
         </div>
       )}
       {info?.enabled && (
         <div role="status">{tx("Central package management is on: versions are set in Directory.Packages.props.")}</div>
-      )}
-      {audit.error && (
-        <div role="alert" className={styles.error}>
-          {audit.error}
-        </div>
       )}
       {s.error && (
         <div role="alert" className={styles.error}>
@@ -159,28 +166,28 @@ export function NugetView() {
           </ul>
           <ul className={styles.list}>
             {s.packages.map((p) => {
-              const key = p.id.toLowerCase();
-              const latest = central.latest[key];
+              const latest = knownLatest(p);
+              const advisories = findings?.vulnerable[auditPackageKey(p.id, p.version)]?.advisories ?? [];
               return (
                 <li key={`${p.id}:${p.version}`}>
                   <span>
                     {p.id} {p.version} {p.transitive ? tx("Transitive") : ""}
                     {note(p) && ` · ${note(p)}`}
                   </span>
-                  {result?.vulnerable[p.id.toLowerCase()]?.advisories.map((a) => (
+                  {advisories.map(({ severity, url }) => (
                     <a
-                      key={`${a.severity}:${a.url}`}
-                      href={a.url}
+                      key={`${severity}:${url}`}
+                      href={isOpenable(url) ? url : undefined}
                       className={styles.advisory}
                       onClick={(e) => {
                         e.preventDefault();
-                        void openExternalUrl(a.url);
+                        void openExternalUrl(url);
                       }}
                     >
-                      {tx`Vulnerable (${a.severity})`}
+                      {tx`Vulnerable (${severity})`}
                     </a>
                   ))}
-                  {latest && !p.transitive && (
+                  {latest && !p.transitive && (project?.frameworks.length ?? 0) <= 1 && (
                     <Button disabled={working} onClick={() => action("packageChange", { id: p.id, version: latest })}>
                       {tx`Update to ${latest}`}
                     </Button>

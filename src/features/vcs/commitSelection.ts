@@ -317,7 +317,16 @@ async function pendingChanges(): Promise<CommitChanges | null> {
   if (!plan.included.length) return { revision: rev, roots: [], patch: "" };
   const selection = await selectionOf(plan);
   const patches = (
-    await Promise.all(selection.repositories.map(({ root, options }) => call(commands.vcsPendingPatch(root, options))))
+    await Promise.all(
+      selection.repositories.map(({ root, options }) =>
+        vcsKindOf(root || null) === "git"
+          ? call(commands.vcsPendingPatch(root, options))
+          : // Another system has no index: its patch is each chosen file's working-copy diff.
+            Promise.all(
+              (options.stage ?? []).map((path) => call(commands.vcsDiffText(path, false)).catch(() => "")),
+            ).then((diffs) => diffs.join("")),
+      ),
+    )
   ).filter((patch) => patch.trim());
   return { revision: rev, roots: selection.repositories.map((r) => r.root), patch: patches.join("\n") };
 }

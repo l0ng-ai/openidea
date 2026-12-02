@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { dotnet, jsonOutput } from "@/platform/dotnet";
-import { dirname } from "@/platform/project";
-import { selectedProject } from "./store";
+import { dirname, useProject } from "@/platform/project";
+import { selectedProject, useDotnet } from "./store";
 
 export interface CentralInfo {
   /** `ManagePackageVersionsCentrally` is on for the project. */
@@ -15,6 +15,8 @@ export interface CentralInfo {
 }
 interface State {
   project: string;
+  framework: string;
+  configuration: string;
   info: CentralInfo | null;
   /** Latest version per package id from `dotnet list package --outdated`; absent when up to date or not checked. */
   latest: Record<string, string>;
@@ -23,25 +25,28 @@ interface State {
   busy: boolean;
   error: string;
 }
+const byId = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
 const initial: State = {
   project: "",
+  framework: "",
+  configuration: "",
   info: null,
-  latest: {},
+  latest: byId<string>(),
   checked: false,
   prerelease: false,
   busy: false,
   error: "",
 };
 export const useCentral = create<State>(() => initial);
-let controller: AbortController | undefined;
-let generation = 0;
+type Query = "metadata" | "updates";
+const pending = new Map<Query, AbortController>();
 export function resetCentral() {
-  generation++;
-  controller?.abort();
+  cancelCentral();
+  pending.clear();
   useCentral.setState(initial);
 }
 export function cancelCentral() {
-  controller?.abort();
+  for (const controller of pending.values()) controller.abort();
 }
 
 interface Item {
@@ -60,8 +65,8 @@ export function parseCentral(data: MsbuildJson): CentralInfo {
   const info: CentralInfo = {
     enabled: on(data.Properties?.ManagePackageVersionsCentrally),
     pinning: on(data.Properties?.CentralPackageTransitivePinningEnabled),
-    versions: {},
-    overrides: {},
+    versions: byId<{ version: string; file: string }>(),
+    overrides: byId<string>(),
   };
   if (!info.enabled) return info;
   for (const v of data.Items?.PackageVersion ?? [])
@@ -81,11 +86,11 @@ interface OutdatedJson {
 }
 /** The newest `latestVersion` per package across the project's target frameworks. */
 export function parseOutdated(data: OutdatedJson): Record<string, string> {
-  const latest: Record<string, string> = {};
+  const latest = byId<string>();
   for (const p of data.projects ?? [])
     for (const f of p.frameworks ?? [])
       for (const pkg of [...(f.topLevelPackages ?? []), ...(f.transitivePackages ?? [])])
-        if (pkg.latestVersion && pkg.latestVersion !== pkg.resolvedVersion) {
+        if (pkg.latestVersion && pkg.resolvedVersion && compareVersions(pkg.latestVersion, pkg.resolvedVersion) > 0) {
           const key = pkg.id.toLowerCase();
           if (!latest[key] || compareVersions(pkg.latestVersion, latest[key]) > 0) latest[key] = pkg.latestVersion;
         }
@@ -103,8 +108,8 @@ export function compareVersions(a: string, b: string): number {
     if (d) return d;
   }
   if (preA === undefined || preB === undefined) return preA === preB ? 0 : preA === undefined ? 1 : -1;
-  const ia = preA.split(".");
-  const ib = preB.split(".");
+  const ia = preA.toLowerCase().split(".");
+  const ib = preB.toLowerCase().split(".");
   for (let i = 0; i < Math.max(ia.length, ib.length); i++) {
     const x = ia[i];
     const y = ib[i];
@@ -119,46 +124,72 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-async function run(work: (signal: AbortSignal, path: string) => Promise<Partial<State>>) {
+async function run(query: Query, work: (signal: AbortSignal, path: string) => Promise<Partial<State>>) {
   const project = selectedProject();
   if (!project) return;
-  controller?.abort();
-  const current = ++generation;
+  const path = project.path;
+  const root = useProject.getState().project?.root;
+  const { framework, configuration } = useDotnet.getState();
+  const contextChanged = () => {
+    const current = useDotnet.getState();
+    return (
+      current.selected !== path ||
+      current.framework !== framework ||
+      current.configuration !== configuration ||
+      useProject.getState().project?.root !== root
+    );
+  };
+  pending.get(query)?.abort();
   const abort = new AbortController();
-  controller = abort;
-  useCentral.setState({ busy: true, error: "" });
+  pending.set(query, abort);
+  const stopIfChanged = () => {
+    if (contextChanged()) abort.abort();
+  };
+  const stopProject = useProject.subscribe(stopIfChanged);
+  const stopSelection = useDotnet.subscribe(stopIfChanged);
+  const previous = useCentral.getState();
+  const sameContext =
+    previous.project === path && previous.framework === framework && previous.configuration === configuration;
+  useCentral.setState(
+    sameContext
+      ? { busy: true, error: "" }
+      : { ...initial, project: path, framework, configuration, busy: true, prerelease: previous.prerelease },
+  );
   try {
-    const patch = await work(abort.signal, project.path);
-    if (current === generation && !abort.signal.aborted) useCentral.setState({ project: project.path, ...patch });
+    const patch = await work(abort.signal, path);
+    if (pending.get(query) === abort && !abort.signal.aborted) useCentral.setState(patch);
   } catch (e) {
-    if (current === generation && !abort.signal.aborted) useCentral.setState({ error: String(e) });
+    if (pending.get(query) === abort && !abort.signal.aborted) useCentral.setState({ error: String(e) });
   } finally {
-    if (current === generation) {
-      controller = undefined;
-      useCentral.setState({ busy: false });
+    stopProject();
+    stopSelection();
+    if (pending.get(query) === abort) {
+      pending.delete(query);
+      useCentral.setState({ busy: pending.size > 0 });
     }
   }
 }
 
 export function refreshCentral() {
-  return run(async (signal, path) => {
+  const { framework, configuration } = useDotnet.getState();
+  return run("metadata", async (signal, path) => {
     const out = await dotnet(
       [
         "msbuild",
         path,
+        `-p:Configuration=${configuration}`,
+        ...(framework ? [`-p:TargetFramework=${framework}`] : []),
         "-getProperty:ManagePackageVersionsCentrally,CentralPackageTransitivePinningEnabled",
         "-getItem:PackageVersion,PackageReference",
       ],
       dirname(path),
       signal,
     );
-    const info = parseCentral(jsonOutput<MsbuildJson>(out));
-    // Another project's result is stale once the selection moves.
-    return useCentral.getState().project === path ? { info } : { info, latest: {}, checked: false };
+    return { info: parseCentral(jsonOutput<MsbuildJson>(out)) };
   });
 }
 export function checkUpdates() {
-  return run(async (signal, path) => {
+  return run("updates", async (signal, path) => {
     const args = ["list", path, "package", "--outdated", "--format", "json"];
     if (useCentral.getState().prerelease) args.push("--include-prerelease");
     const out = await dotnet(args, dirname(path), signal);

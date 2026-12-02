@@ -143,10 +143,9 @@ describe("annotations after the file changes in Subversion (SvnAnnotationIsClose
     expect(gutter(v)).toEqual(["2", "4"]);
   });
 
-  // A commit leaves the text as it is: only the new revision tells the gutter to annotate
-  // again. BlameRefresher (blame.ts) re-annotates on a new Git `headCommit`; a Subversion
-  // root has none (`vcs_branch_info` gives only its line), so the committed lines keep
-  // "Not committed yet" until the file is edited or annotations are reopened.
+  // A commit leaves the text as it is. BlameRefresher (blame.ts) re-annotates on a new Git
+  // `headCommit`; a Subversion root has none (`vcs_branch_info` gives only its line), so the
+  // refresh that drops the committed file from the status annotates it again.
   it("annotates again after a commit from the IDE or a terminal (testClosedByCommitFromIdea, testClosedByExternalCommit)", async () => {
     const modified = {
       path: "/wc/notes.txt",

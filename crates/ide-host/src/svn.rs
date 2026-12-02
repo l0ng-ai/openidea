@@ -3,8 +3,8 @@
 //! project's window through the askpass dialog (`IdeEvent::Askpass`, answered
 //! with `ssh_askpass_answer`).
 
-use ide_core::IdeEvent;
 use ide_core::event::{AskpassKind, SharedSink};
+use ide_core::{CancellationToken, IdeEvent};
 use ide_svn::{Prompt, PromptHandler, Settings, SvnContext};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -54,12 +54,28 @@ struct WindowPrompts {
 
 impl PromptHandler for WindowPrompts {
     fn answer(&self, prompt: &Prompt) -> Option<String> {
+        self.answer_until(prompt, &CancellationToken::new())
+    }
+
+    /// The dialog closes when the command is cancelled (the Cancel of its progress), not only
+    /// when the user answers or after [`ANSWER_TIMEOUT`].
+    fn answer_until(&self, prompt: &Prompt, cancel: &CancellationToken) -> Option<String> {
         let (text, kind) = describe(prompt);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
         PENDING.lock().get_or_insert_default().insert(id, tx);
         self.sink.emit(IdeEvent::Askpass { id, prompt: text, kind, remember: false });
-        let answer = rx.recv_timeout(ANSWER_TIMEOUT).ok().flatten();
+        let asked = std::time::Instant::now();
+        let answer = loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(answer) => break answer,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(mpsc::RecvTimeoutError::Timeout) if cancel.is_cancelled() || asked.elapsed() >= ANSWER_TIMEOUT => {
+                    break None;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
         if let Some(pending) = PENDING.lock().as_mut() {
             pending.remove(&id);
         }
@@ -143,5 +159,28 @@ mod tests {
         };
         assert!(answer_prompt(id, Some("ann".into())));
         assert_eq!(asked.join().unwrap().as_deref(), Some("ann"));
+    }
+
+    /// Review #2 P1-15: a cancelled command closes its prompt at once, not after ten minutes.
+    #[test]
+    fn a_cancelled_command_closes_its_prompt() {
+        let done: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let seen = done.clone();
+        let sink: SharedSink = Arc::new(move |e: IdeEvent| {
+            if let IdeEvent::AskpassDone { id } = e {
+                seen.lock().push(id);
+            }
+        });
+        let handler = WindowPrompts { sink };
+        let cancel = CancellationToken::new();
+        let later = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.cancel();
+        });
+        let started = std::time::Instant::now();
+        assert_eq!(handler.answer_until(&Prompt::Username { realm: String::new() }, &cancel), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(done.lock().len(), 1, "the dialog is told to close");
     }
 }

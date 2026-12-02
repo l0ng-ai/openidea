@@ -89,6 +89,8 @@ pub struct Connection {
     session: Option<Arc<ide_ssh::Session>>,
     /// How to reach a dev container's ports; `None` for SSH and WSL.
     exec: Option<Arc<ide_remote::container_tunnel::Exec>>,
+    /// Marks a dev container's container as open in a window for as long as the connection lives.
+    _attached: Option<ide_host::devcontainer::AttachedContainer>,
     /// Remote ports forwarded to this machine (Ports tool window), by host (`None`: the remote
     /// host itself) and remote port.
     forwards: Mutex<Vec<(ForwardKey, Forward)>>,
@@ -738,6 +740,7 @@ pub async fn remote_connect(
     });
     let tail = crate::remote_wsl::Tail::default();
     let mut exec = None;
+    let mut attached = None;
     let (peer, session, host, title_tag) = match &target {
         RemoteTarget::Ssh { config: id } => {
             let config = state.ssh.config(id)?;
@@ -774,6 +777,8 @@ pub async fn remote_connect(
             let (peer, root, run) =
                 crate::remote_container::connect(&state, folder, config, replace, handler, &tail, &progress).await?;
             path = root;
+            // The MCP tools leave this container alone while a window is open in it.
+            attached = Some(state.host.dev_containers_attached.hold(run.container()));
             exec = Some(Arc::new(run));
             let name = std::path::Path::new(folder)
                 .file_name()
@@ -847,6 +852,7 @@ pub async fn remote_connect(
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
         exec,
+        _attached: attached,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
     if let RemoteTarget::DevContainer { folder, config } = &target {
@@ -1615,6 +1621,7 @@ mod tests {
             next_channel: std::sync::atomic::AtomicU64::new(1),
             session: None,
             exec: None,
+            _attached: None,
             forwards: Mutex::new(Vec::new()),
             web_forwards: Mutex::new(Vec::new()),
         }

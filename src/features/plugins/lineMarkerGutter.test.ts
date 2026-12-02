@@ -55,7 +55,8 @@ it("withdraws old interactive markers on reload and does not refresh on idle sta
   expect(mock.markers).toHaveBeenCalledTimes(calls);
   mock.markers.mockResolvedValue({ status: "ok", data: [] });
   mock.event!({ type: "documentIndexesChanged" });
-  expect(view.dom.querySelector(".cm-openidea-iconArea .cm-plugin-mapping-button")).toBeNull();
+  // Shown until the new markers arrive: an empty area would collapse and shift the code (#7422).
+  expect(view.dom.querySelector(".cm-openidea-iconArea .cm-plugin-mapping-button")).not.toBeNull();
   await vi.advanceTimersByTimeAsync(450);
   expect(view.dom.querySelector(".cm-openidea-iconArea .cm-plugin-mapping-button")).toBeNull();
   view.destroy();

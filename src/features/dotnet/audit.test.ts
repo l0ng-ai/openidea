@@ -60,9 +60,9 @@ describe("parsing dotnet list package", () => {
         ],
       ),
     );
-    expect(result.a!.transitive).toBe(false);
-    expect(result.a!.advisories.map((a) => a.severity)).toEqual(["Low", "Critical"]);
-    expect(result.b).toMatchObject({ transitive: true, version: "2.0.0" });
+    expect(result["a:1.0.0"]!.transitive).toBe(false);
+    expect(result["a:1.0.0"]!.advisories.map((a) => a.severity)).toEqual(["Low", "Critical"]);
+    expect(result["b:2.0.0"]).toMatchObject({ transitive: true, version: "2.0.0" });
   });
   it("calls a package direct when any target framework references it directly, and merges repeated advisories", () => {
     const vuln = { severity: "High", advisoryurl: "u" };
@@ -76,8 +76,8 @@ describe("parsing dotnet list package", () => {
         },
       ],
     });
-    expect(result.a!.transitive).toBe(false);
-    expect(result.a!.advisories).toHaveLength(1);
+    expect(result["a:1"]!.transitive).toBe(false);
+    expect(result["a:1"]!.advisories).toHaveLength(1);
   });
   it("reads deprecation reasons and the alternative package, and ignores clean packages", () => {
     expect(
@@ -87,7 +87,16 @@ describe("parsing dotnet list package", () => {
           { id: "Fine", resolvedVersion: "1" },
         ]),
       ),
-    ).toEqual({ old: { id: "Old", version: "1", reasons: ["Legacy"], alternative: "New" } });
+    ).toEqual({ "old:1": { id: "Old", version: "1", reasons: ["Legacy"], alternative: "New" } });
+  });
+  it("keeps findings of separate resolved versions of the same package", () => {
+    const packages = fw([
+      { id: "Constructor", resolvedVersion: "1", vulnerabilities: [{ severity: "High", advisoryurl: "u1" }] },
+      { id: "Constructor", resolvedVersion: "2", vulnerabilities: [{ severity: "Low", advisoryurl: "u2" }] },
+    ]);
+    const result = parseVulnerable(packages);
+    expect(result["constructor:1"]?.advisories).toEqual([{ severity: "High", url: "u1" }]);
+    expect(result["constructor:2"]?.advisories).toEqual([{ severity: "Low", url: "u2" }]);
   });
   it("returns nothing for an empty project", () => {
     expect(parseVulnerable({ projects: [{}] })).toEqual({});
@@ -100,6 +109,13 @@ describe("locating a reference", () => {
     expect(findReference(csproj, "Other.Pkg", ["PackageReference"])!.start.line).toBe(3);
     expect(findReference(csproj, "DemoXPkg", ["PackageReference"])).toBeNull();
     expect(findReference(csproj, "Demo.Pkg", ["PackageVersion"])).toBeNull();
+  });
+  it("uses UTF-16 positions for multiline and single-quoted references", () => {
+    const text = "😀 <PackageReference\n  Include='Demo.Pkg' />";
+    expect(findReference(text, "Demo.Pkg", ["PackageReference"])).toEqual({
+      start: { line: 0, col: 3 },
+      end: { line: 1, col: 20 },
+    });
   });
 });
 
@@ -213,7 +229,7 @@ describe("running an audit", () => {
       "--vulnerable --include-transitive --format",
       "--deprecated --format",
     ]);
-    expect(useAudit.getState().results["/r/App.csproj"]!.vulnerable["demo.pkg"]).toBeTruthy();
+    expect(useAudit.getState().results["/r/App.csproj"]!.vulnerable["demo.pkg:1.0.0"]).toBeTruthy();
     expect(set).toHaveBeenCalledWith("/r/App.csproj", "NuGet", [expect.objectContaining({ severity: "error" })]);
     // Fixed: the next run reports nothing and the old Problems go away.
     run.mockImplementation(async () => emptyJson);

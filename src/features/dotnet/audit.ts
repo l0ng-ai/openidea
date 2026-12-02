@@ -17,7 +17,7 @@ export interface Advisory {
   url: string;
 }
 export interface Audit {
-  /** Lowercase package id → advisories of the resolved version. */
+  /** Findings by package id and resolved version. */
   vulnerable: Record<string, { id: string; version: string; transitive: boolean; advisories: Advisory[] }>;
   deprecated: Record<string, { id: string; version: string; reasons: string[]; alternative?: string }>;
 }
@@ -31,20 +31,25 @@ const initial: State = { results: {}, busy: false, error: "" };
 export const useAudit = create<State>(() => initial);
 let controller: AbortController | undefined;
 let generation = 0;
-/** Files each project's audit put diagnostics on, so the next run (or a reset) clears them. */
-const published = new Map<string, Set<string>>();
+const published = new Map<string, Map<string, Diagnostic[]>>();
 
-function clearDiagnostics(project?: string) {
-  for (const [key, files] of published) {
-    if (project !== undefined && key !== project) continue;
-    for (const file of files) setFileDiagnostics(file, AUDIT_SOURCE, []);
-    published.delete(key);
+function publishDiagnostics(project: string, diagnostics: Map<string, Diagnostic[]>) {
+  const files = new Set([...(published.get(project)?.keys() ?? []), ...diagnostics.keys()]);
+  published.set(project, diagnostics);
+  for (const file of files) {
+    const items = new Map<string, Diagnostic>();
+    for (const result of published.values()) {
+      for (const item of result.get(file) ?? []) items.set(JSON.stringify(item), item);
+    }
+    setFileDiagnostics(file, AUDIT_SOURCE, [...items.values()]);
   }
 }
 export function resetAudit() {
   generation++;
   controller?.abort();
-  clearDiagnostics();
+  const files = new Set([...published.values()].flatMap((result) => [...result.keys()]));
+  published.clear();
+  for (const file of files) setFileDiagnostics(file, AUDIT_SOURCE, []);
   useAudit.setState(initial);
 }
 export function cancelAudit() {
@@ -62,6 +67,10 @@ interface PackageJson {
 interface ListJson {
   projects?: Array<{ frameworks?: Array<{ topLevelPackages?: PackageJson[]; transitivePackages?: PackageJson[] }> }>;
 }
+export function auditPackageKey(id: string, version: string): string {
+  return `${id.toLowerCase()}:${version}`;
+}
+
 function packages(data: ListJson): Array<PackageJson & { transitive: boolean }> {
   return (data.projects ?? []).flatMap((p) =>
     (p.frameworks ?? []).flatMap((f) => [
@@ -74,10 +83,11 @@ export function parseVulnerable(data: ListJson): Audit["vulnerable"] {
   const result: Audit["vulnerable"] = {};
   for (const p of packages(data)) {
     if (!p.vulnerabilities?.length) continue;
-    const key = p.id.toLowerCase();
+    const version = p.resolvedVersion ?? p.requestedVersion ?? "";
+    const key = auditPackageKey(p.id, version);
     const entry = (result[key] ??= {
       id: p.id,
-      version: p.resolvedVersion ?? p.requestedVersion ?? "",
+      version,
       transitive: p.transitive,
       advisories: [],
     });
@@ -93,27 +103,31 @@ export function parseVulnerable(data: ListJson): Audit["vulnerable"] {
 }
 export function parseDeprecated(data: ListJson): Audit["deprecated"] {
   const result: Audit["deprecated"] = {};
-  for (const p of packages(data))
-    if (p.deprecationReasons?.length)
-      result[p.id.toLowerCase()] = {
-        id: p.id,
-        version: p.resolvedVersion ?? p.requestedVersion ?? "",
-        reasons: p.deprecationReasons,
-        alternative: p.alternativePackage?.id,
-      };
+  for (const p of packages(data)) {
+    if (!p.deprecationReasons?.length) continue;
+    const version = p.resolvedVersion ?? p.requestedVersion ?? "";
+    result[auditPackageKey(p.id, version)] = {
+      id: p.id,
+      version,
+      reasons: p.deprecationReasons,
+      alternative: p.alternativePackage?.id,
+    };
+  }
   return result;
 }
 
 /** The range of the `<tag … Include|Update="id"` element start in `text`, or null. */
 export function findReference(text: string, id: string | null, tags: string[]): Range | null {
-  const escaped = id === null ? '[^"]+' : id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`<(?:${tags.join("|")})\\b[^>]*?\\b(?:Include|Update)\\s*=\\s*"${escaped}"`, "i");
+  const escaped = id?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const value = escaped === undefined ? `(?:"[^"]+"|'[^']+')` : `(?:"${escaped}"|'${escaped}')`;
+  const re = new RegExp(`<(?:${tags.join("|")})\\b[^>]*?\\s(?:Include|Update)\\s*=\\s*${value}`, "i");
   const m = re.exec(text);
   if (!m) return null;
-  const before = text.slice(0, m.index);
-  const line = before.split("\n").length - 1;
-  const col = m.index - (before.lastIndexOf("\n") + 1);
-  return { start: { line, col }, end: { line, col: col + m[0].length } };
+  const position = (offset: number) => {
+    const before = text.slice(0, offset);
+    return { line: before.split("\n").length - 1, col: offset - (before.lastIndexOf("\n") + 1) };
+  };
+  return { start: position(m.index), end: position(m.index + m[0].length) };
 }
 
 const SEVERITY: Record<string, Diagnostic["severity"]> = {
@@ -143,8 +157,8 @@ export function auditDiagnostics(
     start: { line: 0, col: 0 },
     end: { line: 0, col: 0 },
   };
-  const place = (key: string, id: string, transitive: boolean): [string, Range] => {
-    const central = files.central[key];
+  const place = (id: string, transitive: boolean): [string, Range] => {
+    const central = files.central[id.toLowerCase()];
     const props =
       central && files.texts[central.file] ? findReference(files.texts[central.file]!, id, ["PackageVersion"]) : null;
     if (central && props) return [central.file, props];
@@ -154,12 +168,12 @@ export function auditDiagnostics(
     }
     return [files.project, firstReference];
   };
-  for (const [key, v] of Object.entries(audit.vulnerable)) {
+  for (const v of Object.values(audit.vulnerable)) {
     const id = v.id;
     const top = [...v.advisories].sort(
       (a, b) => RANK.indexOf(b.severity.toLowerCase()) - RANK.indexOf(a.severity.toLowerCase()),
     )[0]!;
-    const [file, range] = place(key, id, v.transitive);
+    const [file, range] = place(id, v.transitive);
     const version = v.version;
     const severity = top.severity;
     const url = top.url;
@@ -168,9 +182,9 @@ export function auditDiagnostics(
       : tx`Package ${id} ${version} has a known ${severity} severity vulnerability: ${url}`;
     add(file, range, { severity: SEVERITY[severity.toLowerCase()] ?? "warning", message }, "NuGetAudit");
   }
-  for (const [key, d] of Object.entries(audit.deprecated)) {
+  for (const d of Object.values(audit.deprecated)) {
     const id = d.id;
-    const [file, range] = place(key, id, false);
+    const [file, range] = place(id, false);
     const version = d.version;
     const reasons = d.reasons.join(", ");
     const alternative = d.alternative;
@@ -204,7 +218,8 @@ export async function runAudit(path?: string): Promise<boolean> {
     const vulnerable = parseVulnerable(await list("--vulnerable", ["--include-transitive"]));
     const deprecated = parseDeprecated(await list("--deprecated"));
     const central = useCentral.getState();
-    const versions = central.project === project ? (central.info?.versions ?? {}) : {};
+    const info = central.project === project ? central.info : null;
+    const versions = Object.fromEntries(Object.entries(info?.versions ?? {}).filter(([id]) => !info?.overrides[id]));
     const centralFiles = [
       ...new Set(
         Object.values(versions)
@@ -220,9 +235,7 @@ export async function runAudit(path?: string): Promise<boolean> {
     if (current !== generation) return false;
     const audit = { vulnerable, deprecated };
     const diagnostics = auditDiagnostics(audit, { project, text, central: versions, texts });
-    clearDiagnostics(project);
-    for (const [file, items] of diagnostics) setFileDiagnostics(file, AUDIT_SOURCE, items);
-    published.set(project, new Set(diagnostics.keys()));
+    publishDiagnostics(project, diagnostics);
     useAudit.setState({ results: { ...useAudit.getState().results, [project]: audit } });
     return true;
   } catch (e) {

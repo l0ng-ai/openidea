@@ -98,12 +98,12 @@ describe.each(sdks)("package audit with SDK %s", (sdk) => {
     expect(await runAudit()).toBe(true);
     const { vulnerable } = useAudit.getState().results[csproj]!;
     expect(Object.fromEntries(Object.entries(vulnerable).map(([k, v]) => [k, v.advisories[0]!.severity]))).toEqual({
-      "low.pkg": "Low",
-      "mod.pkg": "Moderate",
-      "high.pkg": "High",
-      "crit.pkg": "Critical",
+      "low.pkg:1.0.0": "Low",
+      "mod.pkg:1.0.0": "Moderate",
+      "high.pkg:1.0.0": "High",
+      "crit.pkg:1.0.0": "Critical",
     });
-    expect(vulnerable["crit.pkg"]!.advisories[0]!.url).toBe("https://github.com/advisories/GHSA-crit");
+    expect(vulnerable["crit.pkg:1.0.0"]!.advisories[0]!.url).toBe("https://github.com/advisories/GHSA-crit");
     const items = problems().get(csproj)!;
     expect(items.map((d) => d.severity).sort()).toEqual(["error", "error", "info", "warning"]);
     // <Project> is line 0, <ItemGroup> line 1: the references start on line 2, Crit.Pkg is the fourth.
@@ -120,8 +120,8 @@ describe.each(sdks)("package audit with SDK %s", (sdk) => {
     );
     await runAudit();
     const audit = useAudit.getState().results[csproj]!;
-    expect(audit.vulnerable["child.pkg"]).toMatchObject({ transitive: true });
-    expect(audit.deprecated["old.pkg"]).toMatchObject({ reasons: ["Legacy"], alternative: "New.Pkg" });
+    expect(audit.vulnerable["child.pkg:1.0.0"]).toMatchObject({ transitive: true });
+    expect(audit.deprecated["old.pkg:1.0.0"]).toMatchObject({ reasons: ["Legacy"], alternative: "New.Pkg" });
     const items = problems().get(csproj)!;
     expect(items.find((d) => d.message.startsWith("Transitive package"))!.range.start.line).toBe(2);
     expect(items.find((d) => d.code === "NuGetDeprecated")!.message).toContain("New.Pkg");

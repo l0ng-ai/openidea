@@ -116,7 +116,7 @@ const packages = () =>
     .map((m) => ({ id: m[1], version: m[2], file: m[0] }));
 let base = "";
 const server = http.createServer((req, res) => {
-  const p = (req.url || "").split("?")[0]; 
+  const p = (req.url || "").split("?")[0];
   const json = (body) => { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(body)); };
   const parts = p.split("/").filter(Boolean);
   if (p === "/index.json") return json({ version: "3.0.0", resources: [

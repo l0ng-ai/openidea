@@ -142,6 +142,11 @@ async fn open(base: &Path, root: &Path) -> (Host, Arc<ide_host::Project>) {
 /// The project's version-control roots, relative to `root` (`.` for itself), sorted.
 async fn roots(host: &Host, project: &ide_host::Project, root: &Path) -> Vec<(VcsKind, String)> {
     project.refresh_repositories();
+    listed(host, root).await
+}
+
+/// [`roots`] as the project has them now, without looking for them again.
+async fn listed(host: &Host, root: &Path) -> Vec<(VcsKind, String)> {
     let mut out: Vec<(VcsKind, String)> = vcs::vcs_roots(host, "main")
         .await
         .unwrap()
@@ -186,6 +191,25 @@ async fn externals_are_roots_of_their_own() {
     assert_eq!(roots(&host, &project, &root).await, svn_roots(&[".", "ext-other", "ext-same"]));
 }
 
+/// Review #3 Medium-11: externals in folders the nested search skips (`vendor/`) or deeper than
+/// it goes are roots too; their changes dropped out of the working copy's status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn externals_in_skipped_or_deep_folders_are_roots() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("source");
+    std::fs::create_dir_all(root.join("vendor/a/b/c/d")).unwrap();
+    fx.svn(&root, &["add", "-q", "vendor"]);
+    fx.svn(&root, &["propset", "-q", "svn:externals", &fx.externals(), "vendor/a/b/c/d"]);
+    fx.svn(&root, &["commit", "-q", "-m", "externals"]);
+    fx.svn(&root, &["update", "-q"]);
+    assert!(root.join("vendor/a/b/c/d/ext-same/part.txt").exists());
+    let (host, project) = open(&fx.base, &root).await;
+    assert_eq!(
+        roots(&host, &project, &root).await,
+        svn_roots(&[".", "vendor/a/b/c/d/ext-other", "vendor/a/b/c/d/ext-same"])
+    );
+}
+
 /// A definition set and not committed, fetched by the IDE's Update Project: the externals the
 /// update brings become roots. IntelliJ SvnExternalTest.testUncommittedExternalCopyIsDetected,
 /// testUncommittedExternalCopyIsDetectedAnother.
@@ -201,7 +225,9 @@ async fn externals_an_update_brings_become_roots() {
     let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
     vcs::vcs_remote(&host, "main", None, ide_core::RequestId::next(), op, channel, None).await.unwrap();
     assert!(root.join("ext-same/part.txt").exists() && root.join("ext-other/inside.txt").exists());
-    assert_eq!(roots(&host, &project, &root).await, svn_roots(&[".", "ext-other", "ext-same"]));
+    // Found by the update itself (review #2: the roots were only looked for again by hand).
+    let _ = &project;
+    assert_eq!(listed(&host, &root).await, svn_roots(&[".", "ext-other", "ext-same"]));
 }
 
 /// A checkout made deep inside a working copy (`inner1/inner2/inner`), from this repository or
@@ -290,8 +316,11 @@ async fn a_root_switched_in_a_terminal_shows_its_new_line() {
     let (host, project) = open(&fx.base, &root).await;
     assert_eq!(vcs::vcs_branch_info(&host, "main", None).await.unwrap().head.as_deref(), Some("trunk"));
 
+    // A second later, as a person in a terminal: the working copy's database is then newer than
+    // what the IDE read (nothing is looked for again by hand).
+    std::thread::sleep(Duration::from_millis(1100));
     fx.svn(&root, &["switch", "-q", &format!("{}/branches/b", fx.url)]);
-    project.refresh_repositories();
+    let _ = &project;
     assert_eq!(vcs::vcs_branch_info(&host, "main", None).await.unwrap().head.as_deref(), Some("branches/b"));
     let roots = vcs::vcs_roots(&host, "main").await.unwrap();
     assert_eq!(roots[0].head.as_deref(), Some("branches/b"));

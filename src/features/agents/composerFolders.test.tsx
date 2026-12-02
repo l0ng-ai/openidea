@@ -6,7 +6,7 @@ import { trackEditorCopies } from "./references";
 import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
-import { FILES_DRAG, dragSession } from "@/ui";
+import { FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 
@@ -95,6 +95,26 @@ beforeEach(() => {
       error: { kind: "notFound", message: "" },
     }),
   );
+});
+
+// Menu paste must take the same path conversion as a keyboard paste.
+it("pastes a project path from the context menu", async () => {
+  const box = renderComposer();
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: vi.fn().mockResolvedValue("/p/src/a.ts:3-5") } });
+  try {
+    fireEvent.contextMenu(box);
+    const item = useContextMenuStore
+      .getState()
+      .menu?.items.find((entry) => "label" in entry && entry.label === "Paste");
+    expect(item && "run" in item && item.run).toBeTruthy();
+    await act(async () => {
+      if (item && "run" in item) item.run?.();
+    });
+    expect(textOf(box)).toContain("@src/a.ts:3-5");
+  } finally {
+    vi.unstubAllGlobals();
+    useContextMenuStore.setState({ menu: null });
+  }
 });
 
 describe("Composer dropped paths", () => {

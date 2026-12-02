@@ -10,6 +10,9 @@ const vcsLog = vi.hoisted(() =>
 const repoData = vi.hoisted(() => ({
   branches: {} as Record<string, unknown[]>,
   tags: {} as Record<string, string[]>,
+  /** Roots whose tags cannot be read (a working copy: Git's tags are not its). */
+  noTags: new Set<string>(),
+  branchReads: [] as string[],
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -17,8 +20,16 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...real,
     commands: {
       ...real.commands,
-      vcsBranches: (root: string) => Promise.resolve({ status: "ok", data: repoData.branches[root] ?? [] }),
-      vcsTags: (root: string) => Promise.resolve({ status: "ok", data: repoData.tags[root] ?? [] }),
+      vcsBranches: (root: string) => {
+        repoData.branchReads.push(root);
+        return Promise.resolve({ status: "ok", data: repoData.branches[root] ?? [] });
+      },
+      vcsTags: (root: string) =>
+        Promise.resolve(
+          repoData.noTags.has(root)
+            ? { status: "error", error: { message: "not a git repository" } }
+            : { status: "ok", data: repoData.tags[root] ?? [] },
+        ),
       vcsLog,
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
     },
@@ -100,6 +111,31 @@ describe("Git Log branches pane", () => {
     fireEvent.mouseDown(screen.getByText("feature"));
     expect(useGitLog.getState().filters.branches).toEqual([]);
     expect(screen.getByText("feature").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("collapses and expands every group from the toolbar", () => {
+    render(<BranchesPanel />);
+    expect(screen.getByText("feature")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  it("keeps the selected branch's groups open when collapsing", () => {
+    render(<BranchesPanel />);
+    fireEvent.mouseDown(screen.getByText("feature"));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  it("binds Expand All / Collapse All to the primary modifier with plus and minus", () => {
+    render(<BranchesPanel />);
+    const tree = screen.getByRole("tree", { name: "Branches" });
+    fireEvent.keyDown(tree, { key: "-", ...cmd() });
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.keyDown(tree, { key: "=", ...cmd() });
+    expect(screen.getByText("feature")).toBeInTheDocument();
   });
 
   it("passes the selected branch to New Worktree", async () => {
@@ -225,6 +261,28 @@ describe("Git Log branches pane with several repositories", () => {
     });
   });
   afterEach(() => useVcs.setState({ roots: [], branchRoots: {}, heads: {} }));
+
+  it("keeps the Git repository's tags beside a working copy, whose lines are not re-read on every refresh (Review #2 P0 5)", async () => {
+    repoData.tags = { "/p/a": ["v2.0"] };
+    repoData.noTags = new Set(["/p/b"]);
+    repoData.branchReads = [];
+    useVcs.setState({ kinds: { "/p/b": "subversion" } });
+    try {
+      render(<BranchesPanel />);
+      // Searching opens every group, the collapsed Tags one too.
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v2" } });
+      expect(await screen.findByText(/v2/)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "" } });
+      const reads = repoData.branchReads.filter((r) => r === "/p/b").length;
+      expect(reads).toBeGreaterThan(0);
+      await act(async () => useVcs.setState({ version: useVcs.getState().version + 1 }));
+      await waitFor(() => expect(repoData.branchReads.filter((r) => r === "/p/a").length).toBeGreaterThan(1));
+      expect(repoData.branchReads.filter((r) => r === "/p/b")).toHaveLength(reads);
+    } finally {
+      repoData.noTags = new Set();
+      useVcs.setState({ kinds: {} });
+    }
+  });
 
   it("lists branches once, naming the repositories of partial ones", async () => {
     render(<BranchesPanel />);

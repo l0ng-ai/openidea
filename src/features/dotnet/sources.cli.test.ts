@@ -121,7 +121,7 @@ describe.each(sdks)("package sources with SDK %s", (sdk) => {
     }
   });
 
-  it("reports the CLI error for a source that does not exist and keeps the list", async () => {
+  it("blocks edits to a source absent from the selected config and keeps the list", async () => {
     vi.spyOn(platform, "dotnet").mockImplementation(async (args, cwd) => sb.ok(args, cwd));
     useProject.setState({ project: { root: sb.root } as never });
     useDotnet.setState({
@@ -131,7 +131,7 @@ describe.each(sdks)("package sources with SDK %s", (sdk) => {
     await loadSources();
     const before = useSources.getState().sources;
     await changeSource("remove", "no-such-source");
-    expect(useSources.getState().error).toMatch(/no-such-source|not exist|Unable to find/i);
+    expect(useSources.getState().error).toContain("Choose the NuGet.Config file that defines this source");
     expect(useSources.getState().sources).toEqual(before);
     expect(useSources.getState().busy).toBe(false);
   });
