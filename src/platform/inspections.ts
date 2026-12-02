@@ -239,6 +239,9 @@ export const DEPENDENCY_PRODUCER = "dependency-versions";
 export const DEPENDENCY_INSPECTION = "builtin:dependency-versions";
 export const PYTHON_REQUIREMENTS_PRODUCER = "python-requirements";
 export const PYTHON_REQUIREMENTS_INSPECTION = "builtin:python-requirements";
+/** C / C++ prototypes clangd finds no definition for (`editor/lsp/semantic/cpp/unimplemented.ts`). */
+export const CPP_UNIMPLEMENTED_PRODUCER = "cpp-unimplemented";
+export const CPP_UNIMPLEMENTED_INSPECTION = "builtin:cpp-unimplemented";
 
 /** Conflict markers left in a file by a merge, rebase, cherry-pick or stash that stopped on conflicts. */
 export const CONFLICT_MARKERS_PRODUCER = "merge-conflict-markers";
@@ -294,6 +297,15 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     description:
       "Reports requirements in requirements.txt and pyproject.toml that the project's Python interpreter does not have installed, or whose installed version does not match.",
     defaultLevel: "warning",
+  },
+  {
+    id: CPP_UNIMPLEMENTED_INSPECTION,
+    producer: CPP_UNIMPLEMENTED_PRODUCER,
+    name: "Function declared but never defined",
+    group: "C/C++",
+    description:
+      "Reports C and C++ function declarations (in headers, namespaces and classes) that clangd finds no definition for, once it has indexed the project. Pure virtual, defaulted and deleted functions, operators and Qt signals are left out.",
+    defaultLevel: "weakWarning",
   },
   {
     id: "builtin:syntax",
