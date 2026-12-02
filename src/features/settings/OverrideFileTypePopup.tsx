@@ -15,19 +15,24 @@ interface OverrideRequest {
 const useOverridePopup = create<{ request: OverrideRequest | null }>(() => ({ request: null }));
 let seq = 0;
 
-/**
- * IDEA's Override File Type list popup, opened next to the menu `row`: typing filters the
- * languages, Enter applies one.
- */
 export function openOverrideFileTypePopup(
   path: string,
   current: string | null,
   languages: readonly { id: string; name: string }[],
   row?: HTMLElement,
 ): void {
-  const options = languages.map((l) => ({ value: l.id, label: l.name, verbatim: true }));
+  const nameCounts = new Map<string, number>();
+  for (const { name } of languages) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  const options = languages.map(({ id, name }) => ({
+    value: id,
+    label: name,
+    keywords: id,
+    detail: (nameCounts.get(name) ?? 0) > 1 ? id : undefined,
+    verbatim: true,
+    verbatimDetail: true,
+  }));
   const rect = row?.getBoundingClientRect();
-  const anchor: PopupAnchor = rect ? { x: rect.right, y: rect.top } : "center";
+  const anchor: PopupAnchor = rect ? { getBoundingClientRect: () => rect } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.
   setTimeout(() => useOverridePopup.setState({ request: { path, current, languages: options, anchor, seq: ++seq } }));
 }
@@ -44,6 +49,7 @@ export function OverrideFileTypeHost() {
       open
       onClose={close}
       anchor={anchor}
+      placement="right-start"
       aria-label={tx("Override File Type")}
       className={styles.popup}
       trapFocus
@@ -53,8 +59,9 @@ export function OverrideFileTypeHost() {
         searchable
         value={current}
         options={languages}
+        listClassName={styles.list}
         searchLabel="Filter languages"
-        empty={<div className={styles.empty}>{tx("No matching languages")}</div>}
+        empty={<div className={styles.empty}>{tx("No languages match.")}</div>}
         onChoose={(language) => {
           close();
           void executeAction("file.overrideFileType", { path, language });

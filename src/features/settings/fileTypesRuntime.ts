@@ -106,7 +106,7 @@ export function activateFileTypes(): () => void {
         hidden: true,
         run: ({ arg }) => {
           const { path, language } = (arg ?? {}) as { path?: string; language?: string };
-          if (path && language) void writeOverride(path, language);
+          if (path && language) return writeOverride(path, language);
         },
       },
       {
@@ -116,7 +116,7 @@ export function activateFileTypes(): () => void {
         hidden: true,
         run: ({ arg }) => {
           const path = (arg as { path?: string } | undefined)?.path;
-          if (path) void writeOverride(path, null);
+          if (path) return writeOverride(path, null);
         },
       },
     ]),

@@ -32,6 +32,7 @@ vi.mock("@/platform/project", async (original) => ({
 }));
 
 import { onActionExecuted } from "@/platform/actions";
+import { languageListChanged } from "@/platform/languageList";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost, showContextMenu } from "@/ui";
 import { menuGroupItems, prepareMenuGroups, useContributions } from "@/workbench/contributions";
@@ -98,6 +99,7 @@ beforeEach(async () => {
     settings: { files: { fileTypeOverrides: { "src/notes.txt": "plaintext" } } } as never,
   });
   dispose = activateFileTypes();
+  languageListChanged();
   await act(async () => {});
 });
 
@@ -134,6 +136,15 @@ describe("Override File Type (#7553)", () => {
     expect(marked.map((o) => o.textContent)).toEqual(["Plain Text"]);
   });
 
+  it("distinguishes languages from plugins with the same display name", async () => {
+    api.languages.mockResolvedValue([...LANGS, { id: "plugin-python", name: "Python" }]);
+    languageListChanged();
+    const search = await openPopup();
+    fireEvent.change(search, { target: { value: "plugin-python" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option")).toHaveTextContent("plugin-python");
+  });
+
   it("applies the highlighted language on Enter, records one macro step and gives focus back", async () => {
     const search = await openPopup();
     fireEvent.change(search, { target: { value: "zeph" } });
@@ -151,19 +162,19 @@ describe("Override File Type (#7553)", () => {
   it("opens next to the row the pointer chose", async () => {
     await openPopup();
     const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
-    expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
+    expect(anchored.getBoundingClientRect()).toMatchObject({ left: 40, top: 200, right: 220 });
   });
 
   it("opens next to the clicked row while another row is still the active one", async () => {
     await openPopup("projectView", "click");
     const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
-    expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
+    expect(anchored.getBoundingClientRect()).toMatchObject({ left: 40, top: 200, right: 220 });
   });
 
   it("opens next to the hovered row chosen with Enter", async () => {
     await openPopup("projectView", "hover and Enter");
     const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
-    expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
+    expect(anchored.getBoundingClientRect()).toMatchObject({ left: 40, top: 200, right: 220 });
   });
 
   it("records choosing the current language again, as the submenu did", async () => {
@@ -180,5 +191,20 @@ describe("Override File Type (#7553)", () => {
     expect(api.settingsSet).not.toHaveBeenCalled();
     expect(recorded).toEqual([]);
     expect(screen.getByRole("button", { name: "notes.txt" })).toHaveFocus();
+  });
+
+  it("keeps the filter focused on an empty result and supports choosing with the arrow keys", async () => {
+    const search = await openPopup();
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "xyzxyz" } });
+    expect(screen.getByText("No languages match.")).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(api.settingsSet).not.toHaveBeenCalled();
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "typ" } });
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    await act(async () => void fireEvent.keyDown(search, { key: "Enter" }));
+    expect(recorded).toEqual([["file.overrideFileType", { path: PATH, language: "typst" }]]);
   });
 });

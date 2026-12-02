@@ -258,9 +258,10 @@ export function MenuList({
       setOpenSub(i);
       return;
     }
+    const row = itemRefs.current[i] ?? undefined;
     onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
-    else item!.run?.(itemRefs.current[i] ?? undefined);
+    else item!.run?.(row);
   };
 
   const cancelHover = () => {

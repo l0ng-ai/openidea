@@ -8,8 +8,11 @@
   font-size: var(--fs-ui);
   font-weight: 600;
 }
+.popup .list {
+  height: min(calc(10 * var(--h-list-row)), 48vh);
+}
 .empty {
-  padding: 6px 10px;
-  color: var(--fg-faint);
+  padding: var(--space-1-5) var(--space-2);
+  color: var(--fg-muted);
   font-size: var(--fs-small);
 }
