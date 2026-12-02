@@ -12,6 +12,8 @@ import {
   LanguageSupport,
   StreamLanguage,
   delimitedIndent,
+  foldInside,
+  foldNodeProp,
   type Language,
   indentNodeProp,
   indentService,
@@ -148,7 +150,11 @@ const OWN_MODES = [
       const { sql, StandardSQL } = await import("@codemirror/lang-sql");
       const support = sql({ dialect: StandardSQL });
       // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
-      const language = (support.language as LRLanguage).configure({ props: [styleTags({ QuotedIdentifier: t.name })] });
+      // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
+      // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
+      const language = (support.language as LRLanguage).configure({
+        props: [styleTags({ QuotedIdentifier: t.name }), foldNodeProp.add({ Parens: foldInside })],
+      });
       return new LanguageSupport(language, support.support);
     },
   }),

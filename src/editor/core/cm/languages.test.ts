@@ -1,7 +1,7 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { insertNewlineAndIndent } from "@codemirror/commands";
-import { LanguageDescription, indentUnit, type Language } from "@codemirror/language";
+import { LanguageDescription, ensureSyntaxTree, foldable, indentUnit, type Language } from "@codemirror/language";
 import { describe, expect, it } from "vitest";
 import { getIndentation } from "@codemirror/language";
 import { highlightTree, tagHighlighter, tags as t } from "@lezer/highlight";
@@ -81,6 +81,41 @@ describe("language modes", () => {
       "string:'b'",
       "string:E'x\\\\ny'",
     ]);
+  });
+
+  it("folds SQL subquery parentheses", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    const doc = [
+      "SELECT a",
+      "FROM t",
+      "WHERE x IN (",
+      "  SELECT y FROM s WHERE z > 1",
+      ")",
+      "AND EXISTS (",
+      "  SELECT 1 FROM u WHERE u.a = t.a",
+      ")",
+      ";",
+    ].join("\n");
+    const state = EditorState.create({ doc, extensions: [support!.language] });
+    ensureSyntaxTree(state, doc.length, 1000);
+    // The `IN (...)` subquery folds from the line that opens the parentheses to the matching close.
+    const inLine = state.doc.line(3);
+    const inFold = foldable(state, inLine.from, inLine.to)!;
+    expect(state.doc.lineAt(inFold.from).text.trim()).toBe("WHERE x IN (");
+    expect(state.doc.lineAt(inFold.to).text.trim()).toBe(")");
+    // The `EXISTS (...)` subquery folds the same way.
+    const existsLine = state.doc.line(6);
+    const existsFold = foldable(state, existsLine.from, existsLine.to)!;
+    expect(state.doc.lineAt(existsFold.from).text.trim()).toBe("AND EXISTS (");
+    expect(state.doc.lineAt(existsFold.to).text.trim()).toBe(")");
+    // A plain one-line value list (`VALUES (…)`) is not folded.
+    const valuesState = EditorState.create({
+      doc: "INSERT INTO t VALUES (1, 2, 3);",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(valuesState, valuesState.doc.length, 1000);
+    const vLine = valuesState.doc.line(1);
+    expect(foldable(valuesState, vLine.from, vLine.to)).toBeNull();
   });
 
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
