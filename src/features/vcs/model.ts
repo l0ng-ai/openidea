@@ -143,6 +143,11 @@ function relativePath(from: string, path: string): string {
 }
 
 /** List timestamp per Settings › System Settings › Date Formats. */
+/** `Name <email>`, or the name alone for an author without one (a Subversion author). */
+export function authorLabel(author: string, email: string | null | undefined): string {
+  return email ? `${author} <${email}>` : author;
+}
+
 export function formatTime(ms: number | null | undefined, now = Date.now()): string {
   return ms ? formatTimestamp(ms, now) : "";
 }
