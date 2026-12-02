@@ -1306,6 +1306,34 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_running_server_reports_a_language_it_is_given_later() {
+    // One server for two languages (clangd for C and C++): the UI's server list must learn of the
+    // second one, or it keeps checking syntax in files the server already checks.
+    let caps = incremental_caps();
+    let h = harness_languages(&[("cpp", "cpp", &[("shared", caps.clone())]), ("c", "h", &[("shared", caps)])], |_| {});
+    h.open("main.cpp", "int main() {}\n");
+    h.wait_status("shared", ServerStatus::Ready).await;
+    let languages =
+        || h.mgr.servers().into_iter().flat_map(|s| s.languages).map(|l| l.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(languages(), ["cpp"]);
+    let before = h.statuses("shared").len();
+
+    let path = h.root.join("util.h");
+    std::fs::write(&path, "int f();\n").unwrap();
+    h.mgr.did_open(DocId::next(), &path, &LanguageId::new("c"), 1, "int f();\n");
+    eventually(|| h.statuses("shared").len() > before).await;
+    assert_eq!(h.statuses("shared").last(), Some(&ServerStatus::Ready));
+    assert_eq!(languages(), ["cpp", "c"]);
+    assert_eq!(h.launcher.state("shared").launches.load(Ordering::SeqCst), 1);
+
+    // The same language again changes nothing.
+    let after = h.statuses("shared").len();
+    h.mgr.did_open(DocId::next(), &path, &LanguageId::new("c"), 1, "int f();\n");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.statuses("shared").len(), after);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn initialize_and_incremental_sync() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "fn main() {\n}\n");
