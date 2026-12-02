@@ -140,6 +140,18 @@ Flask 和 FastAPI 的路由也会建立索引，来源是导入了这两个框�
 - 路径参数写成 `{name}`（Flask 的 `<int:id>` 变成 `{id}`）。这些路由会出现在随处搜索的 **端点** 标签页中，在 `.http` 文件里参与补全，请求 URL 也能跳转到对应的视图函数。
 - 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:5000`（Flask）或 `http://127.0.0.1:8000`（FastAPI）。
 
+### Laravel 和 Symfony
+
+Laravel 和 Symfony 的路由也会建立索引，来源是声明路由的 PHP 和 YAML 文件（跳过 `vendor`、`node_modules`、Symfony 的 `var`、Laravel 的 `storage` 以及排除的文件夹）：
+
+- Laravel：`routes` 文件夹中的文件以及导入了 `Route` 门面的文件里的 `Route::get` / `post` / `put` / `patch` / `delete` / `options` / `any` / `match` / `view`，还有 `Route::resource` / `apiResource` 及其 `only` 和 `except`。路由外层分组的前缀和控制器会一并计入（`Route::prefix('admin')->group(…)`、`Route::group(['prefix' => …], …)`、`Route::controller(…)`），`routes/api.php` 中的路由位于 `/api` 之下。
+- Symfony：控制器方法上的 `#[Route]` 属性和 `@Route` 注解，带上类上那个的路径和方法；可调用控制器自身的路由；以及 `config/routes.yaml` 和 `config/routes/*.yaml` 中同时有 `path` 和 `controller` 的路由。
+- 路径只有在运行时才能确定的路由（变量、字符串拼接）会被略过，而不是显示在错误的 URL 下。其他文件添加的前缀无法得知：服务提供者中的 `Route::prefix()`，或带 `prefix` 的 YAML `resource:` 导入。
+- 路径参数写成 `{name}`（Laravel 的 `{user?}` 和 `{post:slug}` 变成 `{user}` 和 `{post}`）。这些路由会出现在随处搜索的 **端点** 标签页中，并在 `.http` 文件里参与补全。
+- 每个路由旁有 **在 HTTP 客户端中打开** 边栏图标，会随输入实时更新，请求发往 `http://127.0.0.1:8000`，即 `artisan serve` 和 **Symfony server** 配置监听的地址。
+
+使用任何 PHP 语言服务器时都可用。
+
 插件可以提供其他框架的端点，这些端点旁会有 **在 HTTP 客户端中打开** 边栏图标。
 
 ### Feign 导航
