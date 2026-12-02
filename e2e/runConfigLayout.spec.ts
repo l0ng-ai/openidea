@@ -285,9 +285,25 @@ test("run configuration sidebar resizes with mouse and keyboard and remembers th
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(resized);
 });
 
-test("Python configuration fields stay aligned with long arguments when resizing", async ({ workbench: page }) => {
+test("run configuration fields share a control column including the name", async ({ workbench: page }) => {
+  await openConfigurations(page);
+  const dialog = page.getByRole("dialog", { name: "Run/Debug Configurations", exact: true });
+  const fields = ["Name", "Command", "Working directory"].map((name) =>
+    dialog.getByRole("textbox", { name, exact: true }),
+  );
+  for (const field of fields) await expect(field).toBeVisible();
+  const boxes = await Promise.all(fields.map((field) => field.boundingBox()));
+  for (const box of boxes) expect(box!.x).toBeCloseTo(boxes[0]!.x, 0);
+  expect(boxes[0]!.width).toBeGreaterThan(80);
+});
+
+test("on Linux, Python configuration fields stay aligned with long arguments when resizing", async ({
+  workbench: page,
+}) => {
   const args = '-c "conf/development settings.conf" -d DEMO_DEVELOPMENT -u demo_module --log-level debug';
   await page.evaluate(async (args) => {
+    // WebKitGTK's subgrid tracks shift with a scrollbar (#7469): Linux has its own fixed label column.
+    document.documentElement.dataset.os = "linux";
     const store = "/src/features/run/store.ts";
     const types = "/src/features/run/types.ts";
     const { useRun } = await import(/* @vite-ignore */ store);

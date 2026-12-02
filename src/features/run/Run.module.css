@@ -699,11 +699,10 @@
   gap: var(--space-2);
 }
 .configFields {
-  --run-config-columns: 150px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--run-config-columns);
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   grid-template-rows: [notice] auto [header] auto [options] minmax(0, 1fr);
   column-gap: var(--space-3);
   min-width: 0;
@@ -728,15 +727,23 @@
 .formSettings {
   display: grid;
   grid-row: options;
-  /* WebKit can shift subgrid tracks when this grid has a vertical scrollbar. */
-  grid-template-columns: var(--run-config-columns);
-  column-gap: var(--space-3);
+  grid-template-columns: subgrid;
   row-gap: var(--space-2);
   align-content: start;
   overflow: auto;
 }
 .formHeader > .field {
   grid-column: 1 / -1;
+}
+/* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
+   header and the options share a fixed label column instead. */
+html[data-os="linux"] .configFields {
+  --run-config-columns: 150px minmax(0, 1fr);
+  grid-template-columns: var(--run-config-columns);
+}
+html[data-os="linux"] .formSettings {
+  grid-template-columns: var(--run-config-columns);
+  column-gap: var(--space-3);
 }
 .editFormTomcat {
   overflow: hidden;
@@ -1177,9 +1184,10 @@
 }
 
 @container run-config-content (max-width: 360px) {
-  .configFields {
+  html[data-os="linux"] .configFields {
     --run-config-columns: minmax(0, 1fr);
   }
+  .configFields,
   .editForm > .field {
     grid-template-columns: minmax(0, 1fr);
   }
