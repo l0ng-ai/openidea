@@ -949,31 +949,45 @@ impl PluginHost {
     }
 
     /// Persists the trusted-publisher policy and immediately applies it to loaded plugins.
-    pub fn set_trusted_only(&self, enabled: bool) {
+    pub fn set_trusted_only(&self, enabled: bool) -> IdeResult<()> {
         let _guard = self.lifecycle.lock();
         {
             let mut state = self.state.lock();
             if state.trusted_only == enabled {
-                return;
+                return Ok(());
             }
             state.trusted_only = enabled;
+            if let Err(error) = self.write_state(&state) {
+                state.trusted_only = !enabled;
+                return Err(error);
+            }
         }
-        self.save_state();
+        self.apply_trusted_only(enabled);
+        Ok(())
+    }
+
+    fn apply_trusted_only(&self, enabled: bool) {
         let plugins: Vec<_> = self.plugins.read().values().cloned().collect();
         for plugin in plugins {
             let publisher = enabled.then(|| self.verified_publisher(plugin.dir())).flatten();
-            if enabled {
-                plugin.meta.lock().publisher = publisher.clone();
-            }
-            if enabled && publisher.is_none() {
+            let verified = publisher.is_some();
+            let (policy_blocked, revoked) = {
+                let mut meta = plugin.meta.lock();
+                if enabled {
+                    meta.publisher = publisher;
+                }
+                let error = meta.error.as_deref();
+                (
+                    meta.status == PluginStatus::Blocked && error == Some(TRUST_POLICY_BLOCK),
+                    error.is_some_and(|error| error.starts_with("revoked: ")),
+                )
+            };
+            if enabled && !verified && !policy_blocked && !revoked {
                 self.stop(&plugin);
                 let mut meta = plugin.meta.lock();
                 meta.status = PluginStatus::Blocked;
                 meta.error = Some(TRUST_POLICY_BLOCK.into());
-            } else if !enabled
-                && plugin.status() == PluginStatus::Blocked
-                && plugin.meta.lock().error.as_deref() == Some(TRUST_POLICY_BLOCK)
-            {
+            } else if policy_blocked && (!enabled || verified) {
                 plugin.meta.lock().error = None;
                 if self.state.lock().disabled.contains(plugin.id()) {
                     plugin.meta.lock().status = PluginStatus::Disabled;
@@ -3507,10 +3521,14 @@ impl PluginHost {
     }
 
     fn save_state(&self) {
-        let json = serde_json::to_string_pretty(&*self.state.lock()).unwrap_or_default();
-        if let Err(e) = std::fs::write(self.plugins_dir.join(STATE_FILE), json) {
+        if let Err(e) = self.write_state(&self.state.lock()) {
             tracing::warn!("saving plugin state: {e}");
         }
+    }
+
+    fn write_state(&self, state: &PersistedState) -> IdeResult<()> {
+        let json = serde_json::to_vec_pretty(state).map_err(|e| IdeError::internal(e.to_string()))?;
+        ide_vfs::write_atomic_strict(&self.plugins_dir.join(STATE_FILE), &json).map(drop)
     }
 
     fn save_ledger(&self, ledger: &Ledger) {
