@@ -140,7 +140,7 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     select(app, anchor, new_window)
 }
 
-pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
+pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let all_windows = windows::project_window_labels(app);
     let members =
         ide_workspace::window_groups::merge_candidates(&all_windows, caller, |label| is_project_window(app, label));
@@ -151,6 +151,19 @@ pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     for label in &members {
         if let Some(window) = app.get_webview_window(label) {
             window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+    }
+    // Leaving full screen animates after `set_fullscreen` returns, and moving tabs into a window
+    // still leaving it raises an Objective-C exception that aborts the app.
+    #[cfg(target_os = "macos")]
+    {
+        let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while crate::titlebar::any_in_fullscreen(&windows).map_err(|e| IdeError::internal(e.to_string()))? {
+            if std::time::Instant::now() >= deadline {
+                return Err(IdeError::invalid("Project windows are still leaving full screen"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
     // If a member is currently grouped with a window outside `members` (e.g. a non-project
