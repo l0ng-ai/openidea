@@ -421,7 +421,7 @@ fn artifact_steps(
         .filter(|f| f.kind == "web")
         .find(|f| f.module == artifact.module || f.module.is_empty() && artifact.module == ".")
         .or_else(|| ps.facets.iter().find(|f| f.kind == "web"));
-    let staging = cache.join("artifacts").join(file_name(&artifact.name));
+    let staging = cache.join("artifacts").join("staging").join(file_name(&artifact.name));
     let staging_record = cache.join("artifacts").join(format!("{}.staging.files", file_name(&artifact.name)));
     // What the last build laid out in a folder the user chose, so the next one replaces only that.
     let record = cache.join("artifacts").join(format!("{}.files", file_name(&artifact.name)));
@@ -627,7 +627,11 @@ impl Action {
             Action::Archive { from, to, manifest, stamp } => {
                 if let Some(stamp_path) = stamp {
                     let fp = archive_fingerprint(from, to, manifest.as_deref(), cancel)?;
-                    if to.is_file() && fs::read_to_string(stamp_path).ok().as_deref() == Some(fp.as_str()) {
+                    if let Ok(saved) = fs::read_to_string(stamp_path)
+                        && let Some(expected) = saved.strip_prefix(&fp).and_then(|s| s.strip_prefix('\n'))
+                        && fs::symlink_metadata(to).is_ok_and(|m| m.file_type().is_file())
+                        && file_digest(to)? == expected
+                    {
                         return Ok(format!("{} is up to date", to.display()));
                     }
                     archive(from, to, manifest.as_deref(), cancel)?;
@@ -635,7 +639,7 @@ impl Action {
                         fs::create_dir_all(parent)
                             .map_err(|e| IdeError::internal(format!("cannot create {} ({e})", parent.display())))?;
                     }
-                    fs::write(stamp_path, fp)
+                    fs::write(stamp_path, format!("{fp}\n{}", file_digest(to)?))
                         .map_err(|e| IdeError::internal(format!("cannot write {} ({e})", stamp_path.display())))?;
                 } else {
                     archive(from, to, manifest.as_deref(), cancel)?;
@@ -652,6 +656,10 @@ fn file_stamp(path: &Path) -> Option<(u64, u128)> {
     Some((meta.len(), mtime))
 }
 
+fn file_digest(path: &Path) -> IdeResult<String> {
+    Ok(blake3::Hasher::new().update_reader(fs::File::open(path)?)?.finalize().to_hex().to_string())
+}
+
 fn copy_file_if_changed(from: &Path, to: &Path) -> IdeResult<bool> {
     // A link in the artifact's place is replaced, not written through.
     match fs::symlink_metadata(to) {
@@ -661,6 +669,7 @@ fn copy_file_if_changed(from: &Path, to: &Path) -> IdeResult<bool> {
         Ok(m) if m.file_type().is_file() => {
             if let Some(src_stamp) = file_stamp(from)
                 && Some(src_stamp) == file_stamp(to)
+                && file_digest(from)? == file_digest(to)?
             {
                 return Ok(false);
             }
@@ -746,7 +755,12 @@ fn replace_recorded(into: &Path, record: &Path, written: &[PathBuf]) -> IdeResul
             at.push(c);
             fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
         });
-        if !linked && file.is_file() && fs::remove_file(&file).is_ok() {
+        if !linked && file.is_file() {
+            match fs::remove_file(&file) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
             removed += 1;
             let mut dir = file.parent();
             while let Some(d) = dir.filter(|d| *d != into && d.starts_with(into)) {
@@ -789,31 +803,34 @@ fn archive_fingerprint(
                 continue;
             }
             match e.file_type() {
-                Ok(t) if t.is_dir() => stack.push(path),
-                Ok(t) if t.is_file() => {
-                    let (len, mtime) = file_stamp(&path).unwrap_or((0, 0));
-                    entries.push(format!("{name}|{len}|{mtime}"));
+                Ok(t) if t.is_dir() => {
+                    entries.push((name, None));
+                    stack.push(path);
                 }
+                Ok(t) if t.is_file() => entries.push((name, Some(file_digest(&path)?))),
                 _ => {}
             }
         }
     }
     entries.sort();
-    let mut out = format!("to:{}\nmanifest:{}\n", to.display(), manifest.unwrap_or(""));
-    for line in entries {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out)
+    let payload = serde_json::to_vec(&(to.to_string_lossy(), manifest, entries))
+        .map_err(|e| IdeError::internal(e.to_string()))?;
+    Ok(blake3::hash(&payload).to_hex().to_string())
 }
 
 fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &CancellationToken) -> IdeResult<()> {
     use std::io::Write;
     let err = |e: &dyn std::fmt::Display| IdeError::internal(format!("cannot write {} ({e})", to.display()));
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|e| err(&e))?;
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| err(&e))?;
+    let mut temp = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.permissions(fs::metadata(to).map_or_else(|_| fs::Permissions::from_mode(0o666), |m| m.permissions()));
     }
-    let mut zip = zip::ZipWriter::new(fs::File::create(to).map_err(|e| err(&e))?);
+    let mut file = temp.tempfile_in(parent).map_err(|e| err(&e))?;
+    let mut zip = zip::ZipWriter::new(file.as_file_mut());
     let options = zip::write::SimpleFileOptions::default();
     if let Some(manifest) = manifest {
         zip.add_directory("META-INF/", options).map_err(|e| err(&e))?;
@@ -851,6 +868,10 @@ fn archive(from: &Path, to: &Path, manifest: Option<&str>, cancel: &Cancellation
         }
     }
     zip.finish().map_err(|e| err(&e))?;
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    file.persist(to).map_err(|e| err(&e))?;
     Ok(())
 }
 
@@ -1293,6 +1314,44 @@ mod tests {
     fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn archive_reuse_checks_copied_bytes_and_the_archive() {
+        use std::io::Read;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("input.txt");
+        let staged = tmp.path().join("staging/input.txt");
+        let output = tmp.path().join("output.war");
+        let cancel = CancellationToken::new();
+        let action = Action::Archive {
+            from: staged.parent().unwrap().to_path_buf(),
+            to: output.clone(),
+            manifest: None,
+            stamp: Some(tmp.path().join("archive.stamp")),
+        };
+        let archived = || {
+            let mut zip = zip::ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+            let mut text = String::new();
+            zip.by_name("input.txt").unwrap().read_to_string(&mut text).unwrap();
+            text
+        };
+        write(&source, "old");
+        assert!(copy_file_if_changed(&source, &staged).unwrap());
+        action.run(&cancel).unwrap();
+        assert_eq!(archived(), "old");
+
+        let modified = fs::metadata(&source).unwrap().modified().unwrap();
+        write(&source, "new");
+        fs::File::options().write(true).open(&source).unwrap().set_modified(modified).unwrap();
+        assert!(copy_file_if_changed(&source, &staged).unwrap());
+        action.run(&cancel).unwrap();
+        assert_eq!(archived(), "new");
+
+        write(&output, "replaced externally");
+        action.run(&cancel).unwrap();
+        assert_eq!(archived(), "new");
+        assert!(action.run(&cancel).unwrap().ends_with("is up to date"));
     }
 
     #[test]
