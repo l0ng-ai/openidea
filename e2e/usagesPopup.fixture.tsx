@@ -48,7 +48,7 @@ const scenarios = [
   {
     id: "long",
     label: "超长文件名",
-    hint: "左列最多占 20%，超出部分省略；放大后右侧代码仍应获得大部分空间。悬停查看完整路径。",
+    hint: "左列有宽度上限，超出部分省略；放大后右侧代码仍应获得大部分空间。悬停查看完整路径。",
     groups: () => [...shortGroups(), longGroup()],
   },
   {
@@ -100,7 +100,7 @@ const scenarios = [
   {
     id: "streaming",
     label: "逐步加载",
-    hint: "先显示短文件名；3 秒后追加超长文件名，左列应自动变宽并受 20% 上限约束。再次选择可重播。",
+    hint: "先显示短文件名；3 秒后追加超长文件名，左列应自动变宽并受宽度上限约束。再次选择可重播。",
     groups: shortGroups,
   },
 ] as const;

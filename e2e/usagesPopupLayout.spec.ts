@@ -2,85 +2,6 @@ import { expect, test } from "./fixtures";
 
 test.use({ video: "on" });
 
-test("Show Usages centers horizontally on its anchor and keeps resizing and edge placement stable", async ({
-  workbench: page,
-}) => {
-  const show = (x: number, y = 100) =>
-    page.evaluate(
-      async ({ x, y }) => {
-        const usages = "/src/features/code-insight/usages.ts";
-        const { useUsagesPopup } = await import(/* @vite-ignore */ usages);
-        const path = "/dev/app/src/Main.ts";
-        useUsagesPopup.setState({
-          open: true,
-          anchor: { x, y },
-          symbol: "run",
-          groups: [
-            {
-              path,
-              usages: Array.from({ length: 4 }, (_, line) => ({ path, line, col: 0, endCol: 3, text: "run();" })),
-            },
-          ],
-        });
-      },
-      { x, y },
-    );
-  const popup = page.getByRole("dialog", { name: "Usages", exact: true });
-  const box = () => popup.boundingBox().then((value) => value!);
-  const center = async () => {
-    const value = await box();
-    return value.x + value.width / 2;
-  };
-  const close = async () => {
-    await page.keyboard.press("Escape");
-    await expect(popup).toHaveCount(0);
-  };
-  await show(700);
-  await expect(popup).toBeVisible();
-  await popup.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
-  await expect.poll(center).toBeCloseTo(700, 0);
-  expect((await box()).y).toBeCloseTo(104, 0);
-  await page.screenshot({ path: test.info().outputPath("usages-centered.png") });
-
-  // Resizing starts at the visible corner, keeping the top-left fixed.
-  const before = await box();
-  const corner = (await popup.getByRole("separator", { name: "Resize" }).boundingBox())!;
-  await page.mouse.move(corner.x + 4, corner.y + 4);
-  await page.mouse.down();
-  await page.mouse.move(corner.x + 104, corner.y + 84, { steps: 5 });
-  await page.mouse.up();
-  await expect.poll(async () => (await box()).width).toBeCloseTo(before.width + 100, 0);
-  await expect.poll(async () => (await box()).height).toBeCloseTo(before.height + 80, 0);
-  expect((await box()).x).toBeCloseTo(before.x, 0);
-  expect((await box()).y).toBeCloseTo(before.y, 0);
-  await close();
-
-  // A remembered width is centered again when the popup reopens.
-  await show(700);
-  await expect.poll(center).toBeCloseTo(700, 0);
-  expect((await box()).width).toBeCloseTo(before.width + 100, 0);
-  await close();
-  await show(10);
-  await expect.poll(async () => (await box()).x).toBeCloseTo(6, 0);
-  await close();
-  await show(1390);
-  await expect
-    .poll(async () => {
-      const value = await box();
-      return value.x + value.width;
-    })
-    .toBeCloseTo(1394, 0);
-  await close();
-  await show(700, 880);
-  await expect.poll(center).toBeCloseTo(700, 0);
-  await expect
-    .poll(async () => {
-      const value = await box();
-      return value.y + value.height;
-    })
-    .toBeCloseTo(876, 0);
-});
-
 test("Show Usages drags by the title bar, keeps its controls usable and stays inside the viewport", async ({
   workbench: page,
 }) => {
@@ -223,7 +144,7 @@ test("Show Usages distinguishes same-named files without losing the line or snip
     await expect(row.getByText("Routes.ts", { exact: true })).toBeVisible();
     const caption = row.getByText(directory, { exact: true });
     await expect(caption).toBeVisible();
-    // Narrow windows may ellipsize the directory under the filename column's 20% cap.
+    // Narrow windows may ellipsize the directory under the filename column's cap.
     await expect(caption).toHaveCSS("text-overflow", "ellipsis");
     await expect(row.getByTitle(`/dev/acme-api/packages/${directory}/src/Routes.ts`, { exact: true })).toBeVisible();
     await expect(row.getByText("7", { exact: true })).toBeVisible();

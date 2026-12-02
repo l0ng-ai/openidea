@@ -2,6 +2,9 @@ import { expect, test } from "./fixtures";
 
 let errors: string[];
 
+/** The filename column's cap for a row this wide (`UsagesPopup.module.css`). */
+const fileCap = (row: number) => Math.max(Math.min(row * 0.38, 176), row * 0.2);
+
 test.beforeEach(async ({ page }) => {
   errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -31,7 +34,7 @@ test("demo scenarios fit short names, cap long names and retain code at each pre
   for (const name of ["窄窗口 420", "默认宽 680", "宽窗口 1000"]) {
     await controls.getByRole("button", { name, exact: true }).click();
     const rowWidth = await first.evaluate((el) => el.getBoundingClientRect().width);
-    await expect.poll(fileWidth).toBeCloseTo(rowWidth * 0.2, 0);
+    await expect.poll(fileWidth).toBeCloseTo(fileCap(rowWidth), 0);
     expect(
       await first.locator(":scope > span:last-child").evaluate((el) => el.getBoundingClientRect().width),
     ).toBeGreaterThanOrEqual(100);
@@ -132,6 +135,6 @@ test("demo loading and live font changes remeasure the filename column", async (
     .getByTestId("usage-row")
     .first()
     .evaluate((el) => el.getBoundingClientRect().width);
-  expect(await width()).toBeCloseTo(rowWidth * 0.2, 0);
+  expect(await width()).toBeCloseTo(fileCap(rowWidth), 0);
   await page.screenshot({ path: test.info().outputPath("usages-demo-scenarios.png"), animations: "disabled" });
 });

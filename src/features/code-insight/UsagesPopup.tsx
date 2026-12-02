@@ -204,7 +204,6 @@ function UsagesPopupInner() {
     <Popup
       open
       anchor={anchor}
-      placement="bottom"
       onClose={close}
       aria-label="Usages"
       className={styles.popup}
