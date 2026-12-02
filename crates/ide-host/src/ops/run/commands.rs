@@ -257,6 +257,7 @@ fn project_web_artifacts(ps: &ide_core::settings::ProjectStructureSettings) -> V
 /// deploy, recording its output path in `base` like a build tool's archive.
 /// The artifact lives outside `base` (at `artifact_file`), so `tomcat::prepare` recreating
 /// the runtime directory does not delete what was just built.
+#[allow(clippy::too_many_arguments)]
 fn build_project_war(
     root: &std::path::Path,
     settings: &ide_core::settings::Settings,
@@ -264,6 +265,8 @@ fn build_project_war(
     name: &str,
     base: &std::path::Path,
     cache: &std::path::Path,
+    service: &ide_build::jbuild::JavaBuildService,
+    data_dir: &std::path::Path,
 ) -> IdeResult<()> {
     use ide_build::compile;
     let (ps, roots, jdk) = crate::ops::build::structure_inputs(root, settings, detected);
@@ -273,17 +276,48 @@ fn build_project_war(
         .find(|a| a.name == name)
         .ok_or_else(|| IdeError::invalid(format!("No artifact named {name} in Project Structure › Artifacts")))?;
     let target = compile::artifact_file(root, artifact);
-    let plan = compile::structure_war_plan(
-        root,
-        &ps,
-        &roots,
-        jdk.as_ref(),
-        &settings.languages.java.language_level,
-        artifact,
-        None,
-        cache,
-    )?;
-    let result = compile::run(root, &plan, &ide_core::CancellationToken::new(), &|_| {})?;
+    let result = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        let ctx = compile::StructureBuildContext {
+            root,
+            ps: &ps,
+            roots: &roots,
+            jdk,
+            language_level: &settings.languages.java.language_level,
+            cache,
+            jar: &jar,
+            service,
+        };
+        match compile::structure_build_war(&ctx, artifact, None, &ide_core::CancellationToken::new(), &|_| {}) {
+            Ok(result) => result,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+            Err(e) => {
+                tracing::warn!("Incremental Project Structure build failed, falling back to javac: {}", e.message);
+                let plan = compile::structure_war_plan(
+                    root,
+                    &ps,
+                    &roots,
+                    Some(jdk),
+                    &settings.languages.java.language_level,
+                    artifact,
+                    None,
+                    cache,
+                )?;
+                compile::run(root, &plan, &ide_core::CancellationToken::new(), &|_| {})?
+            }
+        }
+    } else {
+        let plan = compile::structure_war_plan(
+            root,
+            &ps,
+            &roots,
+            jdk.as_ref(),
+            &settings.languages.java.language_level,
+            artifact,
+            None,
+            cache,
+        )?;
+        compile::run(root, &plan, &ide_core::CancellationToken::new(), &|_| {})?
+    };
     if !result.success {
         let first = result.messages.iter().find(|m| m.severity == ide_core::Severity::Error);
         let text = match first {
@@ -330,6 +364,7 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
         return Ok(None);
     }
     let project = host.project(window)?;
+    let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     tokio::task::spawn_blocking(move || {
         let settings = project.settings.effective();
         let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
@@ -351,7 +386,16 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
         let base = ide_run::tomcat::state_dir(&base, &config);
         if let Some(name) = id.strip_prefix(PROJECT_ARTIFACT) {
             let detected = project.detected_roots.read().clone();
-            build_project_war(&project.root, &settings, &detected, name, &base, &project.build_cache_dir())?;
+            build_project_war(
+                &project.root,
+                &settings,
+                &detected,
+                name,
+                &base,
+                &project.build_cache_dir(),
+                &service,
+                &data_dir,
+            )?;
             return Ok(None);
         }
         // "Build before launch" is skipped when the built WAR is already newer than the
@@ -550,7 +594,18 @@ mod tests {
 
             let base = ide_run::tomcat::effective_base_dir(&root, &cache, &config).unwrap();
             let state = ide_run::tomcat::state_dir(&base, &config);
-            build_project_war(&root, &settings, &[], artifact_name, &state, &cache.join("build")).unwrap();
+            let service = ide_build::jbuild::JavaBuildService::default();
+            build_project_war(
+                &root,
+                &settings,
+                &[],
+                artifact_name,
+                &state,
+                &cache.join("build"),
+                &service,
+                &cache.join("data"),
+            )
+            .unwrap();
 
             // `prepare` deletes and recreates `base`; the built artifact must remain intact.
             ide_run::tomcat::prepare(&root, &cache, &mut config).unwrap();
