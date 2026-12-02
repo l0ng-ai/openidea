@@ -308,8 +308,8 @@ pub trait Backend: Send + Sync + Any {
 
     /// Files or folders the IDE deleted (project tree Delete, refactorings).
     /// A checkout backend opens them for delete (`p4 delete`); Git records the
-    /// deletion at commit time, so this is a no-op. Called after they are gone
-    /// from disk.
+    /// deletion at commit time, but drops files that were only added from the
+    /// index. Called after they are gone from disk.
     fn files_deleted(&self, _paths: &[PathBuf]) -> IdeResult<()> {
         Ok(())
     }
@@ -454,6 +454,11 @@ impl Backend for Repo {
 
     fn unstage(&self, paths: &[PathBuf]) -> IdeResult<()> {
         Repo::unstage(self, paths)
+    }
+
+    fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        crate::write::forget_deleted_added(self, paths)
     }
 
     fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {
