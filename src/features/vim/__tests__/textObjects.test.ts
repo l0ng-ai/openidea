@@ -103,4 +103,17 @@ describe("af / if in Vim", () => {
     keys(cm, "a");
     expect((cm as unknown as { state: { vim: { insertMode: boolean } } }).state.vim.insertMode).toBe(true);
   });
+
+  it("works on the right-hand side of a noremap", () => {
+    // noremap runs its keys against the built-in keymap only, so af / if must be part of it.
+    applyRcCommands(parseVimrc("nnoremap X daf\nnnoremap Y vif").commands);
+    let cm = open(JAVA, JAVA.indexOf("return 1"));
+    keys(cm, "X");
+    expect(view!.state.doc.toString()).not.toContain("one()");
+    cm = open(JAVA, JAVA.indexOf("return 1"));
+    keys(cm, "Y");
+    const sel = view!.state.selection.main;
+    expect(view!.state.sliceDoc(sel.from, sel.to)).toContain("return 1;");
+    applyRcCommands([]);
+  });
 });
