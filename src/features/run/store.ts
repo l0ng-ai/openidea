@@ -369,11 +369,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   }
 }
 
-/** IDEA picks an application config first; prefer a run/dev/start target over builds and tests. */
+/**
+ * IDEA picks an application config first; prefer a run/dev/start target over builds and tests.
+ * In an Xcode project the root's first scheme wins, as it does for the backend's builds.
+ */
 export function defaultSelection(configs: readonly RunConfig[]): RunConfig | undefined {
   const score = (c: RunConfig) => {
     if (c.isTest) return 1;
-    if (c.kind === "spring-boot") return 4;
+    // A root Xcode scheme has no cwd; one in a subfolder runs there.
+    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
