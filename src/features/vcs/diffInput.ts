@@ -143,10 +143,19 @@ export function sideLabel(s: DiffSide): string {
   }
 }
 
+const diffEndKeys = (data: DiffData) => [sideKey(diffSideSource(data.left)), sideKey(diffSideSource(data.right))];
+
 const diffKey = (data: DiffData) => {
-  const key = (side: DiffSide) => sideKey(diffSideSource(side));
-  const ends = `diff:${data.path}:${key(data.left)}:${key(data.right)}`;
-  return data.middle ? `${ends}:middle:${key(data.middle)}` : ends;
+  const [left, right] = diffEndKeys(data);
+  const ends = `diff:${data.path}:${left}:${right}`;
+  return data.middle ? `${ends}:middle:${sideKey(diffSideSource(data.middle))}` : ends;
+};
+
+/** Chain identity: the ends are unordered because a viewer may swap them — the one-sided view
+ * of a deleted file shows its only existing side first, and Swap Sides reverses any diff. */
+const chainKey = (data: DiffData) => {
+  const ends = diffEndKeys(data).sort().join(":");
+  return `diff:${data.path}:${ends}${data.middle ? `:middle:${sideKey(diffSideSource(data.middle))}` : ""}`;
 };
 
 export const diffSideSource = (side: DiffSide): DiffSide => (side.type === "text" && side.gitlinkSource) || side;
@@ -186,7 +195,7 @@ export function withChain(items: readonly DiffData[], index: number): DiffData {
 export function chainNeighbour(data: DiffData, dir: 1 | -1): DiffData | null {
   const chain = data.chain;
   if (!chain) return null;
-  const index = chain.findIndex((d) => diffKey(d) === diffKey(data));
+  const index = chain.findIndex((d) => chainKey(d) === chainKey(data));
   const next = index < 0 ? undefined : chain[index + dir];
   return next ? { ...next, chain, reveal: dir === 1 ? "first" : "last" } : null;
 }

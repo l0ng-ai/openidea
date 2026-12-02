@@ -31,6 +31,23 @@ describe("diff chain", () => {
     expect(chainNeighbour(withChain([diff("/r/a")], 0), 1)).toBeNull();
     expect(chainNeighbour(diff("/r/a"), 1)).toBeNull();
   });
+
+  it("finds the current file when the one-sided viewer swaps the sides of a deleted file", () => {
+    // A deleted file's request has a revision on the left and an absent text on the right.
+    // The viewer shows its one existing side first, so it navigates with the sides swapped.
+    const deleted: DiffData = {
+      path: "/r/deleted.ts",
+      left: { type: "rev", rev: "HEAD", label: "HEAD" },
+      right: { type: "text", text: "", label: "(deleted)", absent: true },
+    };
+    const display = (d: DiffData): DiffData => ({ ...d, left: d.right, right: d.left });
+
+    const first = withChain([deleted, diff("/r/next.ts")], 0);
+    expect(chainNeighbour(display(first), 1)).toMatchObject({ path: "/r/next.ts", reveal: "first" });
+
+    const last = withChain([diff("/r/prev.ts"), deleted], 1);
+    expect(chainNeighbour(display(last), -1)).toMatchObject({ path: "/r/prev.ts", reveal: "last" });
+  });
 });
 
 describe("the changes tree's diff chain", () => {
