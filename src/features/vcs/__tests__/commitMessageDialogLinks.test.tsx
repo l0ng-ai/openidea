@@ -65,6 +65,23 @@ describe("commit hash links (#7554)", () => {
     expect(mocks.notify).not.toHaveBeenCalled();
   });
 
+  it("leaves focus where the user moved it while the commit loads", async () => {
+    let resolve!: (found: boolean) => void;
+    mocks.goToRef.mockReturnValue(new Promise<boolean>((r) => (resolve = r)));
+    render(
+      <>
+        <div data-vcs-log-commits data-active="" tabIndex={0} aria-label="Commits" />
+        <input aria-label="Editor" />
+        <VcsDialogHost />
+      </>,
+    );
+    act(() => openCommitMessages([commit]));
+    fireEvent.click(screen.getByRole("button", { name: TARGET }));
+    screen.getByLabelText("Editor").focus();
+    await act(async () => resolve(true));
+    expect(screen.getByLabelText("Editor")).toHaveFocus();
+  });
+
   it("reports a hash that is not in the log", async () => {
     mocks.goToRef.mockResolvedValue(false);
     render(<VcsDialogHost />);

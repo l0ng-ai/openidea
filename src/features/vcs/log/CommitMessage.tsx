@@ -165,11 +165,12 @@ export function openCommitMessages(commits: readonly Commit[]) {
 }
 
 function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[]; onClose: () => void }) {
-  // Like IDEA's popup: close first, then go to the commit; focus the log it selected.
+  // Like IDEA's popup: close first, then go to the commit. Selecting it can unmount the
+  // control the dialog gave focus back to: the log takes focus unless the user moved it.
   const goToLink = (rev: string, repo: string | null) => {
     onClose();
     void goToRef(rev, repo).then((found) => {
-      if (found)
+      if (found && (!document.activeElement || document.activeElement === document.body))
         document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]")?.focus({ preventScroll: true });
       else notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
     });
