@@ -205,6 +205,16 @@ MY_AGENT_LOG = "info"
 
 The file name (without `.toml`) is the agent's id. A file named after a built-in agent (`gemini.toml`, `claude.toml`…) replaces that agent's command; this is what the **Built-in** tab writes when you set a custom executable or environment. Files that fail to parse are skipped and logged.
 
+## Agent automations
+
+Open **Automations** from the **Agents** tool window header (or **Settings › Agents › Automations**) to schedule recurring prompts locally or on a remote `openidea-server --daemon` host without any cloud service:
+
+- **Schedules & triggers**: choose **Weekdays**, **Daily**, **Weekly**, **Hourly**, a 5-field **Cron expression** with an IANA time zone, **One-shot**, or **Manual only**, and preview the next firing times live.
+- **Workspace isolation & continuity**: run each tick in an **Isolated Git worktree** (automatically deleting zero-diff worktrees while retaining transcripts), on your **Local checkout**, or as **Chat only**, either starting a **Fresh session** per run or reusing a **Rolling session**.
+- **In-session `/loop` & Send Later**: inside any active conversation, click the clock button next to **Send** or type `/loop 10m <prompt>`, `/after 1h <prompt>`, or `/automate <prompt>` to queue delayed or repeating turns.
+- **Reboot & background survival**: by default, schedules run while OpenIDEA or `openidea-server --daemon` is running (missed runs follow your configured missed-schedule policy). Turn on **Keep automations running when OpenIDEA is closed** in **Automations** (or **Settings › Agents › Automations**) to register a lightweight user login service (`--scheduler`) while schedules are active; turning it off or pausing the last schedule unregisters it automatically.
+- **Portable `.automation.md`**: export or import YAML-frontmatter `.automation.md` templates; imported schedules start paused until you review and enable them.
+
 ## Limits
 
 - Agents run on your machine with your credentials and your subscriptions or API keys; OpenIDEA does not proxy or meter them.

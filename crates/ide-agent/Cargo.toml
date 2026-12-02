@@ -24,6 +24,7 @@ toml.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
 dunce.workspace = true
+jiff.workspace = true
 uuid.workspace = true
 tempfile.workspace = true
 semver = "1"

@@ -4179,6 +4179,7 @@ dependencies = [
  "ide-tools",
  "ide-vcs",
  "ide-vfs",
+ "jiff",
  "parking_lot 0.12.5",
  "rustix",
  "semver",

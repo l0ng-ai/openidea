@@ -5,6 +5,8 @@ import { isIconName } from "@/ui/icons";
 export const SESSION_KIND = "agent-session";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
+export const AUTOMATIONS_KIND = "agent-automations";
+export const AUTOMATIONS_KEY = "agent:automations";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -20,6 +22,8 @@ export const MCP_PAGE = "agents.mcpServers";
 export const SKILLS_PAGE = "agents.skills";
 /** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */
 export const MEMORY_PAGE = "agents.memory";
+/** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
+export const AUTOMATIONS_PAGE = "agents.automations";
 /** Settings › Agents › Command Rules. */
 export const POLICY_PAGE = "agents.policy";
 
