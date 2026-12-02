@@ -612,15 +612,27 @@ export function applyStatus(
  * repositories) reuse them instead of asking the server, and its login, again. Read anew when
  * the user opens a branch list ([`loadBranches`]).
  */
-export const otherSystemLines = new Map<string, Branch[]>();
+export const otherSystemLines = new Map<string, Promise<Branch[]>>();
 
-export async function loadBranches(): Promise<Branch[]> {
+/** Shares a branch lookup across background refreshes, including while it waits for authentication. */
+export function branchLines(repo: string | null, refresh = false): Promise<Branch[]> {
+  if (!repo || vcsKindOf(repo) === "git") return call(commands.vcsBranches(repo));
+  const cached = otherSystemLines.get(repo);
+  if (!refresh && cached) return cached;
+  const request = call(commands.vcsBranches(repo));
+  otherSystemLines.set(
+    repo,
+    request.catch(() => []),
+  );
+  return request;
+}
+
+export async function loadBranches(refresh = true): Promise<Branch[]> {
   const { roots, unavailableRoots } = useVcs.getState();
   if (roots.length === 0 && unavailableRoots.length > 0) return [];
   const gen = projectGeneration;
   const repo = currentRepo();
-  const branches = await call(commands.vcsBranches(repo));
-  if (repo && vcsKindOf(repo) !== "git") otherSystemLines.set(repo, branches);
+  const branches = await branchLines(repo, refresh);
   if (gen === projectGeneration && repo === currentRepo() && useVcs.getState().roots.length > 0) {
     useVcs.setState({ branches, branchesLoaded: true });
   }

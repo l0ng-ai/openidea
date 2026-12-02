@@ -226,7 +226,7 @@ export function LogView() {
     const state = logState(scope ?? undefined);
     if (mounted.current || !state.loading) void reloadLog({ preserve: state.commits.length > 0 }, scope ?? undefined);
     mounted.current = true;
-    if (!readOnly) void loadBranches().catch(() => undefined);
+    if (!readOnly) void loadBranches(false).catch(() => undefined);
   }, [root, repo, readOnly, scope]);
 
   // Once the repository's branches are known, settle the branch filter (the

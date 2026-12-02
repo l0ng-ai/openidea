@@ -29,6 +29,26 @@ beforeEach(() => {
 afterEach(() => useVcs.setState({ roots: [], kinds: {}, repo: null }));
 
 describe("lines of a working copy in lists refreshed with the status (second review of #7266)", () => {
+  it("shares an in-flight login and leaves retries to a user opening the branch list", async () => {
+    let cancelLogin!: (error: Error) => void;
+    branches.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          cancelLogin = reject;
+        }),
+    );
+    const initial = loadBranches(false).catch(() => []);
+    const refreshed = branchesByRepo(["/p/wc"]);
+    expect(branches).toHaveBeenCalledTimes(1);
+    cancelLogin(new Error("Cancelled"));
+    await expect(initial).resolves.toEqual([]);
+    await expect(refreshed).resolves.toEqual({ "/p/wc": [] });
+    await expect(branchesByRepo(["/p/wc"])).resolves.toEqual({ "/p/wc": [] });
+    expect(branches).toHaveBeenCalledTimes(1);
+    await expect(loadBranches()).resolves.toEqual([line("trunk"), line("branches/b")]);
+    expect(branches).toHaveBeenCalledTimes(2);
+  });
+
   it("are read from the server once, Git's branches every time, and anew when the user opens a list", async () => {
     // The log's filters and the branch popup's repositories reload on every status refresh.
     for (let i = 0; i < 3; i++) {
