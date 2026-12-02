@@ -189,6 +189,12 @@ fn detach_if_background(window: &WebviewWindow, generation: u64) {
     if !BACKGROUND.with_borrow(|tabs| tabs.due(window.label(), generation)) {
         return;
     }
+    // Selecting a peer for its close dialog can schedule another detach. Keep this
+    // page attached until its own close guard has answered.
+    if window.state::<WindowsState>().is_closing(window.label()) {
+        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
+        return;
+    }
     let Some(native) = native(window) else { return };
     // A visible window is never a background tab.
     if native.occlusionState().contains(NSWindowOcclusionState::Visible) {
