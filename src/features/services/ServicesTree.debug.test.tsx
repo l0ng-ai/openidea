@@ -7,7 +7,7 @@ import { validateSettings } from "@/features/settings/model/schema";
 import { adoptSession, appendConsole, useDebug } from "@/features/debugger/state";
 import { DebugServiceConsole } from "@/features/debugger/ui/DebugConsole";
 import { DebugServiceView } from "@/features/debugger/ui/DebugToolWindow";
-import { registerRunServiceActions, runServiceProvider } from "@/features/run/services";
+import { registerRunServiceActions, runServiceProvider, useAddedTypes } from "@/features/run/services";
 import { tomcatDebugExtension } from "@/features/run/TomcatSessionPanel";
 import { onRunExited, runtime, startRun, useRun } from "@/features/run/store";
 import {
@@ -59,6 +59,7 @@ let dispose: () => void;
 let disposeActions: () => void;
 beforeEach(() => {
   localStorage.clear();
+  useAddedTypes.setState({ root: null, types: [] });
   // The types are added by hand, as in the real window (nothing shows by default).
   localStorage.setItem("openidea.services.runTypes:/services-debug", JSON.stringify(["spring-boot", "shell"]));
   useProject.setState({
@@ -321,6 +322,8 @@ it("starts and stops a Tomcat service directly from its inline row buttons in th
     command: "catalina",
     params: { tomcatHome: "/opt/tomcat", httpPort: "8080", contextPath: "/inline" },
   };
+  localStorage.removeItem("openidea.services.runTypes:/services-debug");
+  useAddedTypes.setState({ root: null, types: [] });
   useRun.setState({ configs: [tc], sessions: [], loaded: true });
   useServicesTree.setState({ expanded: new Set(["run:type:tomcat"]) });
 
