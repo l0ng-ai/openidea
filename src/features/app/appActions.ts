@@ -4,6 +4,7 @@ import type { Action } from "@/platform/actions";
 import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { pasteEditorText } from "@/editor/core/cm/clipboard";
 import { selectReadingPane } from "@/ui";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
@@ -61,6 +62,11 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
           // one transaction so any cursor update sees the finished paste.
           if (text && focused === document.activeElement && view.state.selection.eq(selection) && !view.state.readOnly)
             view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+        } else if (view && selection && focused === document.activeElement) {
+          // Empty selection in the focused editor: use the editor's own paste pipeline,
+          // so large text inserts as one transaction instead of a slow DOM edit, and
+          // CodeMirror splits CRLF itself instead of reading duplicate line breaks back.
+          pasteEditorText(view, text);
         } else {
           document.execCommand("insertText", false, text);
         }

@@ -166,6 +166,19 @@ test("Insert mode pastes with Ctrl+V and Shift+Insert, staying in Insert mode", 
   }
 });
 
+test("Insert mode pastes multi-line CRLF text without adding blank lines", async ({ page }) => {
+  const lines = await page.evaluate(() => Array.from({ length: 2_000 }, (_, i) => `{"id": ${i}, "name": "row ${i}"}`));
+  await page.evaluate((text) => {
+    window.__ipc.handlers["clipboard_text"] = () => text;
+  }, lines.join("\r\n"));
+
+  await reset(page, "");
+  await keys(page, "i");
+  await page.keyboard.press("Control+V");
+
+  await expect.poll(() => documentText(page)).toBe(lines.join("\n"));
+});
+
 test("Visual mode Ctrl+C copies the selection and returns to Normal mode", async ({ page }) => {
   await page.evaluate(() => navigator.clipboard.writeText("SENTINEL"));
   await reset(page, "alpha bravo\n");

@@ -1,9 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { history } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { editCommand } from "../appActions";
 import * as contributions from "@/workbench/contributions";
+import { readClipboardPlainText } from "@/platform/clipboard";
+
+vi.mock("@/platform/clipboard", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/platform/clipboard")>();
+  return { ...actual, readClipboardPlainText: vi.fn() };
+});
 
 describe("Edit menu Undo / Redo", () => {
   let view: EditorView | null = null;
@@ -49,5 +55,46 @@ describe("Edit menu Undo / Redo", () => {
     expect(source).toBe("backend edited");
     expect(view.state.doc.toString()).toBe("local edit");
     parent.remove();
+  });
+});
+
+describe("Edit menu Paste", () => {
+  let view: EditorView | null = null;
+
+  beforeEach(() => {
+    vi.mocked(readClipboardPlainText).mockReset();
+    Object.defineProperty(document, "execCommand", { configurable: true, writable: true, value: vi.fn() });
+  });
+
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+    Reflect.deleteProperty(document, "execCommand");
+    vi.restoreAllMocks();
+  });
+
+  it("pastes clipboard text into the focused editor in one transaction", async () => {
+    vi.mocked(readClipboardPlainText).mockResolvedValue("one\r\ntwo\r\nthree");
+    view = new EditorView({ state: EditorState.create({ doc: "" }), parent: document.body });
+    view.contentDOM.focus();
+
+    await editCommand("paste")();
+
+    expect(view.state.doc.toString()).toBe("one\ntwo\nthree");
+    expect(document.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("keeps the DOM paste for fields outside the editor", async () => {
+    vi.mocked(readClipboardPlainText).mockResolvedValue("PASTED");
+    view = new EditorView({ state: EditorState.create({ doc: "kept" }), parent: document.body });
+    const input = document.createElement("textarea");
+    document.body.appendChild(input);
+    input.focus();
+
+    await editCommand("paste")();
+
+    expect(document.execCommand).toHaveBeenCalledWith("insertText", false, "PASTED");
+    expect(view.state.doc.toString()).toBe("kept");
+    input.remove();
   });
 });
