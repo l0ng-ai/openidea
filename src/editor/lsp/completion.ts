@@ -1145,7 +1145,8 @@ const lookupKeys = Prec.highest(
   }),
 );
 
-function moveLookup(view: EditorView, forward: boolean): boolean {
+/** Moves the open lookup's selection down or up; false when no lookup is open. */
+export function moveLookup(view: EditorView, forward: boolean): boolean {
   if (completionStatus(view.state) !== "active") return false;
   focusedLookups.add(view);
   return moveCompletionSelection(forward)(view);

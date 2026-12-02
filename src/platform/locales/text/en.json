@@ -5254,5 +5254,7 @@
   "Undeploying {name} ({contextPath})…": "Undeploying {name} ({contextPath})…",
   "Redeploying {name} ({contextPath})…": "Redeploying {name} ({contextPath})…",
   "Select Service Item": "Select Service Item",
-  "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}."
+  "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
+  "Next line / next suggestion": "Next line / next suggestion",
+  "Previous line / previous suggestion": "Previous line / previous suggestion"
 }

@@ -7,7 +7,7 @@
  * placeholders, typeset by the preview (`renderMath`). YAML front matter is shown
  * as a table of its top-level fields.
  */
-import { Marked, Renderer, type Token, type TokensList } from "marked";
+import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { opensOtherShare } from "@/platform/paths";
@@ -23,6 +23,7 @@ export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32A
   value.toString(36),
 ).join("-");
 const defaultRenderer = new Renderer();
+const listItemLines = new WeakMap<Tokens.ListItem, number>();
 
 export const isRenderedFence = (pre: HTMLElement): boolean => pre.hasAttribute(FENCE_ATTR);
 
@@ -34,6 +35,12 @@ function previewParser(marker: string): Marked {
     gfm: true,
     breaks: false,
     renderer: {
+      listitem(item) {
+        const line = listItemLines.get(item);
+        if (line === undefined) return false;
+        const html = defaultRenderer.listitem.call(this, item);
+        return html.replace(/^<li>/, `<li data-markdown-line-offset="${line}">`);
+      },
       code(token) {
         const { text, lang, codeBlockStyle } = token;
         if (lang?.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid")
@@ -113,6 +120,21 @@ const countLines = (s: string) => {
   for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++;
   return n;
 };
+
+function markListItems(list: Tokens.List, start: number) {
+  let line = start;
+  for (const item of list.items) {
+    listItemLines.set(item, line);
+    let cursor = 0;
+    for (const token of item.tokens) {
+      const index = item.text.indexOf(token.raw, cursor);
+      if (index < 0) break;
+      if (token.type === "list") markListItems(token as Tokens.List, line + countLines(item.text.slice(0, index)));
+      cursor = index + token.raw.length;
+    }
+    line += countLines(item.raw);
+  }
+}
 
 /** The YAML front matter at the start of `text`: its top-level fields and how many lines it spans. */
 export function frontMatter(text: string): { fields: [string, string][]; lines: number } | null {
@@ -227,6 +249,7 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker):
     const start = line;
     line += countLines(token.raw);
     if (token.type === "space" || token.type === "footnoteDefinition") continue;
+    if (token.type === "list" && !open.length) markListItems(token as Tokens.List, 0);
     const list = Object.assign([token], { links: tokens.links }) as TokensList;
     let body = parser.parser(list);
     if (token.type === "table") {
@@ -474,7 +497,13 @@ export function resolveLink(file: string, href: string): LinkTarget | null {
  * between the blocks around it (`blocks` sorted by line, with their offsets).
  */
 export function previewOffsetForLine(
-  blocks: ReadonlyArray<{ line: number; top: number; endLine?: number; bottom?: number }>,
+  blocks: ReadonlyArray<{
+    line: number;
+    top: number;
+    endLine?: number;
+    bottom?: number;
+    offsetForLine?: (line: number) => number | undefined;
+  }>,
   line: number,
   end: number,
   sourceOffsets?: readonly number[],
@@ -493,6 +522,8 @@ export function previewOffsetForLine(
   const endLine = a.endLine ?? b?.line ?? a.line + 1;
   const bottom = a.bottom ?? b?.top ?? end;
   if (line < endLine) {
+    const precise = a.offsetForLine?.(line);
+    if (precise !== undefined) return precise;
     let progress = (line - a.line) / Math.max(1, endLine - a.line);
     if (sourceOffsets && endLine < sourceOffsets.length) {
       const row = Math.floor(line);
