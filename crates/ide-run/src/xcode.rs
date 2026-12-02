@@ -349,6 +349,8 @@ fn sh_quote(s: &str) -> String {
 /// `simctl` is killed. With `wait_for_debugger` the
 /// app stays suspended until a debugger attaches; the script prints `<bundle id>: <pid>` for it
 /// (simctl prints that line too, but holds it back until it exits when its output is a pipe).
+/// `simctl` exits 0 however the app ended, so the run's exit status comes from the simulator's
+/// log ([`watch_exits`], [`report_exit`]).
 pub fn launch_script(
     build_args: &[String],
     udid: &str,
@@ -365,6 +367,7 @@ pub fn launch_script(
          open -a Simulator 2>/dev/null || open -a DeviceHub 2>/dev/null || true\n\
          xcrun simctl install {udid} {app}\n\
          set +e\n\
+         {watch}\
          xcrun simctl launch --console-pty --terminate-running-process{wait} {udid} {bundle_id} \"$@\" &\n\
          launch=$!\n\
          trap 'stopped=1; kill -TERM $launch 2>/dev/null' INT TERM\n\
@@ -379,10 +382,63 @@ pub fn launch_script(
          sleep 0.2\n\
          done\n\
          if [ -n \"$stopped\" ]; then wait $launch 2>/dev/null; s=$?; [ $s -eq 127 ] || status=$s; fi\n\
+         {report}\
          exit $status\n",
         build.join(" "),
+        watch = watch_exits(&udid, &bundle_id),
+        report = report_exit(&bundle_id),
         wait = if wait_for_debugger { " --wait-for-debugger" } else { "" },
         announce = if wait_for_debugger { announce_suspended(&udid, &bundle_id) } else { String::new() },
+    )
+}
+
+/// Script lines that start recording how apps on the simulator end, before the launch: `simctl
+/// launch` exits 0 however the app ended, but the simulator's `runningboardd` logs each app's
+/// wait status (`[app<bundle id(…)>:pid] termination reported by launchd (domain, code, status)`).
+/// The launch waits until the log stream is connected (it printed its header), at most 2 s, and
+/// notes how many ends of the app it logged by then: those were earlier copies of the app.
+fn watch_exits(udid: &str, bundle_id: &str) -> String {
+    format!(
+        "exits=$(mktemp); launched=$(mktemp)\n\
+         xcrun simctl spawn {udid} log stream --style compact --predicate 'process == \"runningboardd\" AND eventMessage CONTAINS \"termination reported by launchd\"' >\"$exits\" 2>/dev/null &\n\
+         watcher=$!\n\
+         tries=0\n\
+         while [ ! -s \"$exits\" ] && [ $tries -lt 10 ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         before=$(grep -cF \"app<\"{bundle_id}\"(\" \"$exits\")\n"
+    )
+}
+
+/// Script lines that run after `simctl launch` ended without a Stop: they wait up to 5 s for
+/// the app's wait status (the first end of the app [`watch_exits`] logged after the launch) and
+/// make it the run's exit status. A signal ends
+/// the run with `128 + signal` and says so on stderr: `App terminated (SIGKILL)` for a kill
+/// (from the app switcher, say), else `App crashed (SIGTRAP)` followed, once the simulator wrote
+/// it (at most 10 s), by a link to the crash report for that pid.
+fn report_exit(bundle_id: &str) -> String {
+    format!(
+        "if [ -z \"$stopped\" ]; then\n\
+         tries=0\n\
+         while [ \"$(grep -cF \"app<\"{bundle_id}\"(\" \"$exits\")\" -le \"$before\" ] && [ $tries -lt 25 ] && [ -z \"$stopped\" ]; do sleep 0.2; tries=$((tries + 1)); done\n\
+         line=$(grep -F \"app<\"{bundle_id}\"(\" \"$exits\" | sed -n \"$((before + 1))p\")\n\
+         pid=$(echo \"$line\" | sed -n 's/.*>:\\([0-9][0-9]*\\)].*/\\1/p')\n\
+         w=$(echo \"$line\" | sed -n 's/.*, \\([0-9][0-9]*\\))$/\\1/p')\n\
+         if [ -n \"$w\" ] && [ $((w & 127)) -ne 0 ]; then\n\
+         sig=$((w & 127)); status=$((128 + sig))\n\
+         case $sig in\n\
+         1|2|9|15) echo \"App terminated (SIG$(kill -l $sig))\" >&2 ;;\n\
+         *) echo \"App crashed (SIG$(kill -l $sig))\" >&2\n\
+         tries=0; report=\n\
+         while [ -z \"$report\" ] && [ -n \"$pid\" ] && [ $tries -lt 50 ] && [ -z \"$stopped\" ]; do\n\
+         report=$(find \"$HOME/Library/Logs/DiagnosticReports\" -name '*.ips' -newer \"$launched\" -exec grep -lE \"\\\"pid\\\" *: *$pid[^0-9]\" {{}} + 2>/dev/null | head -n 1)\n\
+         [ -n \"$report\" ] || {{ sleep 0.2; tries=$((tries + 1)); }}\n\
+         done\n\
+         if [ -n \"$report\" ]; then echo \"Crash report: $report:1\" >&2\n\
+         elif [ -z \"$stopped\" ]; then echo 'No crash report yet: the simulator writes it to ~/Library/Logs/DiagnosticReports later' >&2; fi ;;\n\
+         esac\n\
+         elif [ -n \"$w\" ]; then status=$((w >> 8 & 255))\n\
+         fi\n\
+         fi\n\
+         kill $watcher 2>/dev/null; rm -f \"$exits\" \"$launched\"\n"
     )
 }
 
@@ -1441,6 +1497,8 @@ mod tests {
              xcrun [simctl] [bootstatus] [U1] [-b]\n\
              open [-a] [Simulator]\n\
              xcrun [simctl] [install] [U1] [/dd/My App.app]\n\
+             xcrun [simctl] [spawn] [U1] [log] [stream] [--style] [compact] [--predicate] \
+             [process == \"runningboardd\" AND eventMessage CONTAINS \"termination reported by launchd\"]\n\
              xcrun [simctl] [launch] [--console-pty] [--terminate-running-process] [U1] [dev.example.App] [--greeting] [hi there]\n\
              terminated\n"
         );
@@ -1614,5 +1672,81 @@ mod tests {
         unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
         assert!(child.wait().unwrap().success());
         assert!(!launch_script(&[], "U1", Path::new("/A.app"), "a.b", false).contains("--wait-for-debugger"));
+    }
+
+    /// `simctl launch` exits 0 however the app ended: the run takes the app's wait status from the
+    /// simulator's log instead. A crash says so and links the app's crash report, a kill is not
+    /// called a crash, an exit code passes through, and without a logged status the run ends as
+    /// `simctl` did.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_ends_with_how_the_app_ended() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let reports = dir.path().join("Library/Logs/DiagnosticReports");
+        fs::create_dir_all(&reports).unwrap();
+        let stub = |tool: &str, body: &str| {
+            let path = dir.path().join(tool);
+            fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stub("xcodebuild", "");
+        stub("open", "");
+        // `log stream` prints its header with the end of a copy of the app logged before the
+        // launch, then, once the app was launched, `$EXIT_LINE`; the crashed app's report (and
+        // one of another pid) show up in the reports folder.
+        stub(
+            "xcrun",
+            "case \"$2\" in\n\
+             spawn) printf 'Filtering the log data\\n[app<dev.example.App((null))>:40] termination reported by launchd (2, 9, 9)\\n'\n\
+             while [ ! -f \"$HOME/launched\" ]; do sleep 0.05; done\n\
+             [ -z \"$EXIT_LINE\" ] || echo \"$EXIT_LINE\"\n\
+             while :; do sleep 0.05; done ;;\n\
+             launch) touch \"$HOME/launched\"; echo 'Fatal error: Index out of range' >&2\n\
+             [ -z \"$REPORT\" ] || {\n\
+             printf '{}\\n{\\n  \"pid\" : 4200,\\n}' > \"$HOME/Library/Logs/DiagnosticReports/Other.ips\"\n\
+             printf '{}\\n{\\n  \"pid\" : 42,\\n}' > \"$HOME/Library/Logs/DiagnosticReports/$REPORT\"; }\n\
+             exit 0 ;;\n\
+             esac\n",
+        );
+        let script = launch_script(&[], "U1", Path::new("/dd/A.app"), "dev.example.App", false);
+        let run = |exit_line: &str, report: &str| {
+            let _ = fs::remove_file(dir.path().join("launched"));
+            for entry in fs::read_dir(&reports).unwrap() {
+                fs::remove_file(entry.unwrap().path()).unwrap();
+            }
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script, "xcode-run"])
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("HOME", dir.path())
+                .env("EXIT_LINE", exit_line)
+                .env("REPORT", report)
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let ended =
+            |status: u32| format!("[app<dev.example.App((null))>:42] termination reported by launchd (2, 5, {status})");
+
+        let report = reports.join("A-2026-12-02-160707.ips");
+        assert_eq!(
+            run(&ended(5), "A-2026-12-02-160707.ips"),
+            (
+                Some(133),
+                format!(
+                    "Fatal error: Index out of range\nApp crashed (SIGTRAP)\nCrash report: {}:1\n",
+                    report.display()
+                )
+            )
+        );
+        assert_eq!(
+            run(&ended(9), "").1,
+            "Fatal error: Index out of range\nApp terminated (SIGKILL)\n",
+            "a kill is no crash and has no report to wait for"
+        );
+        assert_eq!(run(&ended(9), "").0, Some(137));
+        assert_eq!(run(&ended(3 << 8), ""), (Some(3), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run(&ended(0), ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
+        assert_eq!(run("", ""), (Some(0), "Fatal error: Index out of range\n".to_owned()));
     }
 }
