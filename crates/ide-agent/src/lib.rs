@@ -6204,6 +6204,7 @@ impl Task {
         }
         let id = self.next_permission.fetch_add(1, Ordering::Relaxed);
         let message = params.get("message").and_then(Value::as_str).unwrap_or_default().trim().to_owned();
+        let questions = elicitation::questions_of(&form, params, &message);
         let (tx, rx) = std::sync::mpsc::channel();
         let entry = {
             let mut file = self.file.lock();
@@ -6218,8 +6219,8 @@ impl Task {
                     title,
                     command: None,
                     options: elicitation::options(),
-                    questions: Vec::new(),
-                    form: Some(form.clone()),
+                    questions: questions.clone().unwrap_or_default(),
+                    form: if questions.is_some() { None } else { Some(form.clone()) },
                     chosen: None,
                 });
                 self.permissions.lock().insert(id, tx);
@@ -6233,7 +6234,10 @@ impl Task {
         self.mark_dirty([(None, entry)]);
         self.emit_task();
         self.emit_attention_if_input_pending(epoch);
-        let reply = rx.recv().ok().flatten();
+        let mut reply = rx.recv().ok().flatten();
+        if questions.is_some() {
+            reply = elicitation::answer_questions(&form, reply.as_deref());
+        }
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
         if self.shared.shut_down_since(epoch) {
             return Ok(response);
