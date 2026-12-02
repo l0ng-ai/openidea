@@ -103,7 +103,10 @@ async function untrustedAttachment() {
 function RestrictedBanner() {
   const project = useProject((s) => s.project);
   const restricted = project?.trusted === false;
-  const [blocker, setBlocker] = useState<{ project: typeof project; path: string | null } | null>(null);
+  const [blocker, setBlocker] = useState<{
+    project: typeof project;
+    path: string | null;
+  } | null>(null);
   const path = blocker?.project === project ? blocker.path : null;
   useEffect(() => {
     let active = true;
@@ -157,7 +160,11 @@ function TrustSettings() {
   const addLocation = async () => {
     try {
       const { open } = await import("@/platform/dialog");
-      const picked = await open({ directory: true, multiple: false, title: "Add Trusted Location" });
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "Add Trusted Location",
+      });
       const path = Array.isArray(picked) ? picked[0] : picked;
       if (!path) return;
       await call(commands.projectTrustAddLocation(path));
@@ -248,7 +255,12 @@ function promptForTrust(status: TrustStatus, scope: ProjectTrustScope): Promise<
       scope,
       folder: false,
       finish: (open) => {
-        usePrompt.setState({ path: null, scope: "current", finish: null, folder: false });
+        usePrompt.setState({
+          path: null,
+          scope: "current",
+          finish: null,
+          folder: false,
+        });
         resolve(open);
       },
     }),
@@ -285,10 +297,24 @@ export function activate(): () => void {
       return promptForTrust(status, scope);
     }),
     registerOverlay({ id: "project.trustDialog", component: TrustDialog }),
-    registerWorkbenchBanner({ id: "project.restrictedMode", component: RestrictedBanner }),
-    registerSettingsPage({ id: "projectTrust", title: "Project Trust", group: "Security", component: TrustSettings }),
+    registerWorkbenchBanner({
+      id: "project.restrictedMode",
+      component: RestrictedBanner,
+    }),
+    registerSettingsPage({
+      id: "projectTrust",
+      title: "Project Trust",
+      group: "Appearance & Behavior",
+      order: 1.7,
+      component: TrustSettings,
+    }),
     registerActions([
-      { id: "project.trust", title: "Trust Project", category: "Project", run: trustProject },
+      {
+        id: "project.trust",
+        title: "Trust Project",
+        category: "Project",
+        run: trustProject,
+      },
       {
         id: "project.previewRestricted",
         title: "Preview in Restricted Mode",

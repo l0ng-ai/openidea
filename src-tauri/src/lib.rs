@@ -291,6 +291,12 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             linux_window_state::save_before_close(window.app_handle());
+            // A background tab's detached page is suspended: it would never answer the close, and a
+            // prompt it shows would stay off screen while the rest of the group closes around it.
+            #[cfg(target_os = "macos")]
+            if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                macos::attach(&webview);
+            }
             if let Some(w) = window.try_state::<WindowsState>() {
                 w.close_requested(window.label());
             }

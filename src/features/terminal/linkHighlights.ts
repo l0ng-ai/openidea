@@ -10,10 +10,34 @@
  */
 import type { IBufferLine, IDecoration, IDisposable, ILink, IMarker, Terminal } from "@xterm/xterm";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { stringOffsetToCol } from "./highlight";
 import { findTerminalLinks, type TerminalLink } from "./links";
 
 export const LINK_DECORATION_CLASS = "openidea-terminal-link";
+
+/**
+ * Maps a UTF-16 string offset within `line.translateToString()` to a 0-based
+ * buffer column, accounting for width-2 CJK glyphs, width-0 trailing spacer
+ * cells, and astral surrogate pairs.
+ */
+function stringOffsetToCol(line: IBufferLine | undefined, targetOffset: number): number {
+  if (!line || targetOffset <= 0) return 0;
+  let strPos = 0;
+  let col = 0;
+  const len = line.length;
+  while (col < len && strPos < targetOffset) {
+    const cell = line.getCell(col);
+    if (!cell) break;
+    const width = cell.getWidth();
+    if (width === 0) {
+      col++;
+      continue;
+    }
+    const chars = cell.getChars();
+    strPos += chars ? chars.length : 1;
+    col += width;
+  }
+  return col;
+}
 
 /** 0-based cell columns `[start, end)` of `link` (string offsets) in `line`; wide CJK glyphs take two cells. */
 export function linkCells(

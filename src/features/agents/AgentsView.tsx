@@ -20,6 +20,7 @@ import {
 } from "@/ui";
 import {
   GROUP_DRAG,
+  REGISTRY_PAGE,
   SESSION_KIND,
   TASK_DRAG,
   age,
@@ -64,22 +65,15 @@ import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
 import { automatedTaskVisible, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
-import autoStyles from "./Automations.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 
 export function AgentsHeaderActions() {
-  const host = useAutomations((s) => s.snapshot.host);
-  const hasAttention = host.unreadRuns > 0 || host.needsInputRuns > 0;
   return (
     <>
       <IconButton icon="plus" action="agents.newTask" />
-      <span className={autoStyles.headerBadgeWrap}>
-        <IconButton icon="clock" action="agents.automations" />
-        {hasAttention && <span className={autoStyles.headerBadgeDot} aria-hidden="true" />}
-      </span>
-      <IconButton icon="settings" action="agents.mcpServers" />
+      <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
   );
 }
