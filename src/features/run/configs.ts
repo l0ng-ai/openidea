@@ -1,7 +1,19 @@
 import { formatArgs } from "@/platform/commandLine";
 /** Run configuration helpers: grouping, overriding, validation and argument parsing. */
 import type { RunConfig } from "@/platform/ipc";
-import { useRunConfigTypes } from "@/workbench/contributions";
+import { useRunConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
+
+function matchingType(config: Pick<RunConfig, "kind"> & { id?: string }): RunConfigTypeContribution | undefined {
+  const types = useRunConfigTypes.getState().types;
+  const exact = types.get(config.kind);
+  if (exact) return exact;
+  if (config.kind === "plugin" && config.id?.startsWith("plugin:")) {
+    for (const t of types.values()) {
+      if (t.matches?.(config as RunConfig)) return t;
+    }
+  }
+  return undefined;
+}
 
 const KIND_LABELS: Record<string, string> = {
   npm: "npm",
@@ -108,7 +120,7 @@ export function kindLabel(kind: string): string {
   return type?.label ?? KIND_LABELS[kind] ?? (kind ? kind[0]!.toUpperCase() + kind.slice(1) : "Other");
 }
 
-export function configIcon(config: Pick<RunConfig, "kind" | "isTest">): string {
+export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: string }): string {
   if (config.isTest) return "check";
   switch (config.kind) {
     case "compound":
@@ -195,7 +207,7 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest">): string {
     case "dart-command":
       return "file-dart";
     default:
-      return useRunConfigTypes.getState().types.get(config.kind)?.icon ?? "terminal";
+      return matchingType(config)?.icon ?? "terminal";
   }
 }
 
@@ -323,8 +335,10 @@ export function validateConfig(config: RunConfig, all: readonly RunConfig[] = []
     else if (compoundCycle(config, all)) errors.compound = "A compound configuration can't include itself";
     else if (children.some((id) => !all.some((c) => c.id === id)))
       errors.compound = "Some configurations no longer exist";
-  } else if (!config.command.trim() && !useRunConfigTypes.getState().types.get(config.kind)?.debugOnly)
-    errors.command = "Command is required";
+  } else {
+    const type = matchingType(config);
+    if (!config.command.trim() && !type?.debugOnly && !type?.commandOptional) errors.command = "Command is required";
+  }
   for (const t of config.beforeLaunch ?? []) {
     if (
       (t.kind === "run" || (t.kind === "build" && t.target)) &&

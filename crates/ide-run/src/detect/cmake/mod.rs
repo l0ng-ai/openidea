@@ -141,6 +141,7 @@ fn detect_configs(root: &Path, profiles: Option<&[CMakeProfile]>, out: &mut Vec<
             &["--test-dir", &dir, "-C", &configuration, "--output-on-failure"],
         );
         before(&mut test, &build_id);
+        mark_ctest(&mut test);
         names.push(out, test, &dir, "");
         targets(root, &build, &dir, &prefix, None, out, names);
     }
@@ -202,6 +203,7 @@ fn detect_profile(root: &Path, profile: &CMakeProfile, out: &mut Vec<RunConfig>,
     };
     test.args.push("--output-on-failure".into());
     before(&mut test, &build_id);
+    mark_ctest(&mut test);
     names.push(out, test, &dir, &profile.name);
     targets(root, &build, &dir, prefix, Some(profile), out, names);
     for config in &mut out[start..] {
@@ -273,6 +275,23 @@ pub(crate) fn refresh_saved(saved: &mut RunConfig, detected: &RunConfig) {
 
 /// A profile's build directory when it names none, as CLion: `cmake-build-debug`, or
 /// `cmake-build-default` for the "Default" (empty) build type.
+/// The build directory of the active CMake profile (or enabled preset), absolute: where its
+/// `compile_commands.json` is. `None` without saved profiles or enabled presets (the automatic
+/// discovery of configured build directories has no active one).
+pub fn active_build_dir(
+    root: &Path,
+    settings: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+) -> Option<std::path::PathBuf> {
+    let profile = presets::profiles(root, settings, toolchains)?.into_iter().next()?;
+    let dir = if profile.build_dir.trim().is_empty() {
+        default_build_dir(&profile.build_type)
+    } else {
+        profile.build_dir.clone()
+    };
+    Some(root.join(dir))
+}
+
 pub fn default_build_dir(build_type: &str) -> String {
     let build_type = if build_type.is_empty() { "default".to_owned() } else { build_type.to_lowercase() };
     format!("cmake-build-{build_type}")
@@ -353,6 +372,11 @@ fn targets(
             before(&mut run, &target_build_id);
             let sources: Vec<String> =
                 target.sources.iter().map(|s| canonical_root.join(s).to_string_lossy().replace('\\', "/")).collect();
+            // CLion's Google Test / Catch / Doctest configurations: a test executable's results fill the test tree.
+            if let Some(framework) = test_framework(&canonical_root, &target.sources) {
+                run = run.test();
+                run.extras.test_runner = Some(framework.into());
+            }
             run.extras.params.insert("cmakeSources".into(), sources.join("\n"));
             if let Some(recorded) = &model.source {
                 run.extras.params.insert("cmakeSourceRoot".into(), recorded.to_string_lossy().into_owned());
@@ -363,6 +387,54 @@ fn targets(
             names.push(out, run, dir, label);
         }
     }
+}
+
+/// CTest reports each test it runs: its results fill the test tree.
+fn mark_ctest(config: &mut RunConfig) {
+    config.is_test = true;
+    config.extras.test_runner = Some("ctest".into());
+}
+
+/// Bytes of each source read to find its test framework (the includes come first).
+const TEST_SCAN_BYTES: u64 = 16 * 1024;
+
+/// The test framework a C++ executable is written with, from the headers its sources include:
+/// `gtest` (GoogleTest / GoogleMock), `catch2` (Catch2 v3, whose TeamCity reporter the IDE
+/// reads), `doctest`. Catch2 v2 (`catch.hpp`) has no reporter the IDE can read, so its tests
+/// run as a plain application.
+pub fn test_framework(root: &Path, sources: &[String]) -> Option<&'static str> {
+    use std::io::Read;
+    for source in sources {
+        if !source.rsplit_once('.').is_some_and(|(_, ext)| matches!(ext, "cpp" | "cc" | "cxx" | "c++" | "cu")) {
+            continue;
+        }
+        let Ok(file) = fs::File::open(root.join(source)) else { continue };
+        let mut head = Vec::new();
+        if file.take(TEST_SCAN_BYTES).read_to_end(&mut head).is_err() {
+            continue;
+        }
+        for line in String::from_utf8_lossy(&head).lines() {
+            let Some(include) = line.trim_start().strip_prefix('#').map(str::trim_start) else { continue };
+            let Some(header) = include.strip_prefix("include") else { continue };
+            // The name between `<>` or `""`, without a trailing comment.
+            let header = header.trim_start();
+            let header = match header.chars().next() {
+                Some('<') => header[1..].split('>').next().unwrap_or_default(),
+                Some('"') => header[1..].split('"').next().unwrap_or_default(),
+                _ => continue,
+            };
+            if header.starts_with("gtest/") || header.starts_with("gmock/") {
+                return Some("gtest");
+            }
+            if header.starts_with("catch2/catch_") {
+                return Some("catch2");
+            }
+            if header.ends_with("doctest.h") || header.ends_with("doctest.hpp") {
+                return Some("doctest");
+            }
+        }
+    }
+    None
 }
 
 /// Ordered configure/build commands for a CMake build configuration. Executables and CTest
@@ -429,6 +501,34 @@ pub fn prepare(config: &RunConfig, cwd: &Path) -> crate::IdeResult<()> {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn the_active_profile_names_the_build_directory_clangd_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let profile = |name: &str, build_type: &str, build_dir: &str| CMakeProfile {
+            name: name.into(),
+            build_type: build_type.into(),
+            build_dir: build_dir.into(),
+            ..Default::default()
+        };
+        // Automatic discovery: no active profile.
+        let mut settings = ide_core::settings::CMakeSettings::default();
+        assert_eq!(active_build_dir(root, &settings, &[]), None);
+        settings.profiles = Some(vec![profile("Debug", "Debug", ""), profile("Release", "Release", "out/release")]);
+        assert_eq!(active_build_dir(root, &settings, &[]), Some(root.join("cmake-build-debug")));
+        settings.active_profile = "Release".into();
+        assert_eq!(active_build_dir(root, &settings, &[]), Some(root.join("out/release")));
+        // An enabled preset: its binaryDir.
+        fs::write(
+            root.join("CMakePresets.json"),
+            r#"{"version": 3, "configurePresets": [{"name": "dev", "binaryDir": "${sourceDir}/build/${presetName}"}]}"#,
+        )
+        .unwrap();
+        let presets = ide_core::settings::CMakeSettings { enabled_presets: vec!["dev".into()], ..Default::default() };
+        let dir = active_build_dir(root, &presets, &[]).unwrap();
+        assert!(dir.ends_with("build/dev"), "{}", dir.display());
+    }
 
     #[test]
     fn profiles_select_file_api_configuration_and_apply_target_options() {
@@ -677,5 +777,28 @@ mod tests {
         let core = configs.iter().find(|c| c.name == "Build core").unwrap();
         assert_eq!(core.extras.params["cmakeTargetKind"], "STATIC_LIBRARY");
         assert_eq!(build_configs(&configs, &core.id).unwrap().last().unwrap().id, core.id);
+    }
+
+    #[test]
+    fn test_executables_are_recognised_by_the_headers_their_sources_include() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |name: &str, text: &str| fs::write(root.path().join(name), text).unwrap();
+        write("gt.cpp", "// tests\n#include <vector>\n#  include \"gtest/gtest.h\"\nTEST(A, B) {}\n");
+        write("mock.cc", "#include <gmock/gmock.h>\n");
+        write("c3.cpp", "#include <catch2/catch_test_macros.hpp>\n");
+        write("c2.cpp", "#include \"catch2/catch.hpp\"\n");
+        write("dt.cpp", "#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN\n#include \"doctest.h\" // single header\n");
+        write("app.cpp", "#include <iostream>\nint main() {}\n");
+        write("gtest.h", "#include <gtest/gtest.h>\n");
+        let found = |sources: &[&str]| {
+            test_framework(root.path(), &sources.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(found(&["app.cpp", "gt.cpp"]), Some("gtest"));
+        assert_eq!(found(&["mock.cc"]), Some("gtest"));
+        assert_eq!(found(&["c3.cpp"]), Some("catch2"));
+        assert_eq!(found(&["c2.cpp"]), None, "Catch2 v2 has no reporter the IDE reads");
+        assert_eq!(found(&["dt.cpp"]), Some("doctest"));
+        assert_eq!(found(&["app.cpp", "missing.cpp"]), None);
+        assert_eq!(found(&["gtest.h"]), None, "headers are not compiled sources");
     }
 }
