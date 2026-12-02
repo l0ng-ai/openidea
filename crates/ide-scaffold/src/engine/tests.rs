@@ -515,13 +515,16 @@ fn xcode_lists_apple_projects() {
         for platform in APPLE_PLATFORMS {
             for testing in ["swift-testing", "none"] {
                 let case = format!("{generator} {platform} {testing}");
-                let (_tmp, dir) = apple_project(generator, platform, testing);
+                let (tmp, dir) = apple_project(generator, platform, testing);
                 let lint =
                     Command::new("plutil").arg("-lint").arg(dir.join("My App.xcodeproj/project.pbxproj")).output();
                 let lint = lint.unwrap();
                 assert!(lint.status.success(), "{case}: {}", String::from_utf8_lossy(&lint.stdout));
                 let out = Command::new("xcodebuild")
-                    .args(["-list", "-project", "My App.xcodeproj"])
+                    // `-derivedDataPath` (it needs `-scheme`) keeps xcodebuild from leaving a
+                    // folder per run in ~/Library/Developer/Xcode/DerivedData.
+                    .args(["-list", "-project", "My App.xcodeproj", "-scheme", "My App", "-derivedDataPath"])
+                    .arg(tmp.path().join("DerivedData"))
                     .current_dir(&dir)
                     .output()
                     .unwrap();
