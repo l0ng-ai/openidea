@@ -3679,6 +3679,38 @@ fn a_conflicting_restore_leaves_the_added_then_deleted_file_alone() {
 }
 
 #[test]
+fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
+    let (fx, _) = Fixture::with_origin();
+    fx.git(&["switch", "-qc", "side"]);
+    fx.write("a.txt", "side\n");
+    fx.commit_all("side");
+    fx.git(&["switch", "-q", "main"]);
+    fx.write("a.txt", "main\n");
+    fx.commit_all("main");
+    added_then_deleted(&fx, "new.txt");
+    let before = porcelain(&fx);
+
+    let repo = fx.repo();
+    assert!(repo.merge("side").is_err());
+    assert_eq!(repo.branch_info().unwrap().operation.as_deref(), Some("merge"));
+    fx.write("a.txt", "resolved\n");
+    fx.git(&["add", "a.txt"]);
+    fx.write("new.txt", "untracked blocker\n");
+    let (cancel, out) = quiet();
+    assert!(repo.continue_operation(&cancel, &out).is_err());
+    assert_eq!(repo.branch_info().unwrap().operation, None);
+    assert_eq!(fx.read("new.txt"), "untracked blocker\n");
+    assert!(fx.exists(".git/openidea-saved-changes"));
+    assert!(fx.exists(".git/openidea-saved-deletions"));
+
+    std::fs::remove_file(fx.path("new.txt")).unwrap();
+    repo.merge("side").unwrap();
+    assert_ad_kept(&fx, "new.txt", &before);
+    assert!(!fx.exists(".git/openidea-saved-changes"));
+    assert!(!fx.exists(".git/openidea-saved-deletions"));
+}
+
+#[test]
 fn pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted() {
     let (fx, bare) = Fixture::with_origin();
     let folder = "f".repeat(100);
@@ -3708,6 +3740,22 @@ fn pull_keeps_a_folder_that_existed_empty_before_saving() {
     fx.repo().pull(false, &cancel, &out).unwrap();
     assert!(!fx.exists("dir/new.txt"));
     assert!(fx.path("dir").is_dir(), "the empty folder was removed");
+}
+
+#[test]
+fn pull_recreates_an_existing_empty_folder_removed_by_stash_apply() {
+    let (fx, bare) = Fixture::with_origin();
+    let folder = "dir/empty";
+    let file = "dir/empty/tracked.txt";
+    fx.write(file, "tracked\n");
+    fx.commit_all("track nested file");
+    fx.git(&["push", "-q", "origin", "main"]);
+    std::fs::remove_file(fx.path(file)).unwrap();
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert_eq!(porcelain(&fx), "D dir/empty/tracked.txt");
+    assert!(fx.path(folder).is_dir(), "stash apply removed the existing empty folder");
 }
 
 #[test]

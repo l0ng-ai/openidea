@@ -9,9 +9,9 @@ use crate::write::{drop_restored_stash, selected_stash_index, unmerged_paths};
 use crate::{Repo, Stash};
 use ide_core::{IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 /// `.git/<MARKER>` holds the saved entry to restore. Older versions stored only a stash commit id.
 const MARKER: &str = "openidea-saved-changes";
@@ -190,17 +190,40 @@ fn deleted_files(r: &Repo) -> IdeResult<Vec<String>> {
 
 /// Folders above [`deleted_files`] that exist, relative and ending in `/`.
 fn existing_folders(r: &Repo, gone: &[String]) -> Vec<String> {
-    let folders: std::collections::BTreeSet<String> = gone
-        .iter()
-        .flat_map(|path| path.match_indices('/').map(|(end, _)| format!("{}/", &path[..end])).collect::<Vec<_>>())
+    gone.iter()
+        .flat_map(|path| path.match_indices('/').map(move |(end, _)| &path[..=end]))
         .filter(|folder| r.abs_path(folder).is_dir())
-        .collect();
-    folders.into_iter().collect()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The stash apply itself can remove an empty directory when replaying a tracked deletion.
+/// Parents come first. Stop at a file or symlink the operation put in place of a directory.
+fn restore_folders(r: &Repo, folders: &BTreeSet<PathBuf>) -> IdeResult<()> {
+    let mut directories = HashSet::from([r.root()]);
+    for folder in folders {
+        if !folder.parent().is_some_and(|parent| directories.contains(parent)) {
+            continue;
+        }
+        match std::fs::create_dir(folder) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !std::fs::symlink_metadata(folder)?.is_dir() {
+                    continue;
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        directories.insert(folder.as_path());
+    }
+    Ok(())
 }
 
 /// The restored [`deleted_files`] that came back on disk are deleted again, unless the operation
 /// changed the path, or the index entry or file differs from the saved index.
-fn delete_again(r: &Repo, snapshot: &str, gone: &[String], existing: &[String]) -> IdeResult<()> {
+fn delete_again(r: &Repo, snapshot: &str, gone: &[String], existing: &BTreeSet<PathBuf>) -> IdeResult<()> {
     if gone.is_empty() {
         return Ok(());
     }
@@ -222,7 +245,6 @@ fn delete_again(r: &Repo, snapshot: &str, gone: &[String], existing: &[String]) 
     .into_iter()
     .flatten()
     .collect();
-    let existing: HashSet<PathBuf> = existing.iter().map(|folder| r.abs_path(folder)).collect();
     for path in gone.iter().filter(|path| !keep.contains(*path)) {
         let file = r.abs_path(path);
         std::fs::remove_file(&file)?;
@@ -256,7 +278,7 @@ fn merge_saved_index(r: &Repo, snapshot: &str) -> IdeResult<Option<(String, Stri
     Ok((before != merged).then_some((before, merged)))
 }
 
-fn remove_if_exists(path: &std::path::Path) -> IdeResult<()> {
+fn remove_if_exists(path: &Path) -> IdeResult<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
@@ -265,40 +287,48 @@ fn remove_if_exists(path: &std::path::Path) -> IdeResult<()> {
 
 fn restore_entry(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     let deleted_list = r.git_dir.join(DELETED);
-    let deleted = std::fs::read(&deleted_list).unwrap_or_default();
-    let (existing, deleted): (Vec<String>, Vec<String>) = String::from_utf8_lossy(&deleted)
+    let record = match std::fs::read(&deleted_list) {
+        Ok(record) => record,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let (folders, deleted): (Vec<_>, Vec<_>) = String::from_utf8_lossy(&record)
         .split('\0')
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .partition(|path| path.ends_with('/'));
     let snapshot = match &saved {
-        Saved::Stash(stash) => stash.id.clone(),
-        Saved::Shelf { snapshot, .. } => snapshot.clone(),
-        Saved::Shelves(shelves) => shelves.snapshot.clone(),
+        Saved::Stash(stash) => &stash.id,
+        Saved::Shelf { snapshot, .. } => snapshot,
+        Saved::Shelves(shelves) => &shelves.snapshot,
     };
     // A restore that did not run keeps the record along with the saved changes.
-    let conflicts = restore_entry_files(r, saved, allow_unstaged)?;
-    remove_if_exists(&deleted_list)?;
+    let conflicts = restore_entry_files(r, &saved, allow_unstaged)?;
+    remove_if_exists(&r.git_dir.join(MARKER))?;
     // With conflicts elsewhere, the other files were still restored.
     let deleted: Vec<String> = deleted.into_iter().filter(|path| !conflicts.contains(path)).collect();
-    if let Err(error) = delete_again(r, &snapshot, &deleted, &existing) {
-        tracing::warn!(%error, "cannot delete again the files deleted before saving");
+    let existing = folders
+        .iter()
+        .filter(|folder| Path::new(folder).components().all(|part| matches!(part, Component::Normal(_))))
+        .map(|folder| r.abs_path(folder.trim_end_matches('/')))
+        .collect();
+    if let Err(error) = delete_again(r, snapshot, &deleted, &existing).and_then(|()| restore_folders(r, &existing)) {
+        tracing::warn!(%error, "could not restore the deleted files and their folders");
+    }
+    remove_if_exists(&deleted_list)?;
+    if conflicts.is_empty()
+        && let Saved::Stash(stash) = saved
+    {
+        drop_restored_stash(r, &stash)?;
     }
     Ok(conflicts)
 }
 
-fn restore_entry_files(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
-    std::fs::remove_file(r.git_dir.join(MARKER))?;
+fn restore_entry_files(r: &Repo, saved: &Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     match saved {
-        Saved::Stash(stash) => {
-            let conflicts = apply_snapshot(r, &stash.id, allow_unstaged)?;
-            if conflicts.is_empty() {
-                drop_restored_stash(r, &stash)?;
-            }
-            Ok(conflicts)
-        }
+        Saved::Stash(stash) => apply_snapshot(r, &stash.id, allow_unstaged),
         Saved::Shelf { directory, entry, snapshot } => {
-            let restored = restore_shelf(r, &directory, &entry, &snapshot, allow_unstaged);
+            let restored = restore_shelf(r, directory, entry, snapshot, allow_unstaged);
             if restored.as_ref().is_ok_and(|files| !files.is_empty()) {
                 crate::conflict_resolution::record_conflicts(
                     r,
@@ -308,7 +338,7 @@ fn restore_entry_files(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResul
             restored
         }
         Saved::Shelves(shelves) => {
-            let restored = restore_shelves(r, &shelves, allow_unstaged);
+            let restored = restore_shelves(r, shelves, allow_unstaged);
             if restored.is_ok() {
                 shelves.remove_archive();
             }
