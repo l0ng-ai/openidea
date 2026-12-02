@@ -216,12 +216,12 @@ pub fn up(
             Err(_) => return Err(timed_out()),
         }
     }
-    let success = lines.finish(&stop).map_err(|e| if cancel.is_cancelled() { e } else { timed_out() })?;
+    let status = lines.finish(&stop).map_err(|e| if cancel.is_cancelled() { e } else { timed_out() })?;
     let result = parse_up(&stdout);
-    if success {
+    if status.success() {
         return result;
     }
-    let error = result.err().unwrap_or_else(|| IdeError::unavailable("devcontainer up exited with an error"));
+    let error = result.err().unwrap_or_else(|| IdeError::unavailable(format!("devcontainer up exited with {status}")));
     Err(match log.join("\n") {
         t if t.is_empty() => error,
         t => IdeError::unavailable(format!("{}\n{t}", error.message)),
