@@ -12,7 +12,7 @@ export const hideNativeHorizontalScrollbar = styles.hideNativeHorizontal;
 
 /**
  * A scrollbar drawn in the DOM over `target` (place both in a
- * `position: relative` box). Dragging it updates the scroll offset from pointer events,
+ * `position: relative` box). Dragging it updates the scroll offset before paint,
  * so content rendered on scroll (virtual lists) lands in the same frame. The
  * native one scrolls asynchronously in WebKit and shows blank rows until the
  * page catches up.
@@ -35,7 +35,14 @@ export function Scrollbar({
 }) {
   const track = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ pointerId: number; point: number; offset: number; unlock: () => void } | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    point: number;
+    offset: number;
+    latest: number;
+    frame: number;
+    unlock: () => void;
+  } | null>(null);
   const hideTimer = useRef<number>(0);
   const scheduleHide = useCallback(() => {
     window.clearTimeout(hideTimer.current);
@@ -49,10 +56,19 @@ export function Scrollbar({
     else scrollNow(el, offset);
   };
   const geometry = useRef<Geometry | null>(null);
+  const scrollDrag = () => {
+    const current = drag.current;
+    if (!current) return;
+    current.frame = 0;
+    const el = target.current;
+    const g = geometry.current;
+    if (el && g) scroll(el, current.offset + ((current.latest - current.point) / g.range) * g.max);
+  };
   const endDrag = useCallback(() => {
     const current = drag.current;
     if (!current) return;
     drag.current = null;
+    cancelAnimationFrame(current.frame);
     current.unlock();
     delete thumb.current?.dataset.dragging;
     const el = track.current;
@@ -66,16 +82,22 @@ export function Scrollbar({
   useEffect(() => {
     const el = target.current;
     if (!el) return;
-    let lastLeft = el.scrollLeft;
+    const scrollOffset = () => (horizontal ? el.scrollLeft : el.scrollTop);
+    let lastOffset = scrollOffset();
     let frame = 0;
     const sync = () => {
       geometry.current = layout(el, track.current, thumb.current, horizontal);
     };
     const flush = () => {
       frame = 0;
-      const moved = el.scrollLeft !== lastLeft;
-      lastLeft = el.scrollLeft;
-      sync();
+      const offset = scrollOffset();
+      const moved = offset !== lastOffset;
+      lastOffset = offset;
+      // The size is already tracked by layout and resize observers. During a drag
+      // only the thumb's position changes, and the native scroll event may repeat it.
+      if (drag.current && geometry.current && thumb.current) {
+        if (moved) positionThumb(thumb.current, geometry.current, offset, horizontal);
+      } else sync();
       if (horizontal && moved && geometry.current) {
         track.current?.setAttribute("data-active", "");
         scheduleHide();
@@ -94,7 +116,7 @@ export function Scrollbar({
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     const observer = new ResizeObserver(() => {
-      lastLeft = el.scrollLeft;
+      lastOffset = scrollOffset();
       sync();
     });
     // The scroller's size does not change when its content grows (a Markdown preview reflowing),
@@ -143,15 +165,31 @@ export function Scrollbar({
           return;
         }
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { pointerId: e.pointerId, point, offset, unlock: lockScrollbarCursor() };
+        drag.current = {
+          pointerId: e.pointerId,
+          point,
+          offset,
+          latest: point,
+          frame: 0,
+          unlock: lockScrollbarCursor(),
+        };
         thumb.current!.dataset.dragging = "";
       }}
       onPointerMove={(e) => {
-        const el = target.current;
-        if (!el || drag.current?.pointerId !== e.pointerId) return;
-        const g = geometry.current;
-        const point = horizontal ? e.clientX : e.clientY;
-        if (g) scroll(el, drag.current.offset + ((point - drag.current.point) / g.range) * g.max);
+        const current = drag.current;
+        if (current?.pointerId !== e.pointerId) return;
+        current.latest = horizontal ? e.clientX : e.clientY;
+        // Intermediate offsets in the same frame would re-render rows the user never sees.
+        current.frame ||= requestAnimationFrame(scrollDrag);
+      }}
+      onPointerUp={(e) => {
+        const current = drag.current;
+        if (current?.pointerId !== e.pointerId) return;
+        if (current.frame) {
+          cancelAnimationFrame(current.frame);
+          scrollDrag();
+        }
+        endDrag();
       }}
       onLostPointerCapture={(e) => {
         if (drag.current?.pointerId === e.pointerId) endDrag();
@@ -190,17 +228,16 @@ function layout(
   if (!scrolls) return null;
 
   const size = Math.max(MIN_THUMB, (page * page) / total);
-  const range = page - size;
-  const offset = horizontal ? el.scrollLeft : el.scrollTop;
+  const geometry = { range: page - size, max, page };
+  if (horizontal) th.style.width = `${size}px`;
+  else th.style.height = `${size}px`;
+  positionThumb(th, geometry, horizontal ? el.scrollLeft : el.scrollTop, horizontal);
+  return geometry.range > 0 ? geometry : null;
+}
+
+function positionThumb(thumb: HTMLElement, { range, max }: Geometry, offset: number, horizontal: boolean) {
   const start = (Math.min(max, Math.max(0, offset)) / max) * range;
-  if (horizontal) {
-    th.style.width = `${size}px`;
-    th.style.transform = `translateX(${start}px)`;
-  } else {
-    th.style.height = `${size}px`;
-    th.style.transform = `translateY(${start}px)`;
-  }
-  return range > 0 ? { range, max, page } : null;
+  thumb.style.transform = `translate${horizontal ? "X" : "Y"}(${start}px)`;
 }
 
 /**

@@ -58,6 +58,22 @@ test("shortcut ends align on a menu level with submenus", async ({ workbench: pa
   await expect(menu.getByText("Open File in a New Window", { exact: true })).toBeInViewport({ ratio: 1 });
 });
 
+test("shortcuts sit flush right when no submenu row has one", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const path = "/src/ui/Menu.tsx";
+    const { showContextMenu } = await import(/* @vite-ignore */ path);
+    showContextMenu({ x: 80, y: 80 }, [
+      { label: "Rollback...", shortcut: "Ctrl+Alt+Z" },
+      { label: "Add to .gitignore", submenu: [{ label: ".gitignore" }] },
+      { label: "Copy as Patch to Clipboard" },
+    ]);
+  });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  const shortcut = (await menu.getByText("Ctrl+Alt+Z", { exact: true }).boundingBox())!;
+  const arrow = (await menu.locator("[data-menu-submenu-arrow]").boundingBox())!;
+  expect(shortcut.x + shortcut.width).toBeCloseTo(arrow.x + arrow.width, 0);
+});
+
 test("a context menu moves up to fit, and one taller than the window scrolls without cutting labels", async ({
   workbench: page,
 }) => {

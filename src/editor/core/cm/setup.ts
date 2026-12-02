@@ -98,8 +98,6 @@ export function prefsOf(settings: EditorSettings | undefined): EditorExtras {
   return editorPrefs({ editor: settings });
 }
 
-export { HEAVY_LIMIT } from "@/editor/api";
-
 export interface EffectiveIndent {
   tabSize: number;
   insertSpaces: boolean;

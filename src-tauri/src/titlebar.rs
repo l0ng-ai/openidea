@@ -491,6 +491,27 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
     })
 }
 
+/// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
+/// it is leaving (from `willExit` to `didExit`).
+pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
+    let Some(first) = windows.first() else { return Ok(Vec::new()) };
+    let labels: Vec<String> = windows.iter().map(|w| w.label().to_owned()).collect();
+    let check = move || {
+        WINDOWS.with_borrow(|tracked| {
+            let state = |l: &String| tracked.get(l).map(|t| (t.state.entered.get(), t.state.leaving.get()));
+            labels.iter().map(|l| state(l).unwrap_or_default()).collect()
+        })
+    };
+    if MainThreadMarker::new().is_some() {
+        return Ok(check());
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    first.run_on_main_thread(move || {
+        let _ = tx.send(check());
+    })?;
+    rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
+}
+
 /// Stops tracking a destroyed window, which removes its notification observers.
 pub fn forget(window: &tauri::Window) {
     let label = window.label().to_owned();

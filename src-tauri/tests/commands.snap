@@ -142,6 +142,7 @@ clipboard_write_text                         always             desktop      bin
 close_project                                always             project_host bindings spawn
 cmake_cache                                  always             project_host bindings async
 cmake_profiles                               always             project_host bindings async
+cmake_reset_cache                            trusted            project_host bindings async
 coverage_collect                             trusted            project_host bindings async
 coverage_import                              always             project_host bindings async
 coverage_prepare                             trusted            project_host bindings async
@@ -314,6 +315,7 @@ docker_compose_op                            trusted            project_host bin
 docker_container_op                          trusted            project_host bindings async
 docker_container_stats                       trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
+docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async
 docker_events                                trusted            project_host bindings async
 docker_image_history                         trusted            project_host bindings async
@@ -441,6 +443,7 @@ lsp_completion                               trusted            project_host bin
 lsp_document_colors                          trusted            project_host bindings async
 lsp_document_highlights                      trusted            project_host bindings async
 lsp_document_links                           trusted            project_host bindings async
+lsp_document_servers                         always             project_host bindings sync
 lsp_edit_argument                            trusted            project_host bindings async
 lsp_editable_arguments                       trusted            project_host bindings async
 lsp_exception_class_at                       trusted            project_host bindings async
@@ -655,6 +658,8 @@ remote_bootstrap_list                        always             desktop      bin
 remote_connect                               always             desktop      bindings async
 remote_current                               always             desktop      bindings sync
 remote_delete                                trusted            project_host bindings async
+remote_devcontainer_check_requirements       always             desktop      bindings async
+remote_devcontainer_resources                always             desktop      bindings async
 remote_disconnect                            always             desktop      bindings sync
 remote_download_into                         trusted            project_host bindings async
 remote_download_local                        trusted            desktop      bindings async
@@ -706,8 +711,11 @@ run_templates                                trusted            project_host bin
 run_test_reports                             trusted            project_host bindings async
 run_tomcat_artifacts                         trusted            project_host bindings async
 run_tomcat_build                             trusted            project_host bindings async
+run_tomcat_deployment_action                 trusted            project_host bindings async
+run_tomcat_deployments                       trusted            project_host bindings async
 run_tomcat_home                              trusted            project_host bindings async
 run_tomcat_installations                     trusted            project_host bindings async
+run_tomcat_log                               trusted            project_host bindings async
 run_tomcat_sync                              trusted            project_host bindings async
 run_tomcat_update                            trusted            project_host bindings async
 run_without_derived                          trusted            project_host bindings async

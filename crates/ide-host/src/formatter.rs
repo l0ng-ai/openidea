@@ -304,10 +304,21 @@ fn external_tool(
     let id = formatter_language(language.id.as_str());
     let enabled = |tool| settings.formatter(tool).languages.iter().any(|l| l == id);
     if language.formatter.as_ref().is_some_and(|f| f.tool == "ruff") {
-        return Ok(if enabled(Black) && (settings.black.prefer || black_configured(file)) {
-            Some(Black)
+        let black = enabled(Black).then_some(Black);
+        let ruff = enabled(Ruff).then_some(Ruff);
+        // An explicit selection on either page wins over the other tool's configuration
+        // probe: Ruff chosen on its page formats even below a [tool.black] pyproject,
+        // Black chosen on its page formats without one. A tool whose languages opt the
+        // language out stays out. Automatic keeps the probe: a project with [tool.black]
+        // wants Black; both pages explicit falls back to that answer.
+        return Ok(if settings.black.prefer {
+            black.or(ruff)
+        } else if settings.ruff.prefer {
+            ruff
+        } else if black.is_some() && black_configured(file) {
+            black
         } else {
-            enabled(Ruff).then_some(Ruff)
+            ruff
         });
     }
     let found = |names: &[&str]| names.iter().any(|name| formatter::find_up(file, Path::new(name)).is_some());
@@ -1212,6 +1223,27 @@ mod tests {
         assert_eq!(tool(None, "python", &api, &settings).unwrap(), Some(Black));
         settings.black.languages.clear();
         assert_eq!(tool(None, "python", &svc, &settings).unwrap(), Some(Ruff));
+    }
+
+    #[test]
+    fn an_explicit_formatter_choice_beats_the_other_tools_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/main.py");
+        let mut settings = LanguagesSettings::default();
+        std::fs::write(root.join("pyproject.toml"), "[tool.black]\nline-length = 100\n").unwrap();
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
+        // Ruff selected on its page: it formats even below [tool.black].
+        settings.ruff.prefer = true;
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Ruff));
+        // Both pages explicit falls back to the automatic answer (Black here).
+        settings.black.prefer = true;
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
+        // Black selected without any [tool.black]: Black still formats.
+        settings.ruff.prefer = false;
+        std::fs::remove_file(root.join("pyproject.toml")).unwrap();
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
     }
 
     #[test]
