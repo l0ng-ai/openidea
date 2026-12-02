@@ -800,8 +800,9 @@ export function registerHistoryActions(): () => void {
       title: "Rename Shelved Changes…",
       category: "Git",
       when: VCS,
-      keyWhen: "vcsAvailable && shelfFocus",
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       hidden: true,
+      keymap: true,
       run: ({ arg }) => {
         const target = shelfTarget(arg);
         if (target && !target.path) void renameShelf(target.entry);

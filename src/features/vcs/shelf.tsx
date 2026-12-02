@@ -94,10 +94,10 @@ interface ShelfState {
   loaded: boolean;
   diffs: Record<string, ShelfDiffFile[]>;
   /** Expanded shelf and group nodes; kept here so the tree keeps its state while the tab is not shown. */
-  expanded: ReadonlySet<string>;
+  expanded: { root: string | null; grouping: string; keys: ReadonlySet<string> } | null;
 }
 
-export const useShelf = create<ShelfState>(() => ({ shelves: [], loaded: false, diffs: {}, expanded: new Set() }));
+export const useShelf = create<ShelfState>(() => ({ shelves: [], loaded: false, diffs: {}, expanded: null }));
 
 export async function loadShelves(): Promise<ShelvedChangeList[]> {
   const root = useVcs.getState().root;
@@ -732,7 +732,7 @@ function shelfMenu(node: ShelfNode, canCompare: boolean) {
     {
       label: "Rename…",
       shortcut: shortcutLabel("vcs.shelf.rename"),
-      disabled: !!node.file,
+      disabled: !!node.file || !!node.directory,
       run: action("vcs.shelf.rename"),
     },
     { label: "Delete…", icon: "trash", danger: true, disabled: !available, run: action("vcs.shelf.delete") },
@@ -857,7 +857,7 @@ export function ShelfPanel() {
   const nonModal = useWorkflowSettings((s) => s.vcs.commit.nonModal);
   const [diffPreviewOption, setDiffPreview] = useState(() => readShelfViewOption("diffPreview", true));
   const diffPreview = diffPreviewOption && !nonModal;
-  const expandedKeys = useShelf((s) => s.expanded);
+  const expanded = useShelf((s) => s.expanded);
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
@@ -921,8 +921,15 @@ export function ShelfPanel() {
     [shelves, groupByDir, groupByModule, changeModules, root],
   );
   const allKeys = useMemo(() => shelfDirKeys(nodes), [nodes]);
-  const updateExpanded = (keys: Set<string>) => useShelf.setState({ expanded: keys });
+  const grouping = `${groupByDir}:${groupByModule}`;
+  const expandedKeys = expanded?.root === root && expanded.grouping === grouping ? expanded.keys : new Set(allKeys);
+  const updateExpanded = (keys: Set<string>) => useShelf.setState({ expanded: { root, grouping, keys } });
   const current = selectedShelf ? shelfTarget(selectedShelf) : null;
+  const listSelected = !!current && !current.path;
+  useEffect(() => {
+    setContext("shelfListSelected", listSelected);
+    return () => setContext("shelfListSelected", false);
+  }, [listSelected]);
   const previewDiff = diffPreview && current?.path ? shelfDiffs({ id: current.entry.id, path: current.path })[0] : null;
   const previewInput = previewDiff ? diffInput(previewDiff) : null;
   const tree = (
