@@ -265,6 +265,8 @@ fn build_project_war(
     name: &str,
     base: &std::path::Path,
     cache: &std::path::Path,
+    service: &ide_build::jbuild::JavaBuildService,
+    data_dir: &std::path::Path,
     sink: Option<&ide_core::SharedSink>,
     cancel: &ide_core::CancellationToken,
     on_event: &(dyn Fn(ide_build::compile::BuildEvent) + Sync),
@@ -277,17 +279,48 @@ fn build_project_war(
         .find(|a| a.name == name)
         .ok_or_else(|| IdeError::invalid(format!("No artifact named {name} in Project Structure › Artifacts")))?;
     let target = compile::artifact_file(root, artifact);
-    let plan = compile::structure_war_plan(
-        root,
-        &ps,
-        &roots,
-        jdk.as_ref(),
-        &settings.languages.java.language_level,
-        artifact,
-        None,
-        cache,
-    )?;
-    let result = compile::run(root, &plan, cancel, on_event)?;
+    let result = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        let ctx = compile::StructureBuildContext {
+            root,
+            ps: &ps,
+            roots: &roots,
+            jdk,
+            language_level: &settings.languages.java.language_level,
+            cache,
+            jar: &jar,
+            service,
+        };
+        match compile::structure_build_war(&ctx, artifact, None, cancel, on_event) {
+            Ok(result) => result,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+            Err(e) => {
+                tracing::warn!("Incremental Project Structure build failed, falling back to javac: {}", e.message);
+                let plan = compile::structure_war_plan(
+                    root,
+                    &ps,
+                    &roots,
+                    Some(jdk),
+                    &settings.languages.java.language_level,
+                    artifact,
+                    None,
+                    cache,
+                )?;
+                compile::run(root, &plan, cancel, on_event)?
+            }
+        }
+    } else {
+        let plan = compile::structure_war_plan(
+            root,
+            &ps,
+            &roots,
+            jdk.as_ref(),
+            &settings.languages.java.language_level,
+            artifact,
+            None,
+            cache,
+        )?;
+        compile::run(root, &plan, cancel, on_event)?
+    };
     if let Some(sink) = sink {
         for (path, items) in compile::diagnostics(&result.messages) {
             sink.emit(ide_core::IdeEvent::Diagnostics {
@@ -364,6 +397,7 @@ async fn run_tomcat_build_inner(
     on_event: crate::ops::Channel<ide_build::compile::BuildEvent>,
 ) -> IdeResult<Option<RunConfig>> {
     let project = host.project(window)?;
+    let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
     let token = token.clone();
     tokio::task::spawn_blocking(move || {
         let events = |event| {
@@ -397,6 +431,8 @@ async fn run_tomcat_build_inner(
                 name,
                 &base,
                 &project.build_cache_dir(),
+                &service,
+                &data_dir,
                 Some(&project.sink),
                 &token,
                 &events,
@@ -594,6 +630,7 @@ mod tests {
 
             let base = ide_run::tomcat::effective_base_dir(&root, &cache, &config).unwrap();
             let state = ide_run::tomcat::state_dir(&base, &config);
+            let service = ide_build::jbuild::JavaBuildService::default();
             build_project_war(
                 &root,
                 &settings,
@@ -601,6 +638,8 @@ mod tests {
                 artifact_name,
                 &state,
                 &cache.join("build"),
+                &service,
+                &cache.join("data"),
                 None,
                 &ide_core::CancellationToken::new(),
                 &|_| {},
@@ -648,6 +687,7 @@ mod tests {
         });
 
         let state = cache.join("tomcat/state");
+        let service = ide_build::jbuild::JavaBuildService::default();
         let events = std::sync::Mutex::new(Vec::new());
         build_project_war(
             &root,
@@ -656,6 +696,8 @@ mod tests {
             "EJSH:war exploded",
             &state,
             &cache.join("build"),
+            &service,
+            &cache.join("data"),
             None,
             &ide_core::CancellationToken::new(),
             &|e| events.lock().unwrap().push(e),
@@ -675,6 +717,8 @@ mod tests {
             "EJSH:war exploded",
             &state,
             &cache.join("build"),
+            &service,
+            &cache.join("data"),
             None,
             &cancelled,
             &|_| {},
