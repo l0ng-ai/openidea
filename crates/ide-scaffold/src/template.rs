@@ -37,8 +37,9 @@ fn render_into(template: &str, values: &Values, out: &mut String) {
     out.push_str(rest);
 }
 
+/// A template checked out with CRLF line endings (Git on Windows) ends a tag's line with `\r\n`.
 fn skip_newline(s: &str) -> &str {
-    s.strip_prefix('\n').unwrap_or(s)
+    s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')).unwrap_or(s)
 }
 
 /// The body of an `{{#if}}` block starting at `s`, and the text after its `{{/if}}`.
@@ -227,6 +228,9 @@ mod tests {
         let v = values(&[("platform", "ios"), ("testing", "xctest")]);
         assert_eq!(render(t, &v), "x\nT\nI\ny\n");
         assert_eq!(render("{{#if platform=ios}}{{platform}}", &v), "ios");
+        // The same with CRLF line endings.
+        let crlf = t.replace('\n', "\r\n");
+        assert_eq!(render(&crlf, &v), "x\r\nT\r\nI\r\ny\r\n");
         assert_eq!(references("{{#if testing!=none}}{{name}}{{/if}}"), ["testing", "name"]);
     }
 

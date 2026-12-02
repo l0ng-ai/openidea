@@ -30,12 +30,15 @@ const usePopup = create<{ open: boolean; status: Status | null }>(() => ({ open:
 const close = () => usePopup.setState({ open: false });
 const reset = () => usePopup.setState({ open: false, status: null });
 
+/** The languages the PHP version applies to: a Blade view holds PHP. */
+const isPhpFile = (language: unknown) => language === "php" || language === "blade";
+
 /** Whether the widget is on screen, read straight from the stores (the action runs outside a render). */
 function popupShown(): boolean {
   const root = useProject.getState().project?.root;
   const status = usePopup.getState().status;
   const context = getContext();
-  return !!root && status?.root === root && status.path === context.editorPath && context.editorLangId === "php";
+  return !!root && status?.root === root && status.path === context.editorPath && isPhpFile(context.editorLangId);
 }
 
 /** `8.1.0` as `8.1`, the way the levels are listed. */
@@ -59,7 +62,7 @@ function PhpStatus() {
   const linked = useProject((s) => s.project?.workspace?.projects);
   const configured = useProject((s) => s.settings?.languages?.php?.languageLevel ?? "");
   const path = useContextKeys((s) =>
-    s.editorLangId === "php" && typeof s.editorPath === "string" ? s.editorPath : null,
+    isPhpFile(s.editorLangId) && typeof s.editorPath === "string" ? s.editorPath : null,
   );
   const status = usePopup((s) => s.status);
   const open = usePopup((s) => s.open);

@@ -29,6 +29,14 @@ describe("C++ namespace semantic tokens", () => {
     expect(token(type, ["defaultLibrary"])).toContain("cm-sem-builtin");
   });
 
+  it.each(["cpp", "c", "objective-c", "objective-cpp"])("greys out clangd's inactive code (%s)", (language) => {
+    expect(token("comment", [], language)).toEqual(["cm-sem-inactive"]);
+  });
+
+  it("leaves comment tokens of other languages alone", () => {
+    expect(token("comment", [], "rust")).toBeUndefined();
+  });
+
   it("leaves other languages' namespace colouring unchanged", () => {
     expect(token("namespace", ["defaultLibrary"], "rust")).toEqual(["cm-sem-namespace", "cm-sem-builtin"]);
   });

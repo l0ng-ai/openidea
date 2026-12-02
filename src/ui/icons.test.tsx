@@ -196,6 +196,7 @@ describe("fileIconName", () => {
     ["page.html.j2", "file-html"],
     ["nginx.conf.j2", "file-config"],
     ["values.yaml.jinja2", "file-yaml"],
+    ["page.html.twig", "file-html"],
     ["package.json", "file-npm"],
     ["package-lock.json", "file-lock"],
     ["yarn.lock", "file-lock"],
