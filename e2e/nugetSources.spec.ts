@@ -21,6 +21,8 @@ async function stubSources(page: Parameters<typeof installDotnetHost>[0]) {
       window.__dotnetOut = (args) => {
         const [, verb, , name] = args;
         if (args[0] === "list") return '{"projects":[]}';
+        // Other windows of the NuGet view (central package state) ask MSBuild too.
+        if (args[0] === "msbuild") return '{"Properties":{},"Items":{}}';
         if (args[1] === "config") return `${config}\n${userConfig}\n`;
         if (verb === "list")
           return `Registered Sources:\n\n${sources
