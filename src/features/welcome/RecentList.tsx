@@ -20,7 +20,6 @@ import {
   IconButton,
   SearchField,
   Spinner,
-  T,
   listNavigate,
   showContextMenu,
   type MenuItem,
@@ -45,9 +44,7 @@ import {
   removeRecent,
   renameGroup,
   setGroupExpanded,
-  setHostGroupExpanded,
   useRecent,
-  type HostGroup,
   type RecentMatch,
 } from "./recent";
 import styles from "./Welcome.module.css";
@@ -96,64 +93,6 @@ export function ProjectBadge({
         </i>
       )}
     </span>
-  );
-}
-
-/** Splits `pathMatch` of a remote `host:path` display string into host and path highlight indices. */
-export function splitRemoteMatch(m: Pick<RecentMatch, "remote" | "pathMatch" | "displayPath">) {
-  const { remote, pathMatch } = m;
-  if (!remote) return { hostMatch: null, locationMatch: pathMatch, locationText: m.displayPath };
-  const pathStart = remote.host.length + 1;
-  return {
-    hostMatch: pathMatch ? pathMatch.filter((i) => i < remote.host.length) : null,
-    locationMatch: pathMatch ? pathMatch.filter((i) => i >= pathStart).map((i) => i - pathStart) : null,
-    locationText: remote.path,
-  };
-}
-
-/** SSH / WSL / Dev Container host label shown on remote project rows. */
-export function RemoteHostPill({
-  remote,
-  hostMatch,
-}: {
-  remote: NonNullable<RecentMatch["remote"]>;
-  hostMatch: number[] | null;
-}) {
-  return (
-    <span className={styles.remoteHostPill} data-remote-kind={remote.kind}>
-      <Icon name="remote" size={11} />
-      <strong className={styles.remoteKind}>{remote.kindLabel}</strong>
-      <span className={styles.remoteDot} aria-hidden="true">
-        ·
-      </span>
-      <HighlightedText className={styles.remoteHostText} text={remote.host} indices={hostMatch} />
-    </span>
-  );
-}
-
-/** Icon and label of a `Local` or remote host group header. */
-export function HostGroupTitle({ host, iconSize }: { host: HostGroup; iconSize: number }) {
-  if (host.kind === "local") {
-    return (
-      <>
-        <Icon name="folder" size={iconSize} />
-        <span className={styles.hostTitle}>
-          <T>Local</T>
-        </span>
-      </>
-    );
-  }
-  return (
-    <>
-      <Icon name="remote" size={iconSize} />
-      <span className={styles.hostTitle} data-remote-kind={host.kind}>
-        <span className={styles.hostKind}>{host.kindLabel}</span>
-        <span className={styles.remoteDot} aria-hidden="true">
-          ·
-        </span>
-        <span className={styles.hostName}>{host.host}</span>
-      </span>
-    </>
   );
 }
 
@@ -314,18 +253,15 @@ function RecentRow({
   m,
   active,
   compact,
-  hideHost,
   onOpened,
 }: {
   m: RecentMatch;
   active: boolean;
   compact?: boolean;
-  hideHost?: boolean;
   onOpened?: () => void;
 }) {
   const opening = useRecent((s) => s.opening === m.project.path);
   const when = relativeTime(m.project.openedAtMs);
-  const { hostMatch, locationMatch, locationText } = splitRemoteMatch(m);
   return (
     <div className={styles.recent} title={unavailableTitle(m.project)}>
       <ProjectBadge name={m.project.name} path={m.project.path} missing={!!m.project.missing} />
@@ -344,8 +280,7 @@ function RecentRow({
             </span>
           )}
         </span>
-        {!hideHost && m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
-        <HighlightedText className={styles.recentPath} text={locationText} indices={locationMatch} />
+        <HighlightedText className={styles.recentPath} text={m.displayPath} indices={m.pathMatch} />
       </span>
       {opening ? (
         <Spinner size={14} />
@@ -387,7 +322,6 @@ export interface RecentListProps {
 export function RecentList({ exclude, compact, autoFocus, onOpened, className, toolbar }: RecentListProps) {
   const projects = useRecent((s) => s.projects);
   const groups = useRecent((s) => s.groups);
-  const collapsedHosts = useRecent((s) => s.collapsedHosts);
   const home = useRecent((s) => s.home);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -397,10 +331,7 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
     () => (exclude ? projects.filter((p) => p.path !== exclude) : projects),
     [projects, exclude],
   );
-  const items = useMemo(
-    () => recentRows(visibleProjects, groups, query, home, collapsedHosts),
-    [visibleProjects, groups, query, home, collapsedHosts],
-  );
+  const items = useMemo(() => recentRows(visibleProjects, groups, query, home), [visibleProjects, groups, query, home]);
   const current = Math.max(0, Math.min(active, items.length - 1));
 
   useEffect(() => {
@@ -421,16 +352,10 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
         void setGroupExpanded(row.group.name, e.key === "ArrowRight");
         return;
       }
-      if (row?.kind === "host") {
-        e.preventDefault();
-        setHostGroupExpanded(row.host.id, e.key === "ArrowRight");
-        return;
-      }
     }
     if (e.key === "Enter") {
       e.preventDefault();
       if (row?.kind === "group") void setGroupExpanded(row.group.name, !row.group.expanded);
-      else if (row?.kind === "host") setHostGroupExpanded(row.host.id, !row.host.expanded);
       else if (row?.kind === "project") open(row.m, e);
       return;
     }
@@ -540,30 +465,7 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
                 </div>
               );
             }
-            if (row.kind === "host") {
-              return (
-                <div
-                  key={`host:${row.host.id}`}
-                  id={optionId(i)}
-                  data-recent-index={i}
-                  role="option"
-                  aria-selected={selected}
-                  aria-expanded={row.host.expanded}
-                  className={clsx(styles.recentItem, styles.recentGroup, selected && styles.recentSelected)}
-                  onMouseDown={(e) => {
-                    if (e.button !== 0) return;
-                    e.preventDefault();
-                    setActive(i);
-                  }}
-                  onClick={() => setHostGroupExpanded(row.host.id, !row.host.expanded)}
-                >
-                  <Icon name={row.host.expanded ? "chevron-down" : "chevron-right"} size={14} />
-                  <HostGroupTitle host={row.host} iconSize={14} />
-                  <span className={styles.groupCount}>{row.count}</span>
-                </div>
-              );
-            }
-            const nested = row.group !== null || row.hostGroup != null;
+            const nested = row.group !== null;
             return (
               <div
                 key={row.m.project.path}
@@ -584,13 +486,7 @@ export function RecentList({ exclude, compact, autoFocus, onOpened, className, t
                   showContextMenu(e, recentMenu(row.m.project, onOpened, onOpened));
                 }}
               >
-                <RecentRow
-                  m={row.m}
-                  active={selected}
-                  compact={compact}
-                  hideHost={row.hostGroup != null}
-                  onOpened={onOpened}
-                />
+                <RecentRow m={row.m} active={selected} compact={compact} onOpened={onOpened} />
               </div>
             );
           })

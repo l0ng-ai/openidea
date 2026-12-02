@@ -553,7 +553,12 @@ fn image_content(image: &crate::model::AgentImage) -> Value {
 /// A generated image: inline (base64 PNG) or, when codex saved it, the file.
 fn generated_image(item: &Value) -> Option<crate::model::AgentImage> {
     if let Some(data) = item.get("result").and_then(Value::as_str).filter(|d| !d.is_empty()) {
-        let image = crate::model::AgentImage { mime_type: "image/png".into(), data: data.into(), name: None };
+        let image = crate::model::AgentImage {
+            mime_type: "image/png".into(),
+            data: data.into(),
+            name: None,
+            inline_number: None,
+        };
         return Some(crate::model::AgentImage { mime_type: image.media_type().into(), ..image });
     }
     crate::images::from_file(std::path::Path::new(item.get("savedPath")?.as_str()?))

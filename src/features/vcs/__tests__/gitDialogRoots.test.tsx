@@ -1,4 +1,27 @@
+import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/platform/ipc", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/platform/ipc")>();
+  return {
+    ...real,
+    commands: {
+      ...real.commands,
+      vcsBranchInfo: (repo: string | null) =>
+        Promise.resolve({
+          status: "ok",
+          data: {
+            head: repo === "/p/app" ? "main" : "?",
+            headCommit: "1",
+            upstream: null,
+            ahead: 0,
+            behind: 0,
+            operation: null,
+          },
+        }),
+    },
+  };
+});
 
 const opened = vi.hoisted(() => vi.fn());
 vi.mock("../gitMenuDialogs", async (importOriginal) => ({
@@ -24,6 +47,7 @@ vi.mock("../dialogs", async (importOriginal) => ({
 
 import { getAction } from "@/platform/actions";
 import { registerVcsActions } from "../actions";
+import { useBranchInfo } from "../gitMenuDialogs";
 import { useVcs } from "../store";
 
 let dispose: () => void;
@@ -65,5 +89,36 @@ describe("Git's dialogs in a project whose selected root is a working copy (Revi
     useVcs.setState({ repo: "/p/app" });
     await run("svn.cleanup");
     expect(opened.mock.calls).toEqual([["cleanup", "/p/wc"]]);
+  });
+});
+
+describe("the branch a Git dialog shows while a working copy is selected (Review #2)", () => {
+  it("is the Git repository's, not the working copy's line", async () => {
+    useVcs.setState({
+      branch: { head: "trunk", headCommit: "7", upstream: null, ahead: 0, behind: 0, operation: null },
+    });
+    const { result } = renderHook(() => useBranchInfo("/p/app"));
+    expect(result.current?.head).not.toBe("trunk");
+    await waitFor(() => expect(result.current?.head).toBe("main"));
+  });
+});
+
+describe("the Subversion submenu of a file's menu (Review #3 Medium 12)", () => {
+  it("cleans up and relocates the file's own working copy, not the selected or edited one", async () => {
+    const { gitMenuItems } = await import("@/workbench/contributions");
+    const { setContext } = await import("@/platform/context");
+    setContext("vcsKind", "subversion");
+    useVcs.setState({
+      roots: ["/p/wc", "/p/wc2"],
+      kinds: { "/p/wc": "subversion", "/p/wc2": "subversion" },
+      repo: "/p/wc",
+    });
+    const items = gitMenuItems({ paths: ["/p/wc2/a.txt"], file: true });
+    const row = (id: string) => items.find((i) => i.kind === "action" && i.action === id) as { arg?: unknown };
+    expect(row("svn.cleanup").arg).toBe("/p/wc2/a.txt");
+    expect(row("svn.relocate").arg).toBe("/p/wc2/a.txt");
+    await getAction("svn.cleanup")!.run({ arg: row("svn.cleanup").arg } as never);
+    expect(opened.mock.calls).toEqual([["cleanup", "/p/wc2"]]);
+    setContext("vcsKind", undefined);
   });
 });

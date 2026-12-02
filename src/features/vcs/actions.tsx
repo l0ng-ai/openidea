@@ -6,7 +6,7 @@ import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { whileGitEnabled } from "@/platform/gitEnabled";
+import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { Menu, type MenuItem } from "@/ui";
 import {
@@ -58,7 +58,7 @@ import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
 import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
-import { currentPlan } from "./commitSelection";
+import { commitTargetsGit, currentPlan } from "./commitSelection";
 import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showConflictsDialog } from "./conflictsUi";
 import { focusedDiffNavigator } from "./diffNavigator";
 import { showDiffWindow } from "./DiffWindow";
@@ -89,7 +89,7 @@ import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
 import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
-import { allRepos, errorMessage, runRemote, saveAll } from "./ops";
+import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
 import {
   fetchAndReviewPush,
@@ -116,6 +116,7 @@ import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind,
 import {
   bulkStagePaths,
   canRestoreUnstaged,
+  hasIndex,
   ROLLBACK_UNSTAGED,
   STAGE_ALL_TRACKED,
   STAGE_WITHOUT_CONTENT,
@@ -201,6 +202,8 @@ export function currentChangeTree(): ChangeNode[] {
     [],
     currentChangeModules(),
     commit.groupByModule,
+    // A working copy without an index lists its rows under Changes, as the Commit window does.
+    (path) => hasIndex(path),
   );
 }
 
@@ -475,7 +478,12 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: IN_COMMIT_WINDOW,
       toggled: () => useCommit.getState().amend,
-      run: () => void setAmend(!useCommit.getState().amend),
+      // Amend is Git's: with only a working copy's files checked there is no commit to amend.
+      run: () => {
+        const on = !useCommit.getState().amend;
+        if (on && !commitTargetsGit()) return;
+        void setAmend(on);
+      },
     },
     {
       id: SELECT_AMEND_TARGET,
@@ -650,7 +658,7 @@ export function registerVcsActions(): () => void {
         if (arg && typeof arg === "object" && "remote" in arg && typeof arg.remote === "string") {
           await runRemote({ op: "fetchRemote", remote: arg.remote }, arg.remote, [operationRepo(arg)]);
         } else {
-          await runRemote({ op: "fetch" }, undefined, allRepos());
+          await runRemote({ op: "fetch" }, undefined, gitRepos());
         }
       },
     },
@@ -834,7 +842,11 @@ export function registerVcsActions(): () => void {
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
         if (focused && stagingAreaOn() && !explicit?.length) {
-          void executeAction(ROLLBACK_UNSTAGED, useCommit.getState().unstagedSelection);
+          const { unstagedSelection, selection } = useCommit.getState();
+          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+          if (others.length) return showRollbackDialog(rollbackCandidates(others));
+          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
           return;
         }
         const sel = useCommit.getState().selection;
@@ -1484,7 +1496,8 @@ export function registerVcsActions(): () => void {
   // What only Git has is disabled and hidden for a root of another system (`vcsKind`).
   const gated = gateByVcsKind(actions);
   const unregister = registerActions(gated.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
-  const unregisterGit = whileGitEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
+  // Off with Git integration, unless the project has a working copy of another system (gated by `vcsKind`).
+  const unregisterGit = whileVcsEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
   return () => {
     unregisterGit();
     unregister();

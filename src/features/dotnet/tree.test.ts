@@ -99,6 +99,84 @@ describe("the .NET solution tree", () => {
       ["App", "/repo/src/App/App.csproj", true],
       ["App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", true],
     ]);
+    // The group node's context menu is its `.sln`'s (#7421).
+    expect(solution.menuPath).toBe("/repo/App.sln");
+  });
+
+  it("lists a project's packages, projects, frameworks and analyzers under Dependencies", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [
+        {
+          ...project("/repo/App/App.csproj", "App"),
+          packages: [{ id: "Newtonsoft.Json", version: "13.0.3" }],
+          references: ["/repo/Lib/Lib.csproj"],
+          frameworkReferences: ["Microsoft.NETCore.App"],
+          analyzers: ["Analyzers.dll"],
+        },
+        project("/repo/Lib/Lib.csproj", "Lib"),
+      ],
+      solutions: [{ path: "/repo/App.sln", projects: ["/repo/App/App.csproj", "/repo/Lib/Lib.csproj"] }],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    const [app, lib] = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.children!;
+    expect(lib!.children).toBeUndefined();
+    const deps = app!.children!;
+    expect(deps.map((d) => d.label)).toEqual(["Dependencies"]);
+    expect(deps[0]!.children!.map((g) => [g.label, g.children!.map((c) => [c.label, c.detail ?? ""])])).toEqual([
+      ["Packages", [["Newtonsoft.Json", "13.0.3"]]],
+      ["Projects", [["Lib", ""]]],
+      ["Frameworks", [["Microsoft.NETCore.App", ""]]],
+      ["Analyzers", [["Analyzers.dll", ""]]],
+    ]);
+  });
+
+  it("nests solution folders with their projects and solution items under the solution", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/repo/src/libs/Core/Core.csproj", "Core"), project("/repo/App/App.csproj", "App")],
+      solutions: [
+        {
+          path: "/repo/App.sln",
+          projects: ["/repo/src/libs/Core/Core.csproj", "/repo/App/App.csproj"],
+          folders: [
+            { path: ["src"], files: ["/repo/README.md"], projects: [] },
+            { path: ["src", "libs"], files: [], projects: ["/repo/src/libs/Core/Core.csproj"] },
+            { path: ["empty"], files: [], projects: [] },
+          ],
+        },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    type Shape = { label: string; file?: boolean; children?: readonly Shape[] };
+    const shape = (e: Shape): unknown =>
+      e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : "node"];
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(solution.children!.map(shape)).toEqual([
+      [
+        "src",
+        [
+          ["libs", [["Core", "file"]]],
+          ["README.md", "file"],
+        ],
+      ],
+      ["empty", []],
+      ["App", "file"],
+    ]);
+  });
+
+  it("lists a solution that only has folders", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [],
+      solutions: [
+        { path: "/repo/App.sln", projects: [], folders: [{ path: ["Items"], files: ["/repo/a.txt"], projects: [] }] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
   });
 
   it("shows the solution label through the tx template", async () => {

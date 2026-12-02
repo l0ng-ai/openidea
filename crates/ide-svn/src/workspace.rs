@@ -11,6 +11,28 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// svn commands that write to the working copy (and take its lock while they run).
+const WRITERS: &[&str] = &[
+    "update",
+    "switch",
+    "merge",
+    "commit",
+    "revert",
+    "add",
+    "delete",
+    "move",
+    "resolve",
+    "changelist",
+    "propset",
+    "propdel",
+    "patch",
+    "lock",
+    "unlock",
+    "relocate",
+    "upgrade",
+    "cleanup",
+];
+
 /// Paths given to one command; more are sent in batches to stay below argument limits.
 pub(crate) const BATCH: usize = 200;
 
@@ -26,6 +48,10 @@ pub struct Repository {
     pub path: String,
     /// The revision of the working-copy root.
     pub revision: Option<u64>,
+    /// The working-copy root's depth (`infinity`, `immediates`, `files`, `empty`).
+    pub depth: String,
+    /// The oldest svn release that reads the working copy (`1.8`), when svn tells it.
+    pub format: Option<String>,
 }
 
 /// Where a repository path sits in the standard `trunk` / `branches` / `tags` layout.
@@ -212,12 +238,67 @@ impl WorkingCopy {
     }
 
     pub(crate) fn run(&self, args: &[OsString]) -> IdeResult<Vec<u8>> {
-        self.unlocked_after(args, self.svn.run(args, LOCAL, None))
+        self.writing(args, || self.unlocked_after(args, self.svn.run(args, LOCAL, None)))
     }
 
     /// A command that may contact the server.
     pub(crate) fn remote(&self, args: &[OsString], cancel: Option<&CancellationToken>) -> IdeResult<Vec<u8>> {
-        self.unlocked_after(args, self.svn.run(args, REMOTE, cancel))
+        self.writing(args, || self.unlocked_after(args, self.svn.run(args, REMOTE, cancel)))
+    }
+
+    /// Runs `f` for `argv`; a command that writes to the working copy runs
+    /// [`exclusively`](Self::exclusively).
+    fn writing(&self, argv: &[OsString], f: impl FnOnce() -> IdeResult<Vec<u8>>) -> IdeResult<Vec<u8>> {
+        if argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a)) {
+            self.exclusively(f)
+        } else {
+            f()
+        }
+    }
+
+    /// Runs `f` as the IDE's only writer to this working copy: its svn commands and the file
+    /// operations between them (an operation that parks files, reverts and puts them back). A
+    /// write while another runs is refused at once, as svn would refuse it (E155004), without
+    /// running svn: it never waits for an update held up by the server, and the Cleanup after a
+    /// stopped writer ([`unlocked_after`](Self::unlocked_after)) runs while no other IDE
+    /// command holds the lock. (A svn started outside the IDE at that moment is not known of.)
+    /// Within `f` this thread's own writes go through.
+    pub(crate) fn exclusively<T>(&self, f: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
+        thread_local! {
+            static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        if HELD.with(|h| h.borrow().contains(&self.wc_root)) {
+            return f();
+        }
+        static LOCKS: parking_lot::Mutex<Vec<(PathBuf, Arc<parking_lot::Mutex<()>>)>> =
+            parking_lot::Mutex::new(Vec::new());
+        let lock = {
+            let mut locks = LOCKS.lock();
+            match locks.iter().find(|(root, _)| *root == self.wc_root) {
+                Some((_, lock)) => lock.clone(),
+                None => {
+                    let lock = Arc::new(parking_lot::Mutex::new(()));
+                    locks.push((self.wc_root.clone(), lock.clone()));
+                    lock
+                }
+            }
+        };
+        let Some(_held) = lock.try_lock() else {
+            return Err(IdeError::new(
+                ErrorKind::Unavailable,
+                "the working copy is locked: another svn command is using it (try again when it is done)",
+            )
+            .with_tool("svn"));
+        };
+        struct Release<'a>(&'a Path);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                HELD.with(|h| h.borrow_mut().retain(|r| r != self.0));
+            }
+        }
+        HELD.with(|h| h.borrow_mut().push(self.wc_root.clone()));
+        let _release = Release(&self.wc_root);
+        f()
     }
 
     /// A command that writes to the working copy, stopped mid-way (cancelled, timed out),
@@ -225,31 +306,13 @@ impl WorkingCopy {
     /// killed. It held the lock, so Cleanup takes it back. Commands that only read take no
     /// lock, and must not clean up: that would take the lock of an update still running.
     fn unlocked_after(&self, argv: &[OsString], result: IdeResult<Vec<u8>>) -> IdeResult<Vec<u8>> {
-        const WRITERS: &[&str] = &[
-            "update",
-            "switch",
-            "merge",
-            "commit",
-            "revert",
-            "add",
-            "delete",
-            "move",
-            "resolve",
-            "changelist",
-            "propset",
-            "propdel",
-            "lock",
-            "unlock",
-            "relocate",
-            "upgrade",
-        ];
         // Only a killed svn leaves its lock (one that stopped by itself released it, and the
         // lock may now be another svn's): Cleanup would take that other command's lock.
         let killed = crate::cli::take_killed();
         if let Err(e) = &result
             && killed
             && matches!(e.kind, ErrorKind::Cancelled | ErrorKind::TimedOut)
-            && argv.first().and_then(|a| a.to_str()).is_some_and(|a| WRITERS.contains(&a))
+            && argv.first().and_then(|a| a.to_str()).is_some_and(|a| a != "cleanup" && WRITERS.contains(&a))
         {
             let _ = self.svn.run(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), LOCAL, None);
         }
@@ -330,6 +393,18 @@ impl WorkingCopy {
         std::fs::metadata(self.wc_root.join(".svn").join("wc.db")).and_then(|m| m.modified()).ok()
     }
 
+    /// The externals in the working copy (`svn status` lists them without looking into them),
+    /// wherever they are: working copies of their own.
+    pub fn externals(&self) -> IdeResult<Vec<PathBuf>> {
+        let out =
+            self.run(&[args(["status", "--xml", "-q", "--ignore-externals"]), vec![target(&self.root)]].concat())?;
+        Ok(xml::status(&out)?
+            .into_iter()
+            .filter(|e| e.item == "external")
+            .map(|e| normalize(&self.abs(&e.path)))
+            .collect())
+    }
+
     /// [`entries`](Self::entries) of `paths` inside the working copy; none for none.
     pub(crate) fn entries_of(&self, paths: &[PathBuf]) -> IdeResult<Vec<StatusEntry>> {
         let inside = self.inside(paths);
@@ -406,6 +481,11 @@ impl WorkingCopy {
     }
 
     pub(crate) fn bytes_at(&self, path: &Path, rev: &Rev) -> IdeResult<Option<Vec<u8>>> {
+        // A folder has no text for `svn cat` (W195007): its side of a diff is its properties,
+        // where a folder's own change is.
+        if path.is_dir() {
+            return self.folder_properties(path, rev);
+        }
         let result = match rev {
             Rev::Working => return Ok(std::fs::read(path).ok()),
             // The pristine copy; for a copy or a move, that of its source.
@@ -419,9 +499,65 @@ impl WorkingCopy {
         }
     }
 
+    /// A folder's properties at `rev` as text, a `name = value` line each, sorted by name.
+    fn folder_properties(&self, path: &Path, rev: &Rev) -> IdeResult<Option<Vec<u8>>> {
+        let head = ["proplist", "-v", "--xml"];
+        let result = match rev {
+            Rev::Working => self.run(&[args(head), vec![target(path)]].concat()),
+            Rev::Base => self.run(&[args(head), args(["-r", "BASE"]), vec![target(path)]].concat()),
+            Rev::Other(rev) => self.pegged_at(&head, path, rev, None),
+        };
+        let mut properties = match result {
+            Ok(out) => xml::properties(&out)?,
+            Err(e) if is_absent(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        properties.sort();
+        let text: String = properties
+            .into_iter()
+            .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
+            .collect();
+        Ok(Some(text.into_bytes()))
+    }
+
     /// `command -r rev path`, which follows the file back through renames from
     /// its base; for a revision newer than the base, the path as it is there
     /// (`path@rev`).
+    /// The size of `path` at `rev` without reading it: the file on disk, its pristine copy in
+    /// `.svn/pristine` (BASE), or what `svn list` says (another revision). `None` when absent.
+    pub(crate) fn size_at(&self, path: &Path, rev: &Rev) -> IdeResult<Option<u64>> {
+        match rev {
+            Rev::Working => Ok(std::fs::metadata(path).ok().map(|m| m.len())),
+            Rev::Base => {
+                let out = match self.run(&[args(["info", "--xml"]), vec![target(path)]].concat()) {
+                    Ok(out) => out,
+                    Err(e) if is_absent(&e) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                let Some(info) = xml::info(&out)?.into_iter().next() else { return Ok(None) };
+                let pristine = info.checksum.as_deref().map(|sum| {
+                    self.wc_root.join(".svn/pristine").join(&sum[..2.min(sum.len())]).join(format!("{sum}.svn-base"))
+                });
+                if let Some(meta) = pristine.and_then(|p| std::fs::metadata(p).ok()) {
+                    return Ok(Some(meta.len()));
+                }
+                // No pristine copy (svn 1.15's `--store-pristine=no`): the server's size of the
+                // file's base, found through its local path (a moved file follows its history).
+                let argv = [args(["list", "--xml", "-r", "BASE"]), vec![target(path)]].concat();
+                match self.remote(&argv, None) {
+                    Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
+                    Err(e) if is_absent(&e) => Ok(None),
+                    Err(e) => Err(e),
+                }
+            }
+            Rev::Other(rev) => match self.pegged_at(&["list", "--xml"], path, rev, None) {
+                Ok(out) => Ok(xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).find_map(|e| e.size)),
+                Err(e) if is_absent(&e) => Ok(None),
+                Err(e) => Err(e),
+            },
+        }
+    }
+
     pub(crate) fn pegged_at(
         &self,
         head: &[&str],
@@ -474,6 +610,8 @@ fn repository(info: &xml::Info) -> Repository {
         uuid: info.repository_uuid.clone(),
         path: if path.is_empty() { "/".into() } else { unescape_url(path) },
         revision: info.revision,
+        depth: info.depth.clone(),
+        format: info.format.clone(),
     }
 }
 

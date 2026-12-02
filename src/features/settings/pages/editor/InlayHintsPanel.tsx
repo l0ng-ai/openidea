@@ -16,6 +16,13 @@ const EXAMPLES = [
     parts: ["fn checkout() {\n    let total", { annotation: ": f64" }, ' = 42.0 * 1.05;\n    println!("{total}");\n}'],
   },
   {
+    id: "jsTsTypes",
+    label: "JavaScript and TypeScript types",
+    language: "typescript",
+    file: "total.ts",
+    parts: ["const total", { annotation: ": number" }, " = 42 * 1.05;\nconsole.log(total);"],
+  },
+  {
     id: "parameters",
     label: "Parameter names",
     language: "rust",
@@ -56,12 +63,15 @@ export function InlayHintsPanel() {
   const example = EXAMPLES[index]!;
   const [enabled] = useSetting<boolean>("editor.inlayHints");
   const [shown, setShown] = useSetting<boolean>(`editor.inlay.${example.id}`);
+  const [types] = useSetting<boolean>("editor.inlay.types");
   const [disabledLanguages] = useSetting<string[]>("editor.inlay.disabledLanguages");
   const [family] = useSetting<string>("editor.fontFamily");
   const [fallback] = useSetting<string>("editor.fallbackFont");
   const [size] = useSetting<number>("editor.fontSize");
   const [lineHeight] = useSetting<number>("editor.lineHeight");
-  const showHint = enabled && shown && !disabledLanguages.includes(example.language);
+  // JavaScript and TypeScript types are type hints: the Types switch has to be on too.
+  const showHint =
+    enabled && shown && (example.id !== "jsTsTypes" || types) && !disabledLanguages.includes(example.language);
 
   return (
     <div className={styles.split}>

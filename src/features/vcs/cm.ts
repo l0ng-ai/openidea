@@ -494,7 +494,9 @@ export const viewerTheme = EditorView.theme(
     },
     // The unified view: old lines deleted, new lines inserted. The old lines of a chunk whose words
     // were compared sit right above its first new line and take the lighter colour too.
-    ".cm-deletedChunk": { backgroundColor: diffTint("deleted", 70) },
+    // The library's own 6px `paddingLeft` on this block would start the old lines 3.5px right of
+    // the new ones (`.cm-line` insets `LINE_INSET`); keep both at the same column.
+    ".cm-deletedChunk": { backgroundColor: diffTint("deleted", 70), paddingLeft: `${LINE_INSET}px` },
     "&.cm-diffWords .cm-deletedChunk:has(+ .cm-diffLine-fine)": { backgroundColor: diffTint("deleted", 28) },
     // Full line height, as `.cm-diffWord`.
     ".cm-deletedChunk .cm-deletedText": { display: "inline-block", background: diffTint("deleted", 85) },

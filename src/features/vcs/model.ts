@@ -7,13 +7,23 @@ import { tx, txPart } from "@/platform/i18n";
 /** What a file looks like in IDEA's change lists (one kind per file). */
 export type EffectiveKind = "modified" | "added" | "deleted" | "renamed" | "untracked" | "ignored" | "conflicted";
 
-export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged">): EffectiveKind | null {
+/** Whether `path` is in a root without an index (another system's working copy); set by the store. */
+let indexless: (path: string) => boolean = () => false;
+
+export function setIndexless(test: (path: string) => boolean): void {
+  indexless = test;
+}
+
+export function effectiveKind(fs: Pick<FileStatus, "staged" | "unstaged"> & { path?: string }): EffectiveKind | null {
   const { staged, unstaged } = fs;
   if (staged === "conflicted" || unstaged === "conflicted") return "conflicted";
   if (unstaged === "untracked") return staged ? kindOf(staged) : "untracked";
   if (unstaged === "ignored") return "ignored";
   // A file added to the index stays "added" (green) while it has further edits.
   if (staged === "added") return unstaged === "deleted" ? null : "added";
+  // Added in a root without an index: a Subversion working copy's scheduled file. (Git's
+  // intent-to-add, also added with nothing staged, stays as it was: a modification.)
+  if (!staged && unstaged === "added" && fs.path !== undefined && indexless(fs.path)) return "added";
   if (unstaged === "deleted" || staged === "deleted") return "deleted";
   if (staged === "renamed") return "renamed";
   if (staged || unstaged) return "modified";
@@ -130,6 +140,11 @@ function relativePath(from: string, path: string): string {
   let common = 0;
   while (common < source.length && common < target.length - 1 && source[common] === target[common]) common++;
   return "../".repeat(source.length - common) + target.slice(common).join("/");
+}
+
+/** `Name <email>`, or the name alone for an author without one (a Subversion author). */
+export function authorLabel(author: string, email: string | null | undefined): string {
+  return email ? `${author} <${email}>` : author;
 }
 
 /** List timestamp per Settings › System Settings › Date Formats. */

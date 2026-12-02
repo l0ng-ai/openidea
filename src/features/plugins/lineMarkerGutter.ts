@@ -128,8 +128,9 @@ class MarkersPlugin {
   ) {
     const offBackend = pluginsBackend().onEvent((event) => {
       if (event.type !== "documentIndexesChanged") return;
+      // The shown markers stay (mapped through edits) until the new ones arrive: clearing them
+      // collapsed the icon area after every edit and shifted the code sideways (#7422).
       this.generation++;
-      this.view.dispatch({ effects: setMarkers.of([]) });
       this.schedule();
     });
     const offIcons = onMarkerIconsChanged(() => {
