@@ -361,6 +361,11 @@ impl Restriction {
         self.keys.as_ref().is_none_or(|k| k.contains(&key))
     }
 
+    /// Whether the server is used for go-to-implementation navigation (Spring bean markers too).
+    pub fn implementation(&self) -> bool {
+        self.allows("implementationProvider")
+    }
+
     /// Whether the server's `publishDiagnostics` are shown.
     pub fn diagnostics(&self) -> bool {
         self.allows("diagnosticProvider")

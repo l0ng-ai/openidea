@@ -74,9 +74,9 @@ export async function openBeanTargets(marker: SpringBeanMarker, anchor: { x: num
     marker.direction === "toBean"
       ? tx`Choose Bean for ${marker.name} (${n} found)`
       : tx`Choose Injection Point of ${marker.name} (${n} found)`;
-  const candidates = marker.targets.some((t) => t.resolution === "candidate");
+  const candidates = marker.targets.filter((t) => t.resolution === "candidate").map((t) => t.label);
   // Pinned to Find, candidates must not read as certain usages.
-  const note = candidates ? tx("Some results are candidates: several beans match the injection point") : undefined;
+  const note = candidates.length ? tx`Candidates, not certain: ${candidates.join(", ")}` : undefined;
   await openTargets(
     targets,
     anchor,
@@ -246,7 +246,8 @@ class BeansPlugin {
     }
     const gen = ++this.generation;
     this.cancelRequest();
-    if (!gutterIconsOn(view.state, undefined, editorPrefs())) {
+    // Checked on every pass, as Code Vision does: excluding or including a folder changes it.
+    if (isLibrarySource(this.ctx) || !gutterIconsOn(view.state, undefined, editorPrefs())) {
       this.show([]);
       return;
     }
@@ -281,7 +282,7 @@ class BeansPlugin {
 
 /** Java source documents of the project; library classes and virtual documents have no beans to find. */
 export function springBeanGutter(ctx: EditorDocContext): Extension {
-  if (ctx.doc < 0 || ctx.language !== "java" || isLibrarySource(ctx)) return [];
+  if (ctx.doc < 0 || ctx.language !== "java") return [];
   return [
     beansField,
     ViewPlugin.define((view) => new BeansPlugin(view, ctx)),

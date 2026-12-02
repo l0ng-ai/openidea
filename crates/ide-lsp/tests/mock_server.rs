@@ -9847,3 +9847,17 @@ async fn spring_bean_markers_ask_no_server_without_the_capability() {
     assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
     assert!(plain.requested("java-analyzer/springBeanMarkers").is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_bean_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springBeanMarkers": true });
+    // Used for diagnostics only: no navigation from it, bean markers included.
+    let h = harness_configured("mock", "mk", &[("beans", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("beans", ServerStatus::Ready).await;
+    let beans = h.launcher.state("beans");
+    eventually(|| !beans.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(beans.requested("java-analyzer/springBeanMarkers").is_empty());
+}

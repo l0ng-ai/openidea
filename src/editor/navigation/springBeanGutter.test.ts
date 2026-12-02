@@ -7,6 +7,7 @@ const nav = vi.hoisted(() => ({
   openPopup: vi.fn(),
   pinToFind: vi.fn((symbol: string) => ({ label: "Open in Find Tool Window", run: () => symbol })),
 }));
+const library = vi.hoisted(() => ({ excluded: false }));
 const refresh = vi.hoisted(() => ({
   listeners: [] as (() => void)[],
   ide: [] as { event: string; fn: (e: { status?: string }) => void }[],
@@ -25,7 +26,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 vi.mock("@/editor/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/api")>()),
   whenAllSynced: () => Promise.resolve(),
-  isLibrarySource: () => false,
+  isLibrarySource: () => library.excluded,
 }));
 vi.mock("@/editor/lsp/availability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/editor/lsp/availability")>()),
@@ -273,8 +274,27 @@ describe("spring bean gutter", () => {
     expect(nav.pinToFind).toHaveBeenCalledWith(
       "any",
       expect.any(Array),
-      "Some results are candidates: several beans match the injection point",
+      "Candidates, not certain: email · EmailNotifier, sms · SmsNotifier",
     );
+  });
+
+  it("follows the folder being excluded and included again without reopening", async () => {
+    ipc.lspSpringBeanMarkers.mockResolvedValue(answer(MARKERS));
+    library.excluded = true;
+    try {
+      open();
+      await new Promise((r) => setTimeout(r, 700));
+      expect(ipc.lspSpringBeanMarkers).not.toHaveBeenCalled();
+      // Project Structure › the folder is a source root again: settings change.
+      library.excluded = false;
+      useProject.setState({ settings: { ...(useProject.getState().settings as object) } as never });
+      await vi.waitFor(() => expect(buttons()).toHaveLength(5), { timeout: 2000 });
+      library.excluded = true;
+      useProject.setState({ settings: { ...(useProject.getState().settings as object) } as never });
+      await vi.waitFor(() => expect(buttons()).toHaveLength(0), { timeout: 2000 });
+    } finally {
+      library.excluded = false;
+    }
   });
 
   it("asks nothing for other languages", async () => {

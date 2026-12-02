@@ -50,7 +50,11 @@ impl LspManager {
         let source = self.docs.lock().get(&doc).and_then(|d| {
             d.servers.iter().find_map(|a| {
                 let run = a.server.running()?;
-                let provides = run.caps.read().raw["experimental"][METHOD] == true;
+                let provides = {
+                    let caps = run.caps.read();
+                    // Bean navigation is implementation navigation: `features` without it leave it out.
+                    caps.restriction.implementation() && caps.raw["experimental"][METHOD] == true
+                };
                 (provides && a.opened_gen == Some(run.generation)).then(|| Target::new(a.server.clone(), run))
             })
         });
