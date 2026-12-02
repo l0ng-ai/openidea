@@ -675,6 +675,25 @@ pub async fn lsp_switch_source_header(
     Ok(result?.map(|path| path.to_string_lossy().into_owned()))
 }
 
+/// The document's Spring bean markers (injection points and bean declarations with their
+/// targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_bean_markers(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<Vec<SpringBeanMarker>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_bean_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
 /// Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
 /// instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
@@ -3442,6 +3461,7 @@ ide_command::domain!(
     lsp_hover,
     lsp_implementation_locations,
     lsp_file_references,
+    lsp_spring_bean_markers,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,

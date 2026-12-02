@@ -167,7 +167,8 @@ pub fn client_capabilities() -> Value {
             "typeHierarchy": { "dynamicRegistration": false }
         },
         // rust-analyzer: report when the project has loaded (`quiescent`).
-        "experimental": { "serverStatusNotification": true },
+        // java-analyzer: Spring bean markers of open documents may have changed (`spring_beans.rs`).
+        "experimental": { "serverStatusNotification": true, "java-analyzer/springBeanMarkersChanged": true },
         // Jupyter notebooks: code cells are synced with `notebookDocument/*` (see `notebook.rs`).
         "notebookDocument": { "synchronization": { "dynamicRegistration": false, "executionSummarySupport": false } }
     })
