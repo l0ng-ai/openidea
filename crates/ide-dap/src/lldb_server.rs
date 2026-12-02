@@ -1,4 +1,4 @@
-//! One lldb-dap server (`--connection listen://…`) for every attach to an Xcode run (#6665 E7).
+//! Cache one lldb-dap server for successive attaches to Xcode runs (#6665 E7).
 //!
 //! An iOS app loads about 550 system libraries before its first line runs, and a fresh lldb-dap
 //! parses all of their symbol tables (about 5 million symbols) on each attach: 1.5 s on an idle
@@ -11,42 +11,42 @@
 //! it and ends it when its stdin closes: when the IDE quits or crashes, when the server idles
 //! out, or when a server for another lldb-dap or environment replaces it.
 
-use crate::adapter::{AdapterIo, AdapterSpec, LOOPBACK, adapter_path, connect_with_retries, free_port, pump_lines};
+use crate::adapter::{AdapterIo, AdapterSpec, adapter_path, pump_lines};
 use ide_core::{IdeError, IdeResult};
 use std::ffi::OsString;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
 /// What a server was started with: a session reuses it only when its own start would match.
 #[derive(PartialEq)]
 struct Key {
     binary: PathBuf,
+    cwd: PathBuf,
     cwd_env: Vec<(OsString, Option<OsString>)>,
 }
 
 struct Server {
     key: Key,
-    port: u16,
-    /// Recent stderr of the server, shared by every session connected to it.
+    socket: PathBuf,
+    /// Recent stderr for the active connection.
     stderr: Arc<parking_lot::Mutex<Vec<String>>>,
     idle: Arc<Idle>,
     /// The shell holding the server; dropping it closes its stdin, which ends the server.
     _holder: Child,
+    _socket_dir: tempfile::TempDir,
 }
 
-/// Sessions connected to a server, and since when none has been.
-#[derive(Default)]
-struct Idle {
-    connected: AtomicUsize,
-    since: parking_lot::Mutex<Option<Instant>>,
-}
+/// When the last session disconnected, or `None` while a session owns the server.
+type Idle = parking_lot::Mutex<Option<Instant>>;
 
 type Slot = tokio::sync::Mutex<Option<Server>>;
 
@@ -62,13 +62,18 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Starts the server and ends it when the shell's stdin closes (`read` sees EOF) or when the
 /// server exits on its own (`wait`), so a `binary` without `--connection` fails at once.
 const HOLDER: &str = "exec 3<&0\n\
-                      \"$0\" --connection \"listen://127.0.0.1:$1\" </dev/null >/dev/null &\n\
+                      \"$0\" --connection \"$1\" </dev/null >/dev/null &\n\
                       server=$!\n\
-                      (read _ <&3; kill $server 2>/dev/null) &\n\
-                      wait $server\n";
+                      (read _ <&3; kill \"$server\" 2>/dev/null) &\n\
+                      watcher=$!\n\
+                      wait \"$server\"\n\
+                      result=$?\n\
+                      kill \"$watcher\" 2>/dev/null\n\
+                      wait \"$watcher\" 2>/dev/null\n\
+                      exit \"$result\"\n";
 
 /// A connection to the shared server of `binary`, started first when there is none.
-pub async fn connect(spec: &AdapterSpec, binary: &Path) -> IdeResult<AdapterIo> {
+pub async fn connect(spec: &AdapterSpec, binary: &Path) -> IdeResult<Option<AdapterIo>> {
     connect_to(&SERVER, spec, binary, IDLE_TIMEOUT).await
 }
 
@@ -77,7 +82,7 @@ async fn connect_to(
     spec: &AdapterSpec,
     binary: &Path,
     idle_timeout: Duration,
-) -> IdeResult<AdapterIo> {
+) -> IdeResult<Option<AdapterIo>> {
     // The server gets the environment a per-session lldb-dap would: the project's (its Xcode's
     // `DEVELOPER_DIR`, from `cwd`), the adapter's search path and the spec's own variables.
     let mut cmd = Command::new("/bin/sh");
@@ -89,53 +94,71 @@ async fn connect_to(
     ide_core::process::prepare(cmd.as_std_mut());
     let mut env: Vec<_> = cmd.as_std().get_envs().map(|(k, v)| (k.to_owned(), v.map(|v| v.to_owned()))).collect();
     env.sort();
-    let key = Key { binary: binary.to_path_buf(), cwd_env: env };
+    let key = Key { binary: binary.to_path_buf(), cwd: spec.cwd.clone(), cwd_env: env };
 
     let mut server = slot.lock().await;
+    // A concurrent launch uses its own adapter. Replacing the cached process here would
+    // disconnect the ongoing session, and concurrent sessions would share its stderr.
+    if server.as_ref().is_some_and(|running| running.idle.lock().is_none()) {
+        return Ok(None);
+    }
     if let Some(running) = server.as_ref().filter(|s| s.key == key)
-        && let Ok(Ok(stream)) =
-            tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect((LOOPBACK, running.port))).await
+        && let Ok(Ok(stream)) = tokio::time::timeout(PROBE_TIMEOUT, UnixStream::connect(&running.socket)).await
     {
-        let _ = stream.set_nodelay(true);
-        return Ok(io(stream, running.stderr.clone(), lease(&running.idle)));
+        running.stderr.lock().clear();
+        return Ok(Some(io(stream, running.stderr.clone(), lease(&running.idle))));
     }
     *server = None;
-    let port = free_port().map_err(|e| IdeError::unavailable(format!("no free port for lldb-dap: {e}")))?;
+    let socket_dir = tempfile::Builder::new()
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| IdeError::unavailable(format!("cannot create the lldb-dap socket directory: {e}")))?;
+    let socket = socket_dir.path().join("dap.sock");
+    let mut uri = OsString::from("accept://");
+    uri.push(&socket);
     ide_core::process::own_group(cmd.as_std_mut());
-    cmd.arg("-c")
-        .arg(HOLDER)
-        .arg(binary)
-        .arg(port.to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    cmd.arg("-c").arg(HOLDER).arg(binary).arg(uri).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut holder = cmd.spawn().map_err(|e| IdeError::unavailable(format!("failed to start lldb-dap: {e}")))?;
     let stderr = Arc::new(parking_lot::Mutex::new(Vec::new()));
     if let Some(err) = holder.stderr.take() {
         pump_lines(err, spec.adapter.clone(), stderr.clone(), None);
     }
-    let stream = connect_with_retries(LOOPBACK, port, Some(&mut holder), START_TIMEOUT).await?;
+    let stream = connect_when_ready(&socket, &mut holder).await?;
     let idle = Arc::new(Idle::default());
     let first = lease(&idle);
     tokio::spawn(end_when_idle(slot, idle.clone(), idle_timeout));
-    *server = Some(Server { key, port, stderr: stderr.clone(), idle, _holder: holder });
-    Ok(io(stream, stderr, first))
+    *server = Some(Server { key, socket, stderr: stderr.clone(), idle, _holder: holder, _socket_dir: socket_dir });
+    Ok(Some(io(stream, stderr, first)))
+}
+
+async fn connect_when_ready(socket: &Path, holder: &mut Child) -> IdeResult<UnixStream> {
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        let error = match UnixStream::connect(socket).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        if let Ok(Some(status)) = holder.try_wait() {
+            return Err(IdeError::unavailable(format!("debug adapter exited before accepting connections ({status})")));
+        }
+        if Instant::now() >= deadline {
+            return Err(IdeError::unavailable(format!("could not connect to lldb-dap: {error}")));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// A session's hold on the server, released when its connection's both halves are gone.
 struct Lease(Arc<Idle>);
 
 fn lease(idle: &Arc<Idle>) -> Arc<Lease> {
-    idle.connected.fetch_add(1, Ordering::SeqCst);
-    *idle.since.lock() = None;
+    *idle.lock() = None;
     Arc::new(Lease(idle.clone()))
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.0.connected.fetch_sub(1, Ordering::SeqCst) == 1 {
-            *self.0.since.lock() = Some(Instant::now());
-        }
+        *self.0.lock() = Some(Instant::now());
     }
 }
 
@@ -143,15 +166,14 @@ impl Drop for Lease {
 /// early when another server took its place.
 async fn end_when_idle(slot: &'static Slot, idle: Arc<Idle>, timeout: Duration) {
     loop {
-        let since = *idle.since.lock();
+        let since = *idle.lock();
         let wait = since.map_or(timeout, |at| (at + timeout).saturating_duration_since(Instant::now()));
         tokio::time::sleep(wait.max(Duration::from_millis(10))).await;
         let mut server = slot.lock().await;
         if !server.as_ref().is_some_and(|s| Arc::ptr_eq(&s.idle, &idle)) {
             return;
         }
-        let idle_out = idle.since.lock().is_some_and(|at| at.elapsed() >= timeout);
-        if idle_out && idle.connected.load(Ordering::SeqCst) == 0 {
+        if idle.lock().is_some_and(|at| at.elapsed() >= timeout) {
             *server = None;
             return;
         }
@@ -184,7 +206,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Leased<T> {
 
 /// A session's streams. When the server dies the session's connection closes and the session
 /// ends with the server's last stderr lines, whichever session started it.
-fn io(stream: tokio::net::TcpStream, stderr: Arc<parking_lot::Mutex<Vec<String>>>, lease: Arc<Lease>) -> AdapterIo {
+fn io(stream: UnixStream, stderr: Arc<parking_lot::Mutex<Vec<String>>>, lease: Arc<Lease>) -> AdapterIo {
     let (r, w) = stream.into_split();
     AdapterIo {
         launch_after_configuration: false,
@@ -203,7 +225,7 @@ mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
 
-    /// A stand-in for lldb-dap's server mode: it parses `--connection listen://host:port`,
+    /// A stand-in for lldb-dap's server mode: it parses `--connection accept:///path`,
     /// records each start in `starts`, and answers every connection with its pid and the
     /// `DEVELOPER_DIR` it was started with.
     fn fake_lldb_dap(dir: &Path) -> Option<PathBuf> {
@@ -217,9 +239,9 @@ mod tests {
                 "#!/usr/bin/env python3\nimport os, socket, sys\n\
                  assert sys.argv[1] == '--connection'\n\
                  open({:?}, 'a').write('start\\n')\n\
-                 port = int(sys.argv[2].rsplit(':', 1)[1])\n\
-                 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n\
-                 s.bind(('127.0.0.1', port)); s.listen()\n\
+                 path = sys.argv[2][len('accept://'):]\n\
+                 s = socket.socket(socket.AF_UNIX)\n\
+                 s.bind(path); s.listen()\n\
                  while True:\n    c, _ = s.accept(); c.sendall(f\"{{os.getpid()}} {{os.environ.get('DEVELOPER_DIR', '')}}\".encode()); c.close()\n",
                 log.to_string_lossy(),
             ),
@@ -285,11 +307,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let Some(binary) = fake_lldb_dap(dir.path()) else { return };
         let slot = slot();
-        let first = connect_to(slot, &spec(dir.path()), &binary, LONG).await.unwrap();
+        let first = connect_to(slot, &spec(dir.path()), &binary, LONG).await.unwrap().unwrap();
         assert!(first.child.is_none(), "a session must not stop the shared server");
         let first_stderr = first.stderr.clone();
         let (pid, _) = server_of(first).await;
-        let second = connect_to(slot, &spec(dir.path()), &binary, LONG).await.unwrap();
+        let second = connect_to(slot, &spec(dir.path()), &binary, LONG).await.unwrap().unwrap();
         assert!(Arc::ptr_eq(&second.stderr, &first_stderr), "every session sees the server's errors");
         assert_eq!(server_of(second).await.0, pid, "the second session reuses the server");
         assert_eq!(starts(dir.path()), 1);
@@ -297,7 +319,8 @@ mod tests {
         // Another lldb-dap (the selected Xcode changed) gets its own server; the old one ends.
         let other_dir = tempfile::tempdir().unwrap();
         let other = fake_lldb_dap(other_dir.path()).unwrap();
-        let (other_pid, _) = server_of(connect_to(slot, &spec(other_dir.path()), &other, LONG).await.unwrap()).await;
+        let (other_pid, _) =
+            server_of(connect_to(slot, &spec(other_dir.path()), &other, LONG).await.unwrap().unwrap()).await;
         assert_ne!(other_pid, pid);
         assert!(until_gone(pid).await, "the replaced server is still running");
         *slot.lock().await = None;
@@ -312,14 +335,36 @@ mod tests {
         let Some(binary) = fake_lldb_dap(dir.path()) else { return };
         let slot = slot();
         let with = |xcode: &str| AdapterSpec { env: vec![("DEVELOPER_DIR".into(), xcode.into())], ..spec(dir.path()) };
-        let (a, dir_a) = server_of(connect_to(slot, &with("/Xcode-a"), &binary, LONG).await.unwrap()).await;
+        let (a, dir_a) = server_of(connect_to(slot, &with("/Xcode-a"), &binary, LONG).await.unwrap().unwrap()).await;
         assert_eq!(dir_a, "/Xcode-a");
-        let (b, dir_b) = server_of(connect_to(slot, &with("/Xcode-b"), &binary, LONG).await.unwrap()).await;
+        let (b, dir_b) = server_of(connect_to(slot, &with("/Xcode-b"), &binary, LONG).await.unwrap().unwrap()).await;
         assert_eq!(dir_b, "/Xcode-b");
         assert_ne!(a, b);
-        assert_eq!(server_of(connect_to(slot, &with("/Xcode-b"), &binary, LONG).await.unwrap()).await.0, b);
+        assert_eq!(server_of(connect_to(slot, &with("/Xcode-b"), &binary, LONG).await.unwrap().unwrap()).await.0, b);
         *slot.lock().await = None;
         assert!(until_gone(b).await);
+    }
+
+    #[tokio::test]
+    async fn concurrent_attaches_leave_the_active_server_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let Some(binary) = fake_lldb_dap(dir.path()) else { return };
+        let slot = slot();
+        let first = connect_to(slot, &spec(dir.path()), &binary, LONG).await.unwrap().unwrap();
+        for cwd in [dir.path(), other.path()] {
+            assert!(connect_to(slot, &spec(cwd), &binary, LONG).await.unwrap().is_none());
+        }
+        assert_eq!(starts(dir.path()), 1);
+        let (first_pid, _) = server_of(first).await;
+        assert!(alive(first_pid));
+
+        let replacement = connect_to(slot, &spec(other.path()), &binary, LONG).await.unwrap().unwrap();
+        let (replacement_pid, _) = server_of(replacement).await;
+        assert_ne!(first_pid, replacement_pid, "changing only the working directory replaces an idle server");
+        assert!(until_gone(first_pid).await);
+        *slot.lock().await = None;
+        assert!(until_gone(replacement_pid).await);
     }
 
     /// The server ends once no session has been connected for the idle timeout; a connected
@@ -330,17 +375,17 @@ mod tests {
         let Some(binary) = fake_lldb_dap(dir.path()) else { return };
         let slot = slot();
         let idle = Duration::from_millis(400);
-        let held = connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap();
+        let held = connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap().unwrap();
         tokio::time::sleep(idle * 2).await;
         let (pid, _) = server_of(held).await;
         assert!(alive(pid), "a connected session keeps the server");
 
         tokio::time::sleep(idle / 4).await;
-        assert_eq!(server_of(connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap()).await.0, pid);
+        assert_eq!(server_of(connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap().unwrap()).await.0, pid);
         assert_eq!(starts(dir.path()), 1, "a session within the timeout reuses the server");
 
         assert!(until_gone(pid).await, "the idle server is still running");
-        let (next, _) = server_of(connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap()).await;
+        let (next, _) = server_of(connect_to(slot, &spec(dir.path()), &binary, idle).await.unwrap().unwrap()).await;
         assert_ne!(next, pid);
         assert_eq!(starts(dir.path()), 2);
         *slot.lock().await = None;

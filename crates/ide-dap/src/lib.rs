@@ -21,7 +21,7 @@ mod js_debug;
 mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 mod lldb_server;
 mod memory;
 pub mod native;
@@ -518,6 +518,7 @@ fn is_native(adapter: &str) -> bool {
 /// `extra_json` key naming the run whose JVM an attach debugs; IDE-side, never sent to the
 /// adapter.
 pub const RUN_LINK: &str = "__openideaRun";
+const XCODE_ATTACH: &str = "__openideaXcodeAttach";
 
 fn take_run_link(arguments: &mut Value) -> Option<RunId> {
     let run = arguments.as_object_mut()?.remove(RUN_LINK)?;
@@ -1283,7 +1284,11 @@ impl DebugManager {
         }
         // Xcode Debug attaches to the app its run launched: a shared lldb-dap server keeps the
         // system libraries it parsed, so the next attach skips that (#6665 E7).
-        spec.shared = adapter_name == "lldb-dap" && request == "attach" && arguments.get(RUN_LINK).is_some();
+        let xcode_attach = arguments.as_object_mut().and_then(|args| args.remove(XCODE_ATTACH));
+        spec.shared = xcode_attach == Some(Value::Bool(true))
+            && adapter_name == "lldb-dap"
+            && request == "attach"
+            && arguments.get(RUN_LINK).is_some();
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }

@@ -738,10 +738,11 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
-            #[cfg(unix)]
-            if spec.shared {
+            #[cfg(target_os = "macos")]
+            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
                 match crate::lldb_server::connect(&spec, &binary).await {
-                    Ok(io) => return Ok(io),
+                    Ok(Some(io)) => return Ok(io),
+                    Ok(None) => {}
                     Err(e) => tracing::warn!(
                         target: "ide_dap::adapter",
                         "no shared lldb-dap server ({}); starting one for this session",
@@ -922,9 +923,9 @@ pub(crate) fn push_line(sink: &parking_lot::Mutex<Vec<String>>, line: String) {
     buf.push(line);
 }
 
-pub(crate) const LOOPBACK: &str = "127.0.0.1";
+const LOOPBACK: &str = "127.0.0.1";
 
-pub(crate) async fn connect_with_retries(
+async fn connect_with_retries(
     host: &str,
     port: u16,
     mut child: Option<&mut Child>,

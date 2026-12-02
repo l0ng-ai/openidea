@@ -4064,22 +4064,30 @@ async fn only_an_lldb_dap_attach_to_a_run_shares_the_server() {
         shared: shared.clone(),
     };
     let manager = DebugManager::with_launcher(Arc::new(LanguageRegistry::from_configs(Vec::new())), Arc::new(launcher));
-    let session = |adapter: &str, request: &str, linked: bool| LaunchConfig {
+    let session = |adapter: &str, request: &str, linked: bool, xcode: bool| LaunchConfig {
         adapter: adapter.into(),
         request: request.into(),
-        extra_json: Some(if linked { json!({ RUN_LINK: 7, "pid": 4242 }) } else { json!({ "pid": 4242 }) }.to_string()),
+        extra_json: Some(
+            if linked {
+                json!({ RUN_LINK: 7, XCODE_ATTACH: xcode, "pid": 4242 })
+            } else {
+                json!({ XCODE_ATTACH: xcode, "pid": 4242 })
+            }
+            .to_string(),
+        ),
         ..config()
     };
     for launch in [
-        session("lldb-dap", "attach", true),
-        session("lldb-dap", "attach", false),
-        session("lldb-dap", "launch", true),
-        session("debugpy", "attach", true),
+        session("lldb-dap", "attach", true, true),
+        session("lldb-dap", "attach", true, false),
+        session("lldb-dap", "attach", false, true),
+        session("lldb-dap", "launch", true, true),
+        session("debugpy", "attach", true, true),
     ] {
         let (owner, _) = recording_owner("main");
         manager.start(launch, owner).await.unwrap();
     }
-    assert_eq!(*shared.lock(), [true, false, false, false]);
+    assert_eq!(*shared.lock(), [true, false, false, false, false]);
 }
 
 /// LLDB leaves a breakpoint it can't bind unverified without a reason: say what may be wrong
