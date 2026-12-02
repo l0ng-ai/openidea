@@ -35,6 +35,7 @@ pub(crate) struct ProviderSpec {
     pub name: String,
     pub driver: Driver,
     pub command: String,
+    pub managed_cli: Option<String>,
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
@@ -100,6 +101,7 @@ fn builtins() -> Vec<ProviderSpec> {
             name: (*name).into(),
             driver: *driver,
             command: cmd[0].into(),
+            managed_cli: None,
             args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
             additional_args_len: 0,
             env: Vec::new(),
@@ -110,6 +112,10 @@ fn builtins() -> Vec<ProviderSpec> {
 }
 
 impl ProviderSpec {
+    pub(crate) fn executable(&self) -> &str {
+        self.managed_cli.as_deref().unwrap_or(&self.command)
+    }
+
     pub(crate) fn login_hint(&self, program: &Path) -> String {
         if !program.is_absolute() {
             return self.login_hint.clone();
@@ -135,7 +141,7 @@ impl ProviderSpec {
             .flatten();
         let hint = match terminal_args {
             Some(args) => {
-                let command = render_login_command(program, args, cfg!(windows));
+                let command = render_shell_command(program, args, cfg!(windows));
                 format!("Run `{command}` in a terminal.")
             }
             None => self.login_hint(program),
@@ -179,7 +185,9 @@ impl ProviderSpec {
     }
 
     fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
-        if self.driver != Driver::Acp {
+        if let Some(program) = self.managed_cli.take() {
+            self.command = program;
+        } else if self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
         if is_copilot_provider(&self.id) {
@@ -533,7 +541,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     }
     let (args, suffix) = rest.split_once('`').expect("built-in login hints delimit their command");
-    let command = render_login_command(program, args.split_whitespace(), windows);
+    let command = render_shell_command(program, args.split_whitespace(), windows);
     match suffix {
         " in a terminal." => format!("Run `{command}` in a terminal."),
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
@@ -541,7 +549,11 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
     }
 }
 
-fn render_login_command<'a>(program: &Path, args: impl IntoIterator<Item = &'a str>, windows: bool) -> String {
+pub(crate) fn render_shell_command<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a str>,
+    windows: bool,
+) -> String {
     let quote = |word: &str| {
         if windows { format!("'{}'", word.replace('\'', "''")) } else { format!("'{}'", word.replace('\'', "'\\''")) }
     };
@@ -610,20 +622,21 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
     AgentProvider {
         id: spec.id.clone(),
         name: spec.name.clone(),
-        command: std::iter::once(spec.command.as_str())
+        command: std::iter::once(spec.executable())
             .chain(spec.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" "),
-        program: spec.command.clone(),
+        program: spec.executable().to_owned(),
         args: spec.args.clone(),
         additional_args,
         default_program: builtin.as_ref().map(|b| b.command.clone()),
         default_args: builtin.as_ref().map(|b| b.args.clone()).unwrap_or_default(),
-        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(&spec.command, &spec.env))),
+        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(spec.executable(), &spec.env))),
         command_overridden: builtin.as_ref().is_some_and(|b| b.command != spec.command),
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
-        installed: installed_with_env(&spec.command, &spec.env),
+        installed: installed_with_env(spec.executable(), &spec.env),
+        cli_install_command: None,
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),
@@ -1041,6 +1054,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             name: agent.name.unwrap_or_else(|| id.clone()),
             driver: agent.driver,
             command: agent.command,
+            managed_cli: None,
             args: agent.args,
             additional_args_len: 0,
             env,
@@ -1245,7 +1259,7 @@ mod tests {
             (true, "& '/agent''s tools/$cli' auth login --account 'user name' 'a''b' '$token' ''"),
         ] {
             assert_eq!(
-                render_login_command(
+                render_shell_command(
                     Path::new("/agent's tools/$cli"),
                     ["auth", "login", "--account", "user name", "a'b", "$token", ""],
                     windows
