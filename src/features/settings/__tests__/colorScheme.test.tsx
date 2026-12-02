@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
-import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute } from "@/platform/colorScheme";
+import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute, schemeCss } from "@/platform/colorScheme";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { DEFAULT_SETTINGS } from "../model/schema";
@@ -431,6 +431,79 @@ describe("scheme attribute state", () => {
     expect(effects).not.toBeChecked();
     expect(value("colorOverrides")).toEqual({});
     expect(useSettingsDialog.getState().staged["global|editor.colorOverrides"]).toBeUndefined();
+  });
+
+  it("shows active plugin theme colours and lets italic comments be turned off under theme-default (#7453)", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    const root = document.documentElement;
+    const prevTheme = root.dataset.theme;
+    const style = document.createElement("style");
+    style.id = "openidea-plugin-theme";
+    style.textContent = [
+      ':root[data-plugin-theme]:not([data-plugin-theme=""]) {',
+      "  color-scheme: dark;",
+      "  --syn-comment: #5c6370;",
+      "  --syn-comment-style: italic;",
+      "  --syn-keyword: #c678dd;",
+      "}",
+    ].join("\n");
+    document.head.appendChild(style);
+    root.dataset.theme = "dark";
+    root.dataset.pluginTheme = "theme-one/one-dark";
+    try {
+      act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "theme-default"));
+      // Keyword shows the plugin theme's colour instead of built-in dark's #cf8e6d.
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#c678dd");
+      const preview = screen.getByLabelText("Color scheme preview");
+      expect(preview.style.getPropertyValue("--syn-keyword")).toBe("#c678dd");
+      expect(preview.style.getPropertyValue("--syn-comment")).toBe("#5c6370");
+      expect(preview.style.getPropertyValue("--syn-comment-style")).toBe("italic");
+
+      // Line comment inherits italic=true and #5c6370 from the plugin theme, so unchecking saves italic: false.
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-style"]')!));
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#5c6370");
+      const italic = screen.getByRole("checkbox", { name: "Italic" });
+      expect(italic).toBeChecked();
+
+      act(() => fireEvent.click(italic));
+      expect(italic).not.toBeChecked();
+      expect(value("colorOverrides")).toEqual({ dark: { lineComment: { italic: false } } });
+      expect(preview.style.getPropertyValue("--syn-comment-italic")).toBe("normal");
+      expect(preview.style.getPropertyValue("--syn-comment-style")).toBe("normal");
+      const css = schemeCss("theme-default", value("colorOverrides") as never, root);
+      expect(css).toContain("--syn-comment-italic: normal !important;");
+      expect(css).toContain("--syn-comment-style: normal !important;");
+
+      // Choosing explicit "dark" replaces the plugin theme's editor colours with built-in dark's.
+      act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#7a7e85");
+    } finally {
+      style.remove();
+      delete root.dataset.pluginTheme;
+      if (prevTheme === undefined) delete root.dataset.theme;
+      else root.dataset.theme = prevTheme;
+      _setSchemeSource("");
+    }
+  });
+});
+
+describe("language-scoped comment inheritance (#7453)", () => {
+  it("reflects Language Defaults italic override on JavaScript and TypeScript comments", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    try {
+      act(() => {
+        stage("editor.colorScheme", "global", "editor.colorScheme", "light");
+        stage("editor.colorScheme", "global", "editor.colorOverrides", {
+          light: { lineComment: { italic: false } },
+        });
+      });
+      schemePage("editor.colorScheme.javascript-and-typescript");
+      const preview = screen.getByLabelText("Color scheme preview");
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-style"]')!));
+      expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    } finally {
+      _setSchemeSource("");
+    }
   });
 });
 

@@ -256,7 +256,7 @@ a:hover {
 }
 .tok-comment {
   color: var(--syn-comment);
-  font-style: var(--syn-comment-style);
+  font-style: var(--syn-comment-italic, var(--syn-comment-style));
 }
 .tok-meta,
 .tok-macroName {
