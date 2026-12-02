@@ -183,6 +183,11 @@ function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): Vc
   return (root && s.kinds[root]) || "git";
 }
 
+/** Hook: the selected repository is a Perforce workspace. */
+export function usePerforce(): boolean {
+  return useVcsKind() === "perforce";
+}
+
 /** Root of the selected repository, which its log's and diffs' repository-relative paths are relative to. */
 export function currentRepoRoot(): string | null {
   const s = useVcs.getState();
@@ -465,7 +470,12 @@ function refreshStatus(checkRefs: boolean): Promise<void> {
       const resolvedConflicts = new Set(activeRoots.flatMap((r) => r.resolvedConflicts ?? []));
       const branchRoots = Object.fromEntries(activeRoots.map((r) => [r.root, r.branchRoot]));
       const sameBranchRoots = sameRoots && roots.every((root) => branchRoots[root] === s.branchRoots[root]);
-      const kinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
+      const nextKinds = Object.fromEntries(vcsRoots.map((r) => [r.root, r.kind]));
+      // Kept as is when unchanged: subscribers (the Commit window's server lists) compare it.
+      const sameKinds =
+        Object.keys(nextKinds).length === Object.keys(s.kinds).length &&
+        Object.entries(nextKinds).every(([root, kind]) => s.kinds[root] === kind);
+      const kinds = sameKinds ? s.kinds : nextKinds;
       useVcs.setState({
         unavailableRoots: nextUnavailable,
         operations,

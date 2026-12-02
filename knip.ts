@@ -21,7 +21,7 @@ const config: KnipConfig = {
   ignore: ["plugins/**/web-src/**"],
   ignoreExportsUsedInFile: true,
   // System tools used by formatting and language smoke fixtures.
-  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin"],
+  ignoreBinaries: ["rustfmt", "rustup", "composer", "make", "svn", "svnadmin", "p4"],
   // Referenced from src/styles/fonts.css by @font-face url(), which the CSS compiler below
   // does not see.
   ignoreDependencies: ["@fontsource-variable/inter", "@fontsource-variable/jetbrains-mono"],
