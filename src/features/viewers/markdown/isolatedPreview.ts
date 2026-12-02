@@ -6,6 +6,7 @@ import { invokeLocal } from "@/platform/tauriCore";
 import { isWebMode } from "@/platform/webBridge";
 import type { MarkdownPreviewRequest, Settings } from "@/bindings";
 import type { LiveMarkdown } from "./live";
+import type { MdxOperation, MdxReply } from "./isolatedMdx";
 import type { LinkTarget } from "./render";
 
 export type PreviewPosition = Pick<
@@ -27,24 +28,32 @@ export type PreviewUpdate =
       revision: number;
       path: string;
       sync: boolean;
+      mdx?: boolean;
+      mdxTrusted?: boolean;
+      liveMdx?: boolean;
       position: PreviewPosition;
       text?: string;
       changes?: ReturnType<ChangeSet["toJSON"]>;
     }
   | { type: "position"; sync: boolean; position: PreviewPosition }
   | { type: "dropHighlight"; rect: { top: number; left: number; width: number; height: number } | null }
+  | { type: "mdxResult"; request: number; reply: MdxReply }
+  | { type: "mdxRefresh" }
   | { type: "image"; request: number; data: string | null }
   | { type: "theme"; dataset: Record<string, string | undefined>; style: string; settings: Settings | null };
 
 export type PreviewReport =
   | { type: "ready" }
   | { type: "contentReady"; revision: number }
+  | { type: "inlineMedia" }
+  | { type: "mdxMode"; live: boolean }
+  | { type: "mdxRequest"; request: number; operation: MdxOperation }
   | { type: "settled"; revision: number; fences: Array<{ from: number; to: number }> }
-  | { type: "navigate"; target: Extract<LinkTarget, { kind: "file" | "external" }> }
+  | { type: "navigate"; target: Extract<LinkTarget, { kind: "file" | "external" }>; docsHref?: string }
   | { type: "scroll"; top: number }
   | { type: "shownLine"; line: number | null }
   | { type: "zoom"; delta: number }
-  | { type: "image"; request: number; path: string }
+  | { type: "image"; request: number; path: string; docsSrc?: string }
   | { type: "copy"; text: string }
   | { type: "saveDiagram"; png: string };
 
@@ -79,7 +88,7 @@ interface PreviewSurface {
   opened: Promise<void>;
   presented: boolean;
   latest?: PreviewRevision;
-  sent?: PreviewRevision & { revision: number };
+  sent?: PreviewRevision & { revision: number; liveMdx?: boolean };
   waiting: boolean;
   fences: Array<{ from: number; to: number }>;
   lastEdit: number;
@@ -156,7 +165,7 @@ export interface PreviewRevision {
 let nextImage = 0;
 const previewImages = new Map<number, (data: string | null) => void>();
 
-export function requestPreviewImage(path: string): Promise<string> {
+export function requestPreviewImage(path: string, docsSrc?: string): Promise<string> {
   const request = ++nextImage;
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error("Could not load the Markdown image"));
@@ -171,7 +180,7 @@ export function requestPreviewImage(path: string): Promise<string> {
       else fail();
     };
     previewImages.set(request, finish);
-    void reportPreview({ type: "image", request, path }).catch(() => finish(null));
+    void reportPreview({ type: "image", request, path, docsSrc }).catch(() => finish(null));
   });
 }
 

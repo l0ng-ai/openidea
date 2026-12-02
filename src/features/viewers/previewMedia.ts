@@ -1,6 +1,7 @@
 import { editorsFor } from "@/editor/api";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, type ProjectInfo } from "@/platform/ipc";
 import { opensOtherShare } from "@/platform/paths";
+import { dirname } from "@/platform/project";
 
 /** Maximum media file size loaded into a preview `Blob` (128 MiB). */
 const MAX_MEDIA_SIZE = 128 * 1024 * 1024;
@@ -13,6 +14,11 @@ const MAX_CACHED_MEDIA_FILES = 6;
 const MAX_CACHED_MEDIA_BYTES = 64 * 1024 * 1024;
 
 export const MDX_MEDIA_SENTINEL_PREFIX = "mdx-media://";
+
+export function previewRoots(project: ProjectInfo | null, path: string): string[] {
+  if (!project) return [dirname(path)];
+  return [...new Set([project.root, ...(project.workspace?.projects ?? [])])];
+}
 
 const DOC_ROOT_MARKERS = [
   "docs.json",

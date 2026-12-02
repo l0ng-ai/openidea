@@ -101,7 +101,7 @@ import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader, imageUrl } from "../previewImages";
-import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
+import { mediaBlobUrl, previewRoots, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
 import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { patchPreviewBlocks, hasPreviewBlocks } from "./previewBlocks";
 import { createPreviewWorker } from "./previewWorker";
@@ -110,6 +110,7 @@ import { markTableMath } from "./tableMath";
 import { IsolatedMarkdownPreview } from "./IsolatedMarkdownPreview";
 import { reportPreview, requestPreviewImage, supportsIsolatedMarkdownPreview } from "./isolatedPreview";
 import { analyzeAndPreprocessMdx } from "./mdxStatic";
+import { isolatedMdx } from "./isolatedMdx";
 
 const LazyMdxLivePreview = lazyComponent(() => import("./MdxLivePreview").then((m) => m.MdxLivePreview));
 
@@ -143,14 +144,17 @@ function openExternal(url: string) {
 export async function navigatePreviewLink(
   target: Extract<LinkTarget, { kind: "external" | "file" }>,
   current = () => true,
+  docsLink?: { filePath: string; href: string; roots: readonly string[] },
 ) {
   if (target.kind === "external") {
     if (/^(?:https?|mailto):/i.test(target.url)) openExternal(target.url);
     return;
   }
-  const line = target.line ?? (target.anchor ? await anchorLine(target.path, target.anchor) : undefined);
+  const resolved = docsLink && (await resolveDocsRootDocLink(docsLink.filePath, docsLink.href, docsLink.roots));
+  const dest = resolved || target;
+  const line = dest.line ?? (dest.anchor ? await anchorLine(dest.path, dest.anchor) : undefined);
   if (!current()) return;
-  await maybeEditorService()?.openFile(target.path, {
+  await maybeEditorService()?.openFile(dest.path, {
     focus: true,
     ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
   });
@@ -282,7 +286,14 @@ export function MarkdownEditor({
               }
             >
               {isMdxPath(path) ? (
-                <MdxPreviewPane path={sourcePath} filePath={path} tabId={tabId} sync={mode === "split"} />
+                <MdxPreviewPane
+                  path={sourcePath}
+                  filePath={path}
+                  tabId={tabId}
+                  sync={mode === "split"}
+                  separate={separate}
+                  onFailure={fallback}
+                />
               ) : separate ? (
                 <IsolatedMarkdownPreview
                   tabId={tabId}
@@ -564,21 +575,29 @@ function owningProjectRoot(project: ProjectInfo | null, path: string): string | 
 
 function MdxPreviewPane({
   path,
-  filePath = path,
+  filePath,
   tabId,
   sync,
+  separate,
+  onFailure,
 }: {
   path: string;
   tabId: string;
   sync: boolean;
-  filePath?: string;
+  filePath: string;
+  separate: boolean;
+  onFailure: () => void;
 }) {
+  const shown = useEditorShown();
   const rawText = useLiveMarkdown((s) => s[path]?.text) ?? Text.empty;
   const fontZoom = useLiveMarkdown((s) => s[path]?.fontZoom ?? 0);
   const fontSize = useMarkdownPreviewFontSize();
   const policy = useMdxExecutionPolicy();
   const project = useProject((s) => s.project);
   const tabChoice = useMdxTabExecution((s) => s.byTab[tabId]);
+  const changeMdxMode = useMemo(() => (live: boolean) => setMdxTabExecution(tabId, live ? "run" : "safe"), [tabId]);
+  const [inlineMedia, setInlineMedia] = useState(false);
+  const showInlineMedia = useMemo(() => () => setInlineMedia(true), []);
 
   const rawString = useMemo(() => rawText.toString(), [rawText]);
   const analysis = useMemo(() => analyzeAndPreprocessMdx(rawString), [rawString]);
@@ -651,15 +670,17 @@ function MdxPreviewPane({
     ownerTrusted &&
     policy !== "off" &&
     (tabChoice === "run" || (tabChoice === undefined && policy === "trusted" && analysis.hasExecutableCode));
+  const mdxTrusted = ownerTrusted && policy !== "off";
+  const nativePreview = separate && (mdxTrusted || !inlineMedia);
 
-  if (liveActive) {
+  if (liveActive && !separate) {
     return (
       <LazyMdxLivePreview
         key={filePath}
         path={filePath}
         text={rawString}
         fontSize={Math.max(4, fontSize + fontZoom)}
-        onExitLive={() => setMdxTabExecution(tabId, "safe")}
+        onExitLive={() => changeMdxMode(false)}
       />
     );
   }
@@ -686,7 +707,8 @@ function MdxPreviewPane({
     void executeAction("project.trust");
   };
 
-  const showBanner = !virtualDoc && policy !== "off" && (ownerTrusted || analysis.hasExecutableCode);
+  const showBanner =
+    !virtualDoc && policy !== "off" && (ownerTrusted || analysis.hasExecutableCode) && !(nativePreview && ownerTrusted);
 
   return (
     <div className={styles.mdxPreviewStack}>
@@ -708,11 +730,11 @@ function MdxPreviewPane({
                   <T>Trust Project</T>
                 </Button>
               ) : null
-            ) : ownerTrusted ? (
+            ) : ownerTrusted && !liveActive ? (
               <Button
                 variant={analysis.hasExecutableCode ? "primary" : "secondary"}
                 size="small"
-                onClick={() => setMdxTabExecution(tabId, "run")}
+                onClick={() => changeMdxMode(true)}
               >
                 <T>Run JSX</T>
               </Button>
@@ -720,7 +742,24 @@ function MdxPreviewPane({
           </div>
         </div>
       )}
-      <MarkdownPreview path={path} filePath={filePath} tabId={tabId} sync={sync} overrideSource={staticText} />
+      {!nativePreview && (
+        <MarkdownPreview path={path} filePath={filePath} tabId={tabId} sync={sync} overrideSource={staticText} />
+      )}
+      {nativePreview && (
+        <IsolatedMarkdownPreview
+          path={path}
+          filePath={filePath}
+          tabId={tabId}
+          sync={sync && !liveActive}
+          shown={shown}
+          mdx
+          mdxTrusted={mdxTrusted}
+          liveMdx={liveActive}
+          onMdxModeChange={changeMdxMode}
+          onInlineMedia={showInlineMedia}
+          onFailure={onFailure}
+        />
+      )}
     </div>
   );
 }
@@ -731,6 +770,8 @@ export function MarkdownPreview({
   tabId,
   sync,
   overrideSource,
+  mdx = isMdxPath(filePath),
+  nativeMdxMedia = false,
   onContentReady,
   onSettled,
 }: {
@@ -739,21 +780,14 @@ export function MarkdownPreview({
   tabId: string;
   sync: boolean;
   overrideSource?: Text;
+  mdx?: boolean;
+  nativeMdxMedia?: boolean;
   onContentReady?: (text: Text) => void;
   onSettled?: (text: Text, preview: HTMLElement) => void;
 }) {
   const shown = useEditorShown();
   const project = useProject((s) => s.project);
-  const allowedRoots = useMemo(() => {
-    if (!project) return [path.slice(0, Math.max(0, path.lastIndexOf("/"))) || "/"];
-    const roots = [project.root];
-    if (project.workspace?.projects) {
-      for (const member of project.workspace.projects) {
-        if (!roots.includes(member)) roots.push(member);
-      }
-    }
-    return roots;
-  }, [path, project]);
+  const allowedRoots = useMemo(() => previewRoots(project, path), [path, project]);
   const liveText = useLiveMarkdown((s) => s[path]?.text);
   const edit = useLiveMarkdown((s) => s[path]?.edit ?? null);
   const text = overrideSource ?? liveText;
@@ -1049,7 +1083,7 @@ export function MarkdownPreview({
         bindImageUrl(img, src, false);
         return;
       }
-      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+      if (mdx && !onSettled && src.trim().startsWith("/")) {
         void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
           if (!live) return;
           if (resolved) {
@@ -1069,7 +1103,7 @@ export function MarkdownPreview({
         return;
       }
       if (onSettled) {
-        void requestPreviewImage(target.path).then(
+        void requestPreviewImage(target.path, mdx && src.trim().startsWith("/") ? src : undefined).then(
           (url) => {
             if (live) bindImageUrl(img, url, true);
           },
@@ -1081,12 +1115,35 @@ export function MarkdownPreview({
         images.load(img, target.path);
       }
     });
+    const mediaUrls = new Map<string, Promise<string | null>>();
     const mediaEls = [...root.querySelectorAll<HTMLMediaElement>("video[data-src], audio[data-src]")];
     mediaEls.forEach((media) => {
       const src = media.dataset.src ?? "";
       if (/^data:(?:video|audio)\//i.test(src)) {
         if (!media.getAttribute("preload")) media.preload = "metadata";
         if (media.getAttribute("src") !== src) media.src = src;
+        return;
+      }
+      if (nativeMdxMedia) {
+        let pending = mediaUrls.get(src);
+        if (!pending) {
+          pending = isolatedMdx
+            .media(src)
+            .then((data) => {
+              if (!live || !data) return null;
+              return URL.createObjectURL(new Blob([data.bytes], { type: data.mime }));
+            })
+            .catch(() => null);
+          mediaUrls.set(src, pending);
+        }
+        void pending.then((url) => {
+          if (!live) return;
+          if (url) {
+            if (!media.getAttribute("preload")) media.preload = "metadata";
+            media.src = url;
+            setDiagramsDrawn((n) => n + 1);
+          } else media.classList.add(styles.blocked!);
+        });
         return;
       }
       const loadMediaPath = (targetPath: string) => {
@@ -1102,7 +1159,7 @@ export function MarkdownPreview({
           () => live && media.classList.add(styles.blocked!),
         );
       };
-      if (isMdxPath(filePath) && src.trim().startsWith("/")) {
+      if (mdx && src.trim().startsWith("/")) {
         void resolveDocsRootAssetPath(filePath, src, allowedRoots).then((resolved) => {
           if (!live) return;
           if (resolved) {
@@ -1129,7 +1186,18 @@ export function MarkdownPreview({
         video.poster = poster;
         return;
       }
-      if (isMdxPath(filePath) && poster.trim().startsWith("/")) {
+      if (nativeMdxMedia) {
+        const target = resolveLink(filePath, poster);
+        if (target?.kind === "file") {
+          void requestPreviewImage(target.path, poster.trim().startsWith("/") ? poster : undefined)
+            .then((url) => {
+              if (live) video.poster = url;
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (mdx && poster.trim().startsWith("/")) {
         void resolveDocsRootAssetPath(filePath, poster, allowedRoots).then((resolved) => {
           if (live && resolved) {
             void imageUrl(resolved).then((url) => {
@@ -1159,9 +1227,13 @@ export function MarkdownPreview({
     return () => {
       live = false;
       images.dispose();
+      for (const pending of mediaUrls.values())
+        void pending.then((url) => {
+          if (url) URL.revokeObjectURL(url);
+        });
       for (const img of imgs) img.onload = null;
     };
-  }, [allowedRoots, filePath, markup, onSettled, shown]);
+  }, [allowedRoots, filePath, markup, mdx, nativeMdxMedia, onSettled, shown]);
 
   useLayoutEffect(() => {
     const root = ref.current;
@@ -1600,22 +1672,14 @@ export function MarkdownPreview({
     };
     if (target.kind === "anchor") scrollTo(target.id);
     else if (target.kind === "file" && target.path === filePath && target.anchor) scrollTo(target.anchor);
-    else if (onSettled) void reportPreview({ type: "navigate", target }).catch(() => {});
-    else if (target.kind === "external") openExternal(target.url);
-    else
-      void (async () => {
-        const docsTarget =
-          isMdxPath(filePath) && rawHref.trim().startsWith("/")
-            ? await resolveDocsRootDocLink(filePath, rawHref, allowedRoots)
-            : null;
-        const dest = docsTarget ?? target;
-        const line = dest.line ?? (dest.anchor ? await anchorLine(dest.path, dest.anchor) : undefined);
-        if (request !== linkRequest.current) return;
-        await maybeEditorService()?.openFile(dest.path, {
-          focus: true,
-          ...(line !== undefined ? { selection: { line, col: 0 } } : {}),
-        });
-      })();
+    else if (onSettled) {
+      const docsHref = mdx && rawHref.trim().startsWith("/") ? rawHref : undefined;
+      void reportPreview({ type: "navigate", target, docsHref }).catch(() => {});
+    } else {
+      const docsLink =
+        mdx && rawHref.trim().startsWith("/") ? { filePath, href: rawHref, roots: allowedRoots } : undefined;
+      void navigatePreviewLink(target, () => request === linkRequest.current, docsLink);
+    }
   };
 
   useEffect(() => {

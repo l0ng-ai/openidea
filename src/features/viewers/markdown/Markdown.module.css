@@ -705,6 +705,16 @@
   display: flex;
 }
 
+.isolatedLayer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.pendingLayer {
+  visibility: hidden;
+}
+
 :root > body[data-markdown-preview] {
   background: var(--bg-editor, var(--bg-app));
 }

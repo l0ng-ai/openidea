@@ -11,7 +11,7 @@ import guestBundleCode from "virtual:mdx-guest-bundle";
 import { tx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
-import { dirname, useProject } from "@/platform/project";
+import { useProject } from "@/platform/project";
 import {
   MDX_FRAME_CSP,
   MDX_FRAME_HOST_PATH,
@@ -23,16 +23,10 @@ import {
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { Button, Dialog, IconButton, T } from "@/ui";
 import { maybeEditorService } from "@/workbench/contributions";
-import { invalidateMediaCache } from "../previewMedia";
-import {
-  createDefaultMdxFs,
-  resolveAndBundleMdx,
-  resolveMdxImageDataUrl,
-  resolveMdxMediaBytes,
-  resolveMdxWorkspaceLink,
-} from "./mdxCompiler";
+import { invalidateMediaCache, previewRoots } from "../previewMedia";
 import { MDX_FRAME_TAG, type MdxBundlePayload, type MdxPreviewError } from "./mdxTypes";
 import { renderMermaidSvg } from "./mermaid";
+import { isolatedMdx } from "./isolatedMdx";
 import { resolveLink } from "./render";
 import styles from "./Markdown.module.css";
 
@@ -158,23 +152,19 @@ export function MdxLivePreview({
   text,
   fontSize,
   onExitLive,
+  nativeRevision,
+  onReady,
 }: {
   path: string;
   text: string;
   fontSize: number;
   onExitLive: () => void;
+  nativeRevision?: number;
+  onReady?: () => void;
 }) {
+  const isolated = nativeRevision !== undefined;
   const project = useProject((s) => s.project);
-  const allowedRoots = useMemo(() => {
-    if (!project) return [dirname(path)];
-    const roots = [project.root];
-    if (project.workspace?.projects) {
-      for (const member of project.workspace.projects) {
-        if (!roots.includes(member)) roots.push(member);
-      }
-    }
-    return roots;
-  }, [path, project]);
+  const allowedRoots = useMemo(() => previewRoots(project, path), [path, project]);
 
   const frameRef = useRef<HTMLIFrameElement>(null);
   const portRef = useRef<MessagePort | null>(null);
@@ -247,6 +237,10 @@ export function MdxLivePreview({
   }, [themeSnap, fontSize, postToGuest]);
 
   useEffect(() => {
+    if (isolated) {
+      postToGuest({ op: "invalidateMedia" });
+      return;
+    }
     const offFs = onIdeEvent("fsChanged", () => {
       invalidateMediaCache();
       postToGuest({ op: "invalidateMedia" });
@@ -257,13 +251,17 @@ export function MdxLivePreview({
       offFs();
       offPatched();
     };
-  }, [postToGuest]);
+  }, [isolated, nativeRevision, postToGuest]);
 
   useEffect(() => {
     const seq = ++evalSeqRef.current;
     const timer = window.setTimeout(() => {
-      const fs = createDefaultMdxFs(allowedRoots);
-      void resolveAndBundleMdx({ sourceText: text, entryPath: path, fs }).then(
+      const bundle = isolated
+        ? isolatedMdx.bundle()
+        : import("./mdxCompiler").then((mdx) =>
+            mdx.resolveAndBundleMdx({ sourceText: text, entryPath: path, fs: mdx.createDefaultMdxFs(allowedRoots) }),
+          );
+      void bundle.then(
         (bundle) => {
           if (seq !== evalSeqRef.current) return;
           latestBundleRef.current = bundle;
@@ -280,11 +278,12 @@ export function MdxLivePreview({
               ? (err as MdxPreviewError)
               : { kind: "compile", message: err instanceof Error ? err.message : String(err), filePath: path };
           setError(mdxErr);
+          onReady?.();
         },
       );
     }, 100);
     return () => window.clearTimeout(timer);
-  }, [allowedRoots, path, postToGuest, refreshTick, text]);
+  }, [allowedRoots, isolated, nativeRevision, onReady, path, postToGuest, refreshTick, text]);
 
   useEffect(() => {
     const closeActivePort = () => {
@@ -327,8 +326,10 @@ export function MdxLivePreview({
         }
       } else if (d.op === "rendered") {
         setError(null);
+        onReady?.();
       } else if (d.op === "runtimeError" && d.error) {
         setError(d.error);
+        onReady?.();
       } else if (d.op === "openLink" && typeof d.href === "string" && typeof d.clickId === "number") {
         // Tie link authorisation to a single click in the current frame and request, used once.
         if (dialogOpenRef.current || usedClickIdsRef.current.has(d.clickId)) return;
@@ -348,27 +349,40 @@ export function MdxLivePreview({
           }
           return;
         }
-        const fs = createDefaultMdxFs(allowedRoots);
-        void resolveMdxWorkspaceLink(fs, path, href).then((wsTarget) => {
-          if (portRef.current !== activePort || !wsTarget) return;
-          void maybeEditorService()?.openFile(wsTarget.path, {
-            focus: true,
-            ...(wsTarget.line !== undefined ? { selection: { line: wsTarget.line, col: 0 } } : {}),
+        if (isolated) {
+          void isolatedMdx.workspaceLink(href).catch(() => {});
+          return;
+        }
+        void import("./mdxCompiler")
+          .then((mdx) => mdx.resolveMdxWorkspaceLink(mdx.createDefaultMdxFs(allowedRoots), path, href))
+          .then((wsTarget) => {
+            if (portRef.current !== activePort || !wsTarget) return;
+            void maybeEditorService()?.openFile(wsTarget.path, {
+              focus: true,
+              ...(wsTarget.line !== undefined ? { selection: { line: wsTarget.line, col: 0 } } : {}),
+            });
           });
-        });
       } else if (d.op === "resolveImage" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
         const src = d.src;
-        const fs = createDefaultMdxFs(allowedRoots);
-        void resolveMdxImageDataUrl(fs, path, src).then(
+        const image = isolated
+          ? isolatedMdx.image(src)
+          : import("./mdxCompiler").then((mdx) =>
+              mdx.resolveMdxImageDataUrl(mdx.createDefaultMdxFs(allowedRoots), path, src),
+            );
+        void image.then(
           (resolved) => postToGuest({ op: "imageResolved", reqId, dataUrl: resolved }, activePort),
           () => postToGuest({ op: "imageResolved", reqId, dataUrl: null }, activePort),
         );
       } else if (d.op === "resolveMedia" && typeof d.reqId === "number" && typeof d.src === "string") {
         const reqId = d.reqId;
         const src = d.src;
-        const fs = createDefaultMdxFs(allowedRoots);
-        void resolveMdxMediaBytes(fs, path, src).then(
+        const media = isolated
+          ? isolatedMdx.media(src)
+          : import("./mdxCompiler").then((mdx) =>
+              mdx.resolveMdxMediaBytes(mdx.createDefaultMdxFs(allowedRoots), path, src),
+            );
+        void media.then(
           (resolved) =>
             postToGuest(
               {
@@ -450,7 +464,7 @@ export function MdxLivePreview({
       window.removeEventListener("message", onWindowMessage);
       closeActivePort();
     };
-  }, [allowedRoots, frameHostUrl, path, postToGuest]);
+  }, [allowedRoots, frameHostUrl, isolated, onReady, path, postToGuest]);
 
   const locationSuffix =
     error?.line !== undefined ? `:${error.line}${error.column !== undefined ? `:${error.column}` : ""}` : "";
@@ -468,7 +482,8 @@ export function MdxLivePreview({
             iconSize={14}
             size="small"
             title="Refresh MDX preview"
-            onClick={() => {
+            onClick={async () => {
+              if (isolated) await isolatedMdx.refresh().catch(() => {});
               invalidateMediaCache();
               postToGuest({ op: "invalidateMedia" });
               setRefreshTick((n) => n + 1);
@@ -553,7 +568,10 @@ export function MdxLivePreview({
             onClick: () => {
               const target = pendingExternalLink;
               dismissExternalDialog();
-              if (target) void openExternalUrl(target.href);
+              if (target) {
+                if (isolated) void isolatedMdx.openExternal(target.href).catch(() => {});
+                else void openExternalUrl(target.href);
+              }
             },
           },
         ]}

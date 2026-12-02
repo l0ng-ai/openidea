@@ -1,15 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useContextKeys } from "@/platform/context";
+import { onIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { dirname, useProject } from "@/platform/project";
 import { isSameOrInside } from "@/platform/paths";
 import { imageUrl } from "../previewImages";
+import { invalidateMediaCache, previewRoots, resolveDocsRootAssetPath } from "../previewMedia";
 import { subscribeTheme } from "@/platform/themeWatch";
 import { setShownLine } from "@/editor/api";
 import { useEditorDropHighlight } from "@/workbench/contributions";
 import { Spinner } from "@/ui";
 import { navigatePreviewLink } from "./MarkdownEditor";
+import { answerIsolatedMdx } from "./isolatedMdx";
 import { publishPreviewTop, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "./live";
 import {
   hasPreview,
@@ -33,6 +36,11 @@ export function IsolatedMarkdownPreview({
   filePath = path,
   sync,
   shown,
+  mdx,
+  mdxTrusted,
+  liveMdx,
+  onMdxModeChange,
+  onInlineMedia,
   onFailure,
 }: {
   tabId: string;
@@ -40,6 +48,11 @@ export function IsolatedMarkdownPreview({
   filePath?: string;
   sync: boolean;
   shown: boolean;
+  mdx?: boolean;
+  mdxTrusted?: boolean;
+  liveMdx?: boolean;
+  onMdxModeChange?: (live: boolean) => void;
+  onInlineMedia?: () => void;
   onFailure: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -47,8 +60,9 @@ export function IsolatedMarkdownPreview({
   const highlighted = useRef(dropHighlight);
   const visibleTab = useRef(shown);
   const syncScroll = useRef(sync);
+  const liveMode = useRef(liveMdx);
   const updateVisibility = useRef<(() => void) | null>(null);
-  const previewKey = JSON.stringify([tabId, filePath]);
+  const previewKey = JSON.stringify([tabId, filePath, mdxTrusted]);
   const [started, setStarted] = useState(() => shown || hasPreview(previewKey));
   const [displayed, setDisplayed] = useState<string>();
   const [loading, setLoading] = useState<string>();
@@ -57,9 +71,10 @@ export function IsolatedMarkdownPreview({
   useLayoutEffect(() => {
     visibleTab.current = shown;
     syncScroll.current = sync;
+    liveMode.current = liveMdx;
     highlighted.current = dropHighlight;
     updateVisibility.current?.();
-  }, [shown, sync, dropHighlight]);
+  }, [shown, sync, liveMdx, dropHighlight]);
 
   useEffect(() => {
     if (!shown || displayed === previewKey) return;
@@ -149,20 +164,23 @@ export function IsolatedMarkdownPreview({
     };
     const send = () => {
       clearTimeout(timer);
-      if (!visibleTab.current || !surface.ready || !surface.latest || surface.waiting) return;
+      if (!visibleTab.current || !surface.ready || !surface.latest) return;
+      const sentMode = surface.sent?.liveMdx;
+      if (surface.waiting && sentMode === liveMode.current) return;
       const liveState = useLiveMarkdown.getState()[path];
       if (!liveState) return;
       const sync = syncScroll.current;
       const position = previewPosition(liveState);
       const positionJson = JSON.stringify({ sync, position });
-      if (surface.sent?.text === surface.latest.text) {
+      if (surface.sent?.text === surface.latest.text && sentMode === liveMode.current) {
         if (positionJson !== surface.previousPosition) post({ type: "position", sync, position });
         surface.previousPosition = positionJson;
         return;
       }
 
       let changesMermaid = false;
-      const { text, changes } = surface.latest;
+      const { text } = surface.latest;
+      const changes = sentMode === liveMode.current ? surface.latest.changes : null;
       if (surface.sent && changes) {
         changes.iterChangedRanges((from, to, start, end) => {
           if (changesMermaid) return;
@@ -174,14 +192,14 @@ export function IsolatedMarkdownPreview({
         changesMermaid = surface.fences.length > 0 || mermaidFence.test(text.toString());
       }
       const delay = MERMAID_DELAY - (Date.now() - surface.lastEdit);
-      if (changesMermaid && delay > 0) {
+      if (sentMode === liveMode.current && changesMermaid && delay > 0) {
         timer = setTimeout(send, delay);
         return;
       }
 
       surface.waiting = true;
       const revision = ++surface.nextRevision;
-      surface.sent = { text, changes, revision };
+      surface.sent = { text, changes, revision, liveMdx: liveMode.current };
       surface.latest = { text, changes: null };
       surface.previousPosition = positionJson;
       post({
@@ -189,6 +207,9 @@ export function IsolatedMarkdownPreview({
         revision,
         path: filePath,
         sync,
+        mdx,
+        mdxTrusted,
+        liveMdx: liveMode.current,
         position,
         ...(changes ? { changes: changes.toJSON() } : { text: text.toString() }),
       });
@@ -234,6 +255,41 @@ export function IsolatedMarkdownPreview({
           surface.presented = true;
           schedulePlace();
           break;
+        case "inlineMedia":
+          if (!liveMode.current) (onInlineMedia ?? fail)();
+          break;
+        case "mdxMode":
+          if (
+            mdxTrusted &&
+            visibleTab.current &&
+            typeof report.live === "boolean" &&
+            report.live !== liveMode.current
+          ) {
+            onMdxModeChange?.(report.live);
+          }
+          break;
+        case "mdxRequest":
+          if (mdxTrusted && Number.isSafeInteger(report.request)) {
+            const kind = report.operation?.kind;
+            if (!kind || (!liveMode.current && kind !== "media")) break;
+            const needsVisible = kind === "workspaceLink" || kind === "openExternal";
+            void answerIsolatedMdx(
+              report.operation,
+              filePath,
+              () => surface.sent?.text.toString(),
+              () => live && (kind === "media" || !!liveMode.current) && (!needsVisible || visibleTab.current),
+              (reply) =>
+                previewRequest(id, {
+                  type: "update",
+                  payload: JSON.stringify({
+                    type: "mdxResult",
+                    request: report.request,
+                    reply,
+                  } satisfies PreviewUpdate),
+                }),
+            ).catch(fail);
+          }
+          break;
         case "settled":
           surface.fences = report.fences;
           surface.waiting = false;
@@ -241,9 +297,14 @@ export function IsolatedMarkdownPreview({
           schedulePlace();
           send();
           break;
-        case "navigate":
-          void navigatePreviewLink(report.target);
+        case "navigate": {
+          const docsLink =
+            mdx && report.docsHref
+              ? { filePath, href: report.docsHref, roots: previewRoots(useProject.getState().project, filePath) }
+              : undefined;
+          void navigatePreviewLink(report.target, () => live && visibleTab.current, docsLink);
           break;
+        }
         case "scroll":
           publishPreviewTop(path, report.top);
           break;
@@ -260,13 +321,21 @@ export function IsolatedMarkdownPreview({
           void savePreviewDiagram(report.png);
           break;
         case "image": {
-          const root = useProject.getState().project?.root ?? dirname(filePath);
-          const load = isSameOrInside(report.path, root)
-            ? imageUrl(report.path).catch(() => null)
-            : Promise.resolve(null);
-          void load.then((data) => {
-            post({ type: "image", request: report.request, data });
-          });
+          const { project } = useProject.getState();
+          const root = project?.root ?? dirname(filePath);
+          const resolved =
+            mdx && report.docsSrc?.trim().startsWith("/")
+              ? resolveDocsRootAssetPath(filePath, report.docsSrc, previewRoots(project, filePath))
+              : Promise.resolve(null);
+          void resolved
+            .then((path) => {
+              if (path) return imageUrl(path);
+              return isSameOrInside(report.path, root) ? imageUrl(report.path) : null;
+            })
+            .catch(() => null)
+            .then((data) => {
+              if (live) post({ type: "image", request: report.request, data });
+            });
           break;
         }
       }
@@ -288,6 +357,17 @@ export function IsolatedMarkdownPreview({
     const offContext = useContextKeys.subscribe((next, previous) => {
       if (next.popupOpen !== previous.popupOpen) schedulePlace();
     });
+    const offFiles =
+      mdxTrusted &&
+      onIdeEvent("fsChanged", () => {
+        invalidateMediaCache();
+        if (liveMode.current) post({ type: "mdxRefresh" });
+      });
+    const offDocs =
+      mdxTrusted &&
+      onIdeEvent("docPatched", () => {
+        if (liveMode.current) post({ type: "mdxRefresh" });
+      });
     const resize = new ResizeObserver(schedulePlace);
     resize.observe(element);
     window.addEventListener("resize", schedulePlace);
@@ -311,6 +391,8 @@ export function IsolatedMarkdownPreview({
       offTheme();
       offSettings();
       offContext();
+      if (offFiles) offFiles();
+      if (offDocs) offDocs();
       resize.disconnect();
       window.removeEventListener("resize", schedulePlace);
       window.removeEventListener("scroll", schedulePlace, true);
@@ -322,7 +404,7 @@ export function IsolatedMarkdownPreview({
       if (previousHighlight !== "null") post({ type: "dropHighlight", rect: null });
       releasePreview(previewKey, surface);
     };
-  }, [started, path, filePath, previewKey, onFailure]);
+  }, [started, path, filePath, mdx, mdxTrusted, onMdxModeChange, onInlineMedia, previewKey, onFailure]);
   return (
     <div ref={host} className={styles.previewPane}>
       {shown && loading === previewKey && displayed !== previewKey && (

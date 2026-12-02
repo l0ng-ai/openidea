@@ -278,6 +278,15 @@ fn preview_builder(
 
 #[cfg(target_os = "macos")]
 fn allows_preview_navigation(origin: &tauri::Url, url: &tauri::Url) -> bool {
+    if url.scheme() == crate::plugin_web::SCHEME {
+        return url.host_str() == Some("localhost")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path().strip_prefix('/') == Some(crate::plugin_web::MDX_FRAME_HOST_PATH);
+    }
     url.scheme() == origin.scheme()
         && url.host_str() == origin.host_str()
         && url.port() == origin.port()
@@ -302,6 +311,11 @@ mod tests {
             ("tauri://other", false),
             ("tauri://localhost:8080", false),
             ("http://localhost/", false),
+            ("openidea-plugin://localhost/.mdx-frame", true),
+            ("openidea-plugin://localhost/.frame", false),
+            ("openidea-plugin://localhost/plugin/index.html", false),
+            ("openidea-plugin://other/.mdx-frame", false),
+            ("openidea-plugin://localhost/.mdx-frame?source=other", false),
         ] {
             assert_eq!(allows_preview_navigation(&origin, &Url::parse(url).unwrap()), expected, "{url}");
         }
