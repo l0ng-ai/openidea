@@ -30,6 +30,7 @@ use ide_core::{LanguageId, ServerId};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -172,6 +173,8 @@ pub(crate) struct State {
     /// Held while a virtual document is opened, changed or closed on the HTML server, and a
     /// forwarded request is written right behind the change it needs: nothing comes between
     /// them, and a request for a document being closed is written before its close or not at all.
+    /// A close also writes `razor/documentClosed` under it, and an open takes it first, so a
+    /// reopen's `didOpen` reaches Roslyn after the close before.
     dispatch: parking_lot::Mutex<()>,
     /// Razor documents whose close Roslyn hasn't acknowledged yet (`razor/documentClosed`), by
     /// path. Roslyn handles the close before a reopen, so its updates until then are for the
@@ -187,6 +190,12 @@ pub(crate) fn configure_client_capabilities(capabilities: &mut Value) {
             cap.insert("dynamicRegistration".into(), Value::Bool(true));
         }
     }
+}
+
+/// Whether `uri` names the HTML of a Razor document ([`VIRTUAL_SUFFIX`]), open or closed since:
+/// no real file has such a URI, so what a server says about it isn't about the user's files.
+pub(crate) fn is_projection_uri(uri: &str) -> bool {
+    uri.strip_suffix(VIRTUAL_SUFFIX).and_then(uri_to_path).is_some()
 }
 
 /// Params of an HTML request Roslyn forwards for a Razor document.
@@ -254,8 +263,12 @@ impl LspManager {
     /// `didOpen` reaches Roslyn: Roslyn's HTML for it is kept from now on.
     pub(crate) fn open_razor_document(&self, uri: &str, start_html: bool) {
         let Some(path) = uri_to_path(uri) else { return };
-        self.razor.docs.lock().entry(path.clone()).or_insert_with(|| Arc::new(Projection::new())).html.lock().opens +=
-            1;
+        {
+            // After an earlier close has been written to Roslyn.
+            let _dispatch = self.razor.dispatch.lock();
+            let mut docs = self.razor.docs.lock();
+            docs.entry(path.clone()).or_insert_with(|| Arc::new(Projection::new())).html.lock().opens += 1;
+        }
         if start_html {
             // Started now, so it is ready by the first request Roslyn forwards.
             self.razor_html_server(&path);
@@ -435,21 +448,13 @@ impl LspManager {
         Some(())
     }
 
-    /// Whether `uri`, published by instance `generation` of `server`, is the virtual document of
-    /// an open Razor document there, whose diagnostics are not the user's.
-    pub(crate) fn is_razor_projection(&self, server: ServerId, generation: u64, uri: &str) -> bool {
-        let Some(path) = uri.strip_suffix(VIRTUAL_SUFFIX).and_then(uri_to_path) else { return false };
-        let Some(projection) = self.razor.docs.lock().get(&path).cloned() else { return false };
-        let html = projection.html.lock();
-        html.sent.as_ref().is_some_and(|s| s.host.id == server && s.generation == generation)
-            && virtual_uri(&path) == uri
-    }
-
     /// A Razor document closed (one of its opens): once nothing holds it, Roslyn forgets its
     /// HTML, and the HTML server its virtual document.
     pub(crate) fn close_razor_document(&self, uri: &str, servers: &[Arc<Server>]) {
         let Some(path) = uri_to_path(uri) else { return };
         let roslyns: Vec<_> = servers.iter().filter(|s| s.name == ROSLYN).filter_map(|s| s.running()).collect();
+        let fenced = !roslyns.is_empty();
+        let mut closes: Vec<Pin<Box<dyn Future<Output = ()> + Send>>> = Vec::new();
         {
             // After any request already written for it, and before a reopen's `didOpen`.
             let _dispatch = self.razor.dispatch.lock();
@@ -462,7 +467,7 @@ impl LspManager {
                     return;
                 }
                 docs.remove(&path);
-                if !roslyns.is_empty() {
+                if fenced {
                     *self.razor.closing.lock().entry(path.clone()).or_default() += 1;
                 }
                 let sent = html.sent.take();
@@ -478,19 +483,29 @@ impl LspManager {
             {
                 tracing::debug!("{HTML_SERVER}: didClose: {e}");
             }
+            // Requests, as Razor's cohosting has no document notifications, written here: before a
+            // reopen's `didOpen` (see `open_razor_document`). Their answers are awaited below.
+            for run in roslyns {
+                let uri = uri.to_owned();
+                let mut close: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+                    let params = json!({ "uri": uri });
+                    if let Err(e) = run.peer.request::<_, Value>("razor/documentClosed", params, None).await {
+                        tracing::debug!("{ROSLYN}: razor/documentClosed: {e}");
+                    }
+                });
+                if close.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+                    closes.push(close);
+                }
+            }
         }
-        if roslyns.is_empty() {
+        if !fenced {
             return;
         }
-        let (uri, mgr) = (uri.to_owned(), self.me.clone());
-        // Requests: Razor's cohosting has no document notifications. Once Roslyn has answered,
-        // its updates for the document are for a later open.
+        let mgr = self.me.clone();
+        // Once Roslyn has answered, its updates for the document are for a later open.
         self.runtime.spawn(async move {
-            for run in roslyns {
-                if let Err(e) = run.peer.request::<_, Value>("razor/documentClosed", json!({ "uri": uri }), None).await
-                {
-                    tracing::debug!("{ROSLYN}: razor/documentClosed: {e}");
-                }
+            for close in closes {
+                close.await;
             }
             if let Some(mgr) = mgr.upgrade() {
                 let mut closing = mgr.razor.closing.lock();
@@ -612,5 +627,9 @@ mod tests {
         let real = path.with_file_name("Index.cshtml__virtual.html");
         assert_ne!(uri, path_to_uri_string(&real));
         assert_ne!(uri, path_to_uri_string(&path.with_file_name("Index.cshtml__virtual.html?razor")));
+        // Reserved, open or not; a real file of that name isn't.
+        assert!(is_projection_uri(&uri));
+        assert!(!is_projection_uri(&path_to_uri_string(&real)));
+        assert!(!is_projection_uri(&path_to_uri_string(&path.with_file_name("Index.cshtml__virtual.html?razor"))));
     }
 }

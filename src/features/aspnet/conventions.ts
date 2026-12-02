@@ -89,14 +89,15 @@ export function actionPosition(text: string, action: string): { line: number; co
 const VIEW_CALL = /\b(?:View|PartialView)\s*\(/g;
 
 /**
- * The views `method` of `text` renders by name: real calls with a string literal first
- * (`View("Edit")`, `PartialView("_Row", row)`), not ones in comments or strings.
+ * The views `method` of `text` renders by name: real calls whose whole first argument is a string
+ * literal (`View("Edit")`, `PartialView("_Row", row)`), not `View("Edit" + suffix)`, nor calls
+ * in comments or strings.
  */
 function namedViews(text: string, method: CSharpMethod, code = codeOnly(text)): string[] {
   const names: string[] = [];
   for (const call of code.slice(method.from, method.to).matchAll(VIEW_CALL)) {
     const after = method.from + call.index + call[0].length;
-    const literal = /^\s*"([^"\\\n]+)"/.exec(text.slice(after, after + 300));
+    const literal = /^\s*"([^"\\\n]+)"\s*[,)]/.exec(text.slice(after, after + 300));
     if (literal) names.push(literal[1]!);
   }
   return names;

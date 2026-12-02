@@ -356,13 +356,9 @@ impl ClientHandler {
         if self.server.initialized_gen(self.generation).is_some_and(|run| !run.caps.read().restriction.diagnostics()) {
             return;
         }
-        // The HTML of an open Razor document, on the HTML server it was sent to: Roslyn reports
-        // that document's problems.
-        if params
-            .get("uri")
-            .and_then(Value::as_str)
-            .is_some_and(|uri| mgr.is_razor_projection(self.server.id, self.generation, uri))
-        {
+        // The HTML of a Razor document, open or closed since (a late report): Roslyn reports that
+        // document's problems, and the URI is no real file's.
+        if params.get("uri").and_then(Value::as_str).is_some_and(crate::razor::is_projection_uri) {
             return;
         }
         let mut params = params;

@@ -9385,9 +9385,9 @@ async fn razor_updates_for_an_open_closed_since_are_turned_down_until_roslyn_ack
     h.mgr.shutdown_all().await;
 }
 
-/// References searches that open `Other.cshtml` for Roslyn and hold it while Roslyn answers,
-/// the answers with it open taking `delays` (ms) in turn.
-fn razor_search_harness(delays: &'static [u64]) -> (Harness, PathBuf) {
+/// Project-wide references searches that open `Other.cshtml` for Roslyn and hold it while Roslyn
+/// answers: the answers with it open wait in turn at `gates` (none past them).
+fn razor_search_harness(gates: Vec<Arc<Gate>>) -> (Harness, PathBuf) {
     let h = razor_harness();
     let other = h.root.join("Other.cshtml");
     std::fs::write(&other, "<p>@target</p>").unwrap();
@@ -9396,8 +9396,10 @@ fn razor_search_harness(delays: &'static [u64]) -> (Harness, PathBuf) {
     let answered = std::sync::atomic::AtomicUsize::new(0);
     *h.launcher.state(ROSLYN).responder.lock() = Some(Arc::new(move |s, method, params| {
         if method == "textDocument/references" && s.docs.lock().keys().any(|u| u.ends_with("Other.cshtml")) {
-            let turn = answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(delays.get(turn).copied().unwrap_or(0)));
+            let turn = answered.fetch_add(1, Ordering::SeqCst);
+            if let Some(gate) = gates.get(turn) {
+                gate.hold();
+            }
         }
         base(s, method, params)
     }));
@@ -9407,38 +9409,49 @@ fn razor_search_harness(delays: &'static [u64]) -> (Harness, PathBuf) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn razor_documents_opened_for_a_search_are_released_by_whoever_holds_them_last() {
-    // The first search's answer with the file open; the second search's two; the third's.
-    let (h, other) = razor_search_harness(&[500, 0, 1000, 500]);
+    // The answers with `Other.cshtml` open: the first search's second one; the second search's
+    // first and second ones; the third search's second one.
+    let gates: Vec<Arc<Gate>> = (0..4).map(|_| Arc::new(Gate::default())).collect();
+    gates[1].open();
+    let (h, other) = razor_search_harness(gates.clone());
     let (doc, _) = h.open("Index.cshtml", "<p>@target</p>");
     h.wait_status(ROSLYN, ServerStatus::Ready).await;
     let roslyn = h.launcher.state(ROSLYN);
     let other_uri = uri_of(&other);
     let closed = || roslyn.requested("razor/documentClosed").iter().filter(|p| p["uri"] == json!(other_uri)).count();
+    let held = || roslyn.docs.lock().contains_key(&other_uri);
     let search = || {
         let mgr = h.mgr.clone();
         tokio::spawn(async move {
-            mgr.references_streaming(doc, Pos::new(0, 5), true, false, true, Default::default(), None).await
+            // Project-wide: files beyond Roslyn's own answer are opened for it.
+            mgr.references_streaming(doc, Pos::new(0, 5), true, true, true, Default::default(), None).await
         })
     };
 
     // Two searches hold it; the one that opened it lets go first.
     let first = search();
-    eventually(|| roslyn.docs.lock().contains_key(&other_uri)).await;
+    eventually(|| gates[0].entered()).await;
+    assert!(held());
     let second = search();
+    eventually(|| gates[2].entered()).await;
+    gates[0].open();
     first.await.unwrap().unwrap();
-    assert!(!second.is_finished());
+    assert!(held(), "the second search still holds it");
     assert_eq!(closed(), 0);
+    gates[2].open();
     second.await.unwrap().unwrap();
-    eventually(|| !roslyn.docs.lock().contains_key(&other_uri)).await;
+    eventually(|| !held()).await;
     eventually(|| closed() == 1).await;
 
     // An editor takes it over while a search holds it, and closes it after the search ends.
     let third = search();
-    eventually(|| roslyn.docs.lock().contains_key(&other_uri)).await;
+    eventually(|| gates[3].entered()).await;
     let editor = DocId::next();
     h.mgr.did_open(editor, &other, &h.lang, 1, "<p>@target</p>");
+    gates[3].open();
     third.await.unwrap().unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(held());
     assert_eq!(closed(), 1, "the editor still has it");
     h.mgr.did_close(editor);
     eventually(|| closed() == 2).await;

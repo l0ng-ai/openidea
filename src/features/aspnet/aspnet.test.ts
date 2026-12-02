@@ -46,6 +46,7 @@ namespace Shop.Controllers
         {
             var text = $"{{ {Brace} }}"; // }
             /* } */ var hint = "PartialView(\\"_Row\\")"; // return View("Confirmation");
+            if (Mobile) return View("Confirmation" + "_Mobile");
             return View(Sort());
         }
 
@@ -237,7 +238,7 @@ describe("ASP.NET Core conventions", () => {
     // Not actions: `[NonAction]`, static.
     expect(at("Helper")).toBeNull();
     expect(at("Create")).toBeNull();
-    expect(actionPosition(SHOWS, "Book")).toEqual({ line: 23, col: SHOWS.split("\n")[23]!.indexOf("Book") });
+    expect(actionPosition(SHOWS, "Book")).toEqual({ line: 24, col: SHOWS.split("\n")[24]!.indexOf("Book") });
   });
 
   it("relates an action to the views it names, and those views back to it", async () => {
@@ -258,7 +259,7 @@ describe("ASP.NET Core conventions", () => {
     expect(confirm.map((t) => t.path)).toEqual(["/s/Views/Shared/Done.cshtml"]);
     // `Confirmation` is no action's own view: the action that renders it.
     expect(await aspNetTargets("/s/Views/Shows/Confirmation.cshtml", "", 0, fs)).toEqual([
-      expect.objectContaining({ path, label: "ShowsController.Book", line: 23 }),
+      expect.objectContaining({ path, label: "ShowsController.Book", line: 24 }),
     ]);
   });
 
