@@ -12118,5 +12118,8 @@
   "Package {id} {version} has a known {severity} severity vulnerability: {url}": "包 {id} {version} 存在已知的{severity}级漏洞：{url}",
   "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "包 {id} {version} 已弃用（{reasons}），请改用 {alternative}",
   "Package {id} {version} is deprecated ({reasons})": "包 {id} {version} 已弃用（{reasons}）",
-  "Audit NuGet Packages": "审计 NuGet 包"
+  "Audit NuGet Packages": "审计 NuGet 包",
+  "Running on Current File": "在当前文件中运行",
+  "Running on Other Files": "在其他文件中运行",
+  "No language servers": "没有语言服务器"
 }

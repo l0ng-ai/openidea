@@ -5217,5 +5217,8 @@
   "Package {id} {version} has a known {severity} severity vulnerability: {url}": "Package {id} {version} has a known {severity} severity vulnerability: {url}",
   "Package {id} {version} is deprecated ({reasons}); use {alternative} instead": "Package {id} {version} is deprecated ({reasons}); use {alternative} instead",
   "Package {id} {version} is deprecated ({reasons})": "Package {id} {version} is deprecated ({reasons})",
-  "Audit NuGet Packages": "Audit NuGet Packages"
+  "Audit NuGet Packages": "Audit NuGet Packages",
+  "Running on Current File": "Running on Current File",
+  "Running on Other Files": "Running on Other Files",
+  "No language servers": "No language servers"
 }
