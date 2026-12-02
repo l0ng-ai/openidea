@@ -691,7 +691,7 @@ button.entityChip:not(:disabled):hover {
 .requirementsList {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 .shortfallWarn {
   color: var(--warning);
