@@ -70,7 +70,15 @@ impl Fixture {
     }
     /// Another clone of `bare` that commits `rel` and pushes main.
     fn push_from_other(&self, bare: &Path, rel: &str, content: &str) {
-        let other = self.tmp.path().join(format!("other-{}", rel.replace('/', "_")));
+        // Named by a hash of `rel`: a long `rel` repeated in the folder name would push the clone's
+        // paths past Windows' 260-char `MAX_PATH`, which Git for Windows enforces.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            rel.hash(&mut h);
+            h.finish()
+        };
+        let other = self.tmp.path().join(format!("other-{key:016x}"));
         if !other.exists() {
             let (bare, other_dir) = (bare.to_str().unwrap(), other.to_str().unwrap());
             git_in(self.tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", bare, other_dir]);
