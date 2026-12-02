@@ -8,6 +8,7 @@ import { EditorState, Prec, StateEffect, StateField, Transaction, type Extension
 import { EditorView, ViewPlugin, runScopeHandlers } from "@codemirror/view";
 import { CodeMirror, Vim, getCM, vim } from "@replit/codemirror-vim";
 import { adjacentEditor, externalHistory, transientChange, reportInputMode, type EditorDocContext } from "@/editor/api";
+import { moveLookup } from "@/editor/lsp/completion";
 import { setContext } from "@/platform/context";
 import { strokeOf } from "@/platform/keymap";
 import { executeAction, getAction } from "@/platform/actions";
@@ -333,6 +334,19 @@ const ideHandledKeys = EditorView.domEventHandlers({
 const LINE_MOTIONS: Record<string, 1 | -1> = { j: 1, ArrowDown: 1, k: -1, ArrowUp: -1 };
 
 /** Normal-mode `j`/`k` on the last/first line continue into the host's neighbouring editor (notebook cells). */
+/**
+ * Insert mode's Ctrl+N / Ctrl+P (Vim's next / previous match) move through an open completion
+ * lookup, as ↓ / ↑ do. With no lookup open they keep their Vim meaning.
+ */
+const lookupKeysInInsert = EditorView.domEventHandlers({
+  keydown(e, view) {
+    if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || (e.code !== "KeyN" && e.code !== "KeyP")) return false;
+    if (!getCM(view)?.state.vim?.insertMode || !moveLookup(view, e.code === "KeyN")) return false;
+    e.preventDefault();
+    return true;
+  },
+});
+
 const lineMotionLeavesEditor = EditorView.domEventHandlers({
   keydown(e, view) {
     const direction = LINE_MOTIONS[e.key];
@@ -437,6 +451,7 @@ export function vimExtension(ctx?: EditorDocContext): Extension {
       imeTransactions,
       escapeClosesPopupsFirst,
       lineMotionLeavesEditor,
+      lookupKeysInInsert,
       ideHandledKeys,
       vim(),
       modeTracker(ctx),

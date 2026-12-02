@@ -5342,8 +5342,6 @@
   "Scroll line up": "向上滚动一行",
   "Jump forward": "前进跳转",
   "Jump back / one Normal command": "后退跳转 / 执行一条 Normal 命令",
-  "Next line": "下一行",
-  "Previous line": "上一行",
   "Visual block": "可视块",
   "Redo / insert register": "重做 / 插入寄存器",
   "Delete word before caret": "删除光标前的单词",
@@ -12155,5 +12153,7 @@
   "Undeploying {name} ({contextPath})…": "正在取消部署 {name} ({contextPath})…",
   "Redeploying {name} ({contextPath})…": "正在重新部署 {name} ({contextPath})…",
   "Select Service Item": "选择服务项",
-  "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。"
+  "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
+  "Next line / next suggestion": "下一行 / 下一个建议",
+  "Previous line / previous suggestion": "上一行 / 上一个建议"
 }

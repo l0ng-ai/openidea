@@ -4621,8 +4621,6 @@
   "Scroll line up": "向上捲動一行",
   "Jump forward": "前進跳轉",
   "Jump back / one Normal command": "後退跳轉 / 執行一條 Normal 命令",
-  "Next line": "下一行",
-  "Previous line": "上一行",
   "Visual block": "可視塊",
   "Redo / insert register": "重做 / 插入暫存器",
   "Delete word before caret": "刪除游標前的單字",
