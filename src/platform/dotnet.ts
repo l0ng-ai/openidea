@@ -146,10 +146,10 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
           .filter(Boolean);
       out.push({
         path,
-        files: own("File").map((f) => absolute(dir, f)),
+        files: own("File").map((f) => dotnetAbsolutePath(dir, f)),
         projects: own("Project")
           .filter(isProject)
-          .map((p) => absolute(dir, p)),
+          .map((p) => dotnetAbsolutePath(dir, p)),
       });
     }
     return out;
@@ -199,13 +199,13 @@ export function solutionFolders(text: string, xml: boolean, dir: string): Soluti
     if (!path) continue;
     const key = JSON.stringify(path);
     const folder = folders.get(key) ?? { path, files: [], projects: [] };
-    folder.files.push(...e.items.map((f) => absolute(dir, f)));
+    folder.files.push(...e.items.map((f) => dotnetAbsolutePath(dir, f)));
     folders.set(key, folder);
   }
   for (const [guid, e] of entries) {
     const up = parent.get(guid);
     const path = e.type !== SOLUTION_FOLDER_TYPE && isProject(e.path) && up ? pathOf(up) : null;
-    if (path) folders.get(JSON.stringify(path))?.projects.push(absolute(dir, e.path));
+    if (path) folders.get(JSON.stringify(path))?.projects.push(dotnetAbsolutePath(dir, e.path));
   }
   return [...folders.values()].sort((a, b) => a.path.length - b.path.length);
 }
