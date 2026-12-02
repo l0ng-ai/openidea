@@ -165,6 +165,7 @@ impl Workspace {
 
     /// `p4 revert`; with `keep`, the workspace files are left as they are (`-k`).
     pub fn revert(&self, paths: &[PathBuf], keep: bool) -> IdeResult<()> {
+        self.require_inside(paths)?;
         let scope = self.file_args(paths);
         if scope.is_empty() {
             return Ok(());
@@ -263,7 +264,11 @@ impl Workspace {
         if preview {
             argv.push("-n".to_owned());
         }
-        match (source.trim(), target.trim()) {
+        let (source, target) = (source.trim(), target.trim());
+        if source.starts_with('-') || target.starts_with('-') {
+            return Err(IdeError::invalid("a source or target cannot start with '-'"));
+        }
+        match (source, target) {
             ("", "") if kind != IntegrateKind::Integrate => {}
             ("", _) | (_, "") => return Err(IdeError::invalid("integrate needs a source and a target")),
             (source, target) => argv.extend(args([source, target])),
@@ -304,6 +309,7 @@ impl Workspace {
 
     /// The base, depot and workspace texts of a file's pending content resolve.
     pub fn resolve_sides(&self, path: &Path, encoding: TextEncoding) -> IdeResult<ResolveSides> {
+        self.require_inside(&[path.to_path_buf()])?;
         let Some(file) = self.unresolved(&[path.to_path_buf()])?.into_iter().next() else {
             return Err(IdeError::not_found(format!("{} has nothing to resolve", path.display())));
         };
@@ -318,7 +324,7 @@ impl Workspace {
                 None => String::new(),
             },
             theirs: side(&file.from_file, file.from_rev)?,
-            yours: decode(&std::fs::read(path)?, encoding),
+            yours: self.read_working(path).map(|b| decode(&b, encoding)).unwrap_or_default(),
         })
     }
 

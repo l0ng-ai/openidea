@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -70,7 +70,8 @@ impl OpenedFile {
 
 struct Base {
     have: Option<u32>,
-    text: Option<Arc<String>>,
+    /// Bytes, not text: callers decode them with their own encoding.
+    bytes: Option<Arc<Vec<u8>>>,
     checked: Instant,
 }
 
@@ -162,7 +163,22 @@ impl Workspace {
     }
 
     pub(crate) fn file_args(&self, paths: &[PathBuf]) -> Vec<String> {
-        paths.iter().filter(|p| p.starts_with(&self.root)).map(|p| self.file_arg(p)).collect()
+        paths.iter().filter(|p| self.inside(p)).map(|p| self.file_arg(p)).collect()
+    }
+
+    /// `path` lies in the workspace. Local paths the server reports (`fstat`'s `path`,
+    /// `p4 where`) pass through here before the IDE reads or writes them: a hostile
+    /// server must not make it read `~/.ssh` and show it as a diff.
+    pub(crate) fn inside(&self, path: &Path) -> bool {
+        path.starts_with(&self.root) && !path.components().any(|c| matches!(c, Component::ParentDir))
+    }
+
+    /// The working file's bytes; nothing for a path outside the workspace.
+    pub(crate) fn read_working(&self, path: &Path) -> Option<Vec<u8>> {
+        if !self.inside(path) {
+            return None;
+        }
+        std::fs::read(path).ok()
     }
 
     pub fn rel(&self, path: &Path) -> String {
@@ -192,6 +208,10 @@ impl Workspace {
         for r in &out.records {
             let (Some(local), Some(action)) = (r.get("path"), r.get("action")) else { continue };
             let path = PathBuf::from(local);
+            if !self.inside(&path) {
+                tracing::warn!("p4 fstat reported {} outside the workspace {}", path.display(), self.root.display());
+                continue;
+            }
             let opened = OpenedFile {
                 rel_path: self.rel(&path),
                 path: path.into(),
@@ -253,7 +273,10 @@ impl Workspace {
         };
         for r in out.records.iter().filter(|r| !r.has("unmap")) {
             if let (Some(depot), Some(path)) = (r.get("depotFile"), r.get("path")) {
-                map.insert(unescape(depot), PathBuf::from(unescape(path)));
+                let path = PathBuf::from(unescape(path));
+                if self.inside(&path) {
+                    map.insert(unescape(depot), path);
+                }
             }
         }
         Ok(map)
@@ -295,18 +318,22 @@ impl Workspace {
 
     pub(crate) fn text_at(&self, path: &Path, rev: Option<&str>, encoding: TextEncoding) -> IdeResult<Option<String>> {
         if rev == Some("WT") {
-            return Ok(std::fs::read(path).ok().map(|b| decode(&b, encoding)));
+            return Ok(self.read_working(path).map(|b| decode(&b, encoding)));
         }
         Ok(self.print(&self.revision_arg(path, rev))?.map(|b| decode(&b, encoding)))
     }
 
     /// The synced text of `path` (what its working copy is compared with),
     /// cached while the have revision stays the same.
-    pub(crate) fn base_text(&self, path: &Path, encoding: TextEncoding) -> IdeResult<Option<Arc<String>>> {
+    pub(crate) fn base_text(&self, path: &Path, encoding: TextEncoding) -> IdeResult<Option<String>> {
+        Ok(self.base_bytes(path)?.map(|b| decode(&b, encoding)))
+    }
+
+    fn base_bytes(&self, path: &Path) -> IdeResult<Option<Arc<Vec<u8>>>> {
         if let Some(base) = self.bases.lock().get(path)
             && base.checked.elapsed() < BASE_TTL
         {
-            return Ok(base.text.clone());
+            return Ok(base.bytes.clone());
         }
         let have = match self.tagged(&args(["fstat", "-T", "depotFile,haveRev", &escape(path)])) {
             Ok(out) => out.records.first().and_then(|r| r.num("haveRev")),
@@ -318,23 +345,20 @@ impl Workspace {
             && base.have == have
         {
             base.checked = Instant::now();
-            return Ok(base.text.clone());
+            return Ok(base.bytes.clone());
         }
         drop(bases);
-        let text = match have {
-            Some(rev) => self
-                .raw(&args(["print", "-q", &format!("{}#{rev}", escape(path))]))
-                .ok()
-                .map(|b| Arc::new(decode(&b, encoding))),
+        let bytes = match have {
+            Some(rev) => self.raw(&args(["print", "-q", &format!("{}#{rev}", escape(path))])).ok().map(Arc::new),
             None => None,
         };
-        self.bases.lock().insert(path.to_path_buf(), Base { have, text: text.clone(), checked: Instant::now() });
-        Ok(text)
+        self.bases.lock().insert(path.to_path_buf(), Base { have, bytes: bytes.clone(), checked: Instant::now() });
+        Ok(bytes)
     }
 
     /// Fails with the paths that are not in this workspace.
     pub(crate) fn require_inside(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        match paths.iter().find(|p| !p.starts_with(&self.root)) {
+        match paths.iter().find(|p| !self.inside(p)) {
             Some(outside) => Err(IdeError::invalid(format!(
                 "{} is outside the Perforce workspace {}",
                 outside.display(),

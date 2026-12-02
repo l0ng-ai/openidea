@@ -23,7 +23,10 @@ fn which(name: &str) -> Option<PathBuf> {
 }
 
 fn server() -> Option<Server> {
-    let (p4d, _p4) = (p4d()?, which("p4")?);
+    let (Some(p4d), Some(_p4)) = (p4d(), which("p4")) else {
+        eprintln!("skipped: the Perforce tests need `p4` on PATH and `p4d` ($P4D or on PATH)");
+        return None;
+    };
     static ENV: std::sync::Once = std::sync::Once::new();
     // SAFETY: set once, to the same value, before any test of this binary runs `p4`.
     ENV.call_once(|| unsafe { std::env::set_var("P4CONFIG", ".p4config") });
@@ -191,6 +194,15 @@ fn renames_deletes_reverts_and_offline_work() {
     assert_eq!(status.len(), 1, "{status:?}");
     assert_eq!((status[0].rel_path.as_str(), status[0].unstaged), ("renamed.txt", Some(ChangeKind::Renamed)));
     assert_eq!(status[0].renamed_from.as_deref(), Some("a.txt"));
+
+    // Against the last change the worktree has the same single rename, not a delete and an add.
+    let base = ws.log(&LogQuery { limit: 1, ..Default::default() }, &Default::default()).unwrap()[0].id.clone();
+    let changed = ws.diff_with_worktree(&base).unwrap();
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!(
+        (changed[0].path.as_str(), changed[0].kind, changed[0].old_path.as_deref()),
+        ("renamed.txt", ChangeKind::Renamed, Some("a.txt"))
+    );
 
     std::fs::rename(ws.root().join("dir"), ws.root().join("moved")).unwrap();
     ws.file_moved(&ws.root().join("dir"), &ws.root().join("moved")).unwrap();

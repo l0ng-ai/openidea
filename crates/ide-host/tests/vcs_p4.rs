@@ -20,8 +20,11 @@ fn which(name: &str) -> Option<PathBuf> {
 
 /// Creates client `ws` of a new server below `base`; `None` without the tools.
 fn workspace(base: &Path) -> Option<PathBuf> {
-    let p4d = std::env::var_os("P4D").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("p4d"))?;
-    which("p4")?;
+    let p4d = std::env::var_os("P4D").map(PathBuf::from).filter(|p| p.is_file()).or_else(|| which("p4d"));
+    let (Some(p4d), Some(_)) = (p4d, which("p4")) else {
+        eprintln!("skipped: the Perforce tests need `p4` on PATH and `p4d` ($P4D or on PATH)");
+        return None;
+    };
     static ENV: std::sync::Once = std::sync::Once::new();
     // SAFETY: set once, to the same value, before this binary runs `p4`.
     ENV.call_once(|| unsafe { std::env::set_var("P4CONFIG", ".p4config") });

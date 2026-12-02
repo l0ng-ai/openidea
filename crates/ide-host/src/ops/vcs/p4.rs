@@ -149,7 +149,7 @@ pub async fn p4_edit(
     mutate(host, window, None, paths, None, move |w, paths| w.open_for_edit(paths, change)).await
 }
 
-/// Reverts opened files that did not change, in one changelist or (`None`) everywhere.
+/// Reverts opened files of the workspace that did not change, in one changelist or (`None`) all of them.
 #[command(trust = trusted)]
 pub async fn p4_revert_unchanged(
     host: &Host,

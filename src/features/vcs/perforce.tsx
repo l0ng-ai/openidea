@@ -40,6 +40,11 @@ function targets(arg: unknown): string[] {
 }
 
 /** Notes of the server worth showing: files that need a resolve, files others hold open. */
+/**
+ * Warns about the server's notes that ask the user to act. A curated subset of p4's messages
+ * ("must resolve", "can't", "locked", "also opened"); the others (up to date, no such file in a
+ * folder) are routine. It only decides what is shown: what failed comes as an error already.
+ */
 function report(title: string, result: OperationResult | undefined) {
   const notes = result?.messages.filter((m) => /must resolve|can't|cannot|locked|also opened/i.test(m)) ?? [];
   if (notes.length) notify({ level: "warning", title, body: notes.slice(0, 8).join("\n") });
