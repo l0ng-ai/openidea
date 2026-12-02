@@ -4,7 +4,7 @@
  * Dismissed by the next edit / caret move, Escape, or after a timeout.
  */
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
-import { EditorView, keymap, showTooltip, type Tooltip } from "@codemirror/view";
+import { EditorView, keymap, showTooltip, type Rect, type Tooltip } from "@codemirror/view";
 import { Prec } from "@codemirror/state";
 import { txTemplate } from "@/platform/i18n";
 import { spinnerNode } from "@/ui/iconNode";
@@ -12,7 +12,11 @@ import { spinnerNode } from "@/ui/iconNode";
 interface Hint {
   pos: number;
   /** Text, or DOM built when shown (with `destroy` when it holds e.g. a React root). */
-  content: string | (() => HTMLElement | { dom: HTMLElement; destroy: () => void });
+  content:
+    | string
+    | (() =>
+        | HTMLElement
+        | { dom: HTMLElement; destroy?: () => void; resize?: boolean; positioned?: (space: Rect) => void });
   tone: "info" | "error" | "warning";
   /** Progress of a request still running (`data-pending` on the hint). */
   pending?: boolean;
@@ -58,7 +62,14 @@ const hintField = StateField.define<Hint | null>({
                 return { dom };
               }
               dom.appendChild(built.dom);
-              return { dom, destroy: built.destroy };
+              return {
+                dom,
+                destroy: built.destroy,
+                get resize() {
+                  return built.resize;
+                },
+                positioned: built.positioned,
+              };
             },
           }
         : null,
