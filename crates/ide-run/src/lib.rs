@@ -26,6 +26,7 @@ pub mod xcode;
 pub mod xcode_clean;
 pub mod xcode_index;
 
+pub use detect::cmake::active_build_dir as cmake_active_build_dir;
 pub use detect::cmake::cache as cmake_cache;
 pub use detect::cmake::presets::{listed as cmake_listed_profiles, load as cmake_presets, profiles as cmake_profiles};
 pub use detect::cmake::toolchain as cmake_toolchain;
