@@ -261,10 +261,41 @@ const fallbackState: {
   sessionSchedules: [],
 };
 
+export function isAutomationActivelyScheduled(a: AgentAutomation_Serialize): boolean {
+  if (!a.enabled) return false;
+  if (a.trigger.kind === "manual") return a.nextRunOverrideMs != null;
+  if (a.trigger.kind === "oneShot") return a.nextRunMs != null || a.nextRunOverrideMs != null;
+  return true;
+}
+
+export function triggersEqual(a: AutomationTrigger, b: AutomationTrigger): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "manual":
+      return true;
+    case "oneShot":
+      return b.kind === "oneShot" && a.runAtMs === b.runAtMs;
+    case "hourly":
+      return b.kind === "hourly" && a.minute === b.minute && a.timeZone === b.timeZone;
+    case "daily":
+    case "weekdays":
+      return b.kind === a.kind && a.hour === b.hour && a.minute === b.minute && a.timeZone === b.timeZone;
+    case "weekly":
+      return (
+        b.kind === "weekly" &&
+        a.hour === b.hour &&
+        a.minute === b.minute &&
+        a.timeZone === b.timeZone &&
+        a.days.length === b.days.length &&
+        a.days.every((d, i) => d === b.days[i])
+      );
+    case "cron":
+      return b.kind === "cron" && a.expression === b.expression && a.timeZone === b.timeZone;
+  }
+}
+
 function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
-  const activeSchedules = fallbackState.automations.filter(
-    (a) => a.enabled && (a.trigger.kind !== "manual" || a.nextRunOverrideMs != null),
-  ).length;
+  const activeSchedules = fallbackState.automations.filter(isAutomationActivelyScheduled).length;
   const unreadRuns = fallbackState.runs.filter((r) => r.unread).length;
   const needsInputRuns = fallbackState.runs.filter((r) => r.status === "needsInput").length;
   const runningRuns = fallbackState.runs.filter((r) => r.status === "running").length;
@@ -318,10 +349,28 @@ const browserFallbackBackend: AutomationsBackend = {
     const name = input.name.trim();
     if (!name) throw new Error("Automation name is required");
     if (!input.prompt.text.trim()) throw new Error("Automation prompt is required");
-    const nextList = previewTriggerBrowser(input.trigger, Date.now(), 1);
     const now = Date.now();
+    const regularNext = previewTriggerBrowser(input.trigger, now, 1)[0] ?? null;
     const existingIdx = input.id ? fallbackState.automations.findIndex((a) => a.id === input.id) : -1;
     const prev = existingIdx >= 0 ? fallbackState.automations[existingIdx] : undefined;
+    const allowSelfSchedule = input.allowAgentSchedule ?? false;
+    const triggerUnchanged = Boolean(prev && triggersEqual(prev.trigger, input.trigger));
+    const maxRunsReached = input.maxRuns != null && (prev?.runCount ?? 0) >= input.maxRuns;
+    const preservedOverride =
+      prev &&
+      input.enabled &&
+      allowSelfSchedule &&
+      !input.clearOverride &&
+      triggerUnchanged &&
+      !maxRunsReached &&
+      prev.nextRunOverrideMs != null &&
+      prev.nextRunOverrideMs > now &&
+      (input.disableAfterMs == null || prev.nextRunOverrideMs < input.disableAfterMs)
+        ? prev.nextRunOverrideMs
+        : null;
+    if (input.enabled && preservedOverride == null && input.trigger.kind === "oneShot" && regularNext == null) {
+      throw new Error("one-shot timestamp must be in the future when enabled");
+    }
     const saved: AgentAutomation_Serialize = {
       id: prev?.id ?? `auto-${fallbackCounter++}`,
       name,
@@ -346,13 +395,13 @@ const browserFallbackBackend: AutomationsBackend = {
       skillOverrides: input.skillOverrides ?? {},
       memoryOverrides: input.memoryOverrides ?? null,
       trigger: input.trigger,
-      allowAgentSchedule: input.allowAgentSchedule ?? false,
+      allowAgentSchedule: allowSelfSchedule,
       misfirePolicy: input.misfirePolicy ?? null,
       disableAfterMs: input.disableAfterMs ?? null,
       maxRuns: input.maxRuns ?? null,
-      nextRunOverrideMs: null,
-      nextPromptOverride: null,
-      nextRunMs: input.enabled ? (nextList[0] ?? null) : null,
+      nextRunOverrideMs: preservedOverride,
+      nextPromptOverride: preservedOverride != null ? (prev?.nextPromptOverride ?? null) : null,
+      nextRunMs: input.enabled ? (preservedOverride ?? regularNext) : null,
       runCount: prev?.runCount ?? 0,
       unreadRuns: prev?.unreadRuns ?? 0,
       createdMs: prev?.createdMs ?? now,

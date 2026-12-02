@@ -30,6 +30,7 @@ import {
   defaultAutomationsBackend,
   describeTrigger,
   formatShortTimestamp,
+  isAutomationActivelyScheduled,
   loadMoreRuns,
   openAutomationDialog,
   refreshAutomations,
@@ -296,7 +297,7 @@ export function AutomationsEditor({
 
   const { host } = snapshot;
   const projectActiveSchedules = useMemo(
-    () => snapshot.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length,
+    () => snapshot.automations.filter(isAutomationActivelyScheduled).length,
     [snapshot.automations],
   );
 
@@ -552,9 +553,11 @@ export function AutomationsEditor({
                   >
                     <div className={styles.rowLeft}>
                       <span
-                        className={clsx(styles.statusDot, auto.enabled && styles.statusDotOn)}
+                        className={clsx(styles.statusDot, isAutomationActivelyScheduled(auto) && styles.statusDotOn)}
                         style={{ marginTop: 6 }}
-                        title={auto.enabled ? tx("Active") : tx("Paused")}
+                        title={
+                          isAutomationActivelyScheduled(auto) ? tx("Active") : auto.enabled ? tx("Idle") : tx("Paused")
+                        }
                       />
                       <Icon name={providerIcon(auto.provider)} size={16} label={providerName(auto.provider)} />
                       <div className={styles.rowContent}>
@@ -579,7 +582,7 @@ export function AutomationsEditor({
                         </div>
                         <div className={styles.rowPrompt}>{auto.prompt.text}</div>
                         {auto.nextRunOverrideMs != null && (
-                          <div className={styles.fieldHint} data-testid={`automation-override-${auto.id}`}>
+                          <div className={styles.overrideInline} data-testid={`automation-override-${auto.id}`}>
                             <strong>
                               <T>Next run override:</T>
                             </strong>{" "}
@@ -608,7 +611,8 @@ export function AutomationsEditor({
                             <>
                               <span>·</span>
                               <span>
-                                <T>Next:</T> {formatShortTimestamp(auto.nextRunMs)}
+                                {auto.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+                                {formatShortTimestamp(auto.nextRunMs)}
                               </span>
                             </>
                           ) : null}
