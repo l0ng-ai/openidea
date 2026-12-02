@@ -262,7 +262,9 @@ const fallbackState: {
 };
 
 function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
-  const activeSchedules = fallbackState.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+  const activeSchedules = fallbackState.automations.filter(
+    (a) => a.enabled && (a.trigger.kind !== "manual" || a.nextRunOverrideMs != null),
+  ).length;
   const unreadRuns = fallbackState.runs.filter((r) => r.unread).length;
   const needsInputRuns = fallbackState.runs.filter((r) => r.status === "needsInput").length;
   const runningRuns = fallbackState.runs.filter((r) => r.status === "running").length;
@@ -344,9 +346,12 @@ const browserFallbackBackend: AutomationsBackend = {
       skillOverrides: input.skillOverrides ?? {},
       memoryOverrides: input.memoryOverrides ?? null,
       trigger: input.trigger,
+      allowAgentSchedule: input.allowAgentSchedule ?? false,
       misfirePolicy: input.misfirePolicy ?? null,
       disableAfterMs: input.disableAfterMs ?? null,
       maxRuns: input.maxRuns ?? null,
+      nextRunOverrideMs: null,
+      nextPromptOverride: null,
       nextRunMs: input.enabled ? (nextList[0] ?? null) : null,
       runCount: prev?.runCount ?? 0,
       unreadRuns: prev?.unreadRuns ?? 0,

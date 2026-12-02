@@ -168,6 +168,7 @@ export function AutomationsEditor({
         skillOverrides: auto.skillOverrides,
         memoryOverrides: auto.memoryOverrides ?? null,
         trigger: auto.trigger,
+        allowAgentSchedule: auto.allowAgentSchedule ?? false,
         misfirePolicy: auto.misfirePolicy ?? null,
         disableAfterMs: auto.disableAfterMs ?? null,
         maxRuns: auto.maxRuns ?? null,
@@ -560,6 +561,11 @@ export function AutomationsEditor({
                         <div className={styles.rowTitleLine}>
                           <span className={styles.rowTitle}>{auto.name}</span>
                           <span className={styles.rowSchedule}>{describeTrigger(auto.trigger, tx)}</span>
+                          {auto.allowAgentSchedule && (
+                            <span className={styles.tag}>
+                              <T>Self-scheduling</T>
+                            </span>
+                          )}
                           {!auto.enabled && (
                             <span className={styles.tag}>
                               <T>Paused</T>
@@ -572,6 +578,15 @@ export function AutomationsEditor({
                           )}
                         </div>
                         <div className={styles.rowPrompt}>{auto.prompt.text}</div>
+                        {auto.nextRunOverrideMs != null && (
+                          <div className={styles.fieldHint} data-testid={`automation-override-${auto.id}`}>
+                            <strong>
+                              <T>Next run override:</T>
+                            </strong>{" "}
+                            {formatShortTimestamp(auto.nextRunOverrideMs)}
+                            {auto.nextPromptOverride ? ` — “${auto.nextPromptOverride}”` : ""}
+                          </div>
+                        )}
                         {auto.pausedReason && (
                           <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
                             {auto.pausedReason}

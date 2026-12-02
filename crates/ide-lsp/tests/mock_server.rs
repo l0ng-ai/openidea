@@ -270,6 +270,10 @@ fn server_cfg(name: &str) -> LanguageServerConfig {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -1303,6 +1307,34 @@ async fn registered_file_watchers_choose_the_changes_a_server_hears_of() {
     eventually(|| notified().len() == 2).await;
     assert_eq!(notified()[1]["changes"], json!([{ "uri": uri_of(&h.root.join("b.mk")), "type": 1 }]));
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_server_reports_a_language_it_is_given_later() {
+    // One server for two languages (clangd for C and C++): the UI's server list must learn of the
+    // second one, or it keeps checking syntax in files the server already checks.
+    let caps = incremental_caps();
+    let h = harness_languages(&[("cpp", "cpp", &[("shared", caps.clone())]), ("c", "h", &[("shared", caps)])], |_| {});
+    h.open("main.cpp", "int main() {}\n");
+    h.wait_status("shared", ServerStatus::Ready).await;
+    let languages =
+        || h.mgr.servers().into_iter().flat_map(|s| s.languages).map(|l| l.as_str().to_owned()).collect::<Vec<_>>();
+    assert_eq!(languages(), ["cpp"]);
+    let before = h.statuses("shared").len();
+
+    let path = h.root.join("util.h");
+    std::fs::write(&path, "int f();\n").unwrap();
+    h.mgr.did_open(DocId::next(), &path, &LanguageId::new("c"), 1, "int f();\n");
+    eventually(|| h.statuses("shared").len() > before).await;
+    assert_eq!(h.statuses("shared").last(), Some(&ServerStatus::Ready));
+    assert_eq!(languages(), ["cpp", "c"]);
+    assert_eq!(h.launcher.state("shared").launches.load(Ordering::SeqCst), 1);
+
+    // The same language again changes nothing.
+    let after = h.statuses("shared").len();
+    h.mgr.did_open(DocId::next(), &path, &LanguageId::new("c"), 1, "int f();\n");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.statuses("shared").len(), after);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9187,6 +9219,215 @@ async fn c_family_files_use_sourcekit_lsp_only_with_an_xcode_bsp_config() {
         h.wait_status("clangd", ServerStatus::Ready).await;
         h.mgr.shutdown_all().await;
     }
+}
+
+/// A `dynamic-documents` server registers for documents of another language by selector:
+/// it is sent those, opened before or after, and keeps the capabilities it started with
+/// when it takes the registrations back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_sent_the_documents_it_registers_a_selector_for() {
+    let mut caps = incremental_caps();
+    caps["textDocumentSync"]["openClose"] = json!(false);
+    let h =
+        harness_languages(&[("code", "cd", &[("fw", caps)]), ("data", "dt", &[("own", incremental_caps())])], |cfg| {
+            cfg.dynamic_documents = cfg.name == "fw";
+        });
+    let data = LanguageId::new("data");
+    let open_data = |name: &str| {
+        let path = h.root.join(name);
+        std::fs::write(&path, "x").unwrap();
+        h.mgr.did_open(DocId::next(), &path, &data, 1, "x");
+        path
+    };
+    let (code, _) = h.open("a.cd", "x");
+    let before = open_data("before.dt");
+    let unrelated = open_data("notes.txt");
+    h.wait_status("fw", ServerStatus::Ready).await;
+    h.wait_status("own", ServerStatus::Ready).await;
+    let (fw, own) = (h.launcher.state("fw"), h.launcher.state("own"));
+    let dynamic = |s: &MockState| {
+        s.requested("initialize")[0]["capabilities"]["textDocument"]["synchronization"]["dynamicRegistration"].clone()
+    };
+    assert_eq!((dynamic(&fw), dynamic(&own)), (json!(true), json!(false)));
+    eventually(|| own.docs.lock().contains_key(&uri_of(&before))).await;
+    assert!(!fw.docs.lock().contains_key(&uri_of(&before)));
+
+    let selector = json!({ "documentSelector": [{ "scheme": "file", "pattern": "**/*.dt" }] });
+    let registrations: Vec<Value> = ["textDocument/didOpen", "textDocument/hover"]
+        .iter()
+        .map(|method| json!({ "id": format!("data:{method}"), "method": method, "registerOptions": selector }))
+        .collect();
+    fw.peer()
+        .request::<_, Value>("client/registerCapability", json!({ "registrations": registrations }), None)
+        .await
+        .unwrap();
+    eventually(|| fw.docs.lock().contains_key(&uri_of(&before))).await;
+    let told = fw.notified("textDocument/didOpen");
+    let opened = told.iter().find(|o| o["textDocument"]["uri"] == json!(uri_of(&before))).unwrap();
+    assert_eq!(opened["textDocument"]["languageId"], "data");
+    let after = open_data("after.dt");
+    eventually(|| fw.docs.lock().contains_key(&uri_of(&after))).await;
+    // Its own server keeps the documents, and one the selector doesn't name stays with it alone.
+    assert!(own.docs.lock().contains_key(&uri_of(&after)) && own.docs.lock().contains_key(&uri_of(&unrelated)));
+    assert!(!fw.docs.lock().contains_key(&uri_of(&unrelated)));
+    // The server list names the language among the ones it serves.
+    let served = h.mgr.servers().into_iter().find(|s| s.name == "fw").unwrap().languages;
+    assert!(served.contains(&data), "{served:?}");
+
+    // Taken back: existing documents close, later ones stay local, and hover still works for code.
+    let gone: Vec<Value> = registrations.iter().map(|r| json!({ "id": r["id"], "method": r["method"] })).collect();
+    fw.peer()
+        .request::<_, Value>("client/unregisterCapability", json!({ "unregisterations": gone }), None)
+        .await
+        .unwrap();
+    eventually(|| !fw.docs.lock().contains_key(&uri_of(&before)) && !fw.docs.lock().contains_key(&uri_of(&after)))
+        .await;
+    let later = open_data("later.dt");
+    eventually(|| own.docs.lock().contains_key(&uri_of(&later))).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!fw.docs.lock().contains_key(&uri_of(&later)));
+    let asked = fw.requested("textDocument/hover").len();
+    assert!(h.mgr.hover(code, Pos::new(0, 0), Default::default()).await.is_ok());
+    assert_eq!(fw.requested("textDocument/hover").len(), asked + 1);
+    h.mgr.shutdown_all().await;
+}
+
+/// A server that knows a language's documents under another id (a PHP server on a
+/// Blade view) is told that one; the others are told the language's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_told_the_language_id_it_knows_the_documents_by() {
+    let servers = [("known", incremental_caps()), ("own", incremental_caps())];
+    let h = harness_languages(&[("view", "vw", &servers), ("base", "bs", &servers)], |cfg| {
+        if cfg.name == "known" {
+            cfg.language_id = Some("base".into());
+        }
+    });
+    let told = |server: &str, path: &Path| -> Option<Value> {
+        let uri = json!(uri_of(path));
+        let opened = h.launcher.state(server).notified("textDocument/didOpen");
+        opened.iter().find(|o| o["textDocument"]["uri"] == uri).map(|o| o["textDocument"]["languageId"].clone())
+    };
+    // Opened before the servers run, once they do, and as the other language.
+    let (_, first) = h.open("a.vw", "one");
+    h.wait_status("known", ServerStatus::Ready).await;
+    h.wait_status("own", ServerStatus::Ready).await;
+    let (_, second) = h.open("b.vw", "two");
+    let base = h.root.join("c.bs");
+    std::fs::write(&base, "three").unwrap();
+    h.mgr.did_open(DocId::next(), &base, &LanguageId::new("base"), 1, "three");
+    eventually(|| told("known", &base).is_some() && told("own", &base).is_some()).await;
+    for view in [&first, &second] {
+        assert_eq!(told("known", view), Some(json!("base")), "{}", view.display());
+        assert_eq!(told("own", view), Some(json!("view")), "{}", view.display());
+    }
+    assert_eq!((told("known", &base), told("own", &base)), (Some(json!("base")), Some(json!("base"))));
+    // One process each, for both languages.
+    assert_eq!(h.launcher.state("known").requested("initialize").len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+/// `code` is served by `main`, or by `alt` while `main` is missing; `tpl` by `own`, and by
+/// `alt` wherever `alt` is the server of `code` (`joins`), for the files `files` names.
+fn joining_harness(files: &[&str]) -> Harness {
+    let caps = incremental_caps;
+    let h = harness_languages(
+        &[("tpl", "tp", &[("own", caps()), ("alt", caps())]), ("code", "cd", &[("main", caps()), ("alt", caps())])],
+        |cfg| {
+            if cfg.name == "alt" {
+                cfg.fallback = true;
+                cfg.joins = Some("code".into());
+                cfg.files = files.iter().map(|f| f.to_string()).collect();
+            }
+        },
+    );
+    std::fs::write(h.root.join("mock.toml"), "").unwrap();
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_server_reads_the_files_only_while_it_serves_the_other_language() {
+    let opened =
+        |h: &Harness, server: &str, path: &Path| h.launcher.state(server).docs.lock().contains_key(&uri_of(path));
+
+    // The other language has its preferred server: the template is not sent to the alternative,
+    // which never starts.
+    let h = joining_harness(&[]);
+    let (_, template) = h.open("page.tp", "x");
+    h.wait_status("own", ServerStatus::Ready).await;
+    h.wait_status("main", ServerStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.statuses("alt").is_empty());
+    assert!(opened(&h, "own", &template) && !opened(&h, "main", &template));
+    h.mgr.shutdown_all().await;
+
+    // The preferred one is missing: the alternative serves the other language, so it reads
+    // the template too, opened before any file of that language.
+    let h = joining_harness(&[]);
+    h.launcher.state("main").missing.store(true, Ordering::SeqCst);
+    let (_, template) = h.open("page.tp", "x");
+    h.wait_status("main", ServerStatus::Missing).await;
+    h.wait_status("alt", ServerStatus::Ready).await;
+    eventually(|| opened(&h, "alt", &template)).await;
+    assert!(opened(&h, "own", &template));
+    let code = h.root.join("a.cd");
+    std::fs::write(&code, "y").unwrap();
+    h.mgr.did_open(DocId::next(), &code, &LanguageId::new("code"), 1, "y");
+    let (_, later) = h.open("later.tp", "z");
+    eventually(|| opened(&h, "alt", &code) && opened(&h, "alt", &later)).await;
+    assert!(!opened(&h, "own", &code));
+    // One process for both languages.
+    assert_eq!(h.launcher.state("alt").requested("initialize").len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_languages_cannot_join_each_others_joined_server() {
+    let h = harness_languages(
+        &[
+            ("tpl", "tp", &[("own", incremental_caps()), ("to-code", incremental_caps())]),
+            ("code", "cd", &[("to-tpl", incremental_caps())]),
+        ],
+        |cfg| {
+            cfg.joins = match cfg.name.as_str() {
+                "to-code" => Some("code".into()),
+                "to-tpl" => Some("tpl".into()),
+                _ => None,
+            };
+        },
+    );
+    std::fs::write(h.root.join("mock.toml"), "").unwrap();
+    h.open("page.tp", "x");
+    h.wait_status("own", ServerStatus::Ready).await;
+    assert!(h.statuses("to-code").is_empty() && h.statuses("to-tpl").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_joining_server_is_left_alone_outside_its_root_markers_and_files() {
+    // No root marker of the server above the file: the other language's servers are not
+    // started for a template, however they would fare.
+    let h = joining_harness(&[]);
+    std::fs::remove_file(h.root.join("mock.toml")).unwrap();
+    h.launcher.state("main").missing.store(true, Ordering::SeqCst);
+    h.open("page.tp", "x");
+    h.wait_status("own", ServerStatus::Ready).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(h.statuses("main").is_empty() && h.statuses("alt").is_empty());
+    h.mgr.shutdown_all().await;
+
+    // Only the files its patterns name.
+    let h = joining_harness(&["**/lang/**/*.tp"]);
+    h.launcher.state("main").missing.store(true, Ordering::SeqCst);
+    std::fs::create_dir_all(h.root.join("lang/en")).unwrap();
+    let (_, named) = h.open("lang/en/messages.tp", "x");
+    let (_, other) = h.open("language.tp", "y");
+    h.wait_status("alt", ServerStatus::Ready).await;
+    let alt = h.launcher.state("alt");
+    eventually(|| alt.docs.lock().contains_key(&uri_of(&named))).await;
+    h.wait_status("own", ServerStatus::Ready).await;
+    eventually(|| h.launcher.state("own").docs.lock().contains_key(&uri_of(&other))).await;
+    assert!(!alt.docs.lock().contains_key(&uri_of(&other)));
+    h.mgr.shutdown_all().await;
 }
 
 // ------------------------------------------------------------------ Razor
