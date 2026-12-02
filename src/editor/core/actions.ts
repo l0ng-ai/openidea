@@ -695,50 +695,45 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
 }
 
 function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
-  // The popup's items resolve against the open document; a notebook cell has none.
-  if (!slot) return;
-  const path = slot.model.path;
-  const flavours = [
-    { id: "project.copyAbsolutePath", label: "Absolute Path", value: pathToCopy("absolute", path) },
-    {
-      id: "editor.copyAbsolutePathWithLineNumber",
-      label: "Absolute Path with line number",
-      value: pathWithLines(view.state, path, "absolute"),
+  const path = slot?.model.path ?? editorController().activeInput()?.path;
+  if (!path) return;
+  const row = (id: string, label: string, preview: string | null, arg: string | null = path) => ({
+    id,
+    label,
+    preview,
+    run: () => {
+      void executeAction(id, arg);
     },
-    { id: "project.copyFileName", label: "File Name", value: pathToCopy("name", path) },
-    { id: "project.copyRelativePath", label: "Path From Content Root", value: pathToCopy("relative", path) },
-    { id: "project.copySourceRootPath", label: "Path From Source Root", value: pathToCopy("source", path) },
-    {
-      id: "editor.copyPathWithLineNumber",
-      label: "Path with line number",
-      value: pathWithLines(view.state, path),
-    },
-  ];
+  });
+  // A cell's lines and symbols do not describe locations in the notebook file.
+  const absoluteLine = slot ? pathWithLines(view.state, path, "absolute") : null;
+  const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const popup = copyPathPopup(
     caretAnchor(view, view.state.selection.main.head),
-    flavours.map((f) => ({
-      id: f.id,
-      label: f.label,
-      preview: f.value,
-      run: () => {
-        const lineNumbered =
-          f.id === "editor.copyPathWithLineNumber" || f.id === "editor.copyAbsolutePathWithLineNumber";
-        void executeAction(f.id, lineNumbered ? f.value : path);
-      },
-    })),
-    { paths: [path], ...selectedLineContext(view.state) },
     [
-      {
-        id: "editor.copyReference",
-        label: tx("Reference"),
-        preview: tx("Resolving reference…"),
-        disabled: tx("Resolving reference…"),
-        shortcut: shortcutLabel("editor.copyReference"),
-        run: () => {},
-      },
+      row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
+      row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),
+      row("project.copyFileName", "File Name", pathToCopy("name", path)),
+      row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
+      row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
+      row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
+    { paths: [path], ...(slot ? selectedLineContext(view.state) : {}) },
+    slot
+      ? [
+          {
+            id: "editor.copyReference",
+            label: tx("Reference"),
+            preview: tx("Resolving reference…"),
+            disabled: tx("Resolving reference…"),
+            shortcut: shortcutLabel("editor.copyReference"),
+            run: () => {},
+          },
+        ]
+      : [],
   );
   openPopup(popup);
+  if (!slot) return;
   void resolveReference(view, slot)
     .then((reference) => {
       if (useLspPopup.getState().popup !== popup) return;

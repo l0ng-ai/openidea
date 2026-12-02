@@ -283,6 +283,23 @@ describe("wheel over a pane that cannot scroll further", () => {
     }
   });
 
+  it.each([
+    [3, WheelEvent.DOM_DELTA_LINE, 3 * LINE],
+    [1, WheelEvent.DOM_DELTA_PAGE, 500],
+  ])("scrolls both panes from the divider in wheel delta mode %i/%i", (delta, mode, pixels) => {
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const p = panes(true, { right: 200 });
+    try {
+      expect(p.wheel(p.divider, delta, mode)).toBe(true);
+      expect(p.b.scrollDOM.scrollTop).toBe(pixels);
+      p.b.scrollDOM.dispatchEvent(new Event("scroll"));
+      expect(p.a.scrollDOM.scrollTop).toBe(pixels);
+    } finally {
+      p.controller.destroy();
+      frame.mockRestore();
+    }
+  });
+
   it("scrolls the right pane over a left pane at its end (lines added at the end)", () => {
     const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
     const p = panes(true, { left: 25, right: 200 });
