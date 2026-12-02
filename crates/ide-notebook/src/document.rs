@@ -896,39 +896,10 @@ fn node_text(node: &Node) -> IdeResult<String> {
     Err(IdeError::invalid("Notebook source/text must be a string or string array"))
 }
 
-fn rewritten_source(old: Option<&Node>, text: String) -> Node {
-    let Some(old) = old.filter(|node| node.array().is_some()) else {
-        return Node::new(Value::String(text));
-    };
-    let parts = old.array().expect("source list");
-    let mut first = 0;
-    let mut start = 0;
-    while first < parts.len() {
-        let part = parts[first].string().expect("validated source text");
-        if !text[start..].starts_with(part) {
-            break;
-        }
-        start += part.len();
-        first += 1;
-    }
-    let mut last = parts.len();
-    let mut end = text.len();
-    while last > first {
-        let part = parts[last - 1].string().expect("validated source text");
-        if end - start < part.len() || !text[start..end].ends_with(part) {
-            break;
-        }
-        end -= part.len();
-        last -= 1;
-    }
-    let mut updated = old.clone();
-    for index in (first..last).rev() {
-        updated.remove(index);
-    }
-    for (offset, part) in text[start..end].split_inclusive('\n').enumerate() {
-        updated.insert(first + offset, Node::new(Value::String(part.into())));
-    }
-    updated
+fn rewritten_source(_old: Option<&Node>, text: String) -> Node {
+    let lines: Vec<Value> = text.split_inclusive('\n').map(|line| Value::String(line.to_string())).collect();
+
+    Node::new(Value::Array(lines))
 }
 
 fn validate_text_node(node: &Node) -> IdeResult<()> {
@@ -992,4 +963,23 @@ fn validate_output_node(node: &Node) -> IdeResult<()> {
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_characters_preserves_source_lines() {
+        let mut source = Node::new(Value::Array(Vec::new()));
+
+        for text in ["a", "ab", "abc"] {
+            source = rewritten_source(Some(&source), text.to_string());
+        }
+
+        let mut actual = String::new();
+        source.write(&mut actual);
+
+        assert_eq!(actual, r#"["abc"]"#);
+    }
 }
