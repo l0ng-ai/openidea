@@ -266,7 +266,7 @@
   "menu.completion": "Code Completion",
   "menu.folding": "Folding",
   "menu.code.foldSelection": "Fold Selection / Remove Region",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "Help",
   "menu.mainMenu": "Main Menu",
   "window.caption.minimize": "Minimize",

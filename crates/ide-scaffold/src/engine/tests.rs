@@ -430,7 +430,8 @@ fn apple_app_trees() {
     );
     let app = std::fs::read_to_string(dir.join("My App/My_AppApp.swift")).unwrap();
     assert!(app.contains("struct My_AppApp: App"), "{app}");
-    let test = std::fs::read_to_string(dir.join("My AppTests/My AppTests.swift")).unwrap();
+    // A Windows checkout gives the generator's templates CRLF line endings.
+    let test = std::fs::read_to_string(dir.join("My AppTests/My AppTests.swift")).unwrap().replace("\r\n", "\n");
     assert!(test.starts_with("import Testing\n@testable import My_App\n"), "{test}");
     let pbxproj = std::fs::read_to_string(dir.join("My App.xcodeproj/project.pbxproj")).unwrap();
     assert!(pbxproj.contains("PRODUCT_BUNDLE_IDENTIFIER = \"com.acme.My-App\";"), "{pbxproj}");

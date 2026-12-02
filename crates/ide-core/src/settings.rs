@@ -705,6 +705,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
+    pub vue_language_server_version: String,
 }
 
 /// Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs.

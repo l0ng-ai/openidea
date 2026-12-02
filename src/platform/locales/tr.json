@@ -254,7 +254,7 @@
   "menu.completion": "Kod Tamamlama",
   "menu.folding": "Kod Katlama",
   "menu.code.foldSelection": "Seçimi Katla / Bölgeyi Kaldır",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "Yardım",
   "menu.mainMenu": "Ana Menü",
   "window.caption.minimize": "Simge Durumuna Küçült",

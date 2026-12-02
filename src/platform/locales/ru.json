@@ -257,7 +257,7 @@
   "menu.completion": "Автодополнение кода",
   "menu.folding": "Сворачивание кода",
   "menu.code.foldSelection": "Свернуть выделение / удалить область",
-  "menu.git": "Git",
+  "menu.git": "{vcs, select, svn {SVN} vcs {VCS} other {Git}}",
   "menu.help": "Справка",
   "menu.mainMenu": "Главное меню",
   "window.caption.minimize": "Свернуть",

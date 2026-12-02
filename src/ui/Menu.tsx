@@ -118,8 +118,13 @@ export function resolveMenuItems(items: MenuItem[]): Resolved[] {
         shortcut: shortcutLabel(item.action),
         disabled: !!item.disabled || !isActionEnabled(a, ctx, item.arg),
         checked: item.checked ?? actionToggled(a),
+        // A failed `before` (selecting a repository whose server is down) still runs the action.
         run: item.before
-          ? () => void Promise.resolve(item.before?.()).then(() => executeActionFrom("menu", item.action, item.arg))
+          ? () =>
+              void Promise.resolve()
+                .then(item.before)
+                .catch(() => undefined)
+                .then(() => executeActionFrom("menu", item.action, item.arg))
           : () => void executeActionFrom("menu", item.action, item.arg),
       });
       return;

@@ -146,6 +146,26 @@ function sortedGroups(groups: readonly LibraryGroup[]): LibraryGroup[] {
   );
 }
 
+/** Last folder name of the directory holding `path` (`/a/.venv/Lib` or `E:\a\.venv\Lib` → `.venv`). */
+function parentName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 2] ?? "";
+}
+
+/**
+ * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
+ * base interpreter's, #7444) also the parent folder (`note`), as IDEA shows a root's location.
+ */
+export function rootDetail(
+  roots: readonly { name: string; path: string }[],
+  root: { name: string; path: string },
+): { detail: string; note?: string } {
+  const same = roots.filter((r) => r.name === root.name);
+  if (same.length < 2) return { detail: "library root" };
+  const parent = parentName(root.path);
+  return parent ? { detail: "library root", note: parent } : { detail: "library root" };
+}
+
 /** The "External Libraries" node for `groups` (`< Python 3.12 (.venv) >` › `python3.12`, `site-packages`). */
 export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootContribution | null {
   if (!groups.length) return null;
@@ -163,7 +183,7 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
         label: r.name,
         icon: isArchiveRoot(r.path) ? "file-archive" : "folder-library",
         path: r.path,
-        detail: "library root",
+        ...rootDetail(g.roots, r),
       })),
     })),
   };
