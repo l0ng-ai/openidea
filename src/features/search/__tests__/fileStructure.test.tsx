@@ -88,15 +88,24 @@ afterEach(() => {
 });
 
 describe("File Structure popup", () => {
-  it("shows the outline as an expanded tree and leaves ←/→ to the filter text", () => {
+  it("shows the outline as an expanded tree; ←/→ collapse and expand until a query is typed", () => {
     const input = open();
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
-    // The arrows move the query's caret, as in any text field; the tree stays expanded.
+    // The first symbol is preselected; ← collapses it, → expands it again.
     fireEvent.keyDown(input, { key: "ArrowLeft" });
-    expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
+    expect(rows()).toEqual(["OrderController", "helper"]);
     fireEvent.keyDown(input, { key: "ArrowRight" });
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
-    expect(screen.getByLabelText("Filter symbols")).toHaveValue("");
+  });
+
+  it("leaves ←/→ to the query's caret once something is typed", () => {
+    const input = open();
+    fireEvent.change(input, { target: { value: "order" } });
+    const shown = rows();
+    expect(fireEvent.keyDown(input, { key: "ArrowLeft" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "ArrowRight" })).toBe(true);
+    expect(rows()).toEqual(shown);
+    expect(input).toHaveValue("order");
   });
 
   it("collapses and expands from the tree itself", () => {
