@@ -239,6 +239,8 @@
   "menu.deployment.uploadTo": "上传到…",
   "menu.deployment.downloadFromDefault": "从默认服务器下载",
   "menu.deployment.downloadFrom": "下载自…",
+  "menu.deployment.compareWithDefault": "与已部署版本比较",
+  "menu.deployment.compareWith": "与服务器上的已部署版本比较…",
   "menu.deployment.syncWith": "与已部署版本同步…",
   "menu.deployment.deleteFromServer": "从服务器删除",
   "menu.deployment.toggleAutoUpload": "自动上传",
