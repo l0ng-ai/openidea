@@ -1655,6 +1655,29 @@ async fn property_editor_has_nothing_without_a_dart_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tsserver_parameter_hints_keep_literals_and_callbacks_at_utf16_positions() {
+    let h = harness_configured("typescript", "ts", &[("mock", incremental_caps())], |cfg| {
+        cfg.tsserver_project = true;
+    });
+    let (doc, _) = h.open("a.ts", r#"run("😀", function () {}, 2, count);"#);
+    h.wait_status("mock", ServerStatus::Ready).await;
+    h.launcher.state("mock").respond(
+        "textDocument/inlayHint",
+        json!([
+            {"position": {"line": 0, "character": 4}, "kind": 2, "label": "label:"},
+            {"position": {"line": 0, "character": 10}, "kind": 2, "label": "task:"},
+            {"position": {"line": 0, "character": 26}, "kind": 2, "label": "count:"},
+            {"position": {"line": 0, "character": 29}, "kind": 2, "label": "value:"},
+        ]),
+    );
+    let hints = h.mgr.inlay_hints(doc, rng(0, 0, 0, 36)).await.unwrap();
+    assert_eq!(
+        hints.iter().map(|hint| (hint.position.col, hint.label.as_str())).collect::<Vec<_>>(),
+        [(4, "label:"), (10, "task:"), (26, "count:")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_labels_join_the_inlay_hints_until_the_next_edit() {
     let h = harness(&[("mock", incremental_caps())]);
     let (doc, path) = h.open("a.mk", "Center(\n  child: Text('x'))\n");

@@ -41,6 +41,7 @@ mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
+mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod uri;
@@ -3574,9 +3575,20 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
+                    let tsserver = t.server.config.tsserver_project;
+                    let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
-                        hints.unwrap_or_default().into_iter().map(|h| convert::inlay_hint(&conv, &snap.path, h)),
+                        hints
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| convert::inlay_hint(&conv, &snap.path, h))
+                            // The TypeScript servers send all parameter names: keep WebStorm's.
+                            .filter(|h| {
+                                !tsserver
+                                    || h.kind != InlayKind::Parameter
+                                    || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
+                            }),
                     );
                 }
                 Err(e) => out.fail(e),
