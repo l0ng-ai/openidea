@@ -126,11 +126,18 @@ pub fn compile_dir() -> PathBuf {
 /// SDK that is not installed (`MacOSX27.sdk`), so single-file C/C++ runs need the
 /// SDK `xcrun` actually points at. `None` off macOS or when `xcrun` has no SDK.
 pub fn macos_sysroot() -> Option<PathBuf> {
-    if cfg!(not(target_os = "macos")) {
+    // Without the Command Line Tools, `/usr/bin/xcrun` is a stub that opens an installer dialog.
+    let developer_tools = Path::new("/Library/Developer/CommandLineTools/usr/bin").is_dir()
+        || Path::new("/Applications/Xcode.app").is_dir();
+    if cfg!(not(target_os = "macos")) || !developer_tools {
         return None;
     }
+    static SYSROOT: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = SYSROOT.get() {
+        return Some(path.clone());
+    }
     let path = PathBuf::from(query(Path::new("/usr/bin/xcrun"), &["--show-sdk-path"], VERSION_TIMEOUT)?);
-    path.is_dir().then_some(path)
+    path.is_dir().then(|| SYSROOT.get_or_init(|| path).clone())
 }
 
 #[cfg(test)]
