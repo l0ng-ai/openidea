@@ -958,11 +958,9 @@ fn cargo_lock_roots(root: &Path, home: &Path) -> Vec<(String, PathBuf)> {
 
 /// Drops the path dependencies that lie inside the open project: a sibling crate of a separate
 /// workspace (`vpn-core = { path = ".." }`) is the project's own code, not an external library.
+/// A `vendor` copy stays a library, as for Go modules.
 pub(crate) fn outside_project(roots: Vec<(String, PathBuf)>, project: &Path) -> Vec<(String, PathBuf)> {
-    roots
-        .into_iter()
-        .filter(|(_, dir)| !dir.canonicalize().unwrap_or_else(|_| dir.clone()).starts_with(project))
-        .collect()
+    roots.into_iter().filter(|(_, dir)| !is_project_source(project, dir)).collect()
 }
 
 /// `(name version, source dir)` of the non-workspace packages in `cargo metadata` output, by name.

@@ -2481,13 +2481,14 @@ fn cargo_path_dependencies_inside_the_project_are_not_libraries() {
     let project = tmp.path().canonicalize().unwrap();
     let roots = vec![
         ("vpn-core 0.3.37".to_owned(), project.clone()),
-        ("sibling 0.1.0".to_owned(), project.join("vendor/sibling")),
+        ("sibling 0.1.0".to_owned(), project.join("crates/sibling")),
         ("serde 1.0.200".to_owned(), project.parent().unwrap().join("registry/serde-1.0.200")),
+        ("vendored 1.0.0".to_owned(), project.join("vendor/vendored")),
         ("other 0.1.0".to_owned(), std::path::PathBuf::from(format!("{}-other", project.display()))),
     ];
     let kept = crate::libraries::outside_project(roots, &project);
     let names: Vec<_> = kept.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["serde 1.0.200", "other 0.1.0"]);
+    assert_eq!(names, ["serde 1.0.200", "vendored 1.0.0", "other 0.1.0"]);
 }
 
 #[test]
