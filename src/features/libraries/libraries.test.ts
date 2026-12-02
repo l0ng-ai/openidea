@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isLibraryPath, setLibraryRoots } from "@/editor/api";
 import { librariesRoot, openedLibraryGroup, rootDetail, touchesManifest } from "./index";
@@ -186,6 +188,11 @@ describe("External Libraries", () => {
     ]);
   });
 
+  const roots6 = () => {
+    const r = Array.from({ length: 6 }, (_, i) => ({ name: "Lib", path: `/p${i}/Lib` }));
+    return r.map((x) => rootDetail(r, x));
+  };
+
   describe("same-named library roots (#7444)", () => {
     const uvVenv = [
       { name: "Lib", path: "D:\\uv\\cpython-3.12-windows-x86_64-none\\Lib" },
@@ -201,8 +208,8 @@ describe("External Libraries", () => {
 
     it("names the parent folder and gives each parent its own dot (Windows paths)", () => {
       const [base, venv] = [rootDetail(uvVenv, uvVenv[0]!), rootDetail(uvVenv, uvVenv[1]!)];
-      expect(base.detail).toBe("library root · cpython-3.12-windows-x86_64-none");
-      expect(venv.detail).toBe("library root · .venv");
+      expect([base.detail, base.note]).toEqual(["library root", "cpython-3.12-windows-x86_64-none"]);
+      expect([venv.detail, venv.note]).toEqual(["library root", ".venv"]);
       expect(base.dot).toBeTruthy();
       expect(venv.dot).toBeTruthy();
       expect(base.dot).not.toBe(venv.dot);
@@ -216,12 +223,7 @@ describe("External Libraries", () => {
         { name: "lib", path: "/lib" },
       ];
       const out = roots.map((r) => rootDetail(roots, r));
-      expect(out.map((o) => o.detail)).toEqual([
-        "library root · a",
-        "library root · b",
-        "library root · c",
-        "library root",
-      ]);
+      expect(out.map((o) => o.note)).toEqual(["a", "b", "c", undefined]);
       expect(new Set(out.slice(0, 3).map((o) => o.dot)).size).toBe(3);
       expect(out[3]!.dot).toBeTruthy();
     });
@@ -237,6 +239,26 @@ describe("External Libraries", () => {
       expect(many.map((r) => rootDetail(many, r).dot).every(Boolean)).toBe(true);
     });
 
+    it("gives the sixth parent the first parent's color, with mixed and UNC separators", () => {
+      const roots = ["C:\\a\\Lib", "C:/b/Lib", "\\\\server\\share\\c\\Lib", "/d/Lib", "C:\\e/Lib", "/f/Lib"].map(
+        (path) => ({ name: "Lib", path }),
+      );
+      const out = roots.map((r) => rootDetail(roots, r));
+      expect(out.map((o) => o.note)).toEqual(["a", "b", "c", "d", "e", "f"]);
+      expect(out[5]!.dot).toBe(out[0]!.dot);
+      expect(new Set(out.slice(0, 5).map((o) => o.dot)).size).toBe(5);
+    });
+
+    it("only uses colors both themes define", () => {
+      const tokens = readFileSync(resolve(process.cwd(), "src/styles/tokens.css"), "utf8");
+      const used = new Set(roots6().map((o) => o.dot!.slice(6, -1)));
+      expect(used.size).toBe(5);
+      for (const name of used) {
+        // `:root` (dark) plus the light theme block: at least two definitions.
+        expect(tokens.split(`--${name}:`).length - 1).toBeGreaterThanOrEqual(2);
+      }
+    });
+
     it("treats names case-sensitively and ignores trailing separators", () => {
       const roots = [
         { name: "Lib", path: "C:\\py\\Lib\\" },
@@ -248,12 +270,8 @@ describe("External Libraries", () => {
     it("reaches the tree nodes of the contribution", () => {
       const kids = librariesRoot([{ name: "Python 3.12 (.venv)", kind: "python", roots: uvVenv }])!.children![0]!
         .children!;
-      expect(kids.map((c) => c.detail)).toEqual([
-        "library root · cpython-3.12-windows-x86_64-none",
-        "library root · .venv",
-        "library root",
-        "library root",
-      ]);
+      expect(kids.map((c) => c.detail)).toEqual(Array(4).fill("library root"));
+      expect(kids.map((c) => c.note)).toEqual(["cpython-3.12-windows-x86_64-none", ".venv", undefined, undefined]);
       expect(kids.map((c) => !!c.dot)).toEqual([true, true, false, false]);
     });
   });

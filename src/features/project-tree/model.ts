@@ -61,6 +61,8 @@ export interface ProjectNode {
   detail?: string;
   /** CSS color of a small dot before `detail`. */
   dot?: string;
+  /** Untranslated text after `detail`. */
+  note?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
   /** Library sources: no new / rename / move / delete. */
@@ -296,6 +298,7 @@ export interface ExtraRoot {
   children?: readonly ExtraRoot[];
   detail?: string;
   dot?: string;
+  note?: string;
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -315,6 +318,17 @@ export const LIB_PREFIX = "\u0000lib:";
 const LIB_SEP = "\u0000";
 
 export const isLibKey = (key: string) => key.startsWith(LIB_PREFIX);
+
+/** Namespace suffix of a library root that lies inside a sibling root of its group, once per such sibling. */
+const NESTED_NS = "/nested";
+
+/** How many other folders of a group hold folder `extra`. */
+const nestingDepth = (siblings: readonly ExtraRoot[], extra: ExtraRoot): number =>
+  extra.path === undefined || extra.children
+    ? 0
+    : siblings.filter(
+        (o) => o.path !== undefined && !o.children && o.path !== extra.path && isSameOrInside(extra.path!, o.path),
+      ).length;
 
 export const libKey = (group: string, path: string) => `${LIB_PREFIX}${group}${LIB_SEP}${path}`;
 
@@ -383,7 +397,7 @@ export function withExtraRoots(
     byKey: new Map(model.byKey),
     keyOfPath: new Map(model.keyOfPath),
   };
-  const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean): ProjectNode | null => {
+  const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean, nesting = 0): ProjectNode | null => {
     const ro = readOnly || !!extra.readOnly;
     if (extra.file && extra.path !== undefined && !extra.children) {
       // A file leaf is keyed in its group's namespace (like a library folder): the
@@ -406,6 +420,7 @@ export function withExtraRoots(
         icon: extra.icon,
         detail: extra.detail,
         dot: extra.dot,
+        note: extra.note,
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
@@ -415,7 +430,10 @@ export function withExtraRoots(
       const path = extra.path;
       // Library folders of a group are keyed in their own namespace; other
       // folders (scratches) by path, so ones inside the project stay under it.
-      const ns = ro && parentKey ? parentKey.slice(GROUP_PREFIX.length) : null;
+      // A root inside a sibling root (a venv's `Lib` and its `Lib/site-packages`) lists in a
+      // namespace of its own: the sibling's listing holds the same folder, and one key on two
+      // rows overlaps them in the virtual list (#7444).
+      const ns = ro && parentKey ? parentKey.slice(GROUP_PREFIX.length) + NESTED_NS.repeat(nesting) : null;
       const rekey = (k: string) => (ns === null ? k : libKey(ns, k));
       if (out.byKey.has(rekey(path))) return null;
       if (ns === null && model.roots.some((r) => !r.group && isSameOrInside(path, r.path))) return null;
@@ -428,6 +446,7 @@ export function withExtraRoots(
         icon: extra.icon,
         detail: extra.detail,
         dot: extra.dot,
+        note: extra.note,
       };
       if (ro) rootNode.readOnly = true;
       const nodes = new Map<string, ProjectNode>();
@@ -461,6 +480,7 @@ export function withExtraRoots(
       icon: extra.icon,
       detail: extra.detail,
       dot: extra.dot,
+      note: extra.note,
       group: true,
       readOnly: true,
     };
@@ -471,7 +491,7 @@ export function withExtraRoots(
     const depth = (c: ExtraRoot) => c.path?.split("/").length ?? 0;
     const built: (ProjectNode | null)[] = [];
     for (const i of children.map((_, i) => i).sort((a, b) => depth(children[b]!) - depth(children[a]!)))
-      built[i] = add(children[i]!, key, ro);
+      built[i] = add(children[i]!, key, ro, nestingDepth(children, children[i]!));
     out.children.set(
       key,
       built.filter((n): n is ProjectNode => !!n),

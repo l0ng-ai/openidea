@@ -1532,6 +1532,8 @@ export interface ProjectViewRootEntry {
   detail?: string;
   /** CSS color of a small dot before `detail`, telling same-named siblings apart. */
   dot?: string;
+  /** Untranslated text after `detail` (the parent folder of a same-named library root). */
+  note?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }

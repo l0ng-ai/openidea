@@ -156,18 +156,19 @@ function parentName(path: string): string {
 
 /**
  * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
- * base interpreter's, #7444) the parent folder and a dot colored per parent.
+ * base interpreter's, #7444) the parent folder (`note`) and a dot colored per parent.
  */
 export function rootDetail(
   roots: readonly { name: string; path: string }[],
   root: { name: string; path: string },
-): { detail: string; dot?: string } {
+): { detail: string; note?: string; dot?: string } {
   const same = roots.filter((r) => r.name === root.name);
   if (same.length < 2) return { detail: "library root" };
   const parents = [...new Set(same.map((r) => parentName(r.path)))];
   const parent = parentName(root.path);
   return {
-    detail: parent ? `library root · ${parent}` : "library root",
+    detail: "library root",
+    note: parent || undefined,
     dot: SAME_NAME_DOTS[parents.indexOf(parent) % SAME_NAME_DOTS.length],
   };
 }
