@@ -51,6 +51,8 @@ pub struct AdapterSpec {
     pub pinned: Option<ProgramPin>,
     /// See [`DebuggerConfig::resolve_lazy_variables`].
     pub resolve_lazy_variables: bool,
+    /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
+    pub shared: bool,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -193,6 +195,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
+        shared: false,
     }
 }
 
@@ -735,6 +738,17 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
+            #[cfg(unix)]
+            if spec.shared {
+                match crate::lldb_server::connect(&spec, &binary).await {
+                    Ok(io) => return Ok(io),
+                    Err(e) => tracing::warn!(
+                        target: "ide_dap::adapter",
+                        "no shared lldb-dap server ({}); starting one for this session",
+                        e.message
+                    ),
+                }
+            }
             let launch_after_configuration =
                 if spec.adapter == "gdb" { prepare_gdb(&spec, &binary).await? } else { false };
             let base_args = substitute_root(&spec.args, &spec.cwd);
@@ -882,7 +896,7 @@ fn is_port_race(err: &IdeError) -> bool {
         || message.contains("exited before accepting connections")
 }
 
-fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
+pub(crate) fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
     stream: R,
     name: String,
     sink: Arc<parking_lot::Mutex<Vec<String>>>,
@@ -908,9 +922,9 @@ pub(crate) fn push_line(sink: &parking_lot::Mutex<Vec<String>>, line: String) {
     buf.push(line);
 }
 
-const LOOPBACK: &str = "127.0.0.1";
+pub(crate) const LOOPBACK: &str = "127.0.0.1";
 
-async fn connect_with_retries(
+pub(crate) async fn connect_with_retries(
     host: &str,
     port: u16,
     mut child: Option<&mut Child>,

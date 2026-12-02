@@ -21,6 +21,8 @@ mod js_debug;
 mod jvm_memory;
 pub mod kotlin;
 pub mod kotlin_lsp;
+#[cfg(unix)]
+mod lldb_server;
 mod memory;
 pub mod native;
 mod session;
@@ -1194,6 +1196,7 @@ impl DebugManager {
             connect: None,
             pinned: None,
             resolve_lazy_variables: false,
+            shared: false,
         };
         let cancel = ide_core::CancellationToken::new();
         self.start_session(
@@ -1260,7 +1263,7 @@ impl DebugManager {
         parent: Option<DebugSessionId>,
         request: String,
         mut arguments: Value,
-        spec: AdapterSpec,
+        mut spec: AdapterSpec,
         reuse_port: Option<u16>,
         exception_classes: Option<Arc<dyn ide_jvm_inspect::ExceptionClassBreakpoints>>,
         cancel: ide_core::CancellationToken,
@@ -1269,6 +1272,9 @@ impl DebugManager {
         if request != "launch" && request != "attach" {
             return Err(IdeError::invalid(format!("request must be `launch` or `attach`, got `{request}`")));
         }
+        // Xcode Debug attaches to the app its run launched: a shared lldb-dap server keeps the
+        // system libraries it parsed, so the next attach skips that (#6665 E7).
+        spec.shared = adapter_name == "lldb-dap" && request == "attach" && arguments.get(RUN_LINK).is_some();
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
