@@ -694,8 +694,10 @@ fn a_fallback_without_ascii_only_decodes_non_utf8_text() {
 #[test]
 fn windows_junctions_list_like_folders() {
     fn junction(link: &Path, target: &Path) {
+        // `mklink` reads `/` as a switch.
+        let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
         let out =
-            std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+            std::process::Command::new("cmd").args(["/C", "mklink", "/J", &win(link), &win(target)]).output().unwrap();
         assert!(out.status.success(), "mklink /J {}: {}", link.display(), String::from_utf8_lossy(&out.stderr));
     }
     // The UI sends `/`-separated paths.
