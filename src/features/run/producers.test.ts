@@ -875,6 +875,17 @@ describe("single-file producers (scratches)", () => {
     expect(produceContext(scratch("lib.c", "int add(int a, int b);"), ALL)).toBeNull();
   });
 
+  it("C / C++: pass the detected macOS SDK to clang so it finds the system headers", () => {
+    const sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    const mac = env({ clang: null, "clang++": null, rustc: null }, { macosSysroot: sdk });
+    const c = produceContext(scratch("a.c", "int main(void) { return 0; }"), mac)!;
+    expect(c.config!.command).toContain(`clang -g -isysroot ${sdk} -o `);
+    const cpp = produceContext(scratch("a.cpp", "int main() {}"), mac)!;
+    expect(cpp.config!.command).toContain(`clang++ -g -std=c++17 -isysroot ${sdk} -o `);
+    // The SDK is only a C/C++ compiler flag; other compiled languages keep their own flags.
+    expect(produceContext(scratch("a.rs", "fn main() {}"), mac)!.config!.command).not.toContain("-isysroot");
+  });
+
   it("compiled binaries of same-named files in different directories don't collide", () => {
     const a = produceContext({ ...scratch("x.rs", "fn main() {}"), path: "/a/x.rs" }, ALL)!;
     const b = produceContext({ ...scratch("x.rs", "fn main() {}"), path: "/b/x.rs" }, ALL)!;

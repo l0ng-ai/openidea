@@ -121,6 +121,18 @@ pub fn compile_dir() -> PathBuf {
     std::env::temp_dir().join("openidea-run")
 }
 
+/// The macOS SDK to pass to `clang -isysroot`. A newer compiler (e.g. Homebrew LLVM)
+/// derives its default sysroot from the macOS version it targets, which can name an
+/// SDK that is not installed (`MacOSX27.sdk`), so single-file C/C++ runs need the
+/// SDK `xcrun` actually points at. `None` off macOS or when `xcrun` has no SDK.
+pub fn macos_sysroot() -> Option<PathBuf> {
+    if cfg!(not(target_os = "macos")) {
+        return None;
+    }
+    let path = PathBuf::from(query(Path::new("/usr/bin/xcrun"), &["--show-sdk-path"], VERSION_TIMEOUT)?);
+    path.is_dir().then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
