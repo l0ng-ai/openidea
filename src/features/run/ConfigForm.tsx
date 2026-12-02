@@ -209,6 +209,7 @@ export interface ConfigFormProps {
   /** Editing a configuration template (no name, storage or compound members). */
   template?: boolean;
   onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: ConfigErrors) => void;
   /** Bumped by ⌥M to open the Modify options menu. */
   modifyRequest: number;
 }
@@ -313,7 +314,16 @@ function CwdMacroButton({
   );
 }
 
-export function ConfigForm({ config, all, type, errors, template, onChange, modifyRequest }: ConfigFormProps) {
+export function ConfigForm({
+  config,
+  all,
+  type,
+  errors,
+  template,
+  onChange,
+  onFormErrors,
+  modifyRequest,
+}: ConfigFormProps) {
   const openByDefault = useWorkflowSettings((s) => s.run.showOnStart);
   const runTargets = useRunTargets();
   const tx = useTx();
@@ -352,6 +362,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
   }
 
   const compound = config.kind === COMPOUND;
+  const fullCustomForm = config.kind === "tomcat" || (!!type?.customForm && type.customFormLayout === "full");
   const buildPolicyApplies = (c: RunConfig) => isJvmApplication(c) || c.kind === "maven" || c.kind === "gradle";
   // Compound and debug-only types (Remote JVM Debug) start no process of their own.
   const noProcess = compound || !!type?.debugOnly;
@@ -436,15 +447,17 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
     (id) => (!noProcess || id === "openToolWindow" || id === "focusToolWindow") && optionSet(config, id, openByDefault),
   );
 
+  const CustomForm = type?.customForm;
+
   return (
-    <div className={clsx(styles.configFields, config.kind === "tomcat" && styles.configFieldsTomcat)}>
+    <div className={clsx(styles.configFields, fullCustomForm && styles.configFieldsTomcat)}>
       {config.detected && !template && (
         <div className={styles.notice}>
           <T>Detected from the project. Changes are saved as a user configuration that overrides it.</T>
         </div>
       )}
       {!template && (
-        <div className={clsx(styles.formHeader, config.kind === "tomcat" && styles.formHeaderTomcat)}>
+        <div className={clsx(styles.formHeader, fullCustomForm && styles.formHeaderTomcat)}>
           <Field label={config.kind === "tomcat" ? "Name:" : "Name"} error={errors.name}>
             <div className={styles.nameControl}>
               <Input
@@ -467,6 +480,15 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
       )}
       {config.kind === "tomcat" ? (
         <TomcatSettings config={config} all={all} onChange={onChange} />
+      ) : CustomForm && type?.customFormLayout === "full" ? (
+        <CustomForm
+          config={config}
+          all={all}
+          errors={errors}
+          template={template}
+          onChange={onChange}
+          onFormErrors={onFormErrors}
+        />
       ) : (
         <div className={styles.formSettings}>
           {!noProcess && (
@@ -494,7 +516,7 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
             </Field>
           )}
           <div className={styles.formSection}>
-            <span className={styles.formSectionTitle}>{tx(kindLabel(config.kind))}</span>
+            <span className={styles.formSectionTitle}>{tx(type?.label ?? kindLabel(config.kind))}</span>
             <button
               ref={modifyRef}
               type="button"
@@ -515,7 +537,16 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
             />
           </div>
 
-          {compound ? (
+          {CustomForm ? (
+            <CustomForm
+              config={config}
+              all={all}
+              errors={errors}
+              template={template}
+              onChange={onChange}
+              onFormErrors={onFormErrors}
+            />
+          ) : compound ? (
             template ? null : (
               <CompoundMembers
                 config={config}
@@ -609,52 +640,56 @@ export function ConfigForm({ config, all, type, errors, template, onChange, modi
                   </div>
                 </Field>
               )}
-              <Field
-                label="Environment variables"
-                error={errors.env}
-                hint="Separate variables with semicolon: VAR=value; VAR1=value1"
-              >
-                <div className={styles.inputWithButton}>
-                  <Input
-                    mono
-                    aria-label="Environment variables"
-                    value={envText ?? formatEnv(config.env)}
-                    invalid={!!errors.env}
-                    onChange={(e) => {
-                      setEnvText(e.target.value);
-                      update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
-                    }}
-                    onBlur={() => setEnvText(null)}
-                  />
-                  <IconButton
-                    icon="list"
-                    size="small"
-                    iconSize={14}
-                    title="Edit Environment Variables"
-                    onClick={() => setEnvOpen(true)}
-                  />
-                  {isTauri() && !isRemoteWindow() && (
+              {!type?.ownsEnvironment && (
+                <Field
+                  label="Environment variables"
+                  error={errors.env}
+                  hint="Separate variables with semicolon: VAR=value; VAR1=value1"
+                >
+                  <div className={styles.inputWithButton}>
+                    <Input
+                      mono
+                      aria-label="Environment variables"
+                      value={envText ?? formatEnv(config.env)}
+                      invalid={!!errors.env}
+                      onChange={(e) => {
+                        setEnvText(e.target.value);
+                        update({ env: Object.fromEntries(parseEnv(e.target.value).map((r) => [r.key, r.value])) });
+                      }}
+                      onBlur={() => setEnvText(null)}
+                    />
                     <IconButton
-                      icon="folder-open"
+                      icon="list"
                       size="small"
                       iconSize={14}
-                      title="Browse for .env Files"
-                      onClick={() =>
-                        void choosePaths({ multiple: true, from: root }).then((picked) => {
-                          const current = config.envFiles ?? [];
-                          const added = picked.map((p) => projectRelative(root, p)).filter((f) => !current.includes(f));
-                          if (added.length) update({ envFiles: [...current, ...added] });
-                        })
-                      }
+                      title="Edit Environment Variables"
+                      onClick={() => setEnvOpen(true)}
                     />
+                    {isTauri() && !isRemoteWindow() && (
+                      <IconButton
+                        icon="folder-open"
+                        size="small"
+                        iconSize={14}
+                        title="Browse for .env Files"
+                        onClick={() =>
+                          void choosePaths({ multiple: true, from: root }).then((picked) => {
+                            const current = config.envFiles ?? [];
+                            const added = picked
+                              .map((p) => projectRelative(root, p))
+                              .filter((f) => !current.includes(f));
+                            if (added.length) update({ envFiles: [...current, ...added] });
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                  {config.includeSystemEnv === false && (
+                    <span className={styles.chooserMuted}>
+                      <T>System environment variables are not passed</T>
+                    </span>
                   )}
-                </div>
-                {config.includeSystemEnv === false && (
-                  <span className={styles.chooserMuted}>
-                    <T>System environment variables are not passed</T>
-                  </span>
-                )}
-              </Field>
+                </Field>
+              )}
               {isShown("envFiles") && (
                 <Field label='Paths to ".env" files' hint="Relative to the project root; separate with semicolon">
                   <Input

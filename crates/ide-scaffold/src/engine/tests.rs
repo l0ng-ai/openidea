@@ -405,6 +405,46 @@ fn balanced(text: &str) -> bool {
     stack.is_empty()
 }
 
+#[test]
+fn cpp_projects_are_executables_or_libraries() {
+    let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap().replace("\r\n", "\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES CXX)\n\nset(CMAKE_CXX_STANDARD 20)\n"), "{cmake}");
+    assert!(cmake.contains("set(CMAKE_CXX_STANDARD_REQUIRED ON)\nset(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n"), "{cmake}");
+    assert!(cmake.ends_with("\nadd_executable(my_lib src/main.cpp)\n"), "{cmake}");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "cpp"), ("kind", "library"), ("libtype", "static")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.cpp"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(
+        cmake.ends_with(
+            "\nadd_library(my_lib STATIC src/my_lib.cpp)\ntarget_include_directories(my_lib PUBLIC include)\n"
+        ),
+        "{cmake}"
+    );
+    assert!(!cmake.contains("WINDOWS_EXPORT_ALL_SYMBOLS"), "{cmake}");
+    assert!(read(&dir, "include/my_lib.h").contains("namespace my_lib {\n\nvoid hello();"));
+    assert!(read(&dir, "src/my_lib.cpp").starts_with("#include \"my_lib.h\"\n"));
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "library"), ("libtype", "shared")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "include/my_lib.h", "src/my_lib.c"]);
+    let cmake = read(&dir, "CMakeLists.txt");
+    assert!(cmake.contains("project(my_lib LANGUAGES C)\n\nset(CMAKE_C_STANDARD 17)\n"), "{cmake}");
+    assert!(!cmake.contains("CXX"), "{cmake}");
+    assert!(
+        cmake.contains("set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)\n\nadd_library(my_lib SHARED src/my_lib.c)\n"),
+        "{cmake}"
+    );
+    assert_eq!(read(&dir, "include/my_lib.h"), "#pragma once\n\nvoid my_lib_hello(void);\n");
+
+    let (_tmp, dir) = create_template("cpp", "My Lib", &[("lang", "c"), ("kind", "executable")]);
+    assert_eq!(tree(&dir), [".gitignore", "CMakeLists.txt", "src/main.c"]);
+    assert!(read(&dir, "CMakeLists.txt").ends_with("\nadd_executable(my_lib src/main.c)\n"));
+}
+
 fn apple_project(generator: &str, platform: &str, testing: &str) -> (tempfile::TempDir, PathBuf) {
     create_template(generator, "My App", &[("platform", platform), ("testing", testing), ("org", "com.acme")])
 }

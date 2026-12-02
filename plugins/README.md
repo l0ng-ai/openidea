@@ -160,6 +160,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -2624,6 +2625,50 @@ The page talks to the plugin's code as any web view does (`openidea.postMessage`
 IDE, so a dialog needs no capability. Only a dialog's page has `openidea.dialog`.
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
+
+#### Custom run configuration forms
+
+With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`
+contributes a run configuration type whose settings form in **Run | Edit
+Configurations…** is rendered by a package web page (`?openidea=run-config`):
+
+```toml
+[[contributes.runConfigTypes]]
+id = "smart-tomcat"
+label = "SmartTomcat"
+group = "Servers"
+icon = "icons/tomcat.svg"
+iconDark = "icons/tomcat_dark.svg"
+web = "web/run-config.html"
+layout = "embedded"           # "embedded" (default) or "full" (replaces everything below Name)
+height = 360                  # embedded height in pixels, 120–1200
+ownsWorkingDirectory = false
+ownsEnvironment = false
+prepareCommand = "prepare"    # optional command invoked before Run/Debug; returns a JSON patch
+matchConfigPrefix = ""        # optional id prefix for matching plugin:<id>:<config> entries
+```
+
+Inside the page, `openidea.runConfig` provides `get()`, `patch(patch)`,
+`setErrors(errors)`, `setHeight(height)`, and `onChange(fn)` to read and update
+the staged `RunConfig` draft (including `params`, `command`, `args`, `cwd`, `env`,
+`debugAdapter`, and `name`), surface validation errors that block OK/Apply/Run,
+and resize embedded forms.
+
+**Process grants and host launch checks.** Every launch (Run, Debug, and any
+`stopCommand`) goes through host-owned plugin authorization:
+
+- Declare and obtain `process:<program>` for both the executable launched on
+  Run/Debug (`command`, whether set in the manifest, form `patch()`, or
+  `prepareCommand`) and any program named by `stopCommand`. The host resolves
+  the exact pinned binary via the grant ledger before starting or debugging.
+- `stopCommand` is parsed as `<program> [args...]` without a shell, invokes the
+  approved binary directly, and re-verifies its `process:` grant and file pin
+  at Stop time (rejected if revoked or changed, though process termination still
+  proceeds).
+- `env` may only add non-inherited variables (replacing inherited variables such
+  as `PATH` or loader variables such as `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`
+  is refused, capped at 64 entries), and `cwd` must stay inside the trusted
+  project root.
 
 ### Web frame PTYs (API 1.3)
 
