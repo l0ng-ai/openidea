@@ -573,6 +573,9 @@ describe("Don't Show Again", () => {
       "Don't Show Again",
     ]);
     expect(notificationActions({ ...base, level: "error", group: "vcs" })).toEqual([]);
+    expect(
+      notificationActions({ ...base, level: "info", group: "vcs", actions: own, suppressGroupAction: false }),
+    ).toEqual(own);
     useProject.setState({ settings: { notifications: { groups: { vcs: { display: "none" } } } } as never });
     try {
       expect(canSuppress({ level: "warning", group: "vcs" })).toBe(false);

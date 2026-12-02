@@ -7110,7 +7110,6 @@
   "No SSH configurations": "SSH yapılandırması yok",
   "Project directory:": "Proje dizini:",
   "Remote Development…": "Uzaktan Geliştirme…",
-  "Opens a project folder on an SSH host; the IDE backend runs on that host.": "SSH ana makinesinde proje klasörü açar; IDE arka ucu bu makinede çalışır.",
   "Disconnect from Remote Host": "Uzak Ana Makine Bağlantısını Kes",
   "Reload Environment": "Ortamı Yeniden Yükle",
   "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.": "Yeni terminaller ve işlemler için oturum açma kabuğunun ortamını (uzak ana makinede devcontainer.json remoteEnv dahil) yeniden okur.",

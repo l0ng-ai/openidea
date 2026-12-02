@@ -4513,7 +4513,6 @@
   "No SSH configurations": "SSH 구성 없음",
   "Project directory:": "프로젝트 디렉터리:",
   "Remote Development…": "원격 개발…",
-  "Opens a project folder on an SSH host; the IDE backend runs on that host.": "SSH 호스트에서 프로젝트 폴더를 엽니다. IDE 백엔드는 해당 호스트에서 실행됩니다.",
   "Disconnect from Remote Host": "원격 호스트에서 연결 해제",
   "Reload Environment": "환경 다시 로드",
   "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.": "새 터미널과 프로세스를 위해 로그인 셸의 환경(원격 호스트에서는 devcontainer.json의 remoteEnv 포함)을 다시 읽습니다.",

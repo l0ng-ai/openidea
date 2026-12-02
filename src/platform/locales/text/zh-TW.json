@@ -5577,7 +5577,6 @@
   "No SSH configurations": "沒有 SSH 組態",
   "Project directory:": "專案目錄：",
   "Remote Development…": "遠端開發…",
-  "Opens a project folder on an SSH host; the IDE backend runs on that host.": "開啟 SSH 主機上的專案資料夾；IDE 後端在該主機上執行。",
   "Disconnect from Remote Host": "斷開與遠端主機的連線",
   "Reload Environment": "重新載入環境",
   "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.": "為新的終端機和處理程序重新讀取登入 shell 的環境（遠端主機上還包括 devcontainer.json 的 remoteEnv）。",

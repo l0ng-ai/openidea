@@ -5967,7 +5967,6 @@
   "No SSH configurations": "Нет конфигураций SSH",
   "Project directory:": "Каталог проекта:",
   "Remote Development…": "Удалённая разработка…",
-  "Opens a project folder on an SSH host; the IDE backend runs on that host.": "Открывает папку проекта на хосте SSH; бэкенд IDE работает на этом хосте.",
   "Disconnect from Remote Host": "Отключиться от удалённого хоста",
   "Reload Environment": "Перезагрузить окружение",
   "Reads the login shell's environment (and devcontainer.json remoteEnv on a remote host) again for new terminals and processes.": "Повторно считывает окружение оболочки входа (и remoteEnv из devcontainer.json на удалённом хосте) для новых терминалов и процессов.",
