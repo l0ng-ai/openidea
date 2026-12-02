@@ -710,8 +710,11 @@ run_templates                                trusted            project_host bin
 run_test_reports                             trusted            project_host bindings async
 run_tomcat_artifacts                         trusted            project_host bindings async
 run_tomcat_build                             trusted            project_host bindings async
+run_tomcat_deployment_action                 trusted            project_host bindings async
+run_tomcat_deployments                       trusted            project_host bindings async
 run_tomcat_home                              trusted            project_host bindings async
 run_tomcat_installations                     trusted            project_host bindings async
+run_tomcat_log                               trusted            project_host bindings async
 run_tomcat_sync                              trusted            project_host bindings async
 run_tomcat_update                            trusted            project_host bindings async
 run_without_derived                          trusted            project_host bindings async
