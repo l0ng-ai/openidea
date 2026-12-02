@@ -33,6 +33,12 @@ pub struct Running {
     pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
 }
 
+impl Running {
+    pub(crate) fn opens_document(&self, language: &ide_core::LanguageId, path: &Path) -> bool {
+        self.caps.read().open_close || self.documents.read().opens(language.as_str(), path)
+    }
+}
+
 pub enum Conn {
     Idle,
     Starting,

@@ -43,10 +43,11 @@ impl DocumentSelectors {
     /// Keeps the registration when it has a document selector; `false` when it has none
     /// (it then applies to every document, as a capability does).
     pub fn register(&mut self, id: &str, method: &str, options: Option<&Value>) -> bool {
-        let Some(selector) = options.and_then(|o| o.get("documentSelector")).and_then(Value::as_array) else {
+        let Some(selector) = options.and_then(|o| o.get("documentSelector")).filter(|value| !value.is_null()) else {
             return false;
         };
-        self.0.insert(id.to_owned(), (method.to_owned(), selector.iter().filter_map(parse).collect()));
+        let filters = selector.as_array().into_iter().flatten().filter_map(parse).collect();
+        self.0.insert(id.to_owned(), (method.to_owned(), filters));
         true
     }
 
@@ -112,6 +113,10 @@ mod tests {
         assert!(!selectors.register("a", DID_OPEN, None));
         assert!(!selectors.register("a", DID_OPEN, Some(&json!({ "documentSelector": null }))));
         assert!(!selectors.unregister("a"));
+        // A malformed selector is still scoped, so it cannot become a global registration.
+        assert!(selectors.register("bad", DID_OPEN, Some(&json!({ "documentSelector": "yaml" }))));
+        assert!(!selectors.opens("yaml", Path::new("/site/file.yml")));
+        assert!(selectors.unregister("bad"));
         let yaml = json!({ "documentSelector": [
             { "scheme": "file", "pattern": "**/*.yml" },
             { "scheme": "file", "language": "javascript" },

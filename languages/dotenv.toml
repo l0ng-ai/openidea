@@ -5,3 +5,13 @@ filenames = [".env", ".env.*", ".flaskenv"]
 line-comment = "#"
 indent = { tab-size = 2, insert-spaces = true }
 ui-mode = "Properties files"
+
+# Phoxite, where it is the project's PHP server: Find Usages and Rename of a
+# key, with the `env('…')` calls that read it.
+[[language-servers]]
+name = "phoxite"
+command = "phoxite-lsp"
+args = []
+root-markers = ["composer.json", "artisan", "index.php"]
+joins = "php"
+install-hint = "Install Phoxite in Settings › Languages & Frameworks › Language Servers"
