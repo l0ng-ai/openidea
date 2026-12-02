@@ -293,6 +293,12 @@ impl Suspension {
 /// symlinked path (`/tmp/game` while the editor has `/private/tmp/game`).
 const RESOLVES_PATHS: &[&str] = &["godot"];
 
+/// LLDB answers a breakpoint it can't bind yet with no reason: the code may simply not be loaded.
+const NATIVE_ADAPTERS: &[&str] = &["lldb-dap", "codelldb"];
+pub(crate) const UNBOUND_NATIVE: &str = "No loaded code at this line yet. If it stays unbound after its module loads, \
+     the debug info may record this file under another path (through a symlink, or /tmp for /private/tmp): \
+     set a source map from that path to this one";
+
 impl Session {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -514,6 +520,9 @@ impl Session {
                 ids.insert(id, (path.to_path_buf(), i));
             }
             states[i] = state_from(r, breakpoints[i].line);
+            if !states[i].verified && states[i].message.is_none() && NATIVE_ADAPTERS.contains(&self.adapter.as_str()) {
+                states[i].message = Some(UNBOUND_NATIVE.to_owned());
+            }
         }
         Ok(states)
     }
