@@ -117,6 +117,14 @@ pub enum IdeEvent {
         host: String,
         #[serde(default)]
         taken_over: bool,
+        /// Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_message: Option<String>,
+        /// Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_config_path: Option<String>,
     },
     ProjectTrustChanged {
         root: crate::IpcPath,

@@ -186,6 +186,27 @@ pub async fn docker_container_stats(
     host.blocking(move || ide_docker::container_stats(&endpoint, &id)).await
 }
 
+/// Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state.
+#[command(trust = trusted)]
+pub async fn docker_devcontainer_status(
+    host: &Host,
+    endpoint: DockerEndpoint,
+    folder: String,
+    config: String,
+    container_id: Option<String>,
+) -> IdeResult<crate::ops::devcontainer::DevContainerResourceStatus> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || {
+        crate::ops::devcontainer::inspect_status(
+            &endpoint,
+            std::path::Path::new(&folder),
+            &config,
+            container_id.as_deref(),
+        )
+    })
+    .await
+}
+
 /// Disk usage per volume name (`docker system df -v`).
 #[command(trust = trusted)]
 pub async fn docker_volume_sizes(host: &Host, endpoint: DockerEndpoint) -> IdeResult<BTreeMap<String, String>> {
@@ -347,6 +368,7 @@ ide_command::domain!(
     docker_container_op,
     docker_container_stats,
     docker_container_top,
+    docker_devcontainer_status,
     docker_disconnect,
     docker_events,
     docker_image_history,
