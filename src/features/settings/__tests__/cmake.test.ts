@@ -7,6 +7,12 @@ describe("CMake settings", () => {
     expect(validateSettings({}).cmake).toEqual({});
     expect(validateSettings({ cmake: { profiles: [] } }).cmake.profiles).toEqual([]);
   });
+  it("keeps the preset choices and drops malformed ones", () => {
+    expect(
+      validateSettings({ cmake: { ignorePresets: true, enabledPresets: ["dev", 3], activeProfile: "dev" } }).cmake,
+    ).toEqual({ ignorePresets: true, enabledPresets: ["dev"], activeProfile: "dev" });
+    expect(validateSettings({ cmake: { ignorePresets: "yes" } }).cmake).toEqual({});
+  });
   it("preserves argument arrays and drops malformed argument values", () => {
     const cmakeArgs = ["-DMESSAGE=two words", '-DQUOTE="hello"', ""];
     const buildArgs = ["-j", "8", "--", "LABEL=it's a build"];

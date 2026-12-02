@@ -415,6 +415,8 @@ function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig
     out.extraJson = JSON.stringify({
       env: Object.entries(rc.env).map(([k, v]) => `${k}=${v}`),
       ...(swiftpm ? { swiftpm } : {}),
+      // The debugger of the CMake profile's toolchain (a MinGW gdb): the backend runs it.
+      ...(rc.params?.debugger ? { __adapterCommand: rc.params.debugger } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
   } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {
