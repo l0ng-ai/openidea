@@ -58,7 +58,7 @@ function overrideMenu(path: string): MenuItem[] {
   if (!langs.length) return [];
   const current = currentOverride(path);
   const items: MenuItem[] = [
-    { label: "Override File Type", run: () => openOverrideFileTypePopup(path, current ?? null, langs) },
+    { label: "Override File Type", run: (row) => openOverrideFileTypePopup(path, current ?? null, langs, row) },
   ];
   if (current)
     items.push({

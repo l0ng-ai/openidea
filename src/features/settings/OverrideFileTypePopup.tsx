@@ -16,20 +16,18 @@ const useOverridePopup = create<{ request: OverrideRequest | null }>(() => ({ re
 let seq = 0;
 
 /**
- * IDEA's Override File Type list popup, opened from a menu row: typing filters the languages,
- * Enter applies one.
+ * IDEA's Override File Type list popup, opened next to the menu `row`: typing filters the
+ * languages, Enter applies one.
  */
 export function openOverrideFileTypePopup(
   path: string,
   current: string | null,
   languages: readonly { id: string; name: string }[],
+  row?: HTMLElement,
 ): void {
   const options = languages.map((l) => ({ value: l.id, label: l.name, verbatim: true }));
-  // Next to the chosen row: the menu runs this inside the click or key event on that row
-  // (hovering highlights a row without focusing it, so focus can be on another one).
-  const target = window.event?.target;
-  const row = (target instanceof Element ? target.closest("[role='menuitem']") : null)?.getBoundingClientRect();
-  const anchor: PopupAnchor = row ? { x: row.right, y: row.top } : "center";
+  const rect = row?.getBoundingClientRect();
+  const anchor: PopupAnchor = rect ? { x: rect.right, y: rect.top } : "center";
   // Open once the menu has closed and given focus back, so the popup returns focus there.
   setTimeout(() => useOverridePopup.setState({ request: { path, current, languages: options, anchor, seq: ++seq } }));
 }

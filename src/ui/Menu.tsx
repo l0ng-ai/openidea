@@ -57,7 +57,8 @@ export type MenuItem =
       checked?: boolean;
       current?: boolean;
       danger?: boolean;
-      run?: () => void;
+      /** `row`: the menu row that ran it, for a popup that opens next to it. */
+      run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
@@ -82,7 +83,7 @@ interface Resolved {
   checked?: boolean;
   current?: boolean;
   danger?: boolean;
-  run?: () => void;
+  run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
   hint?: string;
   onActive?: () => void;
@@ -259,7 +260,7 @@ export function MenuList({
     }
     onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
-    else item!.run?.();
+    else item!.run?.(itemRefs.current[i] ?? undefined);
   };
 
   const cancelHover = () => {

@@ -64,7 +64,10 @@ function Workbench() {
 }
 
 /** Right-click the file, choose Override File Type: returns the popup's filter field. */
-async function openPopup(menu: "projectView" | "editorTab" = "projectView", hover = true) {
+async function openPopup(
+  menu: "projectView" | "editorTab" = "projectView",
+  how: "hover and click" | "click" | "hover and Enter" = "hover and click",
+) {
   render(<Workbench />);
   const owner = screen.getByRole("button", { name: "notes.txt" });
   owner.focus();
@@ -76,8 +79,10 @@ async function openPopup(menu: "projectView" | "editorTab" = "projectView", hove
   const row = screen.getByRole("menuitem", { name: "Override File Type" });
   row.getBoundingClientRect = () => new DOMRect(40, 200, 180, 24);
   // The pointer highlights the row without focusing it; a quick click can land before it does.
-  if (hover) fireEvent.pointerEnter(row, { clientX: 60, clientY: 210 });
-  fireEvent.click(row);
+  if (how !== "click") fireEvent.pointerEnter(row, { clientX: 60, clientY: 210 });
+  // Enter goes to the focused row, which hovering doesn't change.
+  if (how === "hover and Enter") fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  else fireEvent.click(row);
   return screen.findByLabelText("Filter languages");
 }
 
@@ -150,7 +155,13 @@ describe("Override File Type (#7553)", () => {
   });
 
   it("opens next to the clicked row while another row is still the active one", async () => {
-    await openPopup("projectView", false);
+    await openPopup("projectView", "click");
+    const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
+    expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
+  });
+
+  it("opens next to the hovered row chosen with Enter", async () => {
+    await openPopup("projectView", "hover and Enter");
     const anchored = floating.references.at(-1) as { getBoundingClientRect(): DOMRect };
     expect(anchored.getBoundingClientRect()).toMatchObject({ x: 220, y: 200 });
   });
