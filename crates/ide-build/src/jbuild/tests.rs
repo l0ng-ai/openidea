@@ -55,6 +55,75 @@ fn maven_resources_select_projects_by_coordinates_not_by_basedir() {
     assert_eq!(maven_project_selection(projects.iter()), "org.starry:cloud,org.starry:organ");
 }
 
+#[test]
+fn maven_compile_goal_overrides_apply_to_cached_models_and_can_be_removed() {
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{goal}@default-jar"), format!("{goal}@extra-jar")],
+        ..Default::default()
+    };
+    let cached: ProjectModel = serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
+    assert!(cached.unsupported(false, &[]).unwrap().contains(goal));
+    assert_eq!(cached.unsupported(false, &[goal.into()]), None);
+    assert_eq!(cached.unsupported(false, &[format!(" {goal} ")]), None);
+    assert!(cached.unsupported(false, &[]).unwrap().contains(goal));
+    assert_eq!(cached.other_compilers, project.other_compilers);
+}
+
+#[test]
+fn maven_compile_goal_overrides_match_exact_goals_and_keep_other_executions() {
+    let jar = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let kotlin = "org.jetbrains.kotlin:kotlin-maven-plugin:compile";
+    let mut project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{jar}@default-jar")],
+        ..Default::default()
+    };
+    for unmatched in [
+        "",
+        "*",
+        "org.apache.maven.plugins:maven-jar-plugin",
+        "maven-jar-plugin:jar",
+        "org.apache.maven.plugins:maven-jar-plugin:test-jar",
+        "org.apache.maven.plugins:*:jar",
+    ] {
+        assert!(project.unsupported(false, &[unmatched.into()]).is_some(), "{unmatched}");
+    }
+    project.other_compilers.push(format!("{kotlin}@compile"));
+    let reason = project.unsupported(false, &[jar.into()]).unwrap();
+    assert!(reason.contains(kotlin));
+    assert!(!reason.contains(jar));
+}
+
+#[test]
+fn maven_compile_goal_overrides_do_not_affect_gradle_or_other_safety_checks() {
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    let ignored = [goal.into()];
+    let mut project = ProjectModel {
+        artifact_id: "app".into(),
+        other_compilers: vec![format!("{goal}@default-jar")],
+        ..Default::default()
+    };
+    project.gradle_path = Some(":app".into());
+    assert!(project.unsupported(false, &ignored).is_some());
+    project.gradle_path = None;
+    project.problems.push("unresolved dependency".into());
+    assert!(project.unsupported(false, &ignored).unwrap().contains("unresolved dependency"));
+    project.problems.clear();
+    project.test_generators.push("org.example:generator:test@tests".into());
+    assert_eq!(project.unsupported(false, &ignored), None);
+    assert!(project.unsupported(true, &ignored).unwrap().contains("generates test sources"));
+    project.test_generators.clear();
+    project.main.compiler = Some(CompilerConfig { compiler_id: Some("eclipse".into()), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("eclipse"));
+    project.main.compiler = Some(CompilerConfig { multi_release_output: Some(true), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("multi-release"));
+    project.main.compiler =
+        Some(CompilerConfig { processor_path_error: Some("missing processor".into()), ..Default::default() });
+    assert!(project.unsupported(false, &ignored).unwrap().contains("missing processor"));
+}
+
 /// A JDK (`JAVA_HOME`) and Maven on the search path, else `None` (the test is skipped).
 fn tools() -> Option<(PathBuf, PathBuf)> {
     let home = std::env::var_os("JAVA_HOME").map(PathBuf::from).filter(|h| h.join("bin").is_dir())?;
@@ -177,6 +246,7 @@ impl Fixture {
             jar: Path::new(JAR),
             jar_version: "test",
             local_repo: None,
+            ignored_maven_compile_goals: &[],
             service: &self.service,
             jdk: &jdk,
         };
@@ -583,6 +653,7 @@ fn leaves_gradle_projects_with_other_compilers_to_gradle() {
         jar: Path::new(JAR),
         jar_version: "test",
         local_repo: None,
+        ignored_maven_compile_goals: &[],
         service: &f.service,
         jdk: &jdk,
     };

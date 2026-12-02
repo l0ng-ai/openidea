@@ -2136,6 +2136,8 @@ pub struct MavenSettings {
     pub active_profiles: String,
     /// Delegate IDE build/run actions to Maven: launches build with Maven (`javac`) instead of jdtls (ECJ).
     pub delegate_build: bool,
+    /// Maven goals (`groupId:artifactId:goal`) the IDE may skip in compile phases. Empty by default.
+    pub ignored_compile_goals: Vec<String>,
     /// Download `-sources.jar` of dependencies when the Java language server imports the
     /// project (jdtls `java.maven.downloadSources`). Off: sources are fetched on demand
     /// from a library class's Download Sources banner.
