@@ -160,7 +160,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
-| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.19; _Custom run configuration forms_)                      | no            |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -2628,7 +2628,7 @@ use an [overlay](#overlays) or a tool window.
 
 #### Custom run configuration forms
 
-With API 1.19 (`engines.openidea = "^1.19"`), `[[contributes.runConfigTypes]]`
+With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`
 contributes a run configuration type whose settings form in **Run | Edit
 Configurations…** is rendered by a package web page (`?openidea=run-config`):
 

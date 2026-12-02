@@ -59,6 +59,11 @@ it("routes plugin:<plugin>:<type> configs through pluginPrepareDebugRun and reta
         extraJson: expect.stringContaining('"/approved/python3"'),
       }),
     );
+    const launch = vi.mocked(ipc.debugStart).mock.calls[0] as unknown as [{ extraJson: string }];
+    expect(JSON.parse(launch[0].extraJson).__openideaPluginRun).toEqual({
+      config: customConfig,
+      program: "/approved/python3",
+    });
     expect(useDebug.getState().sessions[77]?.runConfig).toEqual(customConfig);
   } finally {
     dispose();

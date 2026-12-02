@@ -8206,7 +8206,7 @@ fn run_config_types_serve_web_pages_assets_and_view_messages() {
         r#"id = "jobs"
 name = "Custom Run"
 version = "0.1.0"
-engines.openidea = "^1.19"
+engines.openidea = "^1.20"
 wasm = "dist/plugin.wasm"
 activation = ["on-view:jobs", "on-command:*"]
 

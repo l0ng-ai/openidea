@@ -484,6 +484,9 @@ impl ProcessManager {
         }
         crate::detect::cmake::prepare(config, &cwd)?;
         let mut inv = invocation(config, &cwd);
+        if (options.plugin_authorized || approved.is_some()) && inv.shell {
+            return Err(IdeError::invalid("plugin run configurations must launch an executable directly"));
+        }
         let extras = &config.extras;
         if extras.emulate_terminal && extras.stdin_file.is_some() {
             return Err(IdeError::invalid("input cannot be redirected from a file when emulating a terminal"));

@@ -65,7 +65,7 @@
 //! [[contributes.runConfigTypes]]
 //! id = "tomcat"
 //! label = "SmartTomcat"            # shown in Add New Configuration and Edit Configurations
-//! web = "web/run-config.html"      # custom Run/Debug Configurations form (API 1.19)
+//! web = "web/run-config.html"      # custom Run/Debug Configurations form (API 1.20)
 //!
 //! [[contributes.fileIcons]]
 //! id = "drawing"
@@ -1081,11 +1081,11 @@ struct RunConfigTypeDecl {
 
 const RUN_CONFIG_HEIGHT: std::ops::RangeInclusive<u32> = 120..=1200;
 
-/// `[[contributes.runConfigTypes]]` (API 1.19): a custom Run/Debug Configurations
+/// `[[contributes.runConfigTypes]]` (API 1.20): a custom Run/Debug Configurations
 /// form rendered by a package web page (`openidea.runConfig`).
 pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: RunConfigTypeDecl = decode(RUN_CONFIG_TYPES, decl)?;
-    pkg.manifest.needs_api(&format!("contributes.{RUN_CONFIG_TYPES}"), 19)?;
+    pkg.manifest.needs_api(&format!("contributes.{RUN_CONFIG_TYPES}"), 20)?;
     validate_item_id(&d.id, "run config type id")?;
     let what = format!("run config type {:?}", d.id);
     for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS] {
@@ -2020,7 +2020,7 @@ modal = false",
         let minimal = r#"id = "acme.tomcat"
 name = "Tomcat"
 version = "0.1.0"
-engines.openidea = "^1.19"
+engines.openidea = "^1.20"
 
 [[contributes.runConfigTypes]]
 id = "smart-tomcat"
@@ -2072,7 +2072,7 @@ title = \"Prepare\"\n"
         );
 
         for (bad, error) in [
-            (minimal.replace("^1.19", "^1.18"), "1.19"),
+            (minimal.replace("^1.20", "^1.19"), "1.20"),
             (minimal.replace(r#"label = "SmartTomcat""#, r#"label = " ""#), "`label`"),
             (format!("{minimal}layout = \"modal\"\n"), "`layout`"),
             (format!("{minimal}height = 119\n"), "120–1200"),

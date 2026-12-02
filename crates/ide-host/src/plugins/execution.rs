@@ -627,6 +627,9 @@ pub(crate) fn plugin_run_config_owner(config: &ide_run::RunConfig) -> IdeResult<
         .and_then(|s| s.split_once(':'))
         .map_or(config.id.as_str(), |(_, rest)| rest);
     if config.kind == "plugin" || raw_id.starts_with(ide_run::EXTERNAL_PREFIX) {
+        if config.kind != "plugin" {
+            return Err(IdeError::invalid("plugin detection id requires a plugin configuration kind"));
+        }
         let Some((plugin, config_id)) = raw_id.strip_prefix(ide_run::EXTERNAL_PREFIX).and_then(|s| s.split_once(':'))
         else {
             return Err(IdeError::invalid("invalid plugin run configuration"));
@@ -1088,6 +1091,11 @@ impl PluginHost {
         let Some((plugin, root, program)) = origin else {
             return Ok((previous, false, None));
         };
+        if !matches!(plugin_run_config_owner(config)?, Some(PluginRunConfigOwner::Detected { plugin: owner, .. }) if owner == plugin)
+            || root.as_deref().is_some_and(|root| root != project_root)
+        {
+            return Err(IdeError::invalid("plugin operation does not match its run configuration"));
+        }
         let loaded = self.get(&plugin)?;
         if !loaded.status().is_live() {
             return Err(IdeError::new(
@@ -1096,6 +1104,11 @@ impl PluginHost {
             ));
         }
         let has_target = config.extras.target.as_deref().is_some_and(|t| !t.is_empty());
+        validate_plugin_run_args(&config.args)?;
+        validate_plugin_run_env(&config.env)?;
+        if !has_target {
+            config.cwd = validate_plugin_cwd(project_root, config.cwd.as_ref())?;
+        }
         let binary = self.program_for_project(&plugin, &program, root.as_deref())?;
         config.command = if has_target { program } else { binary.to_string_lossy().into_owned() };
         config.detected = false;
