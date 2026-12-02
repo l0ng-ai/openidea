@@ -606,12 +606,21 @@ export function applyStatus(
   }
 }
 
+/**
+ * The lines of development of working copies of other systems (Subversion), as last read: they
+ * are on the server, so lists refreshed with the status (the log's filters, the branch popup's
+ * repositories) reuse them instead of asking the server, and its login, again. Read anew when
+ * the user opens a branch list ([`loadBranches`]).
+ */
+export const otherSystemLines = new Map<string, Branch[]>();
+
 export async function loadBranches(): Promise<Branch[]> {
   const { roots, unavailableRoots } = useVcs.getState();
   if (roots.length === 0 && unavailableRoots.length > 0) return [];
   const gen = projectGeneration;
   const repo = currentRepo();
   const branches = await call(commands.vcsBranches(repo));
+  if (repo && vcsKindOf(repo) !== "git") otherSystemLines.set(repo, branches);
   if (gen === projectGeneration && repo === currentRepo() && useVcs.getState().roots.length > 0) {
     useVcs.setState({ branches, branchesLoaded: true });
   }

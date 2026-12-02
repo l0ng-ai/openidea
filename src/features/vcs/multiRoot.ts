@@ -2,6 +2,7 @@
 import type { Branch, Commit } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import type { GraphCommit } from "./graph";
+import { otherSystemLines, vcsKindOf } from "./store";
 
 export type RepoCommit = Commit & {
   repo?: string | null;
@@ -53,9 +54,15 @@ export function mergeRepoLogs(streams: readonly RepoCommit[][], limit: number): 
 }
 
 export async function branchesByRepo(roots: readonly string[]): Promise<Record<string, Branch[]>> {
-  return Object.fromEntries(
-    await Promise.all(
-      roots.map(async (root) => [root, await call(commands.vcsBranches(root)).catch(() => [] as Branch[])] as const),
-    ),
-  );
+  const read = async (root: string): Promise<Branch[]> => {
+    // Another system's lines are on its server: read once, then as last read (`loadBranches`
+    // reads them anew when the user opens a branch list).
+    const other = vcsKindOf(root) !== "git";
+    const kept = other ? otherSystemLines.get(root) : undefined;
+    if (kept) return kept;
+    const branches = await call(commands.vcsBranches(root)).catch(() => [] as Branch[]);
+    if (other) otherSystemLines.set(root, branches);
+    return branches;
+  };
+  return Object.fromEntries(await Promise.all(roots.map(async (root) => [root, await read(root)] as const)));
 }
