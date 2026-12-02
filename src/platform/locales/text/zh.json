@@ -12001,5 +12001,6 @@
   "Remove from Solution '{name}'": "从解决方案 '{name}' 中移除",
   "Analyzers": "分析器",
   "The project was not added to the solution": "项目未添加到解决方案",
-  "The solution already contains a project with the same name as {names}.": "解决方案中已有与 {names} 同名的项目。"
+  "The solution already contains a project with the same name as {names}.": "解决方案中已有与 {names} 同名的项目。",
+  "Language server updates are available": "语言服务器有可用更新"
 }
