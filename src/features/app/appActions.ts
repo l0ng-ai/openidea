@@ -56,13 +56,16 @@ export function editCommand(command: "undo" | "redo" | "cut" | "copy" | "paste" 
       const view = focused instanceof HTMLElement ? EditorView.findFromDOM(focused) : null;
       const selection = view && view.contentDOM === focused ? view.state.selection : undefined;
       return readClipboardPlainText().then((text) => {
-        if (view && selection?.ranges.some((range) => !range.empty)) {
-          // CodeMirror owns the selection, including Vim's Visual range. Replace it in
-          // one transaction so any cursor update sees the finished paste.
-          if (text && focused === document.activeElement && view.state.selection.eq(selection) && !view.state.readOnly)
-            view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
+        // A Windows clipboard's "\r\n" becomes two line breaks through insertText, and one
+        // transaction per line through the editor: paste the line feeds alone.
+        const plain = text.replace(/\r\n?/g, "\n");
+        if (view && selection) {
+          // CodeMirror owns the caret, including Vim's Insert mode and its Visual range.
+          // Replace it in one transaction so any cursor update sees the finished paste.
+          if (plain && focused === document.activeElement && view.state.selection.eq(selection) && !view.state.readOnly)
+            view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
         } else {
-          document.execCommand("insertText", false, text);
+          document.execCommand("insertText", false, plain);
         }
       });
     }

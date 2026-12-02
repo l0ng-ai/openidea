@@ -451,6 +451,7 @@ lsp_format                                   trusted            project_host bin
 lsp_format_text                              trusted            project_host bindings async
 lsp_goto                                     trusted            project_host bindings async
 lsp_goto_implementation                      trusted            project_host bindings async
+lsp_gotos                                    trusted            project_host bindings async
 lsp_hierarchy_members                        trusted            project_host bindings async
 lsp_hierarchy_refactor                       trusted            project_host bindings async
 lsp_hover                                    trusted            project_host bindings async
@@ -719,13 +720,13 @@ scope_files                                  always             project_host bin
 sdk_container_python                         trusted            project_host bindings async
 sdk_container_python_refresh                 trusted            project_host bindings async
 sdk_detect                                   outside_restricted project_host bindings async
-sdk_flutter_at                               trusted            project_host bindings async
-sdk_jdk_at                                   trusted            project_host bindings async
-sdk_locate_tools                             trusted            project_host bindings async
+sdk_flutter_at                               outside_restricted project_host bindings async
+sdk_jdk_at                                   outside_restricted project_host bindings async
+sdk_locate_tools                             outside_restricted project_host bindings async
 sdk_php_composer_install                     trusted            project_host bindings async
 sdk_php_effective                            trusted            project_host bindings sync
 sdk_php_language_level                       trusted            project_host bindings async
-sdk_php_xdebug                               trusted            project_host bindings async
+sdk_php_xdebug                               outside_restricted project_host bindings async
 sdk_project_libraries                        trusted            project_host bindings async
 sdk_python_create_venv                       outside_restricted project_host bindings async
 sdk_python_effective                         trusted            project_host bindings async
@@ -1010,6 +1011,7 @@ workspace_discover_projects                  always             desktop      bin
 workspace_update                             always             desktop      bindings async
 wsl_distros                                  always             desktop      bindings async
 wsl_resolve                                  always             desktop      bindings sync
+xcode_app_icon                               always             desktop      bindings async
 xcode_bsp_generate                           trusted            project_host bindings async
 xcode_bsp_setup                              trusted            project_host bindings sync
 xcode_delete_derived_data                    trusted            project_host bindings async

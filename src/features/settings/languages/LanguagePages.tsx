@@ -6,7 +6,7 @@
 import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { call, commands, type FlutterVersion, type Sdk } from "@/platform/ipc";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
@@ -15,6 +15,7 @@ import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
+import { mavenHomeProblem } from "./mavenHome";
 import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
 
@@ -538,6 +539,8 @@ export function MavenPage() {
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
   const [threads, setThreads] = useSetting<string>("languages.java.maven.threads");
   const threadsInvalid = !!threads?.trim() && !isMavenThreadCount(threads);
+  const root = useProject((s) => s.project?.root);
+  const validateMavenHome = useCallback((path: string) => mavenHomeProblem(path, root), [root]);
   const [activeProfiles, setActiveProfiles] = useSetting<string>("languages.java.maven.activeProfiles");
   const id = useId();
   return (
@@ -587,6 +590,7 @@ export function MavenPage() {
           directory
           browseTitle="Select Maven Home Directory"
           aria-label="Maven home path"
+          validate={validateMavenHome}
           hint="Runs sync, builds and Maven run configurations. A chosen home is used instead of the project's mvnw. Bypassed while the Maven daemon is enabled."
         />
         <PathInput

@@ -1,6 +1,7 @@
 import type { Commit } from "@/bindings";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ commits: [] as Commit[], details: vi.fn(), diff: vi.fn(), invalidate: vi.fn() }));
@@ -103,6 +104,23 @@ afterEach(async () => {
 });
 
 describe("log controls", () => {
+  it("leaves the Commits list with one Tab, past the graph controls", async () => {
+    api.commits = Array.from({ length: 25 }, (_, i) => c(`c${i}`, i < 24 ? [`c${i + 1}`] : []));
+    render(
+      <>
+        <LogView />
+        <button type="button">After</button>
+      </>,
+    );
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    await waitFor(() =>
+      expect(within(list).getAllByRole("button", { name: /branch|fragment/ }).length).toBeGreaterThan(0),
+    );
+    list.focus();
+    await userEvent.tab();
+    expect(list.contains(document.activeElement)).toBe(false);
+  });
+
   it("keeps a pending text edit with its original view when focus changes before the debounce", async () => {
     const other = openLogTab("log", "Other");
     selectGitTab("log");

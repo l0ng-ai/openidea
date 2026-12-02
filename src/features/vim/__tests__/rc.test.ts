@@ -215,7 +215,7 @@ describe(":action ids", () => {
 
 describe("source", () => {
   it("applies the sourced file in place, sharing the leader", () => {
-    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset number\nnmap <leader>a b']]);
+    const sources = new Map([["~/.vimrc", 'let mapleader = ","\nset textwidth=80\nset hlsearch\nnmap <leader>a b']]);
     const { commands, ignored } = parseVimrc("nmap x y\nsource ~/.vimrc\nnmap <leader>c d", sources);
     expect(commands).toEqual([
       { kind: "map", mode: "normal", noremap: false, lhs: "x", rhs: "y" },
@@ -224,7 +224,7 @@ describe("source", () => {
       { kind: "map", mode: "normal", noremap: false, lhs: ",c", rhs: "d" },
     ]);
     expect(ignored).toEqual([
-      { file: "~/.vimrc", line: 3, text: "set number", reason: "option not supported: number" },
+      { file: "~/.vimrc", line: 3, text: "set hlsearch", reason: "option not supported: hlsearch" },
     ]);
   });
 

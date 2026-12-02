@@ -36,10 +36,20 @@ function storedSimulator(root: string): string | null {
   }
 }
 
-/** The toolbar's simulator: the chosen one while listed, else the first (booted ones come first). */
+/**
+ * The toolbar's simulator: the chosen one while listed, else the backend's default
+ * (`pick_simulator`): a booted simulator, then the newest iPhone. The list comes booted first,
+ * then newest runtime first.
+ */
 export function currentIosSimulator(state = useIosSimulators.getState()): IosSimulator | null {
   const list = state.list ?? [];
-  return list.find((s) => s.udid === state.preferred) ?? list[0] ?? null;
+  return (
+    list.find((s) => s.udid === state.preferred) ??
+    list.find((s) => !s.physical && s.state === "Booted") ??
+    list.find((s) => !s.physical && s.name.startsWith("iPhone")) ??
+    list[0] ??
+    null
+  );
 }
 
 /**
