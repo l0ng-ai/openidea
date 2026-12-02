@@ -804,6 +804,7 @@ impl LspManager {
             if !out.iter().any(|s| s.id == server.id)
                 && server.running().is_some_and(|run| run.documents.read().opens(language.as_str(), path))
             {
+                server.add_language(language);
                 out.push(server.clone());
             }
         }

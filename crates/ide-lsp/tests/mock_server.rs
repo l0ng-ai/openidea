@@ -9358,6 +9358,9 @@ async fn a_server_is_sent_the_documents_it_registers_a_selector_for() {
     // Its own server keeps the documents, and one the selector doesn't name stays with it alone.
     assert!(own.docs.lock().contains_key(&uri_of(&after)) && own.docs.lock().contains_key(&uri_of(&unrelated)));
     assert!(!fw.docs.lock().contains_key(&uri_of(&unrelated)));
+    // The server list names the language among the ones it serves.
+    let served = h.mgr.servers().into_iter().find(|s| s.name == "fw").unwrap().languages;
+    assert!(served.contains(&data), "{served:?}");
 
     // Taken back: later documents are not sent, and hover in its own language still is asked.
     let gone: Vec<Value> = registrations.iter().map(|r| json!({ "id": r["id"], "method": r["method"] })).collect();
