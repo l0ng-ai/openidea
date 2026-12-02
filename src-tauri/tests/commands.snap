@@ -451,6 +451,7 @@ lsp_format                                   trusted            project_host bin
 lsp_format_text                              trusted            project_host bindings async
 lsp_goto                                     trusted            project_host bindings async
 lsp_goto_implementation                      trusted            project_host bindings async
+lsp_gotos                                    trusted            project_host bindings async
 lsp_hierarchy_members                        trusted            project_host bindings async
 lsp_hierarchy_refactor                       trusted            project_host bindings async
 lsp_hover                                    trusted            project_host bindings async

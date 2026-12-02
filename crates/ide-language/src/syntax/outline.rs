@@ -143,6 +143,10 @@ struct Raw {
     visibility: Option<Visibility>,
     /// Rust `impl Trait for Type`: members take the trait's visibility.
     trait_impl: bool,
+    /// Rust `impl Trait for Type`: the trait's own name in the header.
+    implements: Option<ide_core::Range>,
+    /// Rust `impl [Trait for] Type`: the implementing type's own name in the header.
+    self_type: Option<ide_core::Range>,
     /// Base names of a class definition (empty where the grammar has none).
     bases: Vec<String>,
 }
@@ -227,6 +231,12 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
             detail: detail.map(|d| clean(node_text(&d, text), 80)).filter(|d| !d.is_empty()),
             visibility: explicit_visibility(&node, text),
             trait_impl,
+            implements: trait_.map(|t| trait_name(t)).map(|n| idx.range(n.start_byte(), n.end_byte())),
+            self_type: (kind == ItemKind::Impl)
+                .then(|| node.child_by_field_name("type"))
+                .flatten()
+                .map(|t| trait_name(t))
+                .map(|n| idx.range(n.start_byte(), n.end_byte())),
             // The index needs every class's bases; Python is the grammar that has them.
             bases: match kind {
                 ItemKind::Symbol(SymbolKind::Class) if g.spec.name == "python" => {
@@ -304,6 +314,8 @@ pub(crate) fn outline(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) ->
             selection_range: b.raw.sel,
             children: b.children.into_iter().map(convert).collect(),
             visibility: b.visibility,
+            implements: b.raw.implements,
+            self_type: b.raw.self_type,
         }
     }
     collect(g, q, tree, text).into_iter().map(convert).collect()
@@ -398,6 +410,21 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
     out
 }
 
+/// The innermost name of a trait or type path: `fmt::Display<T>` -> `Display`, `&mut Foo<T>` -> `Foo`.
+fn trait_name(mut node: Node) -> Node {
+    loop {
+        let next = match node.kind() {
+            "generic_type" | "reference_type" => node.child_by_field_name("type"),
+            "scoped_type_identifier" | "scoped_identifier" => node.child_by_field_name("name"),
+            _ => None,
+        };
+        match next {
+            Some(n) => node = n,
+            None => return node,
+        }
+    }
+}
+
 /// Visibility spelled out by a modifier child (`visibility_modifier`, `modifiers`,
 /// `accessibility_modifier`, ...) of the declaration.
 fn explicit_visibility(node: &Node, text: &str) -> Option<Visibility> {
@@ -488,6 +515,34 @@ pub fn merge_visibility(target: &mut [OutlineItem], source: &[OutlineItem]) {
         for i in items {
             if i.visibility.is_none() {
                 i.visibility = map.get(&(i.selection_range.start, i.name.clone())).copied();
+            }
+            apply(&mut i.children, map);
+        }
+    }
+    let mut map = HashMap::new();
+    index(source, &mut map);
+    if !map.is_empty() {
+        apply(target, &map);
+    }
+}
+
+/// Copies the trait and self type ranges of syntax-tree `impl` items onto language-server
+/// items starting at the same identifier (rust-analyzer selects the self type).
+pub fn merge_impl_traits(target: &mut [OutlineItem], source: &[OutlineItem]) {
+    type Ranges = (Option<ide_core::Range>, Option<ide_core::Range>);
+    fn index(items: &[OutlineItem], out: &mut HashMap<ide_core::Pos, Ranges>) {
+        for i in items {
+            if i.implements.is_some() || i.self_type.is_some() {
+                out.insert(i.selection_range.start, (i.implements, i.self_type));
+            }
+            index(&i.children, out);
+        }
+    }
+    fn apply(items: &mut [OutlineItem], map: &HashMap<ide_core::Pos, Ranges>) {
+        for i in items {
+            if let Some((implements, self_type)) = map.get(&i.selection_range.start) {
+                i.implements = i.implements.or(*implements);
+                i.self_type = i.self_type.or(*self_type);
             }
             apply(&mut i.children, map);
         }
