@@ -53,6 +53,7 @@ import {
   type FileRef,
   type IdeContext,
 } from "./composerModel";
+import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
 import {
   EMPTY_ORGANIZE,
@@ -354,6 +355,14 @@ export const composerDraft = (key: string) =>
   taskWindowDraft(key) ?? useAgents.getState().composers.get(key) ?? emptyDraft();
 
 export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
+  if (patch.text !== undefined || patch.images !== undefined) {
+    const draft = composerDraft(key);
+    const images = retainedImages(patch.text ?? draft.text, patch.images ?? draft.images);
+    const imageSequence = highestImageNumber(images, draft.imageSequence);
+    if (images !== draft.images || imageSequence) {
+      patch = { ...patch, images, ...(imageSequence && { imageSequence }) };
+    }
+  }
   if (updateTaskWindowDraft(key, patch)) {
     useAgents.setState({ lastComposer: key });
     return;
@@ -1787,10 +1796,7 @@ export async function forkTask(task: string, turns: number | null): Promise<stri
 /** Puts a message back in the task's composer, above anything typed meanwhile. */
 function restoreComposer(task: string, text: string, images: AgentImage[]) {
   const current = composerDraft(task);
-  updateComposer(task, {
-    text: current.text ? `${text}\n${current.text}` : text,
-    images: [...images, ...current.images],
-  });
+  updateComposer(task, prependImagePrompt(current, { text, images }));
   focusComposer(task);
 }
 
@@ -1896,9 +1902,8 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     return isMentioned(item.prompt.text, rel) ? { path, rel } : { path, rel: basename(path), attached: true };
   });
   updateComposer(task, {
-    text: current.text ? `${item.prompt.text}\n${current.text}` : item.prompt.text,
+    ...prependImagePrompt(current, item.prompt),
     files: [...files, ...current.files],
-    images: [...item.prompt.images, ...current.images],
   });
 }
 
