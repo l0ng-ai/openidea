@@ -286,19 +286,27 @@ mod tests {
     fn bundled_settings_leave_type_hints_to_the_switch() {
         let reg = ide_language::LanguageRegistry::load(None).unwrap();
         for language in ["typescript", "javascript", "typescriptreact", "javascriptreact", "vue"] {
-            let Some(lang) = reg.get(&ide_core::LanguageId::new(language)) else { continue };
-            for server in lang.language_servers.iter().filter(|s| SERVERS.contains(&s.name.as_str())) {
+            let lang = reg.get(&ide_core::LanguageId::new(language)).unwrap();
+            let vtsls = lang.language_servers.iter().find(|s| s.name == "vtsls").unwrap();
+            let options = serde_json::to_value(&vtsls.initialization_options).unwrap();
+            for section in ["typescript", "javascript"] {
+                assert_eq!(options[section]["inlayHints"]["enumMemberValues"]["enabled"], true, "{language}");
+            }
+            if language == "vue" {
+                continue;
+            }
+            let fallback = lang.language_servers.iter().find(|s| s.name == "typescript-language-server").unwrap();
+            for enabled in [true, false] {
                 let mut settings = Settings::default();
-                settings.editor.inlay.js_ts_types = false;
-                let mut cfg = server.clone();
+                settings.editor.inlay.js_ts_types = enabled;
+                let mut cfg = fallback.clone();
                 configure_inlay_hints(&mut cfg, &settings);
                 let s = cfg.settings.unwrap();
                 for section in ["typescript", "javascript"] {
                     let hints = &s[section]["inlayHints"];
-                    let off = hints
-                        .get("includeInlayVariableTypeHints")
-                        .map_or_else(|| hints["variableTypes"]["enabled"] == json!(false), |v| v == &json!(false));
-                    assert!(off, "{language} / {}: {hints}", server.name);
+                    assert_eq!(hints["includeInlayVariableTypeHints"], enabled, "{language} / {section}");
+                    assert_eq!(hints["includeInlayPropertyDeclarationTypeHints"], enabled, "{language} / {section}");
+                    assert_eq!(hints["includeInlayEnumMemberValueHints"], true, "{language} / {section}");
                 }
             }
         }

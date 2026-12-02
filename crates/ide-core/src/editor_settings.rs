@@ -714,6 +714,19 @@ mod folding_tests {
 }
 
 #[cfg(test)]
+mod inlay_hints_tests {
+    use super::InlayHintsSettings;
+
+    #[test]
+    fn existing_settings_enable_js_ts_type_hints_by_default() {
+        let settings: InlayHintsSettings = serde_json::from_str(r#"{"parameters":false}"#).unwrap();
+        assert!(settings.types);
+        assert!(settings.js_ts_types);
+        assert!(!settings.parameters);
+    }
+}
+
+#[cfg(test)]
 mod sticky_lines_tests {
     use super::CodeEditingSettings;
 

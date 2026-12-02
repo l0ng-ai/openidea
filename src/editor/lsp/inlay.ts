@@ -89,10 +89,16 @@ class InlayWidget extends WidgetType {
     return (
       a.label === b.label &&
       a.kind === b.kind &&
+      a.tooltip === b.tooltip &&
       a.paddingLeft === b.paddingLeft &&
       a.paddingRight === b.paddingRight &&
       (a.parts?.length ?? 0) === (b.parts?.length ?? 0) &&
-      (a.parts ?? []).every((p, i) => p.location?.path === b.parts[i]?.location?.path && p.value === b.parts[i]?.value)
+      (a.parts ?? []).every(
+        (p, i) =>
+          p.location?.path === b.parts[i]?.location?.path &&
+          p.value === b.parts[i]?.value &&
+          p.tooltip === b.parts[i]?.tooltip,
+      )
     );
   }
   toDOM(view: EditorView) {

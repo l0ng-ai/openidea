@@ -86,6 +86,29 @@ describe("background inlay hints", () => {
     expect(shown(view)).toBe(1);
   });
 
+  it("updates hint and part tooltips while keeping the full truncated label", async () => {
+    const label = ": " + "InferredType".repeat(5);
+    const withTooltips = (tooltip: string, partTooltip: string) => ({
+      ...hint,
+      label,
+      tooltip,
+      parts: [{ value: label, tooltip: partTooltip, location: null }],
+    });
+    ipc.lspInlayHints.mockResolvedValue(ok([withTooltips("Old hint", "Old part")]));
+    const view = editor();
+    await afterPass();
+    const widget = () => view.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!;
+    expect(widget().title).toBe(`${label}\n\nOld hint`);
+    expect(widget().querySelector("span")!.title).toBe(`${label}\n\nOld part`);
+
+    ipc.lspInlayHints.mockResolvedValue(ok([withTooltips("New hint", "New part")]));
+    view.dispatch({ changes: { from: view.state.doc.length, insert: " " } });
+    await afterPass();
+    expect(widget().textContent).toHaveLength(MAX_LABEL_LENGTH);
+    expect(widget().title).toBe(`${label}\n\nNew hint`);
+    expect(widget().querySelector("span")!.title).toBe(`${label}\n\nNew part`);
+  });
+
   it("keeps the shown hints while the server is busy answering empty, and clears once it settles", async () => {
     ipc.lspInlayHints.mockResolvedValue(ok([hint]));
     const view = editor();
