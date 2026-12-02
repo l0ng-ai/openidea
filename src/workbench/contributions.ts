@@ -1784,6 +1784,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     // What only Subversion has.
     ...(svn
       ? [
+          action("svn.merge", "Merge From…"),
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
