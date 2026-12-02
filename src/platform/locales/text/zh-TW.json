@@ -9626,5 +9626,18 @@
   "unsupported manifest": "不支援的清單格式",
   "Plugins installed by each agent harness, grouped by harness and scope. Changes update the harness's own configuration without staging or converting plugin files.": "依代理與作用域顯示各代理原生安裝的外掛。變更會寫入目標代理自己的設定，不會暫存或轉換外掛檔案。",
   "Replace the existing plugin directory": "取代既有的外掛目錄",
-  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 僅能為單一儲存庫啟用來自外掛市場的外掛。"
+  "Copilot enables plugins for one repository only when they come from a marketplace.": "Copilot 僅能為單一儲存庫啟用來自外掛市場的外掛。",
+  "Add Existing Project": "加入現有專案",
+  "Could not add the project to the solution": "無法將專案加入方案",
+  "Could not remove the project from the solution": "無法從方案中移除專案",
+  "Add Project Reference": "加入專案參考",
+  "Could not add the project reference": "無法加入專案參考",
+  "Could not remove the project reference": "無法移除專案參考",
+  "Add Existing Project…": "加入現有專案…",
+  "Add Project Reference…": "加入專案參考…",
+  "Remove Project Reference": "移除專案參考",
+  "Remove from Solution": "從方案中移除",
+  "Add Existing Project to Solution": "將現有專案加入方案",
+  "Remove Project from Solution": "從方案中移除專案",
+  "Remove from Solution '{name}'": "從方案 '{name}' 中移除"
 }
