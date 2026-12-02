@@ -1124,6 +1124,11 @@ export async function startSession(
   }
 }
 
+/** Names the run a session debugs, once that run has started: Stop then ends it too. */
+export function linkProcess(id: DebugSessionId, process: RunId) {
+  patch(id, { process });
+}
+
 /** Stops an associated Run process through its owner, which records the user's stop intent. */
 export async function stopAssociatedProcess(process: RunId): Promise<void> {
   if (getAction("run.stopProcess")) await executeAction("run.stopProcess", process);

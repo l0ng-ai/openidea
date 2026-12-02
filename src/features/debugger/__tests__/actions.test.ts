@@ -42,6 +42,7 @@ const ipc = vi.hoisted(() => {
       ok({ address: reference, data: Array<number>(count).fill(offset & 0xff), unreadableBytes: 0 }),
     ),
     debugStart: vi.fn((_launch: { extraJson: string | null }) => ok(42)),
+    debugStop: vi.fn((_session: number) => ok(null)),
     debugSetBreakpoints: vi.fn(() => ok([])),
     debugBreakpointStates: vi.fn(() => ok([])),
     sdkPhpEffective: vi.fn(() => ok<string | null>("/opt/php81/bin/php")),
@@ -814,6 +815,47 @@ it("links an attach to the run it debugs, so the run's thread dumps go through t
   const { __openideaRun: run, ...linked } = extra(0);
   expect(run).toBe(31);
   expect(extra(1)).toEqual(linked);
+});
+
+it("listens for Xdebug before starting a PHP run in a container, then follows that run", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  ipc.debugStop.mockClear();
+  const order: string[] = [];
+  ipc.debugStart.mockImplementationOnce((_launch: { extraJson: string | null }) => {
+    order.push("listen");
+    return ipc.ok(42);
+  });
+  const listen = {
+    name: "app",
+    adapter: "php-debug",
+    port: 41777,
+    mounts: [
+      ["/var/www/html", "/p"],
+      ["/var/www/shared", "/q"],
+    ],
+  };
+  await executeAction("debug.attach", {
+    ...listen,
+    startProcess: async () => {
+      order.push("run");
+      return 31;
+    },
+  });
+  expect(order).toEqual(["listen", "run"]);
+  const launch = ipc.debugStart.mock.calls[0]![0] as unknown as { adapter: string; request: string; extraJson: string };
+  expect(launch).toMatchObject({ adapter: "php-debug", request: "launch" });
+  expect(JSON.parse(launch.extraJson)).toEqual({
+    port: 41777,
+    pathMappings: { "/var/www/html": "/p", "/var/www/shared": "/q" },
+  });
+  expect(useDebug.getState().sessions[42]?.process, "Stop ends the run too").toBe(31);
+  expect(ipc.debugStop).not.toHaveBeenCalled();
+
+  // A run that did not start leaves nothing listening.
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 43 } as never);
+  await executeAction("debug.attach", { ...listen, startProcess: async () => null });
+  expect(ipc.debugStop).toHaveBeenCalledWith(43);
 });
 
 it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {

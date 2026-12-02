@@ -74,6 +74,8 @@ import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch"
 import { attachConfig } from "./attach";
 import {
   isTargetAttach,
+  isXdebugListen,
+  xdebugListenConfig,
   isRemoteConfig,
   targetAttachConfig,
   REMOTE_JVM,
@@ -100,6 +102,7 @@ import {
   startPreparedSession,
   stopSession,
   stopAssociatedProcess,
+  linkProcess,
   stopTarget,
   useDebug,
   type DebugSession,
@@ -760,6 +763,18 @@ export function registerDebugActions(): () => void {
           (async () => {
             const root = useProject.getState().project?.root;
             if (!root) return;
+            if (isXdebugListen(arg)) {
+              // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
+              const listening = await startSession(xdebugListenConfig(arg, root), {
+                runConfig: arg.runConfig,
+                rerunnable: false,
+              });
+              if (listening == null) return;
+              const started = await arg.startProcess().catch(() => null);
+              if (started == null) await stopSession(listening, { stopProcess: false });
+              else linkProcess(listening, started);
+              return;
+            }
             let launch: LaunchConfig;
             if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);
