@@ -110,7 +110,9 @@ export function indexedMarkers(path: string): Extension {
     INDEXED_MARKERS_THEME,
     ViewPlugin.fromClass(
       class {
-        last: FileMarkers | undefined;
+        /** The entry the field shows (null: none yet, or icons or settings changed). The field maps
+         * its markers through edits, so the same entry is never placed again on an edited text. */
+        applied: FileMarkers | undefined | null = null;
         queued = false;
         disposed = false;
         generation = 0;
@@ -121,13 +123,13 @@ export function indexedMarkers(path: string): Extension {
         constructor(readonly view: EditorView) {
           this.off = usePluginMarkers.subscribe(() => this.schedule());
           this.offIcons = onMarkerIconsChanged(() => {
-            this.last = undefined;
+            this.applied = null;
             this.schedule();
           });
           this.unwatch = watchPluginMarkers(path);
           this.prefs = useProject.subscribe((s, prev) => {
             if (s.settings !== prev.settings) {
-              this.last = undefined;
+              this.applied = null;
               this.schedule();
             }
           });
@@ -136,8 +138,10 @@ export function indexedMarkers(path: string): Extension {
         update(update: ViewUpdate) {
           const appearanceChanged =
             update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false);
-          if (appearanceChanged) this.schedule();
-          if (update.docChanged || appearanceChanged) this.last = undefined;
+          if (appearanceChanged) {
+            this.applied = null;
+            this.schedule();
+          }
         }
         schedule() {
           if (this.queued || this.disposed) return;
@@ -149,12 +153,12 @@ export function indexedMarkers(path: string): Extension {
         }
         refresh() {
           const entry = usePluginMarkers.getState().entries.get(path);
-          if (entry && entry === this.last) return;
-          this.last = entry;
+          if (entry === this.applied) return;
           const doc = this.view.state.doc;
           const generation = ++this.generation;
           void resolveIcons(entry).then((icons) => {
             if (this.disposed || generation !== this.generation || this.view.state.doc !== doc) return;
+            this.applied = entry;
             this.view.dispatch({ effects: setMarkers.of(markersOf(this.view, entry, icons)) });
           });
         }

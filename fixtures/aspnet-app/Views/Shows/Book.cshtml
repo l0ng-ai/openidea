@@ -1,0 +1,24 @@
+@model BookingForm
+@{
+    ViewData["Title"] = $"Book {Model.Show.Title}";
+}
+
+<h1>Book <a asp-action="Details" asp-route-id="@Model.Show.Slug">@Model.Show.Title</a></h1>
+
+<form asp-action="Book" asp-route-id="@Model.Show.Slug" method="post" class="booking">
+    <div asp-validation-summary="ModelOnly" class="errors"></div>
+
+    <label asp-for="Order.Name"></label>
+    <input asp-for="Order.Name" autocomplete="name" />
+    <span asp-validation-for="Order.Name"></span>
+
+    <label asp-for="Order.Email"></label>
+    <input asp-for="Order.Email" autocomplete="email" />
+    <span asp-validation-for="Order.Email"></span>
+
+    <label asp-for="Order.Quantity"></label>
+    <input asp-for="Order.Quantity" min="1" max="10" />
+    <span asp-validation-for="Order.Quantity"></span>
+
+    <button type="submit">Book</button>
+</form>
