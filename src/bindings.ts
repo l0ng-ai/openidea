@@ -1704,6 +1704,13 @@ export const commands = {
 	pluginStatusItems: () => __TAURI_INVOKE<PluginStatusItem_Serialize[]>("plugin_status_items"),
 	/**  Routes this window's plugin events to `on_event` (replaces an earlier subscription). */
 	pluginSubscribe: (onEvent: Channel<PluginEvent_Deserialize>) => __TAURI_INVOKE<void>("plugin_subscribe", { onEvent }),
+	/**  Languages that have a syntax-decoration provider. Does not load plugin code. */
+	pluginSyntaxDecorationLanguages: () => __TAURI_INVOKE<string[]>("plugin_syntax_decoration_languages"),
+	/**
+	 *  Foreground marks for one open document. An unknown document, a document the
+	 *  window does not have, or an invalid snapshot answers with no marks.
+	 */
+	pluginSyntaxDecorations: (doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { doc, ranges, nodes, epoch })),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
@@ -17259,6 +17266,24 @@ export type SyntaxCacheStats = {
 	fullParses: number,
 };
 
+/**  A theme-token mark returned by one plugin. `plugin` is assigned by the host. */
+export type SyntaxDecoration = {
+	plugin: string,
+	range: Range,
+	token: string,
+};
+
+/**
+ *  Answer of `plugin_syntax_decorations`. `stale` means the document changed
+ *  while the plugins were running; `marks` is then empty.
+ */
+export type SyntaxDecorationBatch = {
+	version: number,
+	epoch: number,
+	stale: boolean,
+	marks: SyntaxDecoration[],
+};
+
 export type SyntaxError = {
 	kind: SyntaxErrorKind,
 	range: Range,
@@ -17309,6 +17334,16 @@ export type SyntaxNode = {
 	missing: boolean,
 	/**  The node or a descendant is an error / missing node. */
 	hasError: boolean,
+};
+
+/**
+ *  One node of an editor syntax snapshot (`syntax-decorations-provider`).
+ *  `parent` indexes this same list.
+ */
+export type SyntaxNodeSnapshot = {
+	name: string,
+	range: Range,
+	parent: number | null,
 };
 
 /**  A sortable table's order: the column and the direction. */

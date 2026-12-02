@@ -7,8 +7,8 @@ use super::{
 use crate::Host;
 use crate::ops::blocking;
 use ide_command::command;
-use ide_core::{IdeResult, RequestId};
-use ide_plugin::Invocation;
+use ide_core::{DocId, IdeResult, Range, RequestId};
+use ide_plugin::{Invocation, ProviderDocument, SyntaxDecorationBatch, SyntaxNodeSnapshot};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -236,6 +236,51 @@ pub fn plugin_decoration_sets(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec
     plugins.decoration_sets()
 }
 
+/// Languages that have a syntax-decoration provider. Does not load plugin code.
+#[command(trust = trusted)]
+pub fn plugin_syntax_decoration_languages(plugins: &Arc<PluginHost>) -> Vec<String> {
+    plugins.syntax_decoration_languages()
+}
+
+/// Foreground marks for one open document. An unknown document, a document the
+/// window does not have, or an invalid snapshot answers with no marks.
+#[command(trust = trusted)]
+pub async fn plugin_syntax_decorations(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    doc: DocId,
+    ranges: Vec<Range>,
+    nodes: Vec<SyntaxNodeSnapshot>,
+    epoch: u64,
+) -> IdeResult<SyntaxDecorationBatch> {
+    let Some(snap) = host.project(window).ok().and_then(|project| project.documents.snapshot(doc).ok()) else {
+        return Ok(SyntaxDecorationBatch { version: 0, epoch, stale: false, marks: Vec::new() });
+    };
+    let version = u64::from(snap.version);
+    // `large` is the code insight limit stamped when the document was opened.
+    if snap.large {
+        return Ok(SyntaxDecorationBatch { version, epoch, stale: false, marks: Vec::new() });
+    }
+    let document = ProviderDocument { path: snap.path.0, language: snap.language.0, version, text: snap.text };
+    let plugins = plugins.clone();
+    let marks = blocking(move || Ok(plugins.provide_syntax_decorations(&document, &ranges, &nodes))).await?;
+    let current = host
+        .project(window)
+        .ok()
+        .and_then(|project| project.documents.snapshot(doc).ok())
+        .map(|snap| u64::from(snap.version));
+    if current != Some(version) {
+        return Ok(SyntaxDecorationBatch {
+            version: current.unwrap_or(version),
+            epoch,
+            stale: true,
+            marks: Vec::new(),
+        });
+    }
+    Ok(SyntaxDecorationBatch { version, epoch, stale: false, marks })
+}
+
 /// Every plugin's console highlight rules (later changes arrive as `consoleRulesChanged`).
 #[command(trust = trusted)]
 pub fn plugin_console_rules(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<ide_plugin::ConsoleRule>> {
@@ -373,6 +418,8 @@ ide_command::domain!(
     plugin_set_active_file,
     plugin_set_ui_locale,
     plugin_status_items,
+    plugin_syntax_decoration_languages,
+    plugin_syntax_decorations,
     plugin_terminal_session_close,
     plugin_terminal_session_spawn,
 );

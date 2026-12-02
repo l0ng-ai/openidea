@@ -56,6 +56,7 @@ pub enum ProviderKind {
     GutterActions,
     HoverActions,
     Injections,
+    SyntaxDecorations,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -103,6 +104,22 @@ impl Providers {
     /// Plugins providing `kind` for `language`, in declaration order.
     pub fn plugins_for(&self, kind: ProviderKind, language: &str) -> Vec<String> {
         self.matching::<Vec<_>>(kind, language).into_iter().map(|(plugin, _)| plugin).collect()
+    }
+
+    /// Languages declared for `kind`, including `"*"` when a plugin asks for every language.
+    pub fn languages(&self, kind: ProviderKind) -> Vec<String> {
+        let mut out = Vec::new();
+        for (_, _, kinds, languages) in self.items.read().iter() {
+            if !kinds.contains(&kind) {
+                continue;
+            }
+            for language in languages {
+                if !out.contains(language) {
+                    out.push(language.clone());
+                }
+            }
+        }
+        out
     }
 
     /// One coherent declaration snapshot, preserving the first match per plugin.
@@ -189,6 +206,9 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::InlayHints) {
             pkg.manifest.needs_api("contributes.providers: inlay-hints", 3)?;
+        }
+        if d.kinds.contains(&ProviderKind::SyntaxDecorations) {
+            pkg.manifest.needs_api("contributes.providers: syntax-decorations", 20)?;
         }
         if d.kinds.iter().any(|k| {
             matches!(
@@ -651,6 +671,38 @@ impl PluginHost {
         .into_iter()
         .flat_map(|(_, hints)| hints)
         .collect()
+    }
+
+    /// Theme-token marks for one open document. Plugins that do not declare the
+    /// language are not called. An invalid snapshot calls none of them.
+    pub fn provide_syntax_decorations(
+        &self,
+        doc: &ProviderDocument,
+        ranges: &[ide_core::Range],
+        nodes: &[ide_plugin::SyntaxNodeSnapshot],
+    ) -> Vec<ide_plugin::SyntaxDecoration> {
+        if ide_plugin::validate_syntax_snapshot(&doc.text, ranges, nodes).is_err() {
+            return Vec::new();
+        }
+        let owned_ranges = ranges.to_vec();
+        let owned_nodes = nodes.to_vec();
+        let d = doc.clone();
+        self.document_calls(ProviderKind::SyntaxDecorations, doc, move |rt, timeout| {
+            rt.provide_syntax_decorations(&d, &owned_ranges, &owned_nodes, timeout)
+        })
+        .into_iter()
+        .flat_map(|(plugin, marks)| {
+            let id = plugin.id().to_owned();
+            ide_plugin::filter_syntax_marks(&doc.text, ranges, marks).into_iter().map(move |mark| {
+                ide_plugin::SyntaxDecoration { plugin: id.clone(), range: mark.range, token: mark.token }
+            })
+        })
+        .collect()
+    }
+
+    /// Languages with a `syntax-decorations` provider, without loading any plugin.
+    pub fn syntax_decoration_languages(&self) -> Vec<String> {
+        self.providers.languages(ProviderKind::SyntaxDecorations)
     }
 
     /// Whether a usable plugin offers ghost text for `language`.

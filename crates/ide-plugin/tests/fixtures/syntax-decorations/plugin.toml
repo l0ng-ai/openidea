@@ -1,0 +1,9 @@
+id = "test.syntax-decorations"
+name = "Syntax decorations fixture"
+version = "0.1.0"
+engines.openidea = "^1.20"
+wasm = "dist/plugin.wasm"
+
+[[contributes.providers]]
+kinds = ["syntax-decorations"]
+languages = ["javascript"]
