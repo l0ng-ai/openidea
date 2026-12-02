@@ -248,6 +248,13 @@ pub struct Info {
     pub conflict_files: Vec<String>,
     pub conflicts: Vec<Conflict>,
     pub lock: Option<Lock>,
+    /// `infinity`, `immediates`, `files`, `empty`: how much of the folder the working copy holds.
+    pub depth: String,
+    /// The oldest svn release that reads this working copy (`1.8`); svn 1.15 and later tell it.
+    pub format: Option<String>,
+    /// The last revision that changed this path, and when.
+    pub last_changed_revision: Option<u64>,
+    pub last_changed_ms: f64,
 }
 
 pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
@@ -308,6 +315,10 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 conflict_files,
                 conflicts,
                 lock: entry.child("lock").map(lock),
+                depth: wc.map(|w| w.text_of("depth")).unwrap_or_default().to_owned(),
+                format: wc.map(|w| w.text_of("wc-compatible-version").to_owned()).filter(|v| !v.is_empty()),
+                last_changed_revision: entry.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
+                last_changed_ms: entry.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
             }
         })
         .collect())

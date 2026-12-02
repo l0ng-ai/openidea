@@ -67,7 +67,7 @@ sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器�
   xcode-build-server config -workspace App.xcworkspace -scheme App
   ```
 
-  没有 workspace 的项目把 `-workspace` 换成 `-project App.xcodeproj`。xcode-build-server 从 Xcode 的构建日志中读取编译参数，所以要先在 Xcode 里或用 `xcodebuild` 构建一次该 scheme；新增文件或修改构建设置后也要重新构建。
+  没有 workspace 的项目把 `-workspace` 换成 `-project App.xcodeproj`。xcode-build-server 从 Xcode 的构建日志中读取编译参数，所以要先在 Xcode 里或用 `xcodebuild` 构建一次该 scheme；新增文件或修改构建设置后也要重新构建。项目还没有构建日志时，IDE 会在后台以低优先级构建一次运行所构建的内容（状态栏显示 **Building … for code insight**，可取消），结束后重启 sourcekit-lsp；之后的运行在此基础上增量构建。Xcode 正在使用该构建文件夹时会跳过。可在 **设置 › 构建、执行、部署 › 编译器 › 在后台构建 Xcode 项目以提供代码智能** 中关闭。
 
 - **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**：需要 Xcode 26 及以上版本。用 `brew install slime-studio/tap/sourcekit-xcode-bsp` 安装，然后在项目根目录执行 `sourcekit-xcode-bsp init`；它会自己找到 `.xcworkspace` 或 `.xcodeproj`，默认面向 iOS 模拟器（即 `buildServer.json` 中的 `platform` 字段）。它还处于早期版本（0.1.x）。
 

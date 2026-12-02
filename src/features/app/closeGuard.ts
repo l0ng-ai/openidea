@@ -24,6 +24,7 @@ import {
   type Settings,
 } from "@/platform/ipc";
 import { t, tx } from "@/platform/i18n";
+import { suspendKeyboardDispatch } from "@/platform/keymap";
 import { closeProject, provideLeaveProjectGuard, useProject } from "@/platform/project";
 import { isRemoteWindow, shutdownRemoteBackend, useRemote } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
@@ -313,6 +314,22 @@ function forgetTabs(): boolean {
   return true;
 }
 
+/**
+ * Takes the page out of keyboard and pointer input; the result puts it back and refocuses what had
+ * focus. `inert` alone leaves the focused editor typing, so focus moves off it first.
+ */
+function freezeInput(): () => void {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement) focused.blur();
+  document.body.toggleAttribute("inert", true);
+  const resumeKeys = suspendKeyboardDispatch();
+  return () => {
+    resumeKeys();
+    document.body.toggleAttribute("inert", false);
+    if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
+  };
+}
+
 async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   if (closing) return false;
   closing = true;
@@ -320,6 +337,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let quitting = false;
   let promptHeld = false;
   let batchAborted = false;
+  let frozen: (() => void) | undefined;
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -411,13 +429,16 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       forgot = false;
       return await cancel();
     }
-    if (!(await commands.windowReadyToClose())) {
-      batchAborted = true;
-      undoForget();
-      maybeEditorService()?.cancelClose?.();
-      return false;
+    // Every unsaved change was settled above; an edit made while peers still ask would close unasked.
+    frozen = freezeInput();
+    if (await commands.windowReadyToClose()) {
+      frozen = undefined;
+      return true;
     }
-    return true;
+    batchAborted = true;
+    undoForget();
+    maybeEditorService()?.cancelClose?.();
+    return false;
   } catch (e) {
     undoForget();
     maybeEditorService()?.cancelClose?.();
@@ -425,6 +446,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     deps.onSaveFailed(e);
     return false;
   } finally {
+    frozen?.();
     if (promptHeld) {
       promptHeld = false;
       void commands.windowEndPrompt().catch(() => {});

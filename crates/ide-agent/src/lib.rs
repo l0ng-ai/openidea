@@ -6530,12 +6530,35 @@ fn asked_questions(params: &Value) -> (Vec<AgentQuestion>, bool) {
     (Vec::new(), false)
 }
 
-/// ACP content blocks: the text, each file (embedded when its text is in `contents`, else
-/// a `resource_link`), then the images.
+/// ACP content blocks, with text and inline images in prompt order. File references and
+/// attachments without an inline label follow the prompt.
 fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
     let mut out = Vec::new();
-    if !prompt.text.is_empty() {
-        out.push(json!({ "type": "text", "text": prompt.text }));
+    let mut inline: HashMap<_, _> =
+        prompt.images.iter().filter_map(|image| Some((image.inline_number?, image))).collect();
+    let mut start = 0;
+    const LABEL: &str = "[Image #";
+    if !inline.is_empty() {
+        for (at, _) in prompt.text.match_indices(LABEL) {
+            let digits_start = at + LABEL.len();
+            let tail = &prompt.text[digits_start..];
+            let count = tail.bytes().take(10).take_while(u8::is_ascii_digit).count();
+            if tail.starts_with('0') || tail.as_bytes().get(count) != Some(&b']') {
+                continue;
+            }
+            let Ok(number) = tail[..count].parse::<u32>() else { continue };
+            let Some(image) = inline.remove(&number) else { continue };
+            if at > start {
+                out.push(json!({ "type": "text", "text": &prompt.text[start..at] }));
+            }
+            let mut block = images::content(image);
+            block["_meta"] = json!({ "openideaImageNumber": number });
+            out.push(block);
+            start = digits_start + count + 1;
+        }
+    }
+    if start < prompt.text.len() {
+        out.push(json!({ "type": "text", "text": &prompt.text[start..] }));
     }
     for (i, f) in prompt.files.iter().enumerate() {
         let uri = file_uri(&f.0);
@@ -6544,9 +6567,7 @@ fn blocks(prompt: &AgentPrompt, contents: &[Option<String>]) -> Vec<Value> {
             None => json!({ "type": "resource_link", "uri": uri, "name": file_name(&f.0) }),
         });
     }
-    for i in &prompt.images {
-        out.push(json!({ "type": "image", "mimeType": i.media_type(), "data": i.data }));
-    }
+    out.extend(prompt.images.iter().filter(|i| i.inline_number.is_none()).map(images::content));
     out
 }
 
