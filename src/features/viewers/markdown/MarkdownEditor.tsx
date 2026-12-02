@@ -94,6 +94,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { wheelZoomStep } from "@/platform/wheelZoom";
+import { setContext } from "@/platform/context";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
@@ -1360,6 +1361,8 @@ function MarkdownPreview({
       root.removeEventListener("wheel", onWheel, { capture: true });
       root.removeEventListener("wheel", onPreviewWheel);
       release();
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || root.contains(focused)) setContext("markdownPreviewFocus", false);
     };
   }, [path]);
 
@@ -1442,6 +1445,10 @@ function MarkdownPreview({
         tabIndex={-1}
         role="document"
         aria-label={tx("Markdown preview")}
+        onFocus={() => setContext("markdownPreviewFocus", true)}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+        }}
         onClick={onClick}
         onScroll={onScroll}
       />

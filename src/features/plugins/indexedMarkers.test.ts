@@ -73,6 +73,24 @@ it("keeps markers on their lines while typing and hides them when the entry goes
   await vi.waitFor(() => expect(button()).toBeNull());
 });
 
+it("leaves a kept entry's markers where the edits moved them when the store notifies again", async () => {
+  const { entry } = setup();
+  await vi.waitFor(() => expect(button()).not.toBeNull());
+  view!.dispatch({ changes: { from: 0, insert: "\n" } });
+  const dispatch = vi.spyOn(view!, "dispatch");
+  // The changed file is reindexing: the store keeps its entry and notifies for other paths (#7422).
+  // Placing that entry again would put its markers back on their old lines.
+  usePluginMarkers.setState({
+    entries: new Map([
+      [entry.path, entry],
+      ["/p/Other.xml", { ...entry, path: "/p/Other.xml" }],
+    ]),
+  });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(button()).not.toBeNull();
+});
+
 it("merges a line's targets and offers a chooser for several", async () => {
   const { entry, target } = setup();
   const other = { ...target, path: "/p/Other.java" };

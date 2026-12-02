@@ -208,11 +208,12 @@ describe("a project with Git and Subversion roots", () => {
     }
   });
 
-  it("shelves Git files only, and checks a working copy's files whole", () => {
+  it("shelves Git and Subversion files, and checks a working copy's files whole", () => {
     const shelve = getAction("vcs.shelve")!;
     expect(isActionVisible(shelve, undefined, [gitFile])).toBe(true);
-    expect(isActionVisible(shelve, undefined, [svnFile])).toBe(false);
-    // A project without a Git repository has no Shelf or Stash tab.
+    // Issue #7433: the shelf keeps a working copy's changes too.
+    expect(isActionVisible(shelve, undefined, [svnFile])).toBe(true);
+    // A project without a Git repository has no Stash tab; the Shelf shows once it has shelves.
     expect(stashTabs({ combine: false, shelfCount: 0, stashCount: 0, tab: "changes", noGit: true })).toEqual([]);
     // A block of a Subversion file cannot be left out of the commit (svn commits whole files).
     useCommit.setState({ checks: new Map(), excludedHunks: new Map(), excludedHunkLines: new Map() });

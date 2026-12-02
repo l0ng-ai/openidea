@@ -217,6 +217,10 @@ async fn a_working_copy_through_the_shared_commands() {
     svn::svn_unlock(&host, "main", vec![a.clone()], false).await.unwrap();
     let info = svn::svn_repository_info(&host, "main", None).await.unwrap();
     assert!(info.url.ends_with("/repo/trunk"), "{}", info.url);
+    // What the Working Copies tab shows (issue #7433).
+    assert!(info.root_url.ends_with("/repo") && !info.uuid.is_empty(), "{} {}", info.root_url, info.uuid);
+    assert_eq!(info.depth, "infinity");
+    assert!(info.format.is_none() || info.format.as_deref().is_some_and(|f| f.starts_with("1.")), "{:?}", info.format);
     svn::svn_cleanup(&host, "main", None).await.unwrap();
     assert!(svn::svn_version(&host, "main", String::new()).await.unwrap().version.is_some());
     let fresh = fx.base.join("fresh");
@@ -938,4 +942,109 @@ async fn a_project_tree_move_and_its_undo_reach_the_working_copy() {
     ide_host::ops::refactor::refactor_undo_file_move(&host, "main", id).await.unwrap();
     assert!(root.join("a.txt").is_file());
     assert_eq!(fx.svn(&root, &["status"]), "", "back as committed");
+}
+
+/// A working copy with `.openidea` (where the shelf is kept) ignored, and committed files.
+fn shelf_fixture(fx: &Fixture, files: &[(&str, &[u8])]) -> PathBuf {
+    let root = fx.checkout("wc");
+    fx.svn(&root, &["propset", "-q", "svn:ignore", ".openidea", "."]);
+    for (name, bytes) in files {
+        std::fs::write(root.join(name), bytes).unwrap();
+        fx.svn(&root, &["add", "-q", name]);
+    }
+    fx.svn(&root, &["commit", "-q", "-m", "base"]);
+    root
+}
+
+/// Issue #7433: Shelve Changes in a Subversion working copy saves text, binary and property
+/// changes, added and deleted files, and rolls them back; Unshelve puts them back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shelve_and_unshelve_in_a_working_copy() {
+    let Some(fx) = fixture() else { return };
+    let files: &[(&str, &[u8])] =
+        &[("a.txt", b"one\n"), ("gone.txt", b"bye\n"), ("pic.bin", b"\0\x01\x02"), ("prop.txt", b"p\n")];
+    let root = shelf_fixture(&fx, files);
+    let (host, _project) = open(&fx.base, &root).await;
+    let path = |name: &str| root.join(name);
+    std::fs::write(path("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(path("new.txt"), "new\n").unwrap();
+    fx.svn(&root, &["add", "-q", "new.txt"]);
+    fx.svn(&root, &["rm", "-q", "gone.txt"]);
+    std::fs::write(path("pic.bin"), b"\0\x03\x04\x05").unwrap();
+    fx.svn(&root, &["propset", "-q", "review", "yes", "prop.txt"]);
+    let changed = fx.svn(&root, &["status"]);
+
+    // An unversioned file is not in the patch: shelving it is refused and nothing is reverted.
+    std::fs::write(path("loose.txt"), "loose\n").unwrap();
+    let refused = vcs::vcs_shelve(&host, "main", "loose".into(), vec![path("a.txt"), path("loose.txt")]).await;
+    assert!(refused.unwrap_err().message.contains("loose.txt"));
+    assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "one\ntwo\n");
+    std::fs::remove_file(path("loose.txt")).unwrap();
+
+    let selected: Vec<PathBuf> = ["a.txt", "new.txt", "gone.txt", "pic.bin", "prop.txt"].map(path).to_vec();
+    let entry = vcs::vcs_shelve(&host, "main", "work".into(), selected).await.unwrap();
+    assert_eq!(fx.svn(&root, &["status"]), "", "rolled back");
+    assert!(!path("new.txt").exists(), "an added file is gone from disk");
+    assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "one\n");
+    assert_eq!(std::fs::read_to_string(path("gone.txt")).unwrap(), "bye\n");
+    assert_eq!(std::fs::read(path("pic.bin")).unwrap(), b"\0\x01\x02");
+
+    let shelves = vcs::vcs_shelves(&host, "main").await.unwrap();
+    assert_eq!(shelves.len(), 1);
+    assert_eq!(shelves[0].repo.as_deref(), Some(root.as_path()));
+    let mut names: Vec<_> = shelves[0].files.iter().map(|f| (f.path.as_str(), f.kind)).collect();
+    names.sort_by_key(|(path, _)| *path);
+    assert_eq!(
+        names,
+        [
+            ("a.txt", ChangeKind::Modified),
+            ("gone.txt", ChangeKind::Deleted),
+            ("new.txt", ChangeKind::Added),
+            ("pic.bin", ChangeKind::Modified),
+            ("prop.txt", ChangeKind::Modified),
+        ]
+    );
+
+    // The shelved diff: the base, and the base with the shelved hunks applied.
+    let diff = vcs::vcs_shelf_diff(&host, "main", entry.id.clone()).await.unwrap();
+    let sides = |name: &str| {
+        let file = diff.iter().find(|f| f.path == name).unwrap();
+        (file.before.clone(), file.after.clone())
+    };
+    assert_eq!(sides("a.txt"), (Some("one\n".into()), Some("one\ntwo\n".into())));
+    assert_eq!(sides("new.txt"), (Some(String::new()), Some("new\n".into())));
+    assert_eq!(sides("gone.txt"), (Some("bye\n".into()), Some(String::new())));
+    assert_eq!(sides("pic.bin"), (None, None));
+
+    let outcome = vcs::vcs_unshelve(&host, "main", entry.id, true, None).await.unwrap();
+    assert!(outcome.conflicts.is_empty(), "{outcome:?}");
+    let mut applied = outcome.applied.clone();
+    applied.sort();
+    assert_eq!(applied, ["a.txt", "gone.txt", "new.txt", "pic.bin", "prop.txt"]);
+    assert_eq!(fx.svn(&root, &["status"]), changed, "every change is back, the added file scheduled again");
+    assert_eq!(std::fs::read_to_string(path("a.txt")).unwrap(), "one\ntwo\n");
+    assert_eq!(std::fs::read(path("pic.bin")).unwrap(), b"\0\x03\x04\x05");
+    assert_eq!(fx.svn(&root, &["propget", "review", "prop.txt"]).trim(), "yes");
+    assert!(vcs::vcs_shelves(&host, "main").await.unwrap().is_empty(), "removed from the shelf");
+}
+
+/// Unshelving onto a conflicting local edit reports the file and keeps it on the shelf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unshelve_onto_a_conflicting_edit() {
+    let Some(fx) = fixture() else { return };
+    let root = shelf_fixture(&fx, &[("a.txt", b"one\n"), ("b.txt", b"b\n")]);
+    let (host, _project) = open(&fx.base, &root).await;
+    let (a, b) = (root.join("a.txt"), root.join("b.txt"));
+    std::fs::write(&a, "one\ntwo\n").unwrap();
+    std::fs::write(&b, "b\nmore\n").unwrap();
+    let entry = vcs::vcs_shelve(&host, "main", "work".into(), vec![a.clone(), b.clone()]).await.unwrap();
+    std::fs::write(&a, "mine\n").unwrap();
+
+    let outcome = vcs::vcs_unshelve(&host, "main", entry.id.clone(), true, None).await.unwrap();
+    assert_eq!((outcome.applied, outcome.conflicts), (vec!["b.txt".to_owned()], vec!["a.txt".to_owned()]));
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "mine\n", "the local edit is kept");
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), "b\nmore\n");
+    let shelves = vcs::vcs_shelves(&host, "main").await.unwrap();
+    assert_eq!(shelves.len(), 1, "a conflict keeps the shelved changes");
+    assert_eq!(shelves[0].files.len(), 2);
 }

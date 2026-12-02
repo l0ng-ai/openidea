@@ -3003,6 +3003,14 @@ export const commands = {
 { kind: "generated"; dir: string; tool: string } | 
 /**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
 { kind: "notInProject"; project: string; files: string[] } | null, IdeError>(__TAURI_INVOKE("xcode_file_sync", { created, removed })),
+	/**
+	 *  Builds what Run builds (its first configuration, for its destination) at low priority
+	 *  (`taskpolicy -c utility`), when the project's xcode-build-server config has no build log to
+	 *  read yet: until then sourcekit-lsp has no compiler arguments, so types from other targets and
+	 *  packages don't resolve. A cancellable background task; it backs off while Xcode uses the build
+	 *  folder. Run later builds incrementally on top of it.
+	 */
+	xcodeIndexBuild: () => typedError<XcodeIndexBuild, IdeError>(__TAURI_INVOKE("xcode_index_build")),
 };
 
 /* Types */
@@ -3413,7 +3421,9 @@ doneMs?: number | null;
 /**  Sent into a running turn rather than starting one. */
 steered?: boolean; 
 /**  Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn. */
-recovery?: InterruptionReason | null } | { type: "agent"; text: string } | 
+recovery?: InterruptionReason | null; 
+/**  One-based automatic retry number for this continuation. */
+retryAttempt?: number | null } | { type: "agent"; text: string } | 
 /**  A question that can be answered while the agent keeps working, or after the turn ends. */
 { type: "question"; id: string; title: string; questions: AgentQuestion[]; 
 /**  The submitted answers, or `Skipped`; `None` while unanswered. */
@@ -5888,6 +5898,11 @@ export type BuildSettings = {
 	openToolWindow?: string,
 	/**  When to focus the Build tool window: `always` | `onError` | `never`. */
 	focusToolWindow?: string,
+	/**
+	 *  Build an Xcode project in the background when xcode-build-server has no build log to read
+	 *  yet, so cross-file code insight works before the first Run.
+	 */
+	xcodeIndexBuild?: boolean,
 };
 
 export type BuildSystem = "maven" | "gradle" | "cargo" | "go" | "typescript" | "cmake" | "dotnet" | 
@@ -11214,7 +11229,7 @@ export type InterfaceMember = {
 };
 
 /**  Why an in-flight turn stopped before completing. */
-export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout";
+export type InterruptionReason = "windowClose" | "quit" | "restart" | "backendUpgrade" | "backendStop" | "unexpectedExit" | "networkTimeout" | "cursorCapacity";
 
 /**  Optional parts of the invalidation; the symbol index is always rebuilt. */
 export type InvalidateCachesOptions = {
@@ -12486,6 +12501,9 @@ export type MavenSettings = {
 	runTestsUsing?: MavenRunTestsUsing,
 };
 
+/**  The execution target recorded with an MCP agent run. */
+export type McpAgentRunTarget = { kind: "host" } | { kind: "container"; id: string };
+
 /**  What keeps an idle background project loaded. */
 export type McpBackgroundHold = 
 /**  A tool call is in flight. */
@@ -12809,7 +12827,7 @@ export type McpUiRequest = { type: "confirm"; client: string; tool: string; subj
  *  The project is served without a window: the request shows in another project's window,
  *  which names it and keeps the keyboard focus where it is.
  */
-background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string } } | { type: "runConfiguration"; config: unknown } | 
+background?: boolean } | { type: "openFile"; path: IpcPath; line: number | null; column: number | null } | { type: "agentRun"; name: string; command: string; cwd: IpcPath; env: { [key in string]: string }; target: McpAgentRunTarget } | { type: "runConfiguration"; config: unknown } | 
 /**  Start a run configuration in Debug mode as the IDE's Debug action would. */
 { type: "debugConfiguration"; config: unknown } | 
 /**
@@ -16843,11 +16861,18 @@ export type SvnProperty = {
 	value: string,
 };
 
-/**  Where a working copy points: VCS › Subversion › Relocate shows the current URL. */
+/**
+ *  Where a working copy points (VCS › Subversion › Relocate shows the current URL), and what
+ *  the Working Copies tab shows of it.
+ */
 export type SvnRepositoryInfo = {
 	url: string,
 	rootUrl: string,
+	uuid: string,
 	revision: number | null,
+	depth: string,
+	/**  The oldest svn release that reads the working copy (`1.8`); `None` before svn 1.15. */
+	format: string | null,
 };
 
 /**  Settings › Version Control › Subversion (`vcs.svn`). */
@@ -17304,6 +17329,8 @@ export type ToolDownloadSettings = {
 	 *  crates.io). Off by default.
 	 */
 	configuredRegistriesOnly?: boolean,
+	/**  The managed Vue Language Server release. Empty selects it from the project's Vue dependency. */
+	vueLanguageServerVersion?: string,
 };
 
 /**  UI-facing state of one tool. */
@@ -18065,6 +18092,19 @@ export type XcodeFileSync =
 { kind: "generated"; dir: string; tool: string } | 
 /**  `files` (file names) are not named in `project`, a classic `.xcodeproj`. */
 { kind: "notInProject"; project: string; files: string[] };
+
+/**  What the background build for code insight did. */
+export type XcodeIndexBuild = 
+/**  Nothing to do: no xcode-build-server config, or DerivedData already has a build log. */
+{ kind: "notNeeded" } | 
+/**  Built; sourcekit-lsp restarted to read it. */
+{ kind: "built" } | 
+/**  Xcode is using the build folder: the build it makes (or made) serves instead. */
+{ kind: "xcodeBusy" } | 
+/**  Stopped from the task list, or the project closed. */
+{ kind: "cancelled" } | 
+/**  The build failed; what it compiled still serves, sourcekit-lsp restarted. */
+{ kind: "failed"; message: string };
 
 export type ZigSettings = {
 	/**  Directory holding the `zig` executable; empty = the one on `PATH`. */

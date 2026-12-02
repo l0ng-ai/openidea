@@ -16,8 +16,9 @@ import { openChangeDiff } from "./session/ChangesTab";
 import * as actions from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import { deferred } from "@/test/deferred";
-import { SESSION_KIND, sessionKey, TASK_DRAG } from "./model";
+import { CHANGES_KIND, changesKey, SESSION_KIND, sessionKey, TASK_DRAG } from "./model";
 import {
+  HOME,
   connect,
   disconnect,
   loadEntries,
@@ -362,8 +363,9 @@ describe("agent unread activity", () => {
     expect(afterArchived.changes.has("two")).toBe(false);
     expect(afterArchived.groupedChanges.has("two")).toBe(false);
 
-    // An archived task that is still open in a tab keeps its entries until closed.
+    // Archiving an open task requests closing its tab; its entries drop once the tab closes.
     emit({ type: "task", task: task("open", "archived") });
+    expect(backend.closeInput).toHaveBeenCalledWith(sessionKey("open"));
     expect(useAgents.getState().entries.has("open")).toBe(true);
     backend.tabs = [];
     const dispose = activate();
@@ -374,6 +376,34 @@ describe("agent unread activity", () => {
     } finally {
       dispose();
     }
+  });
+
+  it("closes an archived task's session and changes tabs, clears active references, and leaves reopened archived tasks open", async () => {
+    backend.tabs = [
+      {
+        input: { kind: SESSION_KIND, key: sessionKey("one"), data: { task: "one" } },
+        title: "one",
+        icon: "toolwindow-agents",
+        lastActive: 1,
+      },
+      {
+        input: { kind: CHANGES_KIND, key: changesKey("one"), data: { task: "one" } },
+        title: "Changes: one",
+        icon: "diff",
+        lastActive: 2,
+      },
+    ];
+    useAgents.setState({ lastTask: "one", lastComposer: "one" });
+    emit({ type: "task", task: task("one", "archived") });
+    expect(backend.closeInput).toHaveBeenCalledWith(sessionKey("one"));
+    await vi.waitFor(() => expect(backend.closeInput).toHaveBeenCalledWith(changesKey("one")));
+    expect(useAgents.getState().lastTask).toBeNull();
+    expect(useAgents.getState().lastComposer).toBe(HOME);
+
+    // Subsequent updates on an already-archived task (e.g. reopened from Archived) do not close it again.
+    backend.closeInput.mockClear();
+    emit({ type: "task", task: { ...task("one", "archived"), title: "Renamed" } });
+    expect(backend.closeInput).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(
@@ -464,6 +494,25 @@ describe("docking a conversation in the tool window", () => {
     act(() => dockTask("one"));
     emit({ type: "removed", id: "one" });
     expect(useAgents.getState().docked).toBeNull();
+  });
+
+  it("undocks an archived task and drops its cache without disturbing another docked task", () => {
+    useAgents.setState((s) => ({
+      tasks: new Map(s.tasks).set("two", task("two", "ready")),
+      entries: new Map(s.entries)
+        .set("one", [{ type: "agent", text: "Answer one" }])
+        .set("two", [{ type: "agent", text: "Answer two" }]),
+    }));
+    act(() => dockTask("one"));
+    // Archiving a different task keeps the currently docked conversation open.
+    emit({ type: "task", task: task("two", "archived") });
+    expect(useAgents.getState().docked).toBe("one");
+    expect(useAgents.getState().entries.has("two")).toBe(false);
+
+    // Archiving the docked task returns the tool window to the task list and evicts its cache.
+    emit({ type: "task", task: task("one", "archived") });
+    expect(useAgents.getState().docked).toBeNull();
+    expect(useAgents.getState().entries.has("one")).toBe(false);
   });
 
   it("drops a dragged task into the editor: undocking when docked, opening a tab otherwise", () => {

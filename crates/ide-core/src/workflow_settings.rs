@@ -477,12 +477,15 @@ pub struct BuildSettings {
     pub open_tool_window: String,
     /// When to focus the Build tool window: `always` | `onError` | `never`.
     pub focus_tool_window: String,
+    /// Build an Xcode project in the background when xcode-build-server has no build log to read
+    /// yet, so cross-file code insight works before the first Run.
+    pub xcode_index_build: bool,
 }
 
 impl Default for BuildSettings {
     fn default() -> Self {
         // Builds open the tool window without taking focus.
-        Self { open_tool_window: "always".into(), focus_tool_window: "never".into() }
+        Self { open_tool_window: "always".into(), focus_tool_window: "never".into(), xcode_index_build: true }
     }
 }
 

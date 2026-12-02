@@ -204,6 +204,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Focus Build tool window",
       "automatic build",
       "before launch",
+      "Xcode",
+      "code insight",
     ],
     sections: [
       {
@@ -221,6 +223,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Focus Build tool window",
             options: BUILD_WINDOW_WHEN,
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
+          },
+          {
+            kind: "toggle",
+            key: "build.xcodeIndexBuild",
+            label: "Build Xcode projects in the background for code insight",
+            hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
           },
         ],
       },

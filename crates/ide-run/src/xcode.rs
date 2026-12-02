@@ -7,12 +7,14 @@
 //! macOS app, builds it for the Mac and runs its executable;
 //! [`prepare`] turns the configuration into that process when it starts.
 
-use ide_core::{IdeError, IdeResult};
+use ide_core::cli_process::{CliTool, Decoding};
+use ide_core::{CancellationToken, IdeError, IdeResult};
 use quick_xml::{Reader, XmlVersion, events::Event};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct XcodeScheme {
@@ -453,17 +455,34 @@ pub fn mac_launch_script(build_args: &[String], executable: &Path) -> String {
 pub const MAC_DESTINATION: &str = "platform=macOS";
 
 /// Runs `program` in `dir` and returns its stdout; a failure carries its stderr.
-fn output(dir: &Path, program: &str, args: &[String]) -> IdeResult<String> {
+pub(crate) fn output(
+    dir: &Path,
+    program: &'static str,
+    args: &[String],
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<String> {
     let mut cmd = std::process::Command::new(program);
     cmd.args(args).current_dir(dir);
-    let out = ide_core::process::prepare(&mut cmd)
-        .output()
-        .map_err(|e| IdeError::unavailable(format!("Cannot run {program}: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(IdeError::invalid(format!("{program} {} failed:\n{}", args.join(" "), err.trim())));
+    let (success, stdout, stderr) = if let Some(cancel) = cancel {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let out = CliTool::new(program, Decoding::Utf8Lossy).run(cmd, Duration::from_secs(60 * 60), Some(cancel))?;
+        (out.success, out.stdout, out.stderr)
+    } else {
+        let out = ide_core::process::prepare(&mut cmd)
+            .output()
+            .map_err(|e| IdeError::unavailable(format!("Cannot run {program}: {e}")))?;
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    if !success {
+        return Err(IdeError::invalid(format!("{program} {} failed:\n{}", args.join(" "), stderr.trim())));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(stdout)
 }
 
 /// Reports a step of [`prepare`] to the run's console while no process is running yet.
@@ -535,7 +554,11 @@ fn build_settings(
     params: &BTreeMap<String, String>,
     destination: Option<&str>,
     progress: Progress,
+    cancel: Option<&CancellationToken>,
 ) -> IdeResult<String> {
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
     let args = [
         build_args(params, destination).map_err(IdeError::invalid)?,
         vec!["-showBuildSettings".into(), "-json".into()],
@@ -545,7 +568,7 @@ fn build_settings(
         let scheme = params.get("scheme").map_or("", |s| s.trim());
         progress(&format!("Reading the build settings of scheme {scheme}…"));
         let started = std::time::Instant::now();
-        let settings = output(dir, "xcodebuild", &args)?;
+        let settings = output(dir, "xcodebuild", &args, cancel)?;
         progress(&format!("Read the build settings in {:.1} s", started.elapsed().as_secs_f64()));
         Ok(settings)
     })
@@ -557,31 +580,62 @@ fn build_settings(
 /// destination. The settings are read once for the simulator or device, which also tells whether
 /// the app runs on the Mac instead; only a Mac app, or a scheme without that destination, reads
 /// them again.
-fn run_target(dir: &Path, params: &BTreeMap<String, String>, progress: Progress) -> IdeResult<(String, String)> {
+fn run_target(
+    dir: &Path,
+    params: &BTreeMap<String, String>,
+    progress: Progress,
+    cancel: Option<&CancellationToken>,
+) -> IdeResult<(String, String)> {
     let simulator = params.get(SIMULATOR_PARAM).map_or("", String::as_str);
     let configured = Some(simulator.trim()).filter(|s| !s.is_empty() && *s != MAC).map(str::to_owned);
-    let udid = configured.or_else(|| if simulator.trim() == MAC { None } else { default_simulator(dir) });
+    let default = || {
+        if cancel.is_some() {
+            let args = ["simctl", "list", "devices", "available", "-j"].map(String::from);
+            output(dir, "xcrun", &args, cancel).ok().and_then(|out| pick_simulator(&out))
+        } else {
+            default_simulator(dir)
+        }
+    };
+    let udid = configured.or_else(|| (simulator.trim() != MAC).then(default).flatten());
     if let Some(udid) = &udid {
         let device = format!("id={udid}");
-        if let Ok(settings) = build_settings(dir, params, Some(&device), progress)
+        if let Ok(settings) = build_settings(dir, params, Some(&device), progress, cancel)
             && !runs_on_mac(&settings, simulator).map_err(IdeError::invalid)?
         {
             return Ok((device, settings));
         }
     }
-    if runs_on_mac(&build_settings(dir, params, None, progress)?, simulator).map_err(IdeError::invalid)? {
-        return Ok((MAC_DESTINATION.to_owned(), build_settings(dir, params, Some(MAC_DESTINATION), progress)?));
+    if runs_on_mac(&build_settings(dir, params, None, progress, cancel)?, simulator).map_err(IdeError::invalid)? {
+        return Ok((MAC_DESTINATION.to_owned(), build_settings(dir, params, Some(MAC_DESTINATION), progress, cancel)?));
     }
-    let udid = udid
-        .or_else(|| default_simulator(dir))
-        .ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?;
+    let udid = udid.or_else(default);
+    if cancel.is_some_and(CancellationToken::is_cancelled) {
+        return Err(IdeError::cancelled());
+    }
+    let udid = udid.ok_or_else(|| IdeError::unavailable("No iOS simulator is available"))?;
     let device = format!("id={udid}");
-    Ok((device.clone(), build_settings(dir, params, Some(&device), progress)?))
+    Ok((device.clone(), build_settings(dir, params, Some(&device), progress, cancel)?))
+}
+
+/// The params of the configuration Run discovery lists first in `root` (its first scheme, built
+/// through the root workspace): what Run builds unless another configuration is picked.
+pub fn first_run_params(root: &Path) -> Option<BTreeMap<String, String>> {
+    let mut out = Vec::new();
+    crate::detect::xcode::detect(root, &mut out);
+    out.into_iter().next().map(|c| c.extras.params)
 }
 
 /// Where a run of `params` builds ([`run_target`]).
 pub fn destination(dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<String> {
-    Ok(run_target(dir, params, &|_| {})?.0)
+    Ok(run_target(dir, params, &|_| {}, None)?.0)
+}
+
+pub(crate) fn index_destination(
+    dir: &Path,
+    params: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+) -> IdeResult<String> {
+    Ok(run_target(dir, params, &|_| {}, Some(cancel))?.0)
 }
 
 /// Turns a `kind = "xcode"` configuration into the process that builds, installs and launches
@@ -600,7 +654,7 @@ pub fn prepare(dir: &Path, config: &mut crate::RunConfig, progress: Progress) ->
     if let Some(reason) = configured.and_then(|u| devices.iter().find(|d| d.udid == u)).and_then(device_unready) {
         return Err(IdeError::unavailable(reason));
     }
-    let (destination, settings) = run_target(dir, params, progress)?;
+    let (destination, settings) = run_target(dir, params, progress, None)?;
     if destination == MAC_DESTINATION {
         let args = build_args(params, Some(MAC_DESTINATION)).map_err(IdeError::invalid)?;
         let executable = mac_executable(&settings).map_err(IdeError::invalid)?;

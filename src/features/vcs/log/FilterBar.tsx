@@ -25,7 +25,7 @@ import {
   updateLogOptions,
   useGitLog,
 } from "../logStore";
-import { relTo } from "../model";
+import { authorLabel, relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
@@ -210,7 +210,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // (loaded commits and earlier lists) and let only Select… wait for the full list.
     const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
     const authorsOf = (users: readonly (readonly string[])[]) =>
-      [...new Set(users.flat().concat(commits.map((c) => `${c.author} <${c.email}>`)))].sort((a, b) =>
+      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
         a.localeCompare(b),
       );
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
