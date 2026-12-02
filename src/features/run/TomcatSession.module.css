@@ -104,7 +104,7 @@
 .statusBadge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
   color: var(--fg);
   font-weight: 500;
 }
@@ -201,7 +201,7 @@
   padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .deploymentRow {
@@ -274,7 +274,7 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-0-5);
 }
 
 .deploymentLogList {
