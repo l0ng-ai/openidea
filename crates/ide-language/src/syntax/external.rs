@@ -126,6 +126,7 @@ pub(crate) fn outline(lang: &LanguageId, text: &str) -> Option<Vec<OutlineItem>>
             children: Vec::new(),
             visibility: None,
             implements: None,
+            self_type: None,
         }));
         parents.push(s.parent.map(|p| p as usize).filter(|&p| p < i));
     }

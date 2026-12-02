@@ -53,6 +53,7 @@ import {
   inheritorsMarker,
   markerCandidates,
   rustRequired,
+  rustSelfType,
   rustSupersMarker,
   supersMarker,
   withoutSelf,
@@ -423,7 +424,37 @@ export async function fillMarkers(
     ...supers.flat().map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
-  down.forEach((c, i) => (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files)));
+  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
+  const outlineOf = (p: string) => {
+    let o = outlines.get(p);
+    if (!o) {
+      o = deps.supers.outline(p).catch((e) => {
+        if (isCancelled(e)) throw e;
+        return null;
+      });
+      outlines.set(p, o);
+    }
+    return o;
+  };
+  // A Rust method's type comes from its file's outline, not from the text around it.
+  const rustTypes = new Map<string, string>();
+  const key = (t: Location) => `${t.path}:${t.range.start.line}:${t.range.start.col}`;
+  await Promise.all(
+    down.flatMap((c, i) =>
+      c.method
+        ? (implementations[i] ?? [])
+            .filter((t) => t.path.endsWith(".rs"))
+            .map(async (t) => {
+              const name = rustSelfType(await outlineOf(t.path), t, files.get(t.path));
+              if (name) rustTypes.set(key(t), name);
+            })
+        : [],
+    ),
+  );
+  down.forEach(
+    (c, i) =>
+      (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files, (t) => rustTypes.get(key(t)))),
+  );
   // A candidate the graph answered already has its marker: don't null it out here.
   up.forEach((c, i) => {
     if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
@@ -432,7 +463,7 @@ export async function fillMarkers(
   await Promise.all(
     [...gotoAnswers].map(async ([c, found]) => {
       const targets = withoutSelf(path, c, found);
-      const required = c.method && targets.length ? await anyRequired(targets, files, deps.supers) : false;
+      const required = c.method && targets.length ? await anyRequired(targets, files, outlineOf) : false;
       entry(c).supers = rustSupersMarker(c, targets, files, required);
     }),
   );
@@ -442,16 +473,10 @@ export async function fillMarkers(
 async function anyRequired(
   targets: readonly Location[],
   files: ReadonlyMap<string, string[] | null>,
-  supers: SuperDeps,
+  outlineOf: (path: string) => Promise<OutlineItem[] | null>,
 ): Promise<boolean> {
   const required = await Promise.all(
-    targets.map(async (t) => {
-      const outline = await supers.outline(t.path).catch((e) => {
-        if (isCancelled(e)) throw e;
-        return null;
-      });
-      return rustRequired(outline, t, files.get(t.path));
-    }),
+    targets.map(async (t) => rustRequired(await outlineOf(t.path), t, files.get(t.path))),
   );
   return required.some(Boolean);
 }
@@ -871,7 +896,10 @@ class MarkersPlugin {
     const entry = markersOf(ctx.path, text);
     try {
       if (!entry.outline) {
-        const items = await lspRequest(() => commands.docOutline(ctx.doc));
+        const items = await lspRequest(
+          () => commands.docOutline(ctx.doc),
+          () => !stale(),
+        );
         if (stale()) return;
         const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
           implicitInterfaces: ctx.language === "go",
@@ -883,6 +911,7 @@ class MarkersPlugin {
       const { from, to } = view.viewport;
       const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
       const batches = markerBatches(eagerCandidates(candidates, first, last), first, last);
+      if (!batches.length) this.show(place(text, cachedMarkers(candidates, groups, entry.cache)));
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each

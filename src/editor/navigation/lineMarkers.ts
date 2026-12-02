@@ -4,7 +4,7 @@
  * icon, from the language server's answers (implementation requests and the
  * type hierarchy). Pure; the gutter itself is `implementationGutter`.
  */
-import type { Location, OutlineItem, SymbolKind } from "@/platform/ipc";
+import type { Location, OutlineItem, Range, SymbolKind } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { targetLabel } from "@/editor/lsp/files";
 import { baseName, type SuperMethod } from "./structureNav";
@@ -119,7 +119,9 @@ export function markerCandidates(
         out.push({
           symbol: it.name,
           name:
-            rustImplType(it.name) ?? /[\p{L}_][\p{L}\p{N}_]*/u.exec(lineText(at.line).slice(at.col))?.[0] ?? it.name,
+            (it.self_type && rangeText(it.self_type, lineText)) ||
+            /[\p{L}_][\p{L}\p{N}_]*/u.exec(lineText(at.line).slice(at.col))?.[0] ||
+            it.name,
           line: head.line,
           col: head.col,
           method: false,
@@ -217,68 +219,34 @@ function rustBodyless(item: OutlineItem, lineText: (line: number) => string): bo
   return lineText(end.line)[end.col - 1] === ";";
 }
 
-/** Index after the `<...>` that opens at `from` (`->` does not close one); `from` when there is none. */
-function skipAngles(text: string, from: number): number {
-  if (text[from] !== "<") return from;
-  let depth = 0;
-  for (let i = from; i < text.length; i++) {
-    if (text[i] === "<") depth++;
-    else if (text[i] === ">" && text[i - 1] !== "-" && --depth === 0) return i + 1;
-  }
-  return from;
-}
-
-const RUST_IDENT = /[\p{L}_][\p{L}\p{N}_]*/gu;
-
-/** Name of the type a Rust `impl [Trait for] Type` header (one or several lines joined) implements for; null without an `impl`. */
-export function rustImplType(header: string): string | null {
-  const impl = /^\s*(?:unsafe\s+)?impl\b\s*/.exec(header);
-  if (!impl) return null;
-  const rest = header.slice(impl[0].length);
-  const body = rest.slice(skipAngles(rest, 0));
-  let depth = 0;
-  let split = -1;
-  let end = body.length;
-  for (let i = 0; i < body.length; i++) {
-    const c = body[i]!;
-    if ("<([{".includes(c)) depth++;
-    else if (">)]}".includes(c) && body[i - 1] !== "-") depth--;
-    else if (depth === 0 && split < 0 && /^\s+for\s/.test(body.slice(i, i + 5))) split = i;
-    else if (depth === 0 && /^\swhere\b/.test(body.slice(i, i + 7))) {
-      end = i;
-      break;
-    }
-  }
-  const type = body
-    .slice(split < 0 ? 0 : split, end)
-    .replace(/^\s+for\s+/, "")
-    .replace(/^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|dyn\s+)+/, "");
-  return [...type.replace(/<[^]*$/, "").matchAll(RUST_IDENT)].pop()?.[0] ?? null;
+/** Text of a one-line `range`. */
+function rangeText(range: Range, lineText: (line: number) => string): string {
+  return lineText(range.start.line).slice(range.start.col, range.end.col);
 }
 
 /**
- * The `impl` header starting on `code[line]` (comment-free lines; it may continue on the following
- * ones): the type it implements for and where its body opens. `{` inside brackets (`Trait<{ N }>`)
- * is not the body.
+ * Name of the Rust type a method `target` is implemented in: the `self_type` of the innermost
+ * item of the target file's `outline` around it; undefined without one.
  */
-function rustImplHeader(code: readonly CodeLine[], line: number): { name: string; line: number; end: number } | null {
-  let depth = 0;
-  let text = "";
-  for (let l = line; l < code.length - 1 && l < line + 12; l++) {
-    const t = code[l] ?? "";
-    for (let i = 0; i < t.length; i++) {
-      const c = t[i]!;
-      if (c === "{" && depth === 0) {
-        const name = rustImplType(text);
-        return name ? { name, line: l, end: i } : null;
-      }
-      if ("<([{".includes(c)) depth++;
-      else if (">)]}".includes(c) && t[i - 1] !== "-") depth--;
-      text += c;
+export function rustSelfType(
+  outline: readonly OutlineItem[] | null,
+  target: Location,
+  lines: readonly string[] | null | undefined,
+): string | undefined {
+  if (!outline || !lines) return undefined;
+  const { line, col } = target.range.start;
+  const around = (items: readonly OutlineItem[]): string | undefined => {
+    for (const it of items) {
+      const { start, end } = it.range;
+      if (start.line > line || end.line < line) continue;
+      if ((start.line === line && start.col > col) || (end.line === line && end.col < col)) continue;
+      const inner = around(it.children);
+      if (inner) return inner;
+      if (it.self_type) return rangeText(it.self_type, (l) => lines[l] ?? "") || undefined;
     }
-    text += " ";
-  }
-  return null;
+    return undefined;
+  };
+  return around(outline);
 }
 
 /**
@@ -309,7 +277,7 @@ export function withoutSelf(path: string, c: MarkerCandidate, targets: readonly 
 }
 
 const TYPE_DECLARATION =
-  /\b(?:class|interface|trait|object|struct|enum|record)\s+([\p{L}_$][\p{L}\p{N}_$]*)|^\s*type\s+([\p{L}_][\p{L}\p{N}_]*)(?:\[[^\]]*\])?\s+(?:interface|struct)\b/u;
+  /\b(?:class|interface|trait|object|struct|enum|record|impl)\s+([\p{L}_$][\p{L}\p{N}_$]*)|^\s*type\s+([\p{L}_][\p{L}\p{N}_]*)(?:\[[^\]]*\])?\s+(?:interface|struct)\b/u;
 /** A Go method's receiver type: `func (s *Square) Area()`. */
 const GO_RECEIVER = /^\s*func\s*\(\s*(?:[\p{L}_][\p{L}\p{N}_]*\s+)?\*?\s*([\p{L}_][\p{L}\p{N}_]*)/u;
 
@@ -327,12 +295,11 @@ type CodeLine = string | null;
 export function enclosingType(lines: readonly string[] | null | undefined, target: Location): string | null {
   if (!lines) return null;
   const targetLine = lines[target.range.start.line] ?? "";
-  const rust = target.path.endsWith(".rs");
   const receiver = GO_RECEIVER.exec(targetLine)?.[1];
   if (receiver) return receiver;
   const from = Math.max(0, target.range.start.line - 2000);
   const code: CodeLine[] = [];
-  const declarations: { line: number; end: number; name: string; braced?: boolean }[] = [];
+  const declarations: { line: number; end: number; name: string }[] = [];
   let fence: string | null = null;
   for (let l = from; l < target.range.start.line; l++) {
     const line = lines[l] ?? "";
@@ -352,23 +319,12 @@ export function enclosingType(lines: readonly string[] | null | undefined, targe
     // A single-line docstring (fences open and close on the line) is text too.
     if (FENCES.some((f) => text.includes(f)) || /^\s*(\*|\/\*)/.test(line)) continue;
     code[l - from] = text;
-    // Rust: `impl<T> Trait for Type<T>` holds the methods of `Type`, whatever its generics, `where`
-    // lines and line breaks (resolved below, once the lines after the `impl` are known).
-    if (rust && /^\s*(?:unsafe\s+)?impl\b/.test(text)) {
-      declarations.push({ line: l - from, end: 0, name: "", braced: true });
-      continue;
-    }
     const m = TYPE_DECLARATION.exec(text);
     if (m) declarations.push({ line: l - from, end: m.index + m[0].length, name: (m[1] ?? m[2])! });
   }
   code.push(targetLine);
-  for (const d of declarations) {
-    if (d.name) continue;
-    const header = rustImplHeader(code, d.line);
-    Object.assign(d, header ?? { name: "" });
-  }
   const col = target.range.start.col;
-  for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col, d.braced)) return d.name;
+  for (const d of declarations.reverse()) if (d.name && bodyHolds(code, d.line, d.end, col)) return d.name;
   return null;
 }
 
@@ -380,10 +336,10 @@ const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
  * declaration's line or the next (Allman style), else indentation (Python, Ruby, a declaration
  * without a body).
  */
-function bodyHolds(code: readonly CodeLine[], line: number, end: number, col: number, forceBraced = false): boolean {
+function bodyHolds(code: readonly CodeLine[], line: number, end: number, col: number): boolean {
   const last = code.length - 1;
   const next = code.findIndex((c, i) => i > line && i < last && c !== null);
-  const braced = forceBraced || code[line]!.slice(end).includes("{") || (next > 0 && /^\s*\{/.test(code[next]!));
+  const braced = code[line]!.slice(end).includes("{") || (next > 0 && /^\s*\{/.test(code[next]!));
   if (braced) {
     let depth = 0;
     let opened = false;
@@ -438,10 +394,11 @@ export function inheritorsMarker(
   c: MarkerCandidate,
   targets: readonly Location[],
   files: ReadonlyMap<string, string[] | null>,
+  typeOf?: (target: Location) => string | undefined,
 ): LineMarker | null {
   if (!targets.length) return null;
   const kind: MarkerKind = c.abstract ? "implemented" : "overridden";
-  const names = nameList(targets.map((t) => targetName(files.get(t.path), t, c.method)));
+  const names = nameList(targets.map((t) => typeOf?.(t) ?? targetName(files.get(t.path), t, c.method)));
   const n = targets.length;
   let tooltip: string;
   let chooserTitle: string;

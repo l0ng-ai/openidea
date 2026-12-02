@@ -145,6 +145,8 @@ struct Raw {
     trait_impl: bool,
     /// Rust `impl Trait for Type`: the trait's own name in the header.
     implements: Option<ide_core::Range>,
+    /// Rust `impl [Trait for] Type`: the implementing type's own name in the header.
+    self_type: Option<ide_core::Range>,
     /// Base names of a class definition (empty where the grammar has none).
     bases: Vec<String>,
 }
@@ -230,6 +232,11 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
             visibility: explicit_visibility(&node, text),
             trait_impl,
             implements: trait_.map(|t| trait_name(t)).map(|n| idx.range(n.start_byte(), n.end_byte())),
+            self_type: (kind == ItemKind::Impl)
+                .then(|| node.child_by_field_name("type"))
+                .flatten()
+                .map(|t| trait_name(t))
+                .map(|n| idx.range(n.start_byte(), n.end_byte())),
             // The index needs every class's bases; Python is the grammar that has them.
             bases: match kind {
                 ItemKind::Symbol(SymbolKind::Class) if g.spec.name == "python" => {
@@ -308,6 +315,7 @@ pub(crate) fn outline(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) ->
             children: b.children.into_iter().map(convert).collect(),
             visibility: b.visibility,
             implements: b.raw.implements,
+            self_type: b.raw.self_type,
         }
     }
     collect(g, q, tree, text).into_iter().map(convert).collect()
@@ -402,11 +410,11 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
     out
 }
 
-/// The innermost name of a trait path: `fmt::Display<T>` -> `Display`.
+/// The innermost name of a trait or type path: `fmt::Display<T>` -> `Display`, `&mut Foo<T>` -> `Foo`.
 fn trait_name(mut node: Node) -> Node {
     loop {
         let next = match node.kind() {
-            "generic_type" => node.child_by_field_name("type"),
+            "generic_type" | "reference_type" => node.child_by_field_name("type"),
             "scoped_type_identifier" | "scoped_identifier" => node.child_by_field_name("name"),
             _ => None,
         };
@@ -518,21 +526,23 @@ pub fn merge_visibility(target: &mut [OutlineItem], source: &[OutlineItem]) {
     }
 }
 
-/// Copies the trait name range of syntax-tree `impl Trait for Type` items onto language-server
+/// Copies the trait and self type ranges of syntax-tree `impl` items onto language-server
 /// items starting at the same identifier (rust-analyzer selects the self type).
 pub fn merge_impl_traits(target: &mut [OutlineItem], source: &[OutlineItem]) {
-    fn index(items: &[OutlineItem], out: &mut HashMap<ide_core::Pos, ide_core::Range>) {
+    type Ranges = (Option<ide_core::Range>, Option<ide_core::Range>);
+    fn index(items: &[OutlineItem], out: &mut HashMap<ide_core::Pos, Ranges>) {
         for i in items {
-            if let Some(r) = i.implements {
-                out.insert(i.selection_range.start, r);
+            if i.implements.is_some() || i.self_type.is_some() {
+                out.insert(i.selection_range.start, (i.implements, i.self_type));
             }
             index(&i.children, out);
         }
     }
-    fn apply(items: &mut [OutlineItem], map: &HashMap<ide_core::Pos, ide_core::Range>) {
+    fn apply(items: &mut [OutlineItem], map: &HashMap<ide_core::Pos, Ranges>) {
         for i in items {
-            if i.implements.is_none() {
-                i.implements = map.get(&i.selection_range.start).copied();
+            if let Some((implements, self_type)) = map.get(&i.selection_range.start) {
+                i.implements = i.implements.or(*implements);
+                i.self_type = i.self_type.or(*self_type);
             }
             apply(&mut i.children, map);
         }

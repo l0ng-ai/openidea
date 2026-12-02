@@ -300,6 +300,10 @@ pub struct OutlineItem {
     #[serde(default)]
     #[specta(optional)]
     pub implements: Option<Range>,
+    /// Rust `impl [Trait for] Type`: the implementing type's name (its last path segment), from the syntax tree.
+    #[serde(default)]
+    #[specta(optional)]
+    pub self_type: Option<Range>,
 }
 
 /// Fuzzy-match highlight: indices (in chars of the displayed string) that matched.

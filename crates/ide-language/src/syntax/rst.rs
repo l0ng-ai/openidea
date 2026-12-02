@@ -126,6 +126,7 @@ fn nest(heads: &[Heading], i: &mut usize, parent: Option<usize>, text: &str, ind
             children: nest(heads, i, Some(h.level), text, index),
             visibility: None,
             implements: None,
+            self_type: None,
         });
     }
     items

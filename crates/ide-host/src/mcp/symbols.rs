@@ -669,6 +669,7 @@ mod tests {
             children,
             visibility: None,
             implements: None,
+            self_type: None,
         };
         let method = outline(
             "total",
