@@ -24,7 +24,11 @@ import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
-import { addContributedFileTemplate } from "@/workbench/contributions";
+import {
+  addContributedFileTemplate,
+  registerDatabaseTableMenuProvider,
+  type DatabaseTableContext,
+} from "@/workbench/contributions";
 import {
   addContributedSnippets,
   registerEditorKind,
@@ -188,17 +192,7 @@ export function pluginViewItemMenuItems(pluginId: string, view: string, key: str
   return flattenSingleGroups(out);
 }
 
-/** Non-secret table context passed to Database table menu commands (API 1.20). */
-export interface DatabaseTableContext {
-  sourceId: string;
-  catalog: string | null;
-  schema: string;
-  table: string;
-  kind: string;
-  driver: string;
-}
-
-/** The right-clicked table is included in selection by the Database tree. */
+/** Database table menu commands (API 1.20); the right-clicked table is included in selection by the Database tree. */
 export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
   if (!tables.length) return [];
   const out: MenuItem[] = [];
@@ -234,6 +228,8 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
   }
   return flattenSingleGroups(out);
 }
+
+registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
 
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {

@@ -6,7 +6,8 @@ import { useDatabase } from "@/features/database/store";
 import type { DbNode } from "@/features/database/nodes";
 import { defineBuiltinUiPoints } from "../points";
 import { clearUiContributions, syncUiContributions } from "../projection";
-import { pluginDatabaseTableMenuItems, type DatabaseTableContext } from "../uiPoints";
+import type { DatabaseTableContext } from "@/workbench/contributions";
+import { pluginDatabaseTableMenuItems } from "../uiPoints";
 
 const initialDatabase = useDatabase.getState();
 let stop: () => void;
