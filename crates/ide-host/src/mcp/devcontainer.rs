@@ -301,7 +301,8 @@ fn status() -> Tool {
             "Reports the project's dev container: `configFile` (the configuration in use, relative to the project, \
 or null), `configFiles` (every configuration the project has, including `.devcontainer/<name>/devcontainer.json`), \
 `forwardPorts` of the configuration, the project's `containers` (`id`, `name`, `state`, `status`, `image`, `ports`, \
-`service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started), `docker` \
+`service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started), `resources` \
+(the primary container's limits, usage and OOM status, plus host requirements when Docker is ready), `docker` \
 (`ready`, or why Docker cannot be used), `dockerLocal` (the Docker daemon is on this machine) and `cliInstalled` \
 (the Dev Containers CLI that starts it). Starts nothing. {WHICH}"
         ),
@@ -356,6 +357,27 @@ or null), `configFiles` (every configuration the project has, including `.devcon
             }
             out.insert("forwardPorts".into(), ports.into());
             out.insert("containers".into(), containers.into());
+            if docker == "ready"
+                && let Some(config) = target.config()
+            {
+                let folder = target.folder().to_path_buf();
+                let config = ide_core::ipc_path::to_ipc(config);
+                let resources = call
+                    .host
+                    .blocking(move || {
+                        crate::ops::devcontainer::inspect_status(
+                            &DockerEndpoint::Default,
+                            &folder,
+                            &config,
+                            primary.as_deref(),
+                        )
+                    })
+                    .await?;
+                out.insert(
+                    "resources".into(),
+                    serde_json::to_value(resources).map_err(|e| IdeError::internal(e.to_string()))?,
+                );
+            }
             out.insert("docker".into(), docker.into());
             out.insert("dockerLocal".into(), local.into());
             out.insert("cliInstalled".into(), cli.into());
@@ -449,7 +471,7 @@ async fn start(call: Call) -> IdeResult<Output> {
         None => shown(&command),
     };
     let existing = found.primary.as_ref().map(describe);
-    let detail = format!(
+    let mut detail = format!(
         "{}\n\nContainer: {}",
         command,
         match (&existing, rebuild) {
@@ -458,6 +480,16 @@ async fn start(call: Call) -> IdeResult<Output> {
             (None, _) => "none yet".to_owned(),
         }
     );
+    let folder = target.folder().to_path_buf();
+    let config_path = ide_core::ipc_path::to_ipc(config);
+    let requirements = call
+        .host
+        .blocking(move || crate::ops::devcontainer::check_requirements(&folder, &config_path, &DockerEndpoint::Default))
+        .await?;
+    for shortfall in requirements.shortfalls {
+        detail.push('\n');
+        detail.push_str(&shortfall.message);
+    }
     call.confirm(if rebuild { "Rebuild dev container" } else { "Start dev container" }, Some(detail)).await?;
     docker_ready(&call.host).await?;
     let current = find(&call.host, &target).await?;
@@ -680,8 +712,12 @@ the ids of the containers that were running (none when nothing was). {WHICH}"
 mod tests {
     use super::*;
 
-    const ROOT: &str = "/work/app";
-    const CONFIG_FILE: &str = "/work/app/.devcontainer/devcontainer.json";
+    const ROOT: &str = if cfg!(windows) { r"C:\work\app" } else { "/work/app" };
+    const CONFIG_FILE: &str = if cfg!(windows) {
+        r"C:\work\app\.devcontainer\devcontainer.json"
+    } else {
+        "/work/app/.devcontainer/devcontainer.json"
+    };
 
     fn container(id: &str, labels: &[(&str, &str)]) -> DockerContainer {
         DockerContainer {

@@ -41,19 +41,20 @@ describe("Go semantic tokens", () => {
     );
   });
 
-  it("retains package, field and function roles from the common decoder", () => {
-    for (const [type, expected] of [
-      ["namespace", "cm-sem-namespace"],
-      ["property", "cm-sem-property"],
-      ["function", "cm-sem-function"],
-      ["type", "cm-sem-type"],
-      ["typeParameter", "cm-sem-typeParameter"],
-    ]) {
-      expect(
-        semanticRanges(doc, { tokenTypes: [type!], tokenModifiers: [], data: [0, 0, 4, 0, 0] }, false, "go")[0]
-          ?.className,
-      ).toBe(expected);
-    }
+  it.each([
+    ["namespace", ["defaultLibrary"], "cm-sem-namespace cm-sem-builtin cm-sem-go-package"],
+    ["property", [], "cm-sem-property"],
+    ["function", [], "cm-sem-function cm-sem-go-call"],
+    ["method", [], "cm-sem-function cm-sem-go-call"],
+    ["function", ["definition"], "cm-sem-function cm-sem-declaration"],
+    ["type", [], "cm-sem-type cm-sem-go-type"],
+    ["struct", [], "cm-sem-type cm-sem-go-type"],
+    ["typeParameter", [], "cm-sem-typeParameter cm-sem-go-type"],
+    ["type", ["defaultLibrary"], "cm-sem-type cm-sem-builtin"],
+    ["variable", [], "cm-sem-variable"],
+  ])("colors %s with modifiers %j", (type, modifiers, expected) => {
+    const tokens = { tokenTypes: [type], tokenModifiers: modifiers, data: [0, 0, 4, 0, modifiers.length ? 1 : 0] };
+    expect(semanticRanges(doc, tokens, false, "go")[0]?.className).toBe(expected);
   });
 
   it("leaves branch labels and missing server tokens to syntax highlighting", () => {

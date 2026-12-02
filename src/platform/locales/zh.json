@@ -452,6 +452,7 @@
   "menu.build.buildArtifacts": "构建工件",
   "menu.build.flutter": "Flutter",
   "menu.build.xcode": "Xcode",
+  "menu.build.cmake": "CMake",
   "menu.toolwindow.build": "构建",
   "menu.find.structural": "结构化搜索…",
   "menu.find.replaceStructural": "结构化替换…",

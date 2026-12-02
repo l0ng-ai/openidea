@@ -42,6 +42,9 @@ fn configure(dir: &Path) {
     ] {
         git_in(dir, &["config", k, v]);
     }
+    if cfg!(windows) {
+        git_in(dir, &["config", "core.longpaths", "true"]);
+    }
 }
 
 impl Fixture {
@@ -67,7 +70,15 @@ impl Fixture {
     }
     /// Another clone of `bare` that commits `rel` and pushes main.
     fn push_from_other(&self, bare: &Path, rel: &str, content: &str) {
-        let other = self.tmp.path().join(format!("other-{}", rel.replace('/', "_")));
+        // Named by a hash of `rel`: a long `rel` repeated in the folder name would push the clone's
+        // paths past Windows' 260-char `MAX_PATH`, which Git for Windows enforces.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            rel.hash(&mut h);
+            h.finish()
+        };
+        let other = self.tmp.path().join(format!("other-{key:016x}"));
         if !other.exists() {
             let (bare, other_dir) = (bare.to_str().unwrap(), other.to_str().unwrap());
             git_in(self.tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", bare, other_dir]);
@@ -3711,8 +3722,7 @@ fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
 }
 
 /// A folder and file name whose 700 paths overflow one command line (32,000 chars on Windows,
-/// 120,000 elsewhere), while each absolute path stays within Windows' 260-char `MAX_PATH`,
-/// which Git for Windows enforces without `core.longpaths`.
+/// 120,000 elsewhere).
 fn overlong_names() -> (String, String) {
     if cfg!(windows) { ("f".repeat(40), "n".repeat(60)) } else { ("f".repeat(100), "n".repeat(110)) }
 }

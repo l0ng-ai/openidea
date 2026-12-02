@@ -122,6 +122,22 @@ fn output_streams_and_exit_code() {
 }
 
 #[test]
+fn a_display_override_is_the_echoed_command_line() {
+    let h = harness();
+    let mut config = cfg("t:display", "/bin/sh", &["-c", "set -e\necho built\necho launched", "xcode-run"]);
+    config.extras.display = Some("xcodebuild -scheme App build → install & launch com.example.App on iPhone".into());
+    let (id, chunks) = start(&h, &config);
+    assert_eq!(wait_exit(&h, id, Duration::from_secs(10)), Some(0));
+    assert_eq!(
+        chunks.lock().first(),
+        Some(&OutputChunk::System {
+            text: "xcodebuild -scheme App build → install & launch com.example.App on iPhone\n".into()
+        })
+    );
+    assert_eq!(text(&chunks, stdout), "built\nlaunched\n");
+}
+
+#[test]
 fn test_reports_belong_to_the_completed_run_and_project() {
     let h = harness();
     let dir = h.root.path().join("module/target/surefire-reports");

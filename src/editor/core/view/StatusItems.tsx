@@ -37,7 +37,7 @@ import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup } from "./NavBarPopup";
+import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -274,9 +274,13 @@ function CrumbNav({
               aria-haspopup={s.nav ? "listbox" : undefined}
               onClick={(e) => {
                 const nav = s.nav;
+                if (nav?.kind === "dir" && e.detail > 1) return;
                 const anchor = e.currentTarget;
                 if (nav) setPopup((p) => (p?.anchor === anchor ? null : { nav, anchor }));
                 else s.run?.();
+              }}
+              onDoubleClick={() => {
+                if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
               }}
             >
               {icon && (

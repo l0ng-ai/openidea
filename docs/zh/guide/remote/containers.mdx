@@ -18,37 +18,44 @@ OpenIDEA 以两种方式使用容器：
 - 本机已安装 Docker，且当前 Docker 上下文的守护进程运行在本机。项目文件夹要绑定挂载进容器，所以其他机器上的守护进程不行。
 - Dev Containers CLI（`devcontainer`）。可以在**设置 › 语言和框架 › 语言服务器**中安装 **Dev Containers CLI**（需要 Node.js），
   也可以自己把 `devcontainer` 放到 `PATH` 中。
-- 项目文件夹中有 `.devcontainer/devcontainer.json` 或 `.devcontainer.json`。
+- 项目文件夹中有 `.devcontainer/devcontainer.json`、`.devcontainer.json` 或 `.devcontainer/<名称>/devcontainer.json`。
 - 项目必须已受信任：构建容器会执行项目自带的命令（`initializeCommand`、Dockerfile 构建）。
 - 容器为 x86_64 或 aarch64 上的 Linux。
 
-### 在容器中重新打开项目
+### 在容器中打开项目
 
-<Steps>
-  <Step title="在本地打开项目">打开包含 `devcontainer.json` 的文件夹，并信任它。</Step>
-  <Step title="在容器中重新打开">选择**文件 › 在容器中重新打开**，如有提示再选择**当前窗口**或**新窗口**。</Step>
-  <Step title="等待容器就绪">
-    OpenIDEA 会对该文件夹运行 `devcontainer up` 来构建或启动容器，首次构建可能需要一段时间。随后在容器中安装并启动
-    [`openidea-server`](/zh/guide/remote/server)，再打开容器里的项目文件夹。
-  </Step>
-</Steps>
+- 在欢迎页中选择**远程开发 › 开发容器**，然后选择项目文件夹。如果该文件夹有多个配置，请选择要使用的配置。
+  点击**打开**，并在提示时信任该文件夹。
+- 在本地项目中，打开要使用的配置，然后点击编辑器横幅中的**在容器中重新打开**。也可以选择**文件 › 在容器中重新打开**以使用默认配置。
+- 打开含有开发容器配置的受信任本地项目时，IDE 会提示**在容器中重新打开**。选择**不再询问**可隐藏此项目的通知。
+
+OpenIDEA 会运行 `devcontainer up` 来构建或启动容器，然后在其中安装并启动
+[`openidea-server`](/zh/guide/remote/server)。首次构建可能需要一段时间。
 
 项目会以容器的 `remoteUser` 身份、在 `remoteWorkspaceFolder` 中打开。状态栏显示 **Dev Container: `<folder name>`**，
 该项目也会出现在欢迎页的最近项目列表中。
 
-如果失败（没有 `devcontainer.json`、未安装 Docker、构建出错等），会弹出**无法在容器中重新打开项目**通知，说明原因并附上 CLI 日志的末尾部分。
+欢迎页的对话框会直接显示连接错误。在本地项目中，**在容器中重新打开**操作会通过通知报告失败。如果有 CLI 日志，错误消息会附上日志末尾的内容。
 
 ### `devcontainer.json` 中哪些内容生效
 
 - `devcontainer up` 负责的一切：镜像、Dockerfile、features、挂载和生命周期命令。它们由 CLI 执行一次，服务端不会再次运行 `postStartCommand`。
 - `remoteEnv`：作用于容器内的终端、运行、语言服务器和工具。修改后选择**文件 › 重新加载环境**，新进程即可使用新值。
 - `forwardPorts`：自动转发到本机。需要更多端口时，在**端口**工具窗口中添加，用法与 [SSH 窗口](/zh/guide/remote/ssh#端口转发)相同。
+- `hostRequirements`（`cpus`、`memory`、`storage`）：构建前会与本机和 Docker 虚拟机对比；资源不足时，**在容器中重新打开**（以及 MCP `devcontainer_up`）会在运行 `devcontainer up` 之前给出警告。
+- `runArgs`（`--cpus`、`--memory` / `-m`、`--cpu-quota`）和 Compose `deploy.resources.limits` 中的资源限制：以只读方式读取并展示，OpenIDEA 不会改写 `devcontainer.json` 或 Compose 文件。
 
 OpenIDEA 安装的语言服务器和调试器会装进容器，位于容器用户的 `~/.openidea/data` 下。
 
+### 资源限制、实时用量与内存耗尽提示
+
+- **容器运行时**：**服务 › Docker › Dev Containers** 以及远程窗口状态栏的资源组件会在当前用量（`docker stats`）旁显示容器的 CPU 和内存限制，并标明限制来源（`devcontainer.json`、Docker Compose 或 Docker 虚拟机）。MCP 工具 `devcontainer_status` 返回相同的限制、用量、`hostRequirements` 检查结果与 OOM 状态。
+- **触发内存限制时**：当容器因 OOM Killer 退出（`OOMKilled`）时，OpenIDEA 会在断连通知和 **服务 › Docker › Dev Containers** 面板中以通俗语言说明（例如 _"The dev container ran out of its 4 GB memory limit."_），并提供打开对应 `devcontainer.json` 或 Compose 配置文件的操作。
+
 ### 限制
 
-- 只使用默认配置（先找 `.devcontainer/devcontainer.json`，再找 `.devcontainer.json`），不能在 `.devcontainer/` 子文件夹中的多个配置之间选择。
+- **文件 › 在容器中重新打开**优先使用 `.devcontainer/devcontainer.json`，其次使用 `.devcontainer.json`。
+  如需选择 `.devcontainer/` 子文件夹中的配置，请使用欢迎页或编辑器横幅。
 - **在容器中重新打开**只适用于本地项目，在 SSH 或 WSL 窗口中不可用。
 - 没有附加到任意运行中容器的命令；容器总是来自项目的 `devcontainer.json`。
 

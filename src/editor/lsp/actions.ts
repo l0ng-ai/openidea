@@ -29,6 +29,7 @@ import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { docOf, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
+import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
@@ -239,6 +240,14 @@ export async function cleanupFile(path: string, o: CleanupOptions): Promise<Form
     doc.release();
   }
 }
+
+const generateItem = (e: GenerateEntry) => ({
+  id: e.id,
+  label: tx(e.label),
+  icon: e.icon,
+  disabled: e.disabled ? tx(e.disabled) : null,
+  run: () => void e.run(),
+});
 
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
@@ -536,9 +545,13 @@ export function registerLspActions(): () => void {
               anchor: caretAnchor(v, v.state.selection.main.head),
               title: tx("Generate"),
               compact: true,
-              items: entries.map((e) => ({ id: e.id, label: tx(e.label), icon: e.icon, run: () => void e.run() })),
+              items: entries.map(generateItem),
             });
             return true;
+          },
+          extraItems: () => {
+            const semantics = languageSemantics(docOf(v)?.language);
+            return semantics?.generateWithServer ? (semantics.generate?.(v) ?? []).map(generateItem) : [];
           },
         }),
       { keyWhen: GENERATE_KEY_WHEN },

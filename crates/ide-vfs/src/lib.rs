@@ -188,6 +188,15 @@ pub(crate) fn read_dir_with(
                 (EntryKind::File, lmeta, None)
             };
             let is_dir = meta.is_dir();
+            // A dangling link is sized by its target's length, as `lstat` reports on Unix. A Windows
+            // junction's own size is 0, which the UI reads as a link to a folder (issue #7419).
+            let size = match (kind, target_kind) {
+                (EntryKind::Symlink, None) if meta.len() == 0 => {
+                    fs::read_link(&path).map_or(1, |t| t.as_os_str().len().max(1) as u64)
+                }
+                _ if is_dir => 0,
+                _ => meta.len(),
+            };
             let rel = path.strip_prefix(&base).unwrap_or(&path);
             let excluded = excludes.is_excluded(rel);
             let ignored = excluded || gitignore.is_ignored(&path, is_dir);
@@ -195,7 +204,7 @@ pub(crate) fn read_dir_with(
                 is_dir,
                 FileEntry {
                     hidden: name.starts_with('.'),
-                    size: if is_dir { 0 } else { meta.len() },
+                    size,
                     mtime_ms: mtime_ms(&meta),
                     name,
                     path: path.into(),
@@ -215,17 +224,28 @@ pub(crate) fn read_dir_with(
 #[serde(rename_all = "camelCase")]
 pub struct LoadedText {
     pub text: String,
+    /// Size of the bytes read from disk or the archive entry, before decoding.
+    #[serde(skip)]
+    pub source_bytes: u64,
     /// WHATWG encoding label, e.g. `utf-8`, `gbk`, `utf-16le`.
     pub encoding: String,
     pub has_bom: bool,
     /// File looked binary; `text` is empty and the UI should show a placeholder.
     pub binary: bool,
-    /// File exceeds [`LARGE_FILE_THRESHOLD`]: expensive features are disabled.
+    /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,
     /// File exceeds [`READ_ONLY_THRESHOLD`]: opened read-only.
     pub too_large: bool,
     pub mtime_ms: f64,
+}
+
+impl LoadedText {
+    /// Classifies this load using the editor's limit, including the hard read-only boundary.
+    pub fn with_code_insight_limit(mut self, max_bytes: u64) -> Self {
+        self.large = self.too_large || self.source_bytes > max_bytes;
+        self
+    }
 }
 
 /// Loads a text file, detecting BOM / encoding (chardetng) and binary content.

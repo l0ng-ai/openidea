@@ -343,6 +343,41 @@ pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContain
     parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
 }
 
+/// CPU and memory capacity of the Docker daemon / VM (`docker info`).
+pub fn host_resources(ep: &DockerEndpoint) -> IdeResult<DockerHostResources> {
+    if docker_executable().is_none()
+        && let Some(res) = engine::info(ep, QUICK)
+    {
+        return res;
+    }
+    let out = run(ep, &["info", "--format", INFO_FORMAT], QUICK)?;
+    parse_info(&out).ok_or_else(|| IdeError::internal("docker info did not return JSON"))
+}
+
+/// Resource limits (`HostConfig`), OOM state (`State`) and labels of container `id`.
+pub fn container_resource_inspect(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContainerResourceInspect> {
+    let id = check_id(id)?;
+    let out = inspect(ep, DockerObject::Container, id)?;
+    parse_container_resource_inspect(&out).ok_or_else(|| IdeError::internal("docker inspect did not return JSON"))
+}
+
+/// Finds the dev container matching local `folder` (and optional `config_path`).
+pub fn find_devcontainer(
+    ep: &DockerEndpoint,
+    folder: &Path,
+    config_path: Option<&Path>,
+) -> IdeResult<Option<DockerContainer>> {
+    let containers = if docker_executable().is_none()
+        && let Some(list) = engine::containers(ep, QUICK)
+    {
+        list?
+    } else {
+        let out = run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK)?;
+        parse_containers(&out)
+    };
+    Ok(find_devcontainer_in(&containers, folder, config_path))
+}
+
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).
 pub fn volume_sizes(ep: &DockerEndpoint) -> IdeResult<std::collections::BTreeMap<String, String>> {
     if docker_executable().is_none()
