@@ -630,7 +630,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "pyParentheses"],
       ],
       [],
-      [["@property", "pyDecorator"]],
+      [["    @property", "pyDecorator"]],
       [
         ["    def ", "pyKeyword"],
         ["alias", "pyProperty"],
