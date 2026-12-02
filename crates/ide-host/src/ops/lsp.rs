@@ -1473,8 +1473,13 @@ pub async fn lsp_signature_info(
 ) -> IdeResult<MethodSignature> {
     // The signature of the method at `pos`, for Change Signature.
     let project = host.project(window)?;
+    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
     let cancel = host.begin_request(request);
-    let result = project.lsp.change_signature_info(doc, pos, cancel).await;
+    let result = if python {
+        crate::python_signature::signature_info(host, window, doc, pos, cancel).await
+    } else {
+        project.lsp.change_signature_info(doc, pos, cancel).await
+    };
     host.end_request(request);
     result
 }
@@ -1495,8 +1500,13 @@ pub async fn lsp_change_signature(
     let project = host.project(window)?;
     let documents = project.documents.clone();
     let version = blocking(move || documents.version(doc)).await?;
+    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
     let cancel = host.begin_request(request);
-    let result = project.lsp.change_signature(doc, pos, signature, delegate, confirmation, cancel).await;
+    let result = if python {
+        crate::python_signature::change_signature(host, window, doc, pos, signature, confirmation, cancel).await
+    } else {
+        project.lsp.change_signature(doc, pos, signature, delegate, confirmation, cancel).await
+    };
     host.end_request(request);
     let mut changed = result?;
     blocking(move || {

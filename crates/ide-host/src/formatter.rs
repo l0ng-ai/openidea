@@ -931,7 +931,7 @@ async fn provider_edits(
 }
 
 /// The edits that turn `text` into `formatted`, one per changed region.
-fn diff_edits(text: &ide_text::Document, formatted: &str) -> Vec<TextEdit> {
+pub(crate) fn diff_edits(text: &ide_text::Document, formatted: &str) -> Vec<TextEdit> {
     text.diff(formatted)
         .changes
         .into_iter()
