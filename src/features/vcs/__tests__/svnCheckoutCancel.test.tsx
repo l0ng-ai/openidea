@@ -44,6 +44,9 @@ describe("Get from Version Control › Subversion", () => {
     const checkout = desktop.mock.calls.find(([command]) => command === "svn_checkout");
     expect(checkout?.[1]).toMatchObject({ request: 4242, url: "https://svn.example.com/repos/weather/trunk" });
     expect(checkout?.[1].onOutput).toBeDefined();
+    // svn's lines show as they come.
+    act(() => checkout?.[1].onOutput.onmessage("A weather/README.txt\n"));
+    expect(await screen.findByText("A weather/README.txt")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(desktop).toHaveBeenCalledWith("cancel_request", { id: 4242 });

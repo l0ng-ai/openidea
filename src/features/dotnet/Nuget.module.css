@@ -49,3 +49,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.view .inline {
+  flex-direction: row;
+  align-items: center;
+}

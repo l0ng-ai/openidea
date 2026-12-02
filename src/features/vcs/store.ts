@@ -13,9 +13,10 @@ import { create } from "zustand";
 import type { Branch, BranchInfo, FileStatus, Stash, TrackedTip, UnfetchedBranch, VcsKind } from "@/bindings";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
+import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
-import { effectiveKind, repoLabel, rootOf, statusDecorations, stripSlash } from "./model";
+import { effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
 
 export interface RepoHead {
   head: string | null;
@@ -100,6 +101,13 @@ const initial: VcsState = {
 
 export const useVcs = create<VcsState>(() => ({ ...initial }));
 
+// A file of another system's working copy has no index (its added files show as added).
+setIndexless((path) => {
+  const { roots, kinds } = useVcs.getState();
+  const root = rootOf(path, roots);
+  return !!root && (kinds[root] ?? "git") !== "git";
+});
+
 /** Root of the selected repository; `null` = the project's primary one. */
 export function currentRepo(): string | null {
   return useVcs.getState().repo;
@@ -138,6 +146,25 @@ export function rootOfKind(repo: string | null, kind: VcsKind = "git"): string |
 /** The Annotate item for `path`: blame is Git's word, other systems annotate. */
 export function annotateLabel(path: string | null | undefined): string {
   return vcsKindOf(path ? repoOf(path) : null) === "git" ? "Annotate with Git Blame" : "Annotate";
+}
+
+/** Keeps [`setOtherVcsRoots`] in step with the project's roots (Enable Git integration leaves them). */
+export function trackOtherVcsRoots(): () => void {
+  const sync = (s: VcsState) => {
+    const kinds = new Set(s.roots.map((root) => kindOf(s, root)));
+    const [only] = kinds;
+    const menu = kinds.size > 1 ? "vcs" : only === "subversion" ? "svn" : only === "perforce" ? "vcs" : "git";
+    setOtherVcsRoots(
+      [...kinds].some((kind) => kind !== "git"),
+      menu,
+    );
+  };
+  sync(useVcs.getState());
+  const off = useVcs.subscribe(sync);
+  return () => {
+    off();
+    setOtherVcsRoots(false);
+  };
 }
 
 function kindOf(s: Pick<VcsState, "kinds">, root: string | null | undefined): VcsKind {
@@ -587,12 +614,33 @@ export function applyStatus(
   }
 }
 
-export async function loadBranches(): Promise<Branch[]> {
+/**
+ * The lines of development of working copies of other systems (Subversion), as last read: they
+ * are on the server, so lists refreshed with the status (the log's filters, the branch popup's
+ * repositories) reuse them instead of asking the server, and its login, again. Read anew when
+ * the user opens a branch list ([`loadBranches`]).
+ */
+export const otherSystemLines = new Map<string, Promise<Branch[]>>();
+
+/** Shares a branch lookup across background refreshes, including while it waits for authentication. */
+export function branchLines(repo: string | null, refresh = false): Promise<Branch[]> {
+  if (!repo || vcsKindOf(repo) === "git") return call(commands.vcsBranches(repo));
+  const cached = otherSystemLines.get(repo);
+  if (!refresh && cached) return cached;
+  const request = call(commands.vcsBranches(repo));
+  otherSystemLines.set(
+    repo,
+    request.catch(() => []),
+  );
+  return request;
+}
+
+export async function loadBranches(refresh = true): Promise<Branch[]> {
   const { roots, unavailableRoots } = useVcs.getState();
   if (roots.length === 0 && unavailableRoots.length > 0) return [];
   const gen = projectGeneration;
   const repo = currentRepo();
-  const branches = await call(commands.vcsBranches(repo));
+  const branches = await branchLines(repo, refresh);
   if (gen === projectGeneration && repo === currentRepo() && useVcs.getState().roots.length > 0) {
     useVcs.setState({ branches, branchesLoaded: true });
   }

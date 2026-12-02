@@ -24,3 +24,28 @@ export function cmakeBuildId(config: RunConfig | undefined, configs: readonly Ru
 export async function buildCMake(id: string, activate = false): Promise<string | null> {
   return buildTask("build.buildProject", { cmake: id, activate });
 }
+
+/** Param of a configure configuration whose build directory has no CMake File API reply yet. */
+export const NEEDS_CONFIGURE = "cmakeNeedsConfigure";
+
+const reloaded = new Set<string>();
+
+/**
+ * CLion reloads the CMake project on its own: the configure configurations whose build directory
+ * CMake never described (`NEEDS_CONFIGURE`) run once in the background, after which the
+ * project's executables and libraries are detected. A failed configure is not retried until its
+ * command changes; the configurations only load in a trusted project.
+ */
+export function reloadCMakeProjects(
+  root: string,
+  configs: readonly RunConfig[],
+  start: (config: RunConfig) => Promise<unknown>,
+): void {
+  for (const config of configs) {
+    if (config.params?.[NEEDS_CONFIGURE] !== "true") continue;
+    const key = JSON.stringify([root, config.id, config.command, config.args, config.env]);
+    if (reloaded.has(key)) continue;
+    reloaded.add(key);
+    void start(config).catch(() => {});
+  }
+}

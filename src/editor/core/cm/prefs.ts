@@ -690,6 +690,7 @@ const LINKED_TAG_LANGUAGES = new Set([
   "django-html",
   "jinja-html",
   "astro",
+  "razor",
   "typescriptreact",
   "javascriptreact",
 ]);
@@ -943,7 +944,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode whose outer
   // parser is `@lezer/html` — plain HTML plus the HTML-based modes (Vue SFCs, Angular
-  // templates, JSP, Django and Astro; Angular templates carry the `html` backend id),
+  // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));

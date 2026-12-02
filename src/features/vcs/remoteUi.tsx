@@ -29,6 +29,7 @@ import { formatTime } from "./model";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import {
   allRepos,
+  gitRepos,
   errorMessage,
   gitConsoleNotificationAction,
   notifyPushResults,
@@ -440,6 +441,16 @@ function hasReviewedRemoteTip(inspection: PushInspection | undefined) {
   return !!inspection?.remoteChecked && inspection.remoteTip !== null && inspection.state !== "fetchRequired";
 }
 
+/** The Push dialog's repositories: Git's only (a working copy of another system has nothing to push). */
+export function pushDialogRoots(
+  repositories: readonly string[] | undefined,
+  only: string | null | undefined,
+  s: { roots: readonly string[]; kinds: Readonly<Record<string, string>> },
+): string[] {
+  const listed = repositories ?? (only === undefined ? s.roots : s.roots.filter((r) => r === only));
+  return listed.filter((r) => (s.kinds[r] ?? "git") === "git");
+}
+
 function MultiPushDialog({
   only,
   repositories,
@@ -450,9 +461,10 @@ function MultiPushDialog({
 }: MultiPushDialogProps) {
   const rowHeight = useRowHeight(22);
   const allRoots = useVcs((s) => s.roots);
+  const kinds = useVcs((s) => s.kinds);
   const roots = useMemo(
-    () => repositories ?? (only === undefined ? allRoots : allRoots.filter((r) => r === only)),
-    [repositories, allRoots, only],
+    () => pushDialogRoots(repositories, only, { roots: allRoots, kinds }),
+    [repositories, allRoots, only, kinds],
   );
   const [repos, setRepos] = useState<RepoPush[] | null>(null);
   const [checked, setChecked] = useState<Set<string>>(() => new Set());
@@ -1480,7 +1492,7 @@ function rejectedSelection({ target: { repo, op }, error }: RemoteFailure<PushOp
 }
 
 function pushReviewTarget(repo: string | null, selection: PushSelection): PushReviewTarget[] {
-  const root = repo ?? allRepos()[0] ?? useVcs.getState().root;
+  const root = repo ?? gitRepos()[0] ?? useVcs.getState().root;
   return root ? [{ repo: root, selection }] : [];
 }
 
@@ -1630,7 +1642,7 @@ export async function pushTargets(targets: readonly RemoteTarget<PushOp>[]): Pro
     const rejected = (await Promise.all(failures.map(rejectedTrackedPush))).filter((r) => r !== null);
     if (rejected.length !== failures.length || attempt >= MAX_PUSH_ATTEMPTS)
       return pushFailed(failures, targets.length, rejected.length === failures.length, pushed);
-    const roots = allRepos();
+    const roots = gitRepos();
     // oxlint-disable-next-line no-await-in-loop -- the recovery choice is a user dialog that depends on the inspected rejections
     const choice: UpdateMethod | "force" | null = method ?? (await choosePushRecovery(rejected, roots));
     if (useProject.getState().project !== project) return false;

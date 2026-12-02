@@ -145,20 +145,31 @@ impl StatusEntry {
 pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
     let root = parse(xml)?;
     let mut out = Vec::new();
-    let mut target = "";
+    let targets: Vec<&str> =
+        root.children.iter().filter(|g| g.name == "target").map(|g| g.attr("path").unwrap_or_default()).collect();
     for group in &root.children {
         let changelist = (group.name == "changelist").then(|| group.attr("name").unwrap_or_default().to_owned());
-        if group.name == "target" {
-            target = group.attr("path").unwrap_or_default();
-        }
-        // `moved-from="../a.txt"` is relative to the target path itself.
-        let moved = |path: Option<&str>| {
-            path.map(|p| if Path::new(p).is_absolute() { p.to_owned() } else { format!("{target}/{p}") })
-        };
         for entry in group.all("entry") {
             let Some(wc) = entry.child("wc-status") else { continue };
+            let path = entry.attr("path").unwrap_or_default();
+            // `moved-from="../a.txt"` is relative to the target the entry was listed for: its
+            // own group's, or for an entry in a `<changelist>` (listed after every target) the
+            // target it is, else the nearest one above it.
+            let target = match group.name.as_str() {
+                "target" => group.attr("path").unwrap_or_default(),
+                _ => targets
+                    .iter()
+                    .copied()
+                    .filter(|t| Path::new(path).starts_with(t))
+                    .max_by_key(|t| t.len())
+                    .or(targets.last().copied())
+                    .unwrap_or_default(),
+            };
+            let moved = |p: Option<&str>| {
+                p.map(|p| if Path::new(p).is_absolute() { p.to_owned() } else { format!("{target}/{p}") })
+            };
             out.push(StatusEntry {
-                path: entry.attr("path").unwrap_or_default().to_owned(),
+                path: path.to_owned(),
                 item: wc.attr("item").unwrap_or_default().to_owned(),
                 props: wc.attr("props").unwrap_or("none").to_owned(),
                 tree_conflicted: wc.attr("tree-conflicted") == Some("true"),
@@ -231,10 +242,19 @@ pub struct Info {
     pub wc_root: Option<String>,
     /// `add`, `delete`, `normal`, `replace`.
     pub schedule: String,
+    /// The SHA-1 of the pristine copy (`.svn/pristine/<first two>/<sha1>.svn-base`).
+    pub checksum: Option<String>,
     /// Files svn left next to a conflict (`a.txt.mine`, `a.txt.r3`, `a.txt.prej`…), as absolute paths.
     pub conflict_files: Vec<String>,
     pub conflicts: Vec<Conflict>,
     pub lock: Option<Lock>,
+    /// `infinity`, `immediates`, `files`, `empty`: how much of the folder the working copy holds.
+    pub depth: String,
+    /// The oldest svn release that reads this working copy (`1.8`); svn 1.15 and later tell it.
+    pub format: Option<String>,
+    /// The last revision that changed this path, and when.
+    pub last_changed_revision: Option<u64>,
+    pub last_changed_ms: f64,
 }
 
 pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
@@ -291,9 +311,14 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 repository_uuid: repository.map(|r| r.text_of("uuid")).unwrap_or_default().to_owned(),
                 wc_root: wc.map(|w| w.text_of("wcroot-abspath").to_owned()).filter(|p| !p.is_empty()),
                 schedule: wc.map(|w| w.text_of("schedule")).unwrap_or_default().to_owned(),
+                checksum: wc.map(|w| w.text_of("checksum").to_owned()).filter(|c| !c.is_empty()),
                 conflict_files,
                 conflicts,
                 lock: entry.child("lock").map(lock),
+                depth: wc.map(|w| w.text_of("depth")).unwrap_or_default().to_owned(),
+                format: wc.map(|w| w.text_of("wc-compatible-version").to_owned()).filter(|v| !v.is_empty()),
+                last_changed_revision: entry.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
+                last_changed_ms: entry.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
             }
         })
         .collect())
@@ -424,6 +449,8 @@ pub(crate) fn properties(xml: &[u8]) -> IdeResult<Vec<(String, String)>> {
 pub struct ListEntry {
     pub name: String,
     pub kind: String,
+    /// A file's size in bytes.
+    pub size: Option<u64>,
     pub revision: Option<u64>,
     pub time_ms: f64,
 }
@@ -439,6 +466,7 @@ pub(crate) fn lists(xml: &[u8]) -> IdeResult<Vec<(String, Vec<ListEntry>)>> {
                 .map(|e| ListEntry {
                     name: e.text_of("name").to_owned(),
                     kind: e.attr("kind").unwrap_or_default().to_owned(),
+                    size: e.text_of("size").parse().ok(),
                     revision: e.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
                     time_ms: e.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
                 })
