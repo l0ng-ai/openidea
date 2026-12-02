@@ -1272,6 +1272,16 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
+  it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
+    const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
+    const entry = tool("cargo", { kind: "execute", status: "running", command, output });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const warning = screen.getByText("warning");
+    expect(warning.style.color).toBe("var(--ansi-yellow)");
+    expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
+  });
+
   it.each(["pending", "running"] as const)("keeps %s tools in their run, named on its summary", async (status) => {
     backend.entries.set("A", [tool("done one"), tool("done two"), tool("live", { status, output: "Reading files…" })]);
     useAgents.setState({ entries: new Map(backend.entries) });
