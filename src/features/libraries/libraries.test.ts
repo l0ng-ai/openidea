@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isLibraryPath, setLibraryRoots } from "@/editor/api";
-import { librariesRoot, openedLibraryGroup, touchesManifest } from "./index";
+import { librariesRoot, openedLibraryGroup, rootDetail, touchesManifest } from "./index";
 import { mergeLibraryGroups } from "@/platform/libraries";
 
 describe("External Libraries", () => {
@@ -184,5 +184,77 @@ describe("External Libraries", () => {
       },
       group("maven", "/m2/dep.jar!"),
     ]);
+  });
+
+  describe("same-named library roots (#7444)", () => {
+    const uvVenv = [
+      { name: "Lib", path: "D:\\uv\\cpython-3.12-windows-x86_64-none\\Lib" },
+      { name: "Lib", path: "E:\\proj\\.venv\\Lib" },
+      { name: "site-packages", path: "E:\\proj\\.venv\\Lib\\site-packages" },
+      { name: "DLLs", path: "D:\\uv\\cpython-3.12-windows-x86_64-none\\DLLs" },
+    ];
+
+    it("keeps the plain detail for unique names", () => {
+      for (const r of uvVenv.slice(2)) expect(rootDetail(uvVenv, r)).toEqual({ detail: "library root" });
+      expect(rootDetail([], { name: "a", path: "/a" })).toEqual({ detail: "library root" });
+    });
+
+    it("names the parent folder and gives each parent its own dot (Windows paths)", () => {
+      const [base, venv] = [rootDetail(uvVenv, uvVenv[0]!), rootDetail(uvVenv, uvVenv[1]!)];
+      expect(base.detail).toBe("library root · cpython-3.12-windows-x86_64-none");
+      expect(venv.detail).toBe("library root · .venv");
+      expect(base.dot).toBeTruthy();
+      expect(venv.dot).toBeTruthy();
+      expect(base.dot).not.toBe(venv.dot);
+    });
+
+    it("handles POSIX paths, three siblings and a root without a parent", () => {
+      const roots = [
+        { name: "lib", path: "/a/lib" },
+        { name: "lib", path: "/b/lib" },
+        { name: "lib", path: "/c/lib" },
+        { name: "lib", path: "/lib" },
+      ];
+      const out = roots.map((r) => rootDetail(roots, r));
+      expect(out.map((o) => o.detail)).toEqual([
+        "library root · a",
+        "library root · b",
+        "library root · c",
+        "library root",
+      ]);
+      expect(new Set(out.slice(0, 3).map((o) => o.dot)).size).toBe(3);
+      expect(out[3]!.dot).toBeTruthy();
+    });
+
+    it("gives siblings with the same parent name the same dot, and cycles the palette", () => {
+      const same = [
+        { name: "Lib", path: "/x/py/Lib" },
+        { name: "Lib", path: "/y/py/Lib" },
+      ];
+      const [a, b] = same.map((r) => rootDetail(same, r));
+      expect(a).toEqual(b);
+      const many = Array.from({ length: 7 }, (_, i) => ({ name: "Lib", path: `/p${i}/Lib` }));
+      expect(many.map((r) => rootDetail(many, r).dot).every(Boolean)).toBe(true);
+    });
+
+    it("treats names case-sensitively and ignores trailing separators", () => {
+      const roots = [
+        { name: "Lib", path: "C:\\py\\Lib\\" },
+        { name: "lib", path: "C:\\py2\\lib" },
+      ];
+      expect(roots.map((r) => rootDetail(roots, r))).toEqual([{ detail: "library root" }, { detail: "library root" }]);
+    });
+
+    it("reaches the tree nodes of the contribution", () => {
+      const kids = librariesRoot([{ name: "Python 3.12 (.venv)", kind: "python", roots: uvVenv }])!.children![0]!
+        .children!;
+      expect(kids.map((c) => c.detail)).toEqual([
+        "library root · cpython-3.12-windows-x86_64-none",
+        "library root · .venv",
+        "library root",
+        "library root",
+      ]);
+      expect(kids.map((c) => !!c.dot)).toEqual([true, true, false, false]);
+    });
   });
 });

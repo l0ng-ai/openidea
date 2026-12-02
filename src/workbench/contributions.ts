@@ -1479,6 +1479,8 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** CSS color of a small dot before `detail`, telling same-named siblings apart. */
+  dot?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }

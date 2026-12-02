@@ -272,6 +272,7 @@ interface RowProps {
   cut: boolean;
   dropTarget: boolean;
   detail: string | null;
+  dot?: string;
   /** Tooltip when no decoration gives one (a root's path while it is not shown beside it). */
   hint?: string | null;
   onEditDone: () => void;
@@ -290,6 +291,7 @@ const Row = memo(function Row({
   cut,
   dropTarget,
   detail,
+  dot,
   hint,
   onEditDone,
   onClick,
@@ -375,6 +377,7 @@ const Row = memo(function Row({
             {deco.suffix && <DecorationSuffix segments={deco.suffix} color={deco.suffixColor} />}
             {detail && (
               <span className={styles.detail} title={detail}>
+                {dot && <span className={styles.dot} style={{ background: dot }} aria-hidden />}
                 {detail}
               </span>
             )}
@@ -926,6 +929,7 @@ export function ProjectView() {
           cut={cutPaths.has(node.path)}
           dropTarget={dropTarget === node.key}
           detail={node.detail ?? (rootPath(node) && options.showRootPaths ? rootPath(node) : null)}
+          dot={node.dot}
           hint={rootPath(node)}
           onEditDone={focusTree}
           onClick={onRowClick}

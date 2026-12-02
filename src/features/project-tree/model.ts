@@ -59,6 +59,8 @@ export interface ProjectNode {
   icon?: string;
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** CSS color of a small dot before `detail`. */
+  dot?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
   /** Library sources: no new / rename / move / delete. */
@@ -292,6 +294,7 @@ export interface ExtraRoot {
   file?: boolean;
   children?: readonly ExtraRoot[];
   detail?: string;
+  dot?: string;
   readOnly?: boolean;
   /** Listed above the project folder (IDEA's module group of the build). */
   beforeProject?: boolean;
@@ -401,6 +404,7 @@ export function withExtraRoots(
         symlink: false,
         icon: extra.icon,
         detail: extra.detail,
+        dot: extra.dot,
       };
       if (ro) node.readOnly = true;
       out.byKey.set(key, node);
@@ -422,6 +426,7 @@ export function withExtraRoots(
         root: !parentKey,
         icon: extra.icon,
         detail: extra.detail,
+        dot: extra.dot,
       };
       if (ro) rootNode.readOnly = true;
       const nodes = new Map<string, ProjectNode>();
@@ -454,6 +459,7 @@ export function withExtraRoots(
       symlink: false,
       icon: extra.icon,
       detail: extra.detail,
+      dot: extra.dot,
       group: true,
       readOnly: true,
     };

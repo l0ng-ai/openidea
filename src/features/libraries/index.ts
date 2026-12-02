@@ -127,6 +127,32 @@ function sortedGroups(groups: readonly LibraryGroup[]): LibraryGroup[] {
   );
 }
 
+const SAME_NAME_DOTS = ["var(--accent)", "var(--warning)", "var(--success)", "var(--info)", "var(--danger)"];
+
+/** Last folder name of the directory holding `path` (`/a/.venv/Lib` or `E:\a\.venv\Lib` → `.venv`). */
+function parentName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 2] ?? "";
+}
+
+/**
+ * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
+ * base interpreter's, #7444) the parent folder and a dot colored per parent.
+ */
+export function rootDetail(
+  roots: readonly { name: string; path: string }[],
+  root: { name: string; path: string },
+): { detail: string; dot?: string } {
+  const same = roots.filter((r) => r.name === root.name);
+  if (same.length < 2) return { detail: "library root" };
+  const parents = [...new Set(same.map((r) => parentName(r.path)))];
+  const parent = parentName(root.path);
+  return {
+    detail: parent ? `library root · ${parent}` : "library root",
+    dot: SAME_NAME_DOTS[parents.indexOf(parent) % SAME_NAME_DOTS.length],
+  };
+}
+
 /** The "External Libraries" node for `groups` (`< Python 3.12 (.venv) >` › `python3.12`, `site-packages`). */
 export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootContribution | null {
   if (!groups.length) return null;
@@ -144,7 +170,7 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
         label: r.name,
         icon: isArchiveRoot(r.path) ? "file-archive" : "folder-library",
         path: r.path,
-        detail: "library root",
+        ...rootDetail(g.roots, r),
       })),
     })),
   };
