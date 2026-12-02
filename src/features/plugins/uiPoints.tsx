@@ -68,6 +68,7 @@ import { layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
+import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { registerContentActions } from "./views/contentActions";
 import {
@@ -634,6 +635,10 @@ export function defineViewUiPoints(): () => void {
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
+    }),
+    defineUiPoint<RunConfigTypeDecl>("runConfigTypes", {
+      title: "Run Configuration Types",
+      project: ({ pluginId, decl }) => projectRunConfigType(pluginId, decl),
     }),
     defineUiPoint<RunAnythingDecl>("runAnything", {
       title: "Run Anything",

@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   upload: vi.fn(),
   compare: vi.fn(),
+  probe: vi.fn(),
+  remoteOpen: vi.fn(),
+  readText: vi.fn(),
+  execute: vi.fn(),
   sync: vi.fn(),
   save: vi.fn(),
   release: vi.fn(),
@@ -25,7 +29,7 @@ vi.mock("@/editor/api", () => ({
   attachDocument: async () => ({ save: mocks.save, release: mocks.release }),
 }));
 vi.mock("@/platform/actions", () => ({
-  executeAction: vi.fn(),
+  executeAction: mocks.execute,
   registerActions: (actions: typeof mocks.actions) => {
     mocks.actions = actions;
     return () => {};
@@ -35,7 +39,7 @@ vi.mock("@/workbench/messages", () => ({ confirm: vi.fn() }));
 vi.mock("@/platform/openUrl", () => ({ openExternalUrl: vi.fn() }));
 vi.mock("@/platform/context", () => ({ getContext: () => ({}) }));
 vi.mock("@/platform/project", () => ({
-  relativePath: (_: string, path: string) => path,
+  relativePath: (root: string, path: string) => path.replace(`${root}/`, ""),
   useProject: { getState: () => ({ project: { root: "/project" } }) },
 }));
 vi.mock("@/platform/workflowSettings", () => ({
@@ -60,6 +64,9 @@ vi.mock("@/platform/ipc", () => ({
     deployCoverage: async () => mocks.coverage,
     deployUpload: mocks.upload,
     deployCompare: mocks.compare,
+    fsProbe: mocks.probe,
+    remoteOpen: mocks.remoteOpen,
+    fsReadText: mocks.readText,
     deploySync: mocks.sync,
   },
 }));
@@ -90,6 +97,9 @@ beforeEach(() => {
   mocks.choose.mockResolvedValue(null);
   mocks.upload.mockResolvedValue({ files: 1, skipped: 1, errors: [] });
   mocks.compare.mockResolvedValue([]);
+  mocks.probe.mockResolvedValue({ size: 8, binary: false, tooLarge: false });
+  mocks.remoteOpen.mockResolvedValue("/cache/a");
+  mocks.readText.mockResolvedValue("deployed");
   mocks.sync.mockResolvedValue({ files: 1, skipped: 0, errors: [] });
   mocks.save.mockResolvedValue(undefined);
   mocks.attachedPaths = [];
@@ -297,5 +307,53 @@ describe("deployment eligibility", () => {
       entries,
     });
     expect(useDeployment.getState().sync?.error).toContain("Could not refresh comparison: a: Connection lost");
+  });
+});
+
+describe("Compare with Deployed Version", () => {
+  const entry: SyncEntry = {
+    path: "a",
+    remotePath: "/deployed/a",
+    local: { size: 5, mtime: 1 },
+    remote: { size: 8, mtime: 2 },
+    status: "remoteNewer",
+  };
+  const compare = (id: string, paths = ["/project/a"]) =>
+    mocks.actions.find((action) => action.id === id)!.run({ arg: paths });
+
+  it("opens a local file and a read-only snapshot from the default server in the standard diff viewer", async () => {
+    mocks.compare.mockResolvedValue([entry]);
+    await compare("deployment.compareWithDefault");
+    expect(mocks.choose).not.toHaveBeenCalled();
+    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "one", 1);
+    expect(mocks.execute).toHaveBeenCalledWith("vcs.openDiff", {
+      path: "/project/a",
+      title: "a",
+      left: { type: "file", path: "/project/a", label: "Local: a" },
+      right: { type: "text", text: "deployed", label: "one: /deployed/a" },
+    });
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
+  it("compares against the server chosen for the file", async () => {
+    mocks.coverage[1]!.paths = ["/project/a"];
+    mocks.choose.mockResolvedValue("two");
+    mocks.compare.mockResolvedValue([entry]);
+    await compare("deployment.compareWith");
+    expect(mocks.choose).toHaveBeenCalledWith({ title: "Compare with Deployed Version on…", items: ["one", "two"] });
+    expect(mocks.compare).toHaveBeenCalledWith("/project/a", "two", 1);
+    expect(mocks.execute).toHaveBeenCalledWith(
+      "vcs.openDiff",
+      expect.objectContaining({ right: expect.objectContaining({ label: "two: /deployed/a" }) }),
+    );
+  });
+
+  it("skips multiple selections, directories and a cancelled server choice", async () => {
+    await compare("deployment.compareWithDefault", ["/project/a", "/project/b"]);
+    mocks.probe.mockRejectedValueOnce(new Error("is a directory"));
+    await compare("deployment.compareWithDefault", ["/project/folder"]);
+    await compare("deployment.compareWith");
+    expect(mocks.compare).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
   });
 });
