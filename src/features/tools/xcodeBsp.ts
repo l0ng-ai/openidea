@@ -102,7 +102,7 @@ async function generate(root: string, tool: string, container: string) {
 /** Generates the open project's config, or says how to install a generator ([`bspStep`]). */
 export async function checkXcodeBsp(again = false) {
   const project = useProject.getState().project;
-  if (!project?.trusted || !isTauri() || (!again && hinted().includes(project.root))) return;
+  if (!project?.trusted || !isTauri()) return;
   const setup = await call(commands.xcodeBspSetup());
   if (useProject.getState().project?.root !== project.root) return;
   // Configured already (or no Xcode project: the backend does nothing then).

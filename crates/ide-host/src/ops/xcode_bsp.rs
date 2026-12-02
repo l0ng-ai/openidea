@@ -11,11 +11,13 @@
 use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeEvent, IdeResult, TaskId};
+use ide_run::xcode_index::{self, XcodeIndexBuild};
 use serde::Serialize;
 use specta::Type;
-use std::io::BufRead;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 
 /// The generators, in order of preference, and their arguments for `container`.
 const TOOLS: [&str; 2] = ["xcode-build-server", "sourcekit-xcode-bsp"];
@@ -32,23 +34,6 @@ fn tool_args(tool: &str, container: &str, build_root: Option<&Path>) -> Vec<Stri
         args.extend(["--build_root".into(), dir.to_string_lossy().into_owned()]);
     }
     args
-}
-
-/// The DerivedData folder Xcode (and a run) builds `container` in, read from the build settings of
-/// the first scheme in `root`'s projects. Without it xcode-build-server reads the build settings of
-/// the workspace's first scheme, which may be a package's with none (an `IndexError` on a Tuist
-/// workspace whose first scheme is a Swift package). `None` leaves it to xcode-build-server.
-fn build_root(root: &Path, container: &str) -> Option<std::path::PathBuf> {
-    let scheme = ide_run::xcode::schemes(root).into_iter().next()?.name;
-    let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
-    let mut cmd = Command::new("xcodebuild");
-    ide_core::process::prepare(&mut cmd)
-        .args([flag, container, "-scheme", &scheme, "-showBuildSettings", "-json"])
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    let out = cmd.output().ok().filter(|o| o.status.success())?;
-    ide_run::xcode_clean::derived_data_of(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// The config `tool` writes at the project root.
@@ -148,7 +133,11 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
         let mut cmd = Command::new(exe);
         ide_core::process::prepare(&mut cmd)
             // An absolute path: with `--build_root` it is written to the config as given.
-            .args(tool_args(&tool, &root.join(&container).to_string_lossy(), build_root(&root, &container).as_deref()))
+            .args(tool_args(
+                &tool,
+                &root.join(&container).to_string_lossy(),
+                xcode_index::first_scheme_build_root(&root, &container).as_deref(),
+            ))
             .current_dir(&root)
             .env("PATH", &search)
             .stdin(Stdio::null());
@@ -172,71 +161,45 @@ pub async fn xcode_bsp_generate(host: &Host, window: &str, tool: String, contain
     Ok(())
 }
 
-/// The DerivedData folder an xcode-build-server `buildServer.json` at `root` reads build logs
-/// from (`kind: xcode`, `build_root`); `None` for another server's config, or none.
-fn xcode_build_root(root: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(root.join("buildServer.json")).ok()?;
-    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
-    if config.get("kind").and_then(|k| k.as_str()) != Some("xcode") {
-        return None;
+#[derive(Clone)]
+struct IndexBuild {
+    cancel: CancellationToken,
+    finished: CancellationToken,
+}
+
+static RUNNING: LazyLock<Mutex<HashMap<PathBuf, IndexBuild>>> = LazyLock::new(Default::default);
+
+/// Lives in the blocking worker until its Xcode processes have exited and been reaped.
+struct RunningIndexBuild {
+    root: PathBuf,
+    build: IndexBuild,
+}
+
+impl RunningIndexBuild {
+    fn start(root: PathBuf, cancel: CancellationToken) -> Option<Self> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains_key(&root) {
+            return None;
+        }
+        let build = IndexBuild { cancel, finished: CancellationToken::new() };
+        running.insert(root.clone(), build.clone());
+        Some(Self { root, build })
     }
-    config.get("build_root").and_then(|r| r.as_str()).filter(|r| !r.is_empty()).map(PathBuf::from)
 }
 
-/// Whether `build_root` has a build log for xcode-build-server to read: a build by Run or Xcode.
-fn has_build_log(build_root: &Path) -> bool {
-    std::fs::read_to_string(build_root.join("Logs/Build/LogStoreManifest.plist"))
-        .is_ok_and(|manifest| manifest.contains(".xcactivitylog"))
-}
-
-/// Xcode's build database in `build_root`. While another process (Xcode's build service) has it
-/// open, a second build of the folder fails with "database is locked".
-fn build_db(build_root: &Path) -> PathBuf {
-    build_root.join("Build/Intermediates.noindex/XCBuildData/build.db")
-}
-
-/// Whether a process has `file` open (`lsof`), i.e. Xcode is building or has the project open.
-fn in_use(file: &Path) -> bool {
-    if !file.exists() {
-        return false;
+impl Drop for RunningIndexBuild {
+    fn drop(&mut self) {
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.root);
+        self.build.finished.cancel();
     }
-    let mut cmd = Command::new("lsof");
-    ide_core::process::prepare(&mut cmd).arg("-t").arg("--").arg(file).stdin(Stdio::null()).stderr(Stdio::null());
-    cmd.output().is_ok_and(|o| !o.stdout.iter().all(u8::is_ascii_whitespace))
 }
 
-/// The target an `xcodebuild` step line names: `SwiftCompile … (in target 'Kit' from project 'App')`.
-fn step_target(line: &str) -> Option<&str> {
-    let rest = &line[line.find("(in target '")? + "(in target '".len()..];
-    Some(&rest[..rest.find('\'')?])
-}
-
-/// What the background build for code insight did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum XcodeIndexBuild {
-    /// Nothing to do: no xcode-build-server config, or DerivedData already has a build log.
-    NotNeeded,
-    /// Built; sourcekit-lsp restarted to read it.
-    Built,
-    /// Xcode is using the build folder: the build it makes (or made) serves instead.
-    XcodeBusy,
-    /// Stopped from the task list, or the project closed.
-    Cancelled,
-    /// The build failed; what it compiled still serves, sourcekit-lsp restarted.
-    Failed { message: String },
-}
-
-/// Project roots with a background build running and the token that stops it: a second check
-/// doesn't start another, and Run stops it ([`stop_index_build`]).
-static RUNNING: std::sync::Mutex<Vec<(PathBuf, CancellationToken)>> = std::sync::Mutex::new(Vec::new());
-
-/// Stops `root`'s background build, if one runs: an Xcode run, test or clean is about to build
-/// in the same DerivedData and would otherwise wait for it at its low priority. The run's build
-/// carries on from what it built.
-pub(crate) fn stop_index_build(root: &Path) {
-    for (_, cancel) in RUNNING.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(r, _)| r == root) {
-        cancel.cancel();
+/// Stops the project's background build and waits for its processes before Run, Test or Clean.
+pub(crate) async fn stop_index_build(root: &Path) {
+    let build = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned();
+    if let Some(build) = build {
+        build.cancel.cancel();
+        build.finished.cancelled().await;
     }
 }
 
@@ -249,24 +212,20 @@ pub(crate) fn stop_index_build(root: &Path) {
 pub async fn xcode_index_build(host: &Host, window: &str) -> IdeResult<XcodeIndexBuild> {
     let project = host.project(window)?;
     let root = project.root.clone();
-    let Some(build_root) = xcode_build_root(&root) else { return Ok(XcodeIndexBuild::NotNeeded) };
-    if has_build_log(&build_root) || !cfg!(target_os = "macos") {
+    let Some(build_root) = xcode_index::pending_build_root(&root) else { return Ok(XcodeIndexBuild::NotNeeded) };
+    if !cfg!(target_os = "macos") {
         return Ok(XcodeIndexBuild::NotNeeded);
     }
-    // Also stopped when the project closes.
-    let cancel = project.closed.child_token();
-    {
-        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-        if running.iter().any(|(r, _)| r == &root) {
-            return Ok(XcodeIndexBuild::NotNeeded);
-        }
-        running.push((root.clone(), cancel.clone()));
-    }
+    let Some(running) = RunningIndexBuild::start(root, project.closed.child_token()) else {
+        return Ok(XcodeIndexBuild::NotNeeded);
+    };
     let sink = project.sink.clone();
-    let dir = root.clone();
-    let result = super::blocking(move || index_build(&dir, &build_root, &sink, &cancel)).await;
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _)| r != &root);
-    let result = result?;
+    let result = super::blocking(move || {
+        let result = index_build(&running.root, &build_root, &sink, &running.build.cancel);
+        drop(running);
+        result
+    })
+    .await?;
     if matches!(result, XcodeIndexBuild::Built | XcodeIndexBuild::Failed { .. }) {
         for server in project.lsp.servers().into_iter().filter(|s| s.name == "sourcekit-lsp") {
             project.lsp.restart(server.id).await?;
@@ -274,9 +233,6 @@ pub async fn xcode_index_build(host: &Host, window: &str) -> IdeResult<XcodeInde
     }
     Ok(result)
 }
-
-/// Error lines of a failed build shown in the notification.
-const MAX_ERRORS: usize = 5;
 
 fn index_build(
     root: &Path,
@@ -302,95 +258,11 @@ fn index_build(
             cancellable: !done,
         });
     };
-    let stopped = || cancel.is_cancelled();
     progress(Some("Reading build settings…".into()), false);
-    let result = (|| {
-        // The same destination Run picks, so Run reuses what this builds.
-        let destination = ide_run::xcode::destination(root, &params)?;
-        if stopped() {
-            return Ok(XcodeIndexBuild::Cancelled);
-        }
-        if in_use(&build_db(build_root)) {
-            return Ok(XcodeIndexBuild::XcodeBusy);
-        }
-        let args = ide_run::xcode::build_args(&params, Some(&destination)).map_err(IdeError::invalid)?;
-        run_build(root, &args, &|target| progress(Some(target.to_owned()), false), &stopped)
-    })();
+    let result =
+        xcode_index::build(root, build_root, &params, &|target| progress(Some(target.to_owned()), false), cancel);
     progress(None, true);
     result
-}
-
-/// Runs `xcodebuild <args> build` in `dir` at utility priority, reporting each target it starts
-/// working on to `on_target`; stops it once `stopped` returns true.
-fn run_build(
-    dir: &Path,
-    args: &[String],
-    on_target: &dyn Fn(&str),
-    stopped: &dyn Fn() -> bool,
-) -> IdeResult<XcodeIndexBuild> {
-    let mut cmd = Command::new("taskpolicy");
-    ide_core::process::prepare(ide_core::process::own_group(&mut cmd));
-    let mut child = cmd
-        .args(["-c", "utility", "xcodebuild"])
-        .args(args)
-        .arg("build")
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| IdeError::unavailable(format!("cannot start xcodebuild: {e}")))?;
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    for out in [
-        child.stdout.take().map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|e| Box::new(e) as _),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::BufReader::new(out).split(b'\n').map_while(Result::ok) {
-                if tx.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    drop(tx);
-    let (mut errors, mut tail, mut target, mut locked) = (Vec::new(), Vec::new(), String::new(), false);
-    loop {
-        if stopped() {
-            ide_core::process::terminate_tree(&mut child, std::time::Duration::from_secs(3));
-            return Ok(XcodeIndexBuild::Cancelled);
-        }
-        let line = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok(line) => line,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        if let Some(t) = step_target(&line).filter(|t| *t != target) {
-            target = t.to_owned();
-            on_target(&target);
-        }
-        locked |= line.contains("database is locked");
-        if line.contains(" error: ") || line.starts_with("error: ") {
-            errors.push(line.trim().to_owned());
-        }
-        tail.push(line);
-        let excess = tail.len().saturating_sub(MAX_ERRORS);
-        tail.drain(..excess);
-    }
-    let status = child.wait().map_err(|e| IdeError::unavailable(e.to_string()))?;
-    Ok(if status.success() {
-        XcodeIndexBuild::Built
-    } else if locked {
-        XcodeIndexBuild::XcodeBusy
-    } else {
-        errors.dedup();
-        let lines = if errors.is_empty() { tail } else { errors.into_iter().take(MAX_ERRORS).collect() };
-        XcodeIndexBuild::Failed { message: lines.join("\n") }
-    })
 }
 
 ide_command::domain!(xcode_bsp: xcode_bsp_setup, xcode_bsp_generate, xcode_index_build);
@@ -508,75 +380,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn builds_only_for_an_xcode_build_server_config_without_a_build_log() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        assert_eq!(xcode_build_root(root), None);
-        let dd = root.join("DerivedData/App-abc");
-        let config =
-            |kind: &str| format!(r#"{{"name":"xcode build server","kind":"{kind}","build_root":"{}"}}"#, dd.display());
-        std::fs::write(root.join("buildServer.json"), config("manual")).unwrap();
-        assert_eq!(xcode_build_root(root), None, "a hand-written .compile config");
-        std::fs::write(root.join("buildServer.json"), r#"{"name":"sourcekit-xcode-bsp","argv":["x"]}"#).unwrap();
-        assert_eq!(xcode_build_root(root), None, "another build server prepares targets itself");
-        std::fs::write(root.join("buildServer.json"), config("xcode")).unwrap();
-        assert_eq!(xcode_build_root(root), Some(dd.clone()));
-
-        assert!(!has_build_log(&dd));
-        let logs = dd.join("Logs/Build");
-        std::fs::create_dir_all(&logs).unwrap();
-        // What a build folder holds after a clean: a manifest without logs.
-        let manifest = |logs: &str| {
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>logFormatVersion</key><integer>11</integer><key>logs</key><dict>{logs}</dict></dict></plist>"#
-            )
-        };
-        std::fs::write(logs.join("LogStoreManifest.plist"), manifest("")).unwrap();
-        assert!(!has_build_log(&dd));
-        std::fs::write(
-            logs.join("LogStoreManifest.plist"),
-            manifest("<key>F6</key><dict><key>fileName</key><string>F6.xcactivitylog</string></dict>"),
-        )
-        .unwrap();
-        assert!(has_build_log(&dd));
-    }
-
-    #[test]
-    fn a_run_stops_the_background_build_of_its_project_only() {
-        let (mine, other) = (CancellationToken::new(), CancellationToken::new());
+    #[tokio::test]
+    async fn a_foreground_run_waits_for_only_its_background_build() {
         let (a, b) = (PathBuf::from("/a11-test/App"), PathBuf::from("/a11-test/Other"));
-        RUNNING.lock().unwrap().extend([(a.clone(), mine.clone()), (b.clone(), other.clone())]);
-        stop_index_build(&a);
-        RUNNING.lock().unwrap().retain(|(r, _)| r != &a && r != &b);
-        assert!(mine.is_cancelled());
-        assert!(!other.is_cancelled());
-    }
-
-    #[test]
-    fn reads_the_target_of_a_build_step() {
-        assert_eq!(
-            step_target("SwiftCompile normal arm64 /p/Kit/Greeter.swift (in target 'Kit' from project 'A11Demo')"),
-            Some("Kit")
-        );
-        assert_eq!(step_target("    cd /p"), None);
-        assert_eq!(step_target("** BUILD SUCCEEDED **"), None);
-        assert_eq!(step_target("(in target 'Unterminated"), None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn sees_a_build_database_another_process_has_open() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = build_db(tmp.path());
-        assert!(!in_use(&db), "no build folder yet");
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        std::fs::write(&db, "").unwrap();
-        assert!(!in_use(&db));
-        let open = std::fs::File::open(&db).unwrap();
-        assert!(in_use(&db));
-        drop(open);
-        assert!(!in_use(&db));
+        let mine = RunningIndexBuild::start(a.clone(), CancellationToken::new()).unwrap();
+        let other = RunningIndexBuild::start(b, CancellationToken::new()).unwrap();
+        let stop = tokio::spawn(async move { stop_index_build(&a).await });
+        mine.build.cancel.cancelled().await;
+        assert!(!stop.is_finished(), "foreground waits for the worker to exit");
+        assert!(!other.build.cancel.is_cancelled());
+        drop(mine);
+        stop.await.unwrap();
     }
 
     #[test]
