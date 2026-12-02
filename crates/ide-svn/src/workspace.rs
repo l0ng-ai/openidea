@@ -476,6 +476,11 @@ impl WorkingCopy {
     }
 
     pub(crate) fn bytes_at(&self, path: &Path, rev: &Rev) -> IdeResult<Option<Vec<u8>>> {
+        // A folder has no text for `svn cat` (W195007): its side of a diff is its properties,
+        // where a folder's own change is.
+        if path.is_dir() {
+            return self.folder_properties(path, rev);
+        }
         let result = match rev {
             Rev::Working => return Ok(std::fs::read(path).ok()),
             // The pristine copy; for a copy or a move, that of its source.
@@ -487,6 +492,27 @@ impl WorkingCopy {
             Err(e) if is_absent(&e) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// A folder's properties at `rev` as text, a `name = value` line each, sorted by name.
+    fn folder_properties(&self, path: &Path, rev: &Rev) -> IdeResult<Option<Vec<u8>>> {
+        let head = ["proplist", "-v", "--xml"];
+        let result = match rev {
+            Rev::Working => self.run(&[args(head), vec![target(path)]].concat()),
+            Rev::Base => self.run(&[args(head), args(["-r", "BASE"]), vec![target(path)]].concat()),
+            Rev::Other(rev) => self.pegged_at(&head, path, rev, None),
+        };
+        let mut properties = match result {
+            Ok(out) => xml::properties(&out)?,
+            Err(e) if is_absent(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        properties.sort();
+        let text: String = properties
+            .into_iter()
+            .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
+            .collect();
+        Ok(Some(text.into_bytes()))
     }
 
     /// `command -r rev path`, which follows the file back through renames from

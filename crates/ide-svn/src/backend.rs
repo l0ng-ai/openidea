@@ -498,24 +498,49 @@ impl WorkingCopy {
 
     /// Log messages of `revisions`, read in one `svn log -c` per batch.
     fn messages(&self, revisions: &[u64]) -> IdeResult<HashMap<u64, LogEntry>> {
-        let url = self.current_repository().root_url;
-        let mut out = HashMap::new();
-        for chunk in revisions.chunks(BATCH) {
-            let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            let log = self.remote(&[args(["log", "--xml", "-c", &list]), vec![url_target(&url)]].concat(), None)?;
-            out.extend(xml::log(&log)?.into_iter().map(|e| (e.revision, e)));
-        }
-        Ok(out)
+        self.log_entries(revisions, false)
     }
 
     fn revision_entry(&self, revision: u64) -> IdeResult<LogEntry> {
-        let url = self.current_repository().root_url;
-        let argv = [args(["log", "--xml", "-v", "-c", &revision.to_string()]), vec![url_target(&url)]].concat();
-        let out = self.remote(&argv, None)?;
-        xml::log(&out)?
-            .into_iter()
-            .next()
+        self.log_entries(&[revision], true)?
+            .remove(&revision)
             .ok_or_else(|| IdeError::not_found(format!("revision {revision} does not exist")))
+    }
+
+    /// `svn log -c` of `revisions` (`-v`: with their paths), asked of the working copy's own URL
+    /// first: a server that authorizes by path may refuse the repository root (E175013) to a
+    /// user who can read the project. Revisions it does not list (a change outside the working
+    /// copy's history) are asked of the root. A failure is told only when nothing was read.
+    fn log_entries(&self, revisions: &[u64], verbose: bool) -> IdeResult<HashMap<u64, LogEntry>> {
+        let repository = self.current_repository();
+        let mut urls = vec![repository.url];
+        if repository.root_url != urls[0] {
+            urls.push(repository.root_url);
+        }
+        let mut out = HashMap::new();
+        let mut failure = None;
+        for url in urls {
+            let missing: Vec<u64> = revisions.iter().copied().filter(|r| !out.contains_key(r)).collect();
+            for chunk in missing.chunks(BATCH) {
+                let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+                let mut argv = args(["log", "--xml", "-c", &list]);
+                if verbose {
+                    argv.push("-v".into());
+                }
+                argv.push(url_target(&url));
+                match self.remote(&argv, None).and_then(|log| xml::log(&log)) {
+                    Ok(entries) => out.extend(entries.into_iter().map(|e| (e.revision, e))),
+                    Err(e) => {
+                        failure.get_or_insert(e);
+                        break;
+                    }
+                }
+            }
+        }
+        match failure {
+            Some(e) if out.is_empty() && !revisions.is_empty() => Err(e),
+            _ => Ok(out),
+        }
     }
 
     /// Paths a revision changed, as working-copy paths. A copy whose source the

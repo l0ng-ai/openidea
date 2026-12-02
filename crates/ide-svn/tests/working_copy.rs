@@ -1142,3 +1142,20 @@ fn a_base_size_without_pristine_copies() {
     repo.svn(bare.root(), &["move", "-q", "a.bin", "moved.bin"]);
     assert_eq!(bare.file_size_at(&bare.root().join("moved.bin"), Some("HEAD")).unwrap(), Some(7));
 }
+
+/// Issue #7433: a folder's own row (its properties changed, the working copy's root here) diffs
+/// its properties: `svn cat` has no text for a folder (W195007).
+#[test]
+fn a_folder_diffs_its_properties() {
+    let Some(repo) = repo() else { return };
+    let wc = repo.checkout("wc");
+    repo.svn(wc.root(), &["propset", "-q", "svn:ignore", "target\n", "."]);
+    assert_eq!(rows(&wc), [":Modified"]);
+    let text = |rev| String::from_utf8(wc.file_bytes_at(wc.root(), rev).unwrap().unwrap()).unwrap();
+    assert_eq!(text(Some("HEAD")), "");
+    assert_eq!(text(Some("WT")), "svn:ignore = target\n");
+    commit(&wc, &[wc.root().to_path_buf()], "ignore target");
+    repo.svn(wc.root(), &["propset", "-q", "svn:ignore", "build\n", "."]);
+    assert_eq!(text(Some("HEAD")), "svn:ignore = target\n");
+    assert_eq!(text(Some("r1")), "");
+}

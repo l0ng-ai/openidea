@@ -248,6 +248,9 @@ pub struct Info {
     pub conflict_files: Vec<String>,
     pub conflicts: Vec<Conflict>,
     pub lock: Option<Lock>,
+    /// The last revision that changed this path, and when.
+    pub last_changed_revision: Option<u64>,
+    pub last_changed_ms: f64,
 }
 
 pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
@@ -308,6 +311,8 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 conflict_files,
                 conflicts,
                 lock: entry.child("lock").map(lock),
+                last_changed_revision: entry.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
+                last_changed_ms: entry.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
             }
         })
         .collect())
