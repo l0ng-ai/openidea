@@ -259,10 +259,14 @@ function cachedBindings() {
     bindingsCache.extensions === extensions
   )
     return bindingsCache;
-  const merged: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset), ...overrides };
-  const pairs = Object.entries(merged).flatMap(([id, keys]) =>
-    keys.map((k) => [normalizeBinding(k), id] as [string, string]),
-  );
+  const base: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset) };
+  // Keep overridden actions after preset/extension entries even when the action id already exists in the preset,
+  // so user overrides win over preset bindings on the same keystroke.
+  const entries: Array<[string, string[]]> = [
+    ...Object.entries(base).filter(([id]) => !Object.hasOwn(overrides, id)),
+    ...Object.entries(overrides),
+  ];
+  const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
   const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
   bindingsCache = { preset, overrides, extensions, os, pairs, hasWheel };
   return bindingsCache;
@@ -887,18 +891,23 @@ export function installKeyboardDispatcher(
     // in the project view instead of reaching the Git log's Edit Commit
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
+    const { overrides } = useKeymap.getState();
+    const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
       const action = getAction(id);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
     };
     const ordered = exact.reverse();
-    const preferred: string[] = [];
-    const fallback: string[] = [];
+    const overridePreferred: string[] = [];
+    const overrideFallback: string[] = [];
+    const presetPreferred: string[] = [];
+    const presetFallback: string[] = [];
     for (const id of ordered) {
-      if (keyWhenMatches(id)) preferred.push(id);
-      else fallback.push(id);
+      const specific = keyWhenMatches(id);
+      if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
+      else (specific ? presetPreferred : presetFallback).push(id);
     }
-    for (const id of [...preferred, ...fallback]) {
+    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
       if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
         e.preventDefault();
