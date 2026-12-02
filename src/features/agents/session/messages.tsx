@@ -352,12 +352,13 @@ function UserMessage({
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   if (entry.recovery) {
+    const attempt = entry.retryAttempt;
     return (
       <div className={styles.recoveryDivider} role="separator">
         <span className={styles.recoveryRule} aria-hidden="true" />
         <span className={styles.recoveryPill}>
           <Icon name="agent-resume" size={12} />
-          <span>{tx(recoveryDividerLabel(entry.recovery))}</span>
+          <span>{attempt != null ? tx`Retry ${attempt}` : tx(recoveryDividerLabel(entry.recovery))}</span>
           <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
         </span>
         <span className={styles.recoveryRule} aria-hidden="true" />

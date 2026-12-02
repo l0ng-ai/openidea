@@ -1077,6 +1077,70 @@ describe("ProjectView", () => {
     }
   });
 
+  it("tells same-named library roots apart with their parent folder (#7444)", async () => {
+    for (const d of ["/base/Lib", "/p/.venv/Lib", "/p/.venv/Lib/site-packages"]) fs.nodes.set(d, { kind: "dir" });
+    const remove = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "< Python 3.12 >",
+          icon: "file-python",
+          children: [
+            {
+              label: "Lib",
+              icon: "folder-library",
+              path: "/base/Lib",
+              detail: "library root",
+              note: "base",
+            },
+            {
+              label: "Lib",
+              icon: "folder-library",
+              path: "/p/.venv/Lib",
+              detail: "library root",
+              note: ".venv",
+            },
+            {
+              label: "site-packages",
+              icon: "folder-library",
+              path: "/p/.venv/Lib/site-packages",
+              detail: "library root",
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const { tree, row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("External Libraries"));
+      fireEvent.mouseDown(row("External Libraries"));
+      tree.focus();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("< Python 3.12 >"));
+      fireEvent.mouseDown(row("< Python 3.12 >"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("site-packageslibrary root"));
+      const details = [...tree.querySelectorAll(`.${styles.detail}`)].map((d) => d.textContent);
+      // The project root shows its path first.
+      expect(details.slice(1)).toEqual(["library root · base", "library root · .venv", "library root"]);
+      // The `.venv/Lib` listing holds `site-packages` too: every row keeps its own key.
+      fireEvent.mouseDown(
+        within(tree)
+          .getAllByRole("treeitem")
+          .filter((r) => r.textContent?.startsWith("Lib"))[1]!,
+      );
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(tree.querySelectorAll("[data-project-key]").length).toBeGreaterThan(5));
+      const keys = [...tree.querySelectorAll("[data-project-key]")].map((r) => r.getAttribute("data-project-key"));
+      expect(new Set(keys).size).toBe(keys.length);
+    } finally {
+      act(() => remove());
+    }
+  });
+
   it("renames in IDEA's Rename dialog with Shift+F6, validating conflicts, and undoes with ⌘Z", async () => {
     dispatchViaKeymap();
     const { tree, row, rows } = setup();

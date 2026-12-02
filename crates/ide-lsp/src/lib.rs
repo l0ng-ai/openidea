@@ -95,6 +95,9 @@ const DART_SERVER: &str = "dart";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
+/// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
+/// longer than other requests, and the user cancels it from the Find tool window instead.
+const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn did_change_content(
     sync: SyncKind,
@@ -376,12 +379,19 @@ fn java_method_reference_at(text: &DocText, pos: Pos) -> bool {
     before[colon + 2..].trim_start().chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
+const TIMED_OUT: &str = " timed out";
+
+/// Whether `e` is a request that got no answer in time (see `rpc_err`).
+fn is_timeout(e: &IdeError) -> bool {
+    e.kind == ErrorKind::Protocol && e.message.ends_with(TIMED_OUT)
+}
+
 fn rpc_err(server: &str, method: &str, e: RpcError) -> IdeError {
     match e {
         RpcError::Cancelled => IdeError::cancelled(),
         RpcError::Server { code, .. } if code == ide_jsonrpc::codes::CONTENT_MODIFIED => IdeError::cancelled(),
         RpcError::Closed => IdeError::unavailable(format!("{server} is not running")),
-        RpcError::Timeout => IdeError::new(ErrorKind::Protocol, format!("{server}: {method} timed out")),
+        RpcError::Timeout => IdeError::new(ErrorKind::Protocol, format!("{server}: {method}{TIMED_OUT}")),
         RpcError::Server { message, .. } => IdeError::new(ErrorKind::Protocol, format!("{server}: {message}")),
         RpcError::Protocol(m) => IdeError::new(ErrorKind::Protocol, format!("{server}: {m}")),
     }
@@ -2344,7 +2354,7 @@ impl LspManager {
                             "workspace/executeCommand",
                             json!({ "command": "openidea.java.usages", "arguments": arguments }),
                             Some(cancel),
-                            LONG_TIMEOUT,
+                            if project_wide { USAGES_TIMEOUT } else { LONG_TIMEOUT },
                         )
                         .await;
                     if let Err(e) = &result {
@@ -2455,6 +2465,11 @@ impl LspManager {
                         || self.docs.lock().get(&doc).is_none_or(|d| d.version != snap.version)
                     {
                         return Err(IdeError::cancelled());
+                    }
+                    // The standard references search the same sources and the dependencies too:
+                    // after a search that ran out of time, it would only make the wait longer.
+                    if is_timeout(&e) {
+                        return Err(e);
                     }
                     if !self.java_usages_warned.swap(true, Ordering::Relaxed) {
                         tracing::warn!("Java usages extension failed; using standard references: {e}");
@@ -4901,6 +4916,19 @@ mod send_check {
         assert_send(m.semantic_tokens(doc));
         assert_send(m.code_actions(doc, Range::default(), vec![]));
         assert_send(m.will_rename_files(&[], CancellationToken::new()));
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_without_an_answer_in_time_is_a_timeout() {
+        assert!(is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Timeout)));
+        assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Protocol("bad".into()))));
+        assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Cancelled)));
+        assert!(!is_timeout(&IdeError::new(ErrorKind::Protocol, "jdtls: NoSuchMethodError")));
     }
 }
 
