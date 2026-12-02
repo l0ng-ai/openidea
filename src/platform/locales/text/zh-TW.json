@@ -1,4 +1,6 @@
 {
+  "Not verified": "未驗證",
+  "No loaded code at this line yet. If it stays unbound after its module loads, the debug info may record this file under another path (through a symlink, or /tmp for /private/tmp): set a source map from that path to this one": "此行的程式碼尚未載入。如果模組載入後仍未綁定，除錯資訊可能以另一條路徑記錄了此檔案（經過符號連結，或以 /tmp 代替 /private/tmp）：請設定從該路徑到此路徑的來源對應",
   "{name} ({runtime} Simulator)": "{name}（{runtime} 模擬器）",
   "Xcode App": "Xcode 應用程式",
   "Build an Xcode scheme and run it on the iOS Simulator, a connected device or the Mac": "建置 Xcode 方案並在 iOS 模擬器、已連接的裝置或 Mac 上執行",
