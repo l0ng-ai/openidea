@@ -13,11 +13,9 @@ export function clampSelectionToRow(selection: Selection | null, row: Element) {
   const first = texts[0];
   const last = texts.at(-1);
   if (!first || !last) return;
-  if (!startInside && !endInside) {
-    // The whole selection went past the row: none of the row's text is in it.
-    selection.collapse(last, last.length);
-    return;
-  }
+  // A deferred multi-click handler can run after the selection moved elsewhere. Moving it
+  // back to this row would also make the browser scroll to the stale selection.
+  if (!startInside && !endInside) return;
   const [startNode, startOffset] = startInside ? [range.startContainer, range.startOffset] : [first, 0];
   const [endNode, endOffset] = endInside ? [range.endContainer, range.endOffset] : [last, last.length];
   const backward = selection.anchorNode === range.endContainer && selection.anchorOffset === range.endOffset;

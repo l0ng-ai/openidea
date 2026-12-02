@@ -2,6 +2,7 @@ import type { AgentEntry, AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T } from "@/ui";
+import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useLayoutEffect } from "react";
 import { AgentReply } from "../AgentReply";
@@ -106,6 +107,16 @@ export function pathInTitle(title: string, path: string): { from: number; to: nu
   const rest = title.slice(at + name.length);
   const end = rest.search(/\s/);
   return { from, to: at + name.length + (end < 0 ? rest.length : end) };
+}
+
+function ToolOutput({ text }: { text: string }) {
+  if (!text.includes("\x1b")) return text;
+  return new AnsiStream().parse(text).map((span, index) => (
+    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans follow their order in the output.
+    <span key={index} style={spanStyle(span)}>
+      {span.text}
+    </span>
+  ));
 }
 
 export const ToolEntry = memo(function ToolEntry({
@@ -240,10 +251,16 @@ export const ToolEntry = memo(function ToolEntry({
             <pre className={styles.terminalCommand}>
               <span className={styles.prompt}>$</span> {commandText}
             </pre>
-            {run?.output && <pre className={styles.terminalOutput}>{run.output}</pre>}
+            {run?.output && (
+              <pre className={styles.terminalOutput}>
+                <ToolOutput text={run.output} />
+              </pre>
+            )}
           </div>
         ) : (
-          <pre className={styles.output}>{entry.output}</pre>
+          <pre className={styles.output}>
+            <ToolOutput text={entry.output} />
+          </pre>
         )}
       </Fold>
     </div>

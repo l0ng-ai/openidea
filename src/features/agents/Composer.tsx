@@ -32,6 +32,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import { copySourceOf } from "@/platform/clipboardSource";
+import { readClipboardText } from "@/platform/clipboard";
 import { blobLink, blobPathCandidates, isRemoteOf, markdownLink, pastedUrl } from "./composerLinks";
 import {
   EDITOR_TAB_MIME,
@@ -53,6 +54,7 @@ import {
   listNavigate,
   fileIconName,
   registerDropTarget,
+  showContextMenu,
 } from "@/ui";
 import {
   IMAGE_EXTENSIONS,
@@ -295,6 +297,7 @@ export function Composer(props: ComposerProps) {
   // Late-bound handlers: the editor is created once per draft, the props change every render.
   const onKeyDownRef = useRef<(e: KeyboardEvent, view: EditorView) => boolean>(() => false);
   const onPasteRef = useRef<(e: ClipboardEvent, view: EditorView) => boolean>(() => false);
+  const onContextMenuRef = useRef<(e: MouseEvent, view: EditorView) => boolean>(() => false);
   const onUpdateRef = useRef<(u: ViewUpdate) => void>(() => {});
 
   useLayoutEffect(() => {
@@ -319,6 +322,7 @@ export function Composer(props: ComposerProps) {
             EditorView.domEventHandlers({
               keydown: (e, v) => onKeyDownRef.current(e, v),
               paste: (e, v) => onPasteRef.current(e, v),
+              contextmenu: (e, v) => onContextMenuRef.current(e, v),
             }),
           ),
           referenceExtensions(),
@@ -1106,6 +1110,63 @@ export function Composer(props: ComposerProps) {
     return false;
   };
 
+  // Menu actions have no native paste event, so use the same transformations explicitly.
+  const onContextMenu = (e: MouseEvent, view: EditorView): boolean => {
+    const hasSelection = !view.state.selection.main.empty;
+    showContextMenu(e, [
+      ...(hasSelection
+        ? [
+            {
+              label: "Cut",
+              icon: "cut",
+              run: () => {
+                view.focus();
+                document.execCommand("cut");
+              },
+            },
+            {
+              label: "Copy",
+              icon: "copy",
+              run: () => {
+                view.focus();
+                document.execCommand("copy");
+              },
+            },
+          ]
+        : []),
+      {
+        label: "Paste",
+        icon: "paste",
+        run: () =>
+          void (async () => {
+            try {
+              const plain = await readClipboardText();
+              if (!view.dom.isConnected) return;
+              if (plain) {
+                if (
+                  !pasteCopied(plain, view) &&
+                  !pasteLink(plain, view) &&
+                  !pastePath(plain, view) &&
+                  !pasteLong(plain, view)
+                ) {
+                  view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
+                }
+                view.focus();
+              } else if (isTauri()) {
+                await pasteClipboardImage();
+              } else {
+                view.focus();
+                document.execCommand("paste");
+              }
+            } catch (error) {
+              notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
+            }
+          })(),
+      },
+    ]);
+    return true;
+  };
+
   // Files dropped from the OS onto the box: images are inlined when they can be, other files
   // referenced, or attached by path when outside the project.
   useEffect(() => {
@@ -1284,6 +1345,7 @@ export function Composer(props: ComposerProps) {
   useLayoutEffect(() => {
     onUpdateRef.current = onUpdate;
     onPasteRef.current = onPaste;
+    onContextMenuRef.current = onContextMenu;
     onKeyDownRef.current = onKeyDown;
   });
 

@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { Button, Input } from "@/ui";
-import { useSources } from "./sources";
+import { selectSourceConfig, useSources } from "./sources";
 import styles from "./Nuget.module.css";
 
 export function SourcesPanel({ project }: { project: string }) {
@@ -31,24 +31,30 @@ export function SourcesPanel({ project }: { project: string }) {
               {p.name} {p.enabled ? "" : tx("Disabled")} {p.url}
             </span>
             <Button
-              disabled={s.busy}
+              disabled={s.busy || !s.targetNames.includes(p.name)}
               onClick={() => action("sourceChange", { op: p.enabled ? "disable" : "enable", name: p.name })}
             >
               {p.enabled ? tx("Disable") : tx("Enable")}
             </Button>
-            <Button disabled={s.busy} onClick={() => action("sourceChange", { op: "remove", name: p.name })}>
+            <Button
+              disabled={s.busy || !s.targetNames.includes(p.name)}
+              onClick={() => action("sourceChange", { op: "remove", name: p.name })}
+            >
               {tx("Remove")}
             </Button>
           </li>
         ))}
       </ul>
+      {s.sources.some((source) => !s.targetNames.includes(source.name)) && (
+        <p>{tx("Choose the NuGet.Config file that defines this source to change it.")}</p>
+      )}
       <label>
         {tx("Write changes to")}
         <select
           aria-label={tx("NuGet.Config file")}
           value={s.target}
           disabled={s.busy}
-          onChange={(e) => useSources.setState({ target: e.target.value })}
+          onChange={(e) => void selectSourceConfig(e.target.value)}
         >
           {s.configs.map((c) => (
             <option key={c.path} value={c.path}>
