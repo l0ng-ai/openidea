@@ -12,7 +12,7 @@
  * ride on one placeholder root's grey detail text — scanning while the shared
  * scan runs, the failure after it failed; idle and empty means no root at all.
  */
-import type { DotnetProject, DotnetWorkspace } from "@/platform/dotnet";
+import type { DotnetProject, DotnetSolution, DotnetWorkspace } from "@/platform/dotnet";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent, type ProjectInfo } from "@/platform/ipc";
 import { basename, dirname, useProject } from "@/platform/project";
@@ -122,6 +122,35 @@ export function dependencies(
 }
 
 /**
+ * A solution's children (#7431): its solution folders as nested virtual folder nodes, each with
+ * its projects and its solution items (files that open in the editor), then the projects that sit
+ * outside every folder. A solution without folders lists its projects flat, as before.
+ */
+export function solutionChildren(
+  solution: DotnetSolution,
+  leaf: (path: string) => ProjectViewRootEntry,
+): ProjectViewRootEntry[] {
+  const folders = solution.folders ?? [];
+  const inFolders = new Set(folders.flatMap((f) => f.projects));
+  const file = (path: string): ProjectViewRootEntry => ({
+    label: basename(path),
+    icon: "file",
+    path,
+    file: true,
+  });
+  const nest = (prefix: string[]): ProjectViewRootEntry[] =>
+    folders
+      .filter((f) => f.path.length === prefix.length + 1 && prefix.every((name, i) => f.path[i] === name))
+      .map((f) => ({
+        id: `folder:${f.path.join("/")}`,
+        label: f.path.at(-1)!,
+        icon: "folder",
+        children: [...nest(f.path), ...f.projects.map(leaf), ...f.files.map(file)],
+      }));
+  return [...nest([]), ...solution.projects.filter((p) => !inFolders.has(p)).map(leaf)];
+}
+
+/**
  * One group per solution (a leaf per project), standalone projects as roots of
  * their own. With the model still empty, the one placeholder root carries the
  * discovery state (#5635 item 4) as grey detail text — scanning while the
@@ -163,14 +192,14 @@ export function treeRoots(
   const grouped = new Set(model.solutions.flatMap((s) => s.projects));
   const roots: ProjectViewRootContribution[] = [];
   for (const solution of model.solutions) {
-    if (!solution.projects.length || !topLevel(solution.path)) continue;
+    if (!(solution.projects.length || solution.folders?.length) || !topLevel(solution.path)) continue;
     roots.push({
       id: solutionId(solution.path),
       label: tx`Solution '${solutionName(solution.path)}'`,
       icon: ICON,
       menuPath: solution.path,
       beforeProject: true,
-      children: solution.projects.map(leaf),
+      children: solutionChildren(solution, leaf),
     });
   }
   for (const project of model.projects)
