@@ -47,3 +47,10 @@ describe("plugin search categories", () => {
     expect(getAction("navigate.searchEverywhere")).toBeDefined();
   });
 });
+
+describe("Go to Endpoint", () => {
+  it("opens Search Everywhere on the indexed request mappings", async () => {
+    await executeAction("navigate.gotoEndpoint");
+    expect(useSearchEverywhere.getState()).toMatchObject({ open: true, tab: "endpoints" });
+  });
+});
