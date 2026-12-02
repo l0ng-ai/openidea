@@ -299,23 +299,26 @@ pub async fn agent_gh_login_spawn(
 /// Saves a new custom ACP agent through its agent file; refuses built-in and
 /// ACP Registry ids and taken ids.
 #[command(trust = trusted)]
-pub fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
+pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.save_custom_agent(input)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_custom_agent(input)).await
 }
 
 /// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
 #[command(trust = trusted)]
-pub fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
+pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.remove_custom_agent(&id)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.remove_custom_agent(&id)).await
 }
 
 /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
 #[command(trust = trusted)]
-pub fn agent_custom_import(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
+pub async fn agent_custom_import(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.import_acp_agents(&text)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.import_acp_agents(&text)).await
 }
 
 /// Where ACP Registry agents are saved (`<config>/agents`, like the user's own) and installed.

@@ -45,6 +45,7 @@ async fn agent_environment_values_stay_out_of_agent_files() {
             env: env.clone(),
         },
     )
+    .await
     .unwrap();
     host.close_project("main");
     assert_eq!(files_containing(tmp.path(), VALUE), Vec::<PathBuf>::new());
@@ -53,7 +54,7 @@ async fn agent_environment_values_stay_out_of_agent_files() {
     open(&host, &tmp);
     assert_eq!(env_of(&host, "claude").await, env);
     assert_eq!(env_of(&host, "mine").await, env);
-    ide_host::ops::agent::agent_custom_remove(&host, "main", "mine".into()).unwrap();
+    ide_host::ops::agent::agent_custom_remove(&host, "main", "mine".into()).await.unwrap();
     ide_host::ops::agent::agent_set_env(&host, "main", "claude".into(), BTreeMap::new()).unwrap();
     assert_eq!(host.agent_secrets.keys("agent/"), Vec::<String>::new());
     host.close_project("main");

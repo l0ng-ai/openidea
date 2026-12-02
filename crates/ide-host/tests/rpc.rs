@@ -731,7 +731,13 @@ async fn custom_agents_are_saved_on_the_project_host() {
     }
 
     invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
-    invoke(&peer, "agent_custom_save", save).await.unwrap();
+    let (first, second) =
+        tokio::join!(invoke(&peer, "agent_custom_save", save.clone()), invoke(&peer, "agent_custom_save", save));
+    let duplicate = match (first, second) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => error,
+        (first, second) => panic!("expected one save and one duplicate error: {first:?}, {second:?}"),
+    };
+    assert!(duplicate.message.contains("already a custom agent"));
     let outcomes = invoke(&peer, "agent_custom_import", import).await.unwrap();
     assert_eq!(outcomes[0]["saved"], true);
     let providers = invoke(&peer, "agent_providers", json!({})).await.unwrap();
