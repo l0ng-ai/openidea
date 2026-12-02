@@ -1152,6 +1152,31 @@ export interface CommitCheckProvider {
 
 export const useCommitCheckProviders = create<{ providers: CommitCheckProvider[] }>(() => ({ providers: [] }));
 
+/** The non-secret identity of a table or view selected in the Database tool window. */
+export interface DatabaseTableContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  kind: string;
+  driver: string;
+}
+
+/** Contributed entries of a table's context menu in the Database tool window (plugins'). */
+export type DatabaseTableMenuProvider = (tables: readonly DatabaseTableContext[]) => MenuItem[];
+
+const databaseTableMenuProviders = new Set<DatabaseTableMenuProvider>();
+
+export function registerDatabaseTableMenuProvider(provider: DatabaseTableMenuProvider): () => void {
+  databaseTableMenuProviders.add(provider);
+  return () => void databaseTableMenuProviders.delete(provider);
+}
+
+/** The contributed entries for the selected `tables`, in registration order. */
+export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
+}
+
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
   return () => useCommitCheckProviders.setState((s) => ({ providers: s.providers.filter((x) => x !== p) }));
@@ -1971,6 +1996,12 @@ export interface RunConfigTypeContribution {
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
   prepareLaunch?(config: RunConfig): Promise<RunConfig>;
   /**
+   * Called once the run's process ended with `code`. Docker uses it for what outlives the
+   * command line: a detached container keeps running, so its log is shown in the Services
+   * tool window instead of the finished Run console.
+   */
+  exited?(config: RunConfig, code: number | null): void;
+  /**
    * Completes a configuration imported from another IDE's files (e.g. a server name resolved
    * to this machine's connection); `unmapped`: what it could not carry over, reported with the
    * import's ignored settings.
@@ -2328,6 +2359,8 @@ export interface DebugServiceSession {
   processId: number | null;
   /** The debuggee's HTTP port announced on its console (not the JDWP attach port), if known. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the console reported one. */
+  httpPath?: string;
   rerun: (() => void) | null;
   /** Rerun without opening the Debug tool window (the Services panel debugs in place). */
   rerunInPlace?: (() => void) | null;

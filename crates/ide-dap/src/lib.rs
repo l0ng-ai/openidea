@@ -1055,6 +1055,15 @@ impl DebugManager {
         if let Some(command) = custom_command(&spec.command) {
             spec.command = command;
         }
+        // The debugger of the run configuration's toolchain (a MinGW gdb), over every other choice.
+        if let Some(command) = arguments
+            .as_object_mut()
+            .and_then(|o| o.remove(native::ADAPTER_COMMAND))
+            .and_then(|v| v.as_str().map(str::to_owned))
+        {
+            spec.command = command;
+            spec.pinned = None;
+        }
         // debugpy: run the adapter with the debuggee's interpreter (venvs carry their own debugpy),
         // or with the launcher's when the debuggee runs through a manager (`uv run python`).
         if config.adapter == "debugpy" {
@@ -1796,7 +1805,8 @@ impl DebugManager {
         let mut states = self.states.lock();
         let Some(slot) = states.get_mut(path).and_then(|v| v.get_mut(index)) else { return false };
         let next = session::state_from(bp, slot.line);
-        let next = BreakpointState { message: next.message.or_else(|| slot.message.clone()), ..next };
+        let kept = slot.message.clone().filter(|m| !(next.verified && m == session::UNBOUND_NATIVE));
+        let next = BreakpointState { message: next.message.or(kept), ..next };
         let changed = *slot != next;
         *slot = next;
         changed

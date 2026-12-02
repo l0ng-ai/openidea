@@ -433,6 +433,13 @@ export const commands = {
 	/**  Writes text locally, without WebView user-activation requirements. */
 	clipboardWriteText: (text: string) => typedError<null, IdeError>(__TAURI_INVOKE("clipboard_write_text", { text })),
 	closeProject: () => __TAURI_INVOKE<void>("close_project"),
+	/**
+	 *  Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
+	 *  project, or absolute), empty while that directory is not configured. Reading runs nothing.
+	 */
+	cmakeCache: (buildDir: string) => typedError<CacheEntry[], IdeError>(__TAURI_INVOKE("cmake_cache", { buildDir })),
+	/**  Reading the profiles runs nothing, so an untrusted project lists them too. */
+	cmakeProfiles: () => typedError<CMakeProfileList_Serialize, IdeError>(__TAURI_INVOKE("cmake_profiles")),
 	/**  Reads the report a coverage run left behind. */
 	coverageCollect: (report: CoverageReportSpec) => typedError<CoverageSuite, IdeError>(__TAURI_INVOKE("coverage_collect", { report })),
 	/**
@@ -1159,6 +1166,12 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	lspGotoImplementation: (request: RequestId, doc: DocId, pos: Pos, onPartial: Channel<Location[]>) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_goto_implementation", { request, doc, pos, onPartial })),
+	/**
+	 *  Go-to `kind` (declaration, definition) of the symbols at `positions`, one list per position:
+	 *  the editor's "implements" gutter markers for languages without a type hierarchy (Rust).
+	 *  Cancel with `cancel_request(request)`.
+	 */
+	lspGotos: (request: RequestId, doc: DocId, kind: GotoKind, positions: Pos[]) => typedError<Location[][], IdeError>(__TAURI_INVOKE("lsp_gotos", { request, doc, kind, positions })),
 	/**  The class at `pos` and the members Pull Members Up / Push Members Down can move. */
 	lspHierarchyMembers: (request: RequestId, doc: DocId, pos: Pos, kind: HierarchyRefactoring) => typedError<HierarchyMembers, IdeError>(__TAURI_INVOKE("lsp_hierarchy_members", { request, doc, pos, kind })),
 	/**  Checks Pull Members Up / Push Members Down and computes the edit without applying it. */
@@ -2081,7 +2094,8 @@ export const commands = {
 	sdkDetect: (kind: SdkKind) => typedError<Sdk[], IdeError>(__TAURI_INVOKE("sdk_detect", { kind })),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
-	 *  search path when `path` is empty; `None` when there is no Flutter SDK.
+	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
+	 *  the Welcome screen, as the SDK list.
 	 */
 	sdkFlutterAt: (path: string) => typedError<{
 	/**  SDK root (not part of Flutter's answer). */
@@ -2090,7 +2104,10 @@ export const commands = {
 	channel?: string | null,
 	dartSdkVersion?: string | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_flutter_at", { path })),
-	/**  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. */
+	/**
+	 *  The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
+	 *  are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
+	 */
 	sdkJdkAt: (path: string) => typedError<{
 	/**
 	 *  Executable (`python`, `node`, `pnpm`) or directory (Rust toolchain bin
@@ -2110,7 +2127,10 @@ export const commands = {
 	/**  Rust standard library sources, Go default GOPATH. */
 	extra: IpcPath | null,
 } | null, IdeError>(__TAURI_INVOKE("sdk_jdk_at", { path })),
-	/**  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path. */
+	/**
+	 *  Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.
+	 *  Also from Settings on the Welcome screen (the PHP interpreter).
+	 */
 	sdkLocateTools: (names: string[], near: string | null) => typedError<LocatedTools, IdeError>(__TAURI_INVOKE("sdk_locate_tools", { names, near })),
 	/**  The Composer project `path` belongs to, when its dependencies need `composer install`. */
 	sdkPhpComposerInstall: (path: string) => typedError<{
@@ -2123,7 +2143,7 @@ export const commands = {
 	sdkPhpLanguageLevel: (path: string) => typedError<PhpLanguageLevels, IdeError>(__TAURI_INVOKE("sdk_php_language_level", { path })),
 	/**
 	 *  The version of the PHP interpreter `php` and of the Xdebug it loads, run in `cwd` (default: the
-	 *  project root).
+	 *  project root). Also from Settings on the Welcome screen.
 	 */
 	sdkPhpXdebug: (php: string, cwd: string | null) => typedError<PhpXdebug, IdeError>(__TAURI_INVOKE("sdk_php_xdebug", { php, cwd })),
 	/**
@@ -2393,6 +2413,13 @@ export const commands = {
 	termSpawn: (options: TerminalOptions, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("term_spawn", { options, onOutput })),
 	termStoreImage: (id: TerminalId, data: IpcBytes, mime: string) => typedError<string, IdeError>(__TAURI_INVOKE("term_store_image", { id, data, mime })),
 	termWrite: (id: TerminalId, data: string) => typedError<null, IdeError>(__TAURI_INVOKE("term_write", { id, data })),
+	/**
+	 *  Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
+	 *  Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
+	 */
+	toolchainCheck: (toolchain: Toolchain) => typedError<{ [key in string]: ToolCheck }, IdeError>(__TAURI_INVOKE("toolchain_check", { toolchain })),
+	/**  Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows). */
+	toolchainsDetect: () => typedError<Toolchain[], IdeError>(__TAURI_INVOKE("toolchains_detect")),
 	/**
 	 *  Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 	 *  `on_event`. Cancel with `cancel_request(request)`.
@@ -2937,6 +2964,11 @@ export const commands = {
 	target: RemoteTarget,
 	path: string,
 } | null>("wsl_resolve", { path }),
+	/**
+	 *  The active Xcode's app icon as a PNG `data:` URL (macOS), for the New Project wizard's Xcode
+	 *  Project entry; `None` without Xcode or elsewhere, and the wizard draws its own glyph.
+	 */
+	xcodeAppIcon: () => __TAURI_INVOKE<string | null>("xcode_app_icon"),
 	/**
 	 *  Writes the BSP config at the project root with `tool`, adds it to `.git/info/exclude`
 	 *  ([`exclude_from_git`]), then restarts the project's sourcekit-lsp so it reads it.
@@ -5882,7 +5914,54 @@ export type ByteRange = {
 	total: number,
 };
 
-export type CMakeProfile = {
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef = CMakePresetRef_Serialize | CMakePresetRef_Deserialize;
+
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef_Deserialize = {
+	configure?: string,
+	/**  The first build preset of `configure`, used by `cmake --build --preset`. */
+	build?: string | null,
+	/**  The first test preset of `configure`, used by `ctest --preset`. */
+	test?: string | null,
+};
+
+/**  The presets a profile made from `CMakePresets.json` runs with. */
+export type CMakePresetRef_Serialize = {
+	configure: string,
+	/**  The first build preset of `configure`, used by `cmake --build --preset`. */
+	build?: string | null,
+	/**  The first test preset of `configure`, used by `ctest --preset`. */
+	test?: string | null,
+};
+
+export type CMakeProfile = CMakeProfile_Serialize | CMakeProfile_Deserialize;
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList = CMakeProfileList_Serialize | CMakeProfileList_Deserialize;
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList_Deserialize = {
+	profiles: CMakeProfile_Deserialize[],
+	presetsError: string | null,
+};
+
+/**
+ *  Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+ *  whether each is enabled), and why the presets file cannot be read, if it cannot.
+ */
+export type CMakeProfileList_Serialize = {
+	profiles: CMakeProfile_Serialize[],
+	presetsError: string | null,
+};
+
+export type CMakeProfile_Deserialize = {
 	name?: string,
 	buildType?: string,
 	generator?: string,
@@ -5891,6 +5970,35 @@ export type CMakeProfile = {
 	buildDir?: string,
 	buildArgs?: string[],
 	env?: { [key in string]: string },
+	/**  `false` keeps the profile listed but unused (CLion's "Enable profile"). */
+	enabled?: boolean,
+	/**  Toolchain name (Settings › Toolchains); empty = the default (first) toolchain. */
+	toolchain?: string,
+	/**
+	 *  Set only on the profiles made from presets: configure with `cmake --preset`, and the
+	 *  generator and cache variables come from the preset.
+	 */
+	preset?: CMakePresetRef_Deserialize | null,
+};
+
+export type CMakeProfile_Serialize = {
+	name: string,
+	buildType: string,
+	generator: string,
+	cmakeArgs: string[],
+	/**  Empty uses cmake-build-<lowercase build type>. */
+	buildDir: string,
+	buildArgs: string[],
+	env: { [key in string]: string },
+	/**  `false` keeps the profile listed but unused (CLion's "Enable profile"). */
+	enabled: boolean,
+	/**  Toolchain name (Settings › Toolchains); empty = the default (first) toolchain. */
+	toolchain: string,
+	/**
+	 *  Set only on the profiles made from presets: configure with `cmake --preset`, and the
+	 *  generator and cache variables come from the preset.
+	 */
+	preset?: CMakePresetRef_Serialize | null,
 };
 
 /**  Absent profiles retain automatic discovery for existing projects. */
@@ -5898,12 +6006,51 @@ export type CMakeSettings = CMakeSettings_Serialize | CMakeSettings_Deserialize;
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Deserialize = {
-	profiles?: CMakeProfile[] | null,
+	profiles?: CMakeProfile_Deserialize[] | null,
+	/**
+	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+	 *  configure preset whose condition holds is listed after the explicit profiles.
+	 */
+	ignorePresets?: boolean,
+	/**
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
+	 */
+	enabledPresets?: string[],
+	/**
+	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
+	 *  empty or unknown = the first enabled one.
+	 */
+	activeProfile?: string,
 };
 
 /**  Absent profiles retain automatic discovery for existing projects. */
 export type CMakeSettings_Serialize = {
-	profiles?: CMakeProfile[] | null,
+	profiles?: CMakeProfile_Serialize[] | null,
+	/**
+	 *  `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+	 *  configure preset whose condition holds is listed after the explicit profiles.
+	 */
+	ignorePresets: boolean,
+	/**
+	 *  Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+	 *  disabled until enabled here.
+	 */
+	enabledPresets: string[],
+	/**
+	 *  The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
+	 *  empty or unknown = the first enabled one.
+	 */
+	activeProfile: string,
+};
+
+export type CacheEntry = {
+	name: string,
+	/**  `BOOL`, `STRING`, `PATH`, `FILEPATH`… */
+	kind: string,
+	value: string,
+	help: string,
+	advanced: boolean,
 };
 
 /**
@@ -9208,9 +9355,13 @@ export type Field = {
 	/**  Shown only while each listed field has one of its values. */
 	visible: { [key in string]: string[] },
 	hint: string,
+	/**  The UI offers the value last used as the default. */
+	remember: boolean,
 };
 
-export type FieldKind = { type: "text"; pattern: string | null; placeholder: string } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
+export type FieldKind = { type: "text"; pattern: string | null; placeholder: string; 
+/**  Always its default. */
+readonly: boolean } | { type: "choice"; options: ChoiceOption[]; segmented: boolean } | { type: "checkbox" } | 
 /**
  *  An installed SDK of this kind (`jdk`); the value is its home (its version when
  *  `version`), empty = automatic. SDKs older than `min` are not offered.
@@ -9677,6 +9828,12 @@ export type GeneratorInfo = {
 	icon: string,
 	order: number,
 	description: string,
+	/**  Apple platforms whose tab of the Xcode Project chooser lists it; empty for other generators. */
+	platforms: string[],
+	/**  Its section in that chooser. */
+	section: string,
+	/**  A regex the project name must match. */
+	namePattern: string | null,
 	/**  Offer "Create Git repository". */
 	git: boolean,
 	fields: Field[],
@@ -10773,6 +10930,8 @@ export type InlayHint = {
 /**  Editor › Inlay Hints. */
 export type InlayHintsSettings = {
 	types?: boolean,
+	/**  Inferred variable and field types from the JavaScript and TypeScript servers (on, as in WebStorm). */
+	jsTsTypes?: boolean,
 	parameters?: boolean,
 	/**  Hints of other kinds (chaining, closing labels…). */
 	other?: boolean,
@@ -13134,6 +13293,10 @@ export type OutlineItem = {
 	children: OutlineItem[],
 	/**  Unknown (`None`) for language-server symbols and languages without the notion. */
 	visibility?: Visibility | null,
+	/**  Rust `impl Trait for Type`: the trait's name in the header (its last path segment, where go-to-definition lands), from the syntax tree. */
+	implements?: Range | null,
+	/**  Rust `impl [Trait for] Type`: the implementing type's name (its last path segment), from the syntax tree. */
+	self_type?: Range | null,
 };
 
 export type OutputChunk = { kind: "stdout"; text: string } | { kind: "stderr"; text: string } | 
@@ -15093,6 +15256,11 @@ export type ReplaceSummary = {
 	files: number,
 	replacements: number,
 	failed: number,
+	/**
+	 *  Files changed in the editor but not saved because the file changed on disk first;
+	 *  counted in `files` too.
+	 */
+	unsaved: number,
 	cancelled: boolean,
 	elapsedMs: number,
 };
@@ -16023,6 +16191,8 @@ export type Settings_Deserialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets?: RunTarget[],
 	cmake?: CMakeSettings_Deserialize,
+	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
+	toolchains?: Toolchain[],
 	/**  Settings › Agents. */
 	agents?: AgentSettings_Deserialize,
 	/**  Agents › MCP Server (global only). */
@@ -16104,6 +16274,8 @@ export type Settings_Serialize = {
 	/**  Build, Execution, Deployment › Run Targets. */
 	runTargets: RunTarget[],
 	cmake: CMakeSettings_Serialize,
+	/**  Build, Execution, Deployment › Toolchains; the first is the default. */
+	toolchains: Toolchain[],
 	/**  Settings › Agents. */
 	agents: AgentSettings_Serialize,
 	/**  Agents › MCP Server (global only). */
@@ -17105,6 +17277,16 @@ export type ToolCallDisplay =
 "each";
 
 /**
+ *  One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
+ *  MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
+ */
+export type ToolCheck = {
+	path: string | null,
+	version: string | null,
+	problem: string | null,
+};
+
+/**
  *  Tools › Download sources: mirrors the installer tries, in order, when `github.com` is slow
  *  or unreachable.
  * 
@@ -17199,6 +17381,32 @@ export type ToolUpdate = {
 	/**  The version installing the tool again would get. */
 	latest: string,
 };
+
+/**
+ *  Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
+ *  detected: from the MinGW directory, else from `PATH`.
+ */
+export type Toolchain = {
+	name?: string,
+	kind?: ToolchainKind,
+	/**  The MinGW directory (the one holding `bin`). */
+	path?: string,
+	cmake?: string,
+	/**  `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja. */
+	buildTool?: string,
+	cCompiler?: string,
+	cxxCompiler?: string,
+	debugger?: string,
+};
+
+export type ToolchainKind = 
+/**  Tools from the chosen paths, else from `PATH`. */
+"system" | 
+/**
+ *  A MinGW / MSYS2 directory: its `bin` goes first on `PATH`, with gcc, g++,
+ *  mingw32-make and gdb from there.
+ */
+"mingw";
 
 /**  Something the user must know to read the trace correctly. */
 export type TraceBanner = { kind: "truncated"; dropped: number } | 

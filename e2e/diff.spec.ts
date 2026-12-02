@@ -237,6 +237,24 @@ test.describe("small cases (side-by-side, Highlight words)", () => {
     const { b, deletedChunks } = await rendered(page);
     expect(deletedChunks).toBe(1);
     expect(b.lines).toEqual(all(6, "inserted"));
+    // Old and new lines share the editor's text column: the deleted block must not sit to its right.
+    const edges = await page.evaluate(() => {
+      const textLeft = (el: Element | null | undefined) => {
+        const node = el && document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+        if (!node) return null;
+        const range = document.createRange();
+        range.setStart(node, 0);
+        range.setEnd(node, 1);
+        return range.getBoundingClientRect().left;
+      };
+      return {
+        deleted: textLeft(document.querySelector(".cm-deletedChunk .cm-deletedLine")),
+        inserted: textLeft(document.querySelector(".cm-line.cm-diffLine-inserted")),
+      };
+    });
+    expect(edges.deleted).not.toBeNull();
+    expect(edges.inserted).not.toBeNull();
+    expect(Math.abs(edges.deleted! - edges.inserted!)).toBeLessThan(0.5);
     await shot(page, "options-unified");
   });
 });

@@ -292,6 +292,9 @@ describe("catalogs", () => {
     "App.xcodeproj",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
+    // Apple platforms, the sections of the Xcode project wizard.
+    "iOS",
+    "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
     // The version control system's name, and a property name as a field's placeholder.

@@ -1293,6 +1293,25 @@ its purpose) and a trusted project. Without the grant the call returns `error::d
 An unknown session, a malformed id, a session another task already holds, or a `cwd` that
 does not match the recording is an invalid or not-found error, not a fork.
 
+### Database table menus and schema inspection (API 1.20)
+
+With `engines.openidea = "^1.20"`, contribute a command to
+`database.table.context` to receive a JSON string `{ "tables": [...] }`.
+Each selected table has `sourceId`, nullable `catalog`, `schema`, `table`, `kind`
+and `driver`; no connection settings or credentials are passed. Conditions can
+use `databaseDriver`, `databaseObjectKind`, `databaseSchema`, `databaseTable`
+and `databaseSelectionCount`; each selected table must match.
+
+Declare the separate medium-risk `database.schema` capability and call
+`Project::database_table_schema(&DatabaseTableRef)` (`database.describe-table`).
+It reads columns, indexes, foreign keys and comments from an already connected
+source in a trusted project, including user-created sources. It returns no row
+data or credentials and cannot execute SQL or connect sources. Source ownership
+management continues to require `database.sources` independently. Requests are
+cancellable, bounded by the I/O timeout and limited to 4096 entries per collection.
+See the [database guide](../docs/en/plugins/guides/database.mdx) for a complete manifest
+and Rust example; generating files additionally requires `project.write`.
+
 ### Database sources (API 1.4)
 
 Declare `database.sources` (medium risk). All five calls require it and a
