@@ -69,7 +69,7 @@ import { useExpressionCompletion } from "./ExpressionCompletion";
 import { pushHistory, readHistory } from "./expressionHistory";
 import { sortVariables } from "../values";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { useToolWindowShown } from "@/workbench/contributions";
+import { useDebugSessionExtensions, useToolWindowShown } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import styles from "./DebugToolWindow.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -133,7 +133,7 @@ function MoreActions() {
   );
 }
 
-type Tab = "variables" | "console" | "memory" | "memoryView" | "disassembly" | "network";
+type Tab = string;
 
 /** The view the user last picked; the tool window opens on it again (Console until one is picked). */
 let chosenTab: Tab = "console";
@@ -224,6 +224,7 @@ export function DebugToolWindow() {
 function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNode; sideDocked?: boolean }) {
   const tx = useTx();
   const active = useDebug((s) => (s.active != null ? s.sessions[s.active] : undefined));
+  const extensionProviders = useDebugSessionExtensions((s) => s.providers);
   const muted = useBreakpoints((s) => s.muted);
   const [view, setView] = useState<{
     session: number | undefined;
@@ -287,14 +288,17 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
   const hasMemoryView = !!active && sessionSupports("readMemory", active);
   // So does the Disassembly view, its `disassemble` support.
   const hasDisassembly = !!active && sessionSupports("disassemble", active);
-  // The selected session may be one without the Memory, Memory View, Disassembly or Network tab.
-  const tab: Tab =
-    (view.tab === "memory" && !hasMemory) ||
-    (view.tab === "memoryView" && !hasMemoryView) ||
-    (view.tab === "disassembly" && !hasDisassembly) ||
-    (view.tab === "network" && !hasNetwork)
-      ? "variables"
-      : view.tab;
+  const rootSession = active ? rootOf(active) : undefined;
+  const extension =
+    rootSession?.runConfig && extensionProviders.get(rootSession.runConfig.kind)
+      ? extensionProviders.get(rootSession.runConfig.kind)!(rootSession.runConfig, rootSession.process)
+      : null;
+  const extraTabs = extension?.extraTabs ?? [];
+  // The selected session may be one without the Memory, Memory View, Disassembly, Network, or extension tab.
+  const validTab = tabExists(view.tab, { hasMemory, hasMemoryView, hasDisassembly, hasNetwork, extraTabs })
+    ? view.tab
+    : "variables";
+  const tab: Tab = validTab;
 
   if (!active) {
     return (
@@ -350,7 +354,8 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
           {(
             [
               ["variables", "Threads & Variables"],
-              ["console", "Console"],
+              ["console", extension?.consoleLabel ?? "Console"],
+              ...extraTabs.map((t) => [t.id, t.label] as const),
               ...(hasMemory ? [["memory", "Memory"] as const] : []),
               ...(hasMemoryView ? [["memoryView", "Memory View"] as const] : []),
               ...(hasDisassembly ? [["disassembly", "Disassembly"] as const] : []),
@@ -408,12 +413,35 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
           <DisassemblyPane key={active.id} session={active} />
         ) : tab === "network" ? (
           <NetworkView key={active.id} session={active.id} />
+        ) : extraTabs.some((t) => t.id === tab) ? (
+          extraTabs.find((t) => t.id === tab)!.render()
         ) : (
-          (consolePane ?? <DebugConsole key={active.id} session={active} />)
+          (consolePane ??
+          extension?.consolePane?.(<DebugConsole key={active.id} session={active} />) ?? (
+            <DebugConsole key={active.id} session={active} />
+          ))
         )}
       </div>
     </div>
   );
+}
+
+function tabExists(
+  tab: string,
+  opts: {
+    hasMemory: boolean;
+    hasMemoryView: boolean;
+    hasDisassembly: boolean;
+    hasNetwork: boolean;
+    extraTabs: readonly { id: string }[];
+  },
+): boolean {
+  if (tab === "variables" || tab === "console") return true;
+  if (tab === "memory") return opts.hasMemory;
+  if (tab === "memoryView") return opts.hasMemoryView;
+  if (tab === "disassembly") return opts.hasDisassembly;
+  if (tab === "network") return opts.hasNetwork;
+  return opts.extraTabs.some((t) => t.id === tab);
 }
 
 /** Debug adapters whose sessions have the Memory view (`ide-dap`'s `JVM_MEMORY_ADAPTERS`). */

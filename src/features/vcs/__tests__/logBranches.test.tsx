@@ -129,6 +129,56 @@ describe("Git Log branches pane", () => {
     expect(screen.getByText("feature")).toBeInTheDocument();
   });
 
+  describe("while searching", () => {
+    const remotes = ["bugfix", "develop", "smoke"].map((n) => b(`origin/stable/sp4/${n}`, { remote: true }));
+    const search = (value: string) =>
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value } });
+    const toggle = (label: string, key: "ArrowLeft" | "ArrowRight") => {
+      fireEvent.mouseDown(screen.getByText(label));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key });
+    };
+    beforeEach(() => useVcs.setState({ branches: [...branches, ...remotes] }));
+
+    it("collapses and expands a matched folder", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+      toggle("sp4", "ArrowLeft");
+      expect(screen.queryByText("bugfix")).toBeNull();
+      toggle("sp4", "ArrowRight");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+
+    it("expands every match again when the search changes", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      toggle("sp4", "ArrowLeft");
+      search("sp4/b");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+      search("sp4/");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+
+    it("puts back the expansion from before the search when it is cleared", () => {
+      render(<BranchesPanel />);
+      toggle("Local", "ArrowLeft");
+      expect(screen.queryByText("feature")).toBeNull();
+      search("sp4/");
+      toggle("sp4", "ArrowLeft");
+      search("");
+      expect(screen.queryByText("feature")).toBeNull();
+    });
+
+    it("collapses and expands every group from the toolbar", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+      expect(screen.queryByText("bugfix")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+  });
+
   it("binds Expand All / Collapse All to the primary modifier with plus and minus", () => {
     render(<BranchesPanel />);
     const tree = screen.getByRole("tree", { name: "Branches" });

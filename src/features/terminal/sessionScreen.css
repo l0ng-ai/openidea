@@ -31,20 +31,6 @@
 .xterm-screen {
   isolation: isolate;
 }
-.openidea-terminal-selection-matches {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-}
-.openidea-terminal-selection-match {
-  position: absolute;
-  box-sizing: border-box;
-  border-radius: 2px;
-  background-color: var(--bg-identifier-under-caret, color-mix(in srgb, var(--fg) 9%, transparent));
-  outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  outline-offset: -1px;
-}
 /* Run Highlighted Command: a typed command the IDE recognises. */
 .openidea-terminal-smart-command {
   border-radius: 2px;

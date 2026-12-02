@@ -452,6 +452,7 @@
   "menu.build.buildArtifacts": "Build Artifacts",
   "menu.build.flutter": "Flutter",
   "menu.build.xcode": "Xcode",
+  "menu.build.cmake": "CMake",
   "menu.toolwindow.build": "Build",
   "menu.find.structural": "Search Structurally…",
   "menu.find.replaceStructural": "Replace Structurally…",

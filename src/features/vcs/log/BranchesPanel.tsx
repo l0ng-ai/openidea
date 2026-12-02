@@ -229,8 +229,16 @@ export function BranchesPanel() {
     lines,
   ]);
   const roots = useMemo(() => filterBranchTree(allRoots, query), [allRoots, query]);
-  // While searching every match is shown expanded.
-  const searchExpanded = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
+  // A new search shows every match expanded; within that search the user can still collapse and
+  // expand (IDEA), and clearing it brings back the expansion from before the search.
+  const allMatches = useMemo(() => (query.trim() ? new Set(branchGroupKeys(roots)) : undefined), [roots, query]);
+  const [searchKeys, setSearchKeys] = useState<ReadonlySet<string>>();
+  const searchExpanded = allMatches && (searchKeys ?? allMatches);
+  const setExpanded = (keys: ReadonlySet<string>) => (allMatches ? setSearchKeys(keys) : setExpandedKeys(keys));
+  const search = (next: string) => {
+    setQuery(next);
+    setSearchKeys(undefined);
+  };
   const defaultExpanded = useMemo(
     () => [
       ...branchGroupKeys(allRoots),
@@ -320,7 +328,7 @@ export function BranchesPanel() {
   // The selected branch in each repository it was picked in (a merged branch: all of them).
   const favoriteTargets = targets.filter((t) => t.branch && t.ref === target?.ref);
   const favorite = favoriteTargets.some((t) => isFavoriteBranch(t.branch!, favoritesOf(t.repo)));
-  const expandAll = () => setExpandedKeys(new Set(expandable.keys));
+  const expandAll = () => setExpanded(new Set(expandable.keys));
   // Collapse All keeps the selected rows reachable: their ancestors stay open, so the selection
   // does not end up inside a collapsed group.
   const collapseAll = () => {
@@ -328,7 +336,7 @@ export function BranchesPanel() {
     for (const key of selected) {
       for (let parent = expandable.parents.get(key); parent; parent = expandable.parents.get(parent)) keep.add(parent);
     }
-    setExpandedKeys(keep);
+    setExpanded(keep);
   };
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     // Expand All / Collapse All while the branch tree has focus: ⌘+ / ⌘-, and on Windows and
@@ -427,7 +435,7 @@ export function BranchesPanel() {
           <SearchField
             className={styles.branchSearch}
             value={query}
-            onChange={setQuery}
+            onChange={search}
             placeholder="Branch or tag"
             aria-label="Filter branches and tags"
           />
@@ -441,7 +449,7 @@ export function BranchesPanel() {
           isExpandable={(n) => !!n.children}
           defaultExpanded={defaultExpanded}
           expanded={searchExpanded ?? expandedKeys}
-          onExpandedChange={(next) => setExpandedKeys(next)}
+          onExpandedChange={setExpanded}
           getIcon={(n) =>
             n.kind === "head"
               ? "commit"

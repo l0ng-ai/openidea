@@ -393,8 +393,9 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     };
     let quitting = windows.quitting();
     let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
-    let hidden_tab = windows.groups.lock().group(window.label()).is_some_and(|g| g.selected != window.label());
-    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || hidden_tab;
+    // AppKit can deliver the selected tab's close before its siblings have registered theirs.
+    let grouped = windows.groups.lock().group(window.label()).is_some();
+    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;
     CloseContext { quitting, windows: count as u32, has_document_windows, batch }
 }
 

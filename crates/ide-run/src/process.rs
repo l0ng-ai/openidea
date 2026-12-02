@@ -214,11 +214,17 @@ pub(crate) fn invocation(config: &RunConfig, cwd: &Path) -> Invocation {
         return shell_invocation(command, windows, std::env::var("COMSPEC").ok());
     }
     let program = resolve_program(command, cwd, config, windows);
-    let mut display = quote(command);
-    for a in &config.args {
-        display.push(' ');
-        display.push_str(&quote(a));
+    if config.extras.display.is_some() {
+        tracing::debug!(command = %command, args = ?config.args, "the console shows a shorter command line");
     }
+    let display = config.extras.display.clone().unwrap_or_else(|| {
+        let mut display = quote(command);
+        for a in &config.args {
+            display.push(' ');
+            display.push_str(&quote(a));
+        }
+        display
+    });
     Invocation { program, args: config.args.clone(), raw_args: false, shell: false, display }
 }
 
