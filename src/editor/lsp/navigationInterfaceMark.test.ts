@@ -116,6 +116,15 @@ describe("implementation chooser interface markers", () => {
     expect(docOutline).not.toHaveBeenCalled();
   });
 
+  it("reads no outlines when the targets span many files", async () => {
+    const many = Array.from({ length: 9 }, (_, i) => ({ ...target(7, 1), path: `/p/f${i}.go` }));
+    readManyFileLines.mockResolvedValue(new Map(many.map((t) => [t.path, SOURCE])));
+    const rows = await locationItems(many, true);
+    expect(rows.every((r) => r.symbol === undefined && !!r.icon)).toBe(true);
+    expect(docOutline).not.toHaveBeenCalled();
+    expect(withDocument).not.toHaveBeenCalled();
+  });
+
   it("leaves rows unmarked when the target outline is unavailable", async () => {
     docOutline.mockRejectedValueOnce(new Error("no document symbols"));
     const rows = await locationItems([target(7, 1)], true);

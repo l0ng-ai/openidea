@@ -214,6 +214,8 @@ async function indexContainers(
 const SYMBOL_LIMIT = 500;
 
 const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
+/** Most target files whose outline is read for the interface markers. */
+const MAX_OUTLINE_FILES = 8;
 
 /**
  * Which targets are an interface / trait or a method declared in one. LSP implementation
@@ -223,8 +225,12 @@ const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
  */
 async function interfaceFlags(locs: readonly DeclarationTarget[]): Promise<boolean[]> {
   const outlines = new Map<string, OutlineItem[]>();
+  const paths = [...new Set(locs.map((l) => l.path))];
+  // Reading an outline opens the file in the language server: past a few files the chooser
+  // would wait for the server to analyse each one, so it opens with the kinds already known.
+  if (paths.length > MAX_OUTLINE_FILES) return locs.map((l) => !!l.kind && INTERFACE_KINDS.has(l.kind));
   await Promise.all(
-    [...new Set(locs.map((l) => l.path))].map(async (path) => {
+    paths.map(async (path) => {
       try {
         outlines.set(path, await withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))));
       } catch {
