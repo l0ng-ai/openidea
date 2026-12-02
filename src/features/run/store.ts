@@ -369,11 +369,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   }
 }
 
-/** IDEA picks an application config first; prefer a run/dev/start target over builds and tests. */
+/**
+ * IDEA picks an application config first; prefer a run/dev/start target over builds and tests.
+ * In an Xcode project the root's first scheme wins, as it does for the backend's builds.
+ */
 export function defaultSelection(configs: readonly RunConfig[]): RunConfig | undefined {
   const score = (c: RunConfig) => {
     if (c.isTest) return 1;
-    if (c.kind === "spring-boot") return 4;
+    // A root Xcode scheme has no cwd; one in a subfolder runs there.
+    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -1418,6 +1422,15 @@ function finishSession(sessionId: string, code: number | null) {
         rt.onExit?.(code, !!getSession(sessionId)?.stopped);
       } catch (e) {
         console.error("run exit listener failed", e);
+      }
+      // A Docker run's container outlives the command line that started it (detached): the
+      // type takes over what the Run console would otherwise show.
+      if (code === 0 && !session.backgroundCheck) {
+        try {
+          typeFor(session.config.kind)?.exited?.(session.config, code);
+        } catch (e) {
+          console.error("run exit hook failed", e);
+        }
       }
     })();
   }, 30);
