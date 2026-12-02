@@ -737,7 +737,7 @@ export function ProjectView() {
   const onActivate = useCallback((node: ProjectNode) => {
     if (node.member) {
       void revealRange(node.path, { start: node.member.selection_range.start }, { focus: true });
-    } else if (!node.dir && !node.placeholder) void openFile(node.path, { focus: true });
+    } else if (!node.dir && !node.placeholder && !node.group) void openFile(node.path, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -773,7 +773,7 @@ export function ProjectView() {
 
   const onRowClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
     if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (node.placeholder || dragged.current) return;
+    if (node.placeholder || node.group || dragged.current) return;
     const { options: o, editing: ed } = useProjectTree.getState();
     if (ed) return;
     if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;

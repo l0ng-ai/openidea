@@ -103,6 +103,35 @@ describe("the .NET solution tree", () => {
     expect(solution.menuPath).toBe("/repo/App.sln");
   });
 
+  it("lists a project's packages, projects, frameworks and analyzers under Dependencies", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [
+        {
+          ...project("/repo/App/App.csproj", "App"),
+          packages: [{ id: "Newtonsoft.Json", version: "13.0.3" }],
+          references: ["/repo/Lib/Lib.csproj"],
+          frameworkReferences: ["Microsoft.NETCore.App"],
+          analyzers: ["Analyzers.dll"],
+        },
+        project("/repo/Lib/Lib.csproj", "Lib"),
+      ],
+      solutions: [{ path: "/repo/App.sln", projects: ["/repo/App/App.csproj", "/repo/Lib/Lib.csproj"] }],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    const [app, lib] = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.children!;
+    expect(lib!.children).toBeUndefined();
+    const deps = app!.children!;
+    expect(deps.map((d) => d.label)).toEqual(["Dependencies"]);
+    expect(deps[0]!.children!.map((g) => [g.label, g.children!.map((c) => [c.label, c.detail ?? ""])])).toEqual([
+      ["Packages", [["Newtonsoft.Json", "13.0.3"]]],
+      ["Projects", [["Lib", ""]]],
+      ["Frameworks", [["Microsoft.NETCore.App", ""]]],
+      ["Analyzers", [["Analyzers.dll", ""]]],
+    ]);
+  });
+
   it("shows the solution label through the tx template", async () => {
     indexed(["/repo/App.sln"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({

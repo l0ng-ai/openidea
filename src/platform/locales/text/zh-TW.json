@@ -9639,5 +9639,6 @@
   "Remove from Solution": "從方案中移除",
   "Add Existing Project to Solution": "將現有專案加入方案",
   "Remove Project from Solution": "從方案中移除專案",
-  "Remove from Solution '{name}'": "從方案 '{name}' 中移除"
+  "Remove from Solution '{name}'": "從方案 '{name}' 中移除",
+  "Analyzers": "分析器"
 }

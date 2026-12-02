@@ -295,6 +295,8 @@ export interface ExtraRoot {
   file?: boolean;
   children?: readonly ExtraRoot[];
   detail?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies): a childless group node. */
+  leaf?: boolean;
   /** A group node: the file whose context-menu groups the node shows. */
   menuPath?: string;
   readOnly?: boolean;
@@ -386,6 +388,31 @@ export function withExtraRoots(
   };
   const add = (extra: ExtraRoot, parentKey: string | null, readOnly: boolean): ProjectNode | null => {
     const ro = readOnly || !!extra.readOnly;
+    if (extra.file && extra.path !== undefined && extra.children) {
+      // A file that also expands (a project with its Dependencies): keyed like a file leaf, a folder to the tree.
+      const ns = parentKey ? parentKey.slice(GROUP_PREFIX.length) : (extra.id ?? extra.label);
+      const key = libKey(ns, extra.path);
+      if (out.byKey.has(key)) return null;
+      const node: ProjectNode = {
+        key,
+        path: extra.path,
+        chain: [],
+        label: extra.label,
+        dir: true,
+        root: !parentKey,
+        entry: null,
+        ignored: false,
+        excluded: false,
+        symlink: false,
+        icon: extra.icon,
+        detail: extra.detail,
+      };
+      if (ro) node.readOnly = true;
+      out.byKey.set(key, node);
+      const built = extra.children.map((c) => add(c, key, ro)).filter((n): n is ProjectNode => !!n);
+      out.children.set(key, built);
+      return node;
+    }
     if (extra.file && extra.path !== undefined && !extra.children) {
       // A file leaf is keyed in its group's namespace (like a library folder): the
       // same file also shows in its own folder below the project, and `pathOfKey`
@@ -446,6 +473,26 @@ export function withExtraRoots(
     }
     const key = `${parentKey ? `${parentKey}/` : GROUP_PREFIX}${extra.id ?? extra.label}`;
     if (out.byKey.has(key)) return null;
+    if (extra.leaf) {
+      const node: ProjectNode = {
+        key,
+        path: key,
+        chain: [],
+        label: extra.label,
+        dir: false,
+        root: false,
+        entry: null,
+        ignored: false,
+        excluded: false,
+        symlink: false,
+        icon: extra.icon,
+        detail: extra.detail,
+        group: true,
+        readOnly: true,
+      };
+      out.byKey.set(key, node);
+      return node;
+    }
     const node: ProjectNode = {
       key,
       path: key,
