@@ -5142,6 +5142,7 @@
   "From plugin {name}": "來自外掛 {name}",
   "{count} items": "{count} 項",
   "Refactoring Preview: {title}": "重構預覽：{title}",
+  "Search Everywhere: {title}": "隨處搜尋：{title}",
   "Include {path}": "包含 {path}",
   "Project View: {option}": "專案檢視：{option}",
   "Project View: Show {view}": "專案檢視：顯示{view}",

@@ -5931,6 +5931,7 @@
   "From plugin {name}": "来自插件 {name}",
   "{count} items": "{count} 项",
   "Refactoring Preview: {title}": "重构预览：{title}",
+  "Search Everywhere: {title}": "随处搜索：{title}",
   "Include {path}": "包含 {path}",
   "Project View: {option}": "项目视图：{option}",
   "Project View: Show {view}": "项目视图：显示{view}",
