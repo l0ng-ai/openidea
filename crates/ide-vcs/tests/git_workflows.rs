@@ -74,6 +74,7 @@ impl Fixture {
             configure(&other);
         }
         git_in(&other, &["pull", "-q", "--rebase"]);
+        std::fs::create_dir_all(other.join(rel).parent().unwrap()).unwrap();
         std::fs::write(other.join(rel), content).unwrap();
         git_in(&other, &["add", "-A"]);
         git_in(&other, &["commit", "-q", "-m", &format!("remote {rel}")]);
@@ -3667,10 +3668,63 @@ fn a_conflicting_restore_leaves_the_added_then_deleted_file_alone() {
     let (cancel, out) = quiet();
     assert!(fx.repo().pull(false, &cancel, &out).is_err());
     assert!(!fx.git(&["diff", "--name-only", "--diff-filter=U"]).is_empty());
-    // Nothing is deleted while the restore stops on conflicts; the changes stay in the stash.
+    // The rest of the restore ran: the deleted file stays deleted, the stash keeps a copy.
     assert_eq!(fx.repo().stashes().unwrap().len(), 1);
-    assert_eq!(fx.git(&["show", ":new.txt"]), "new");
+    assert!(!fx.exists("new.txt"), "new.txt came back");
     assert!(!fx.exists(".git/openidea-saved-deletions"));
+    fx.write("staged.txt", "resolved\n");
+    fx.git(&["add", "staged.txt"]);
+    assert!(!fx.exists("new.txt"));
+    assert!(fx.git(&["status", "--porcelain", "--", "new.txt"]).starts_with("AD"));
+}
+
+#[test]
+fn pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted() {
+    let (fx, bare) = Fixture::with_origin();
+    let folder = "f".repeat(100);
+    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{}.txt", "n".repeat(110))).collect();
+    for path in &paths {
+        fx.write(path, "new\n");
+    }
+    fx.git(&["add", "-A"]);
+    std::fs::remove_dir_all(fx.path(&folder)).unwrap();
+    assert_eq!(porcelain(&fx).lines().count(), 700);
+    // The pulled commit adds the first path, which lands in the first batch of path arguments.
+    fx.push_from_other(&bare, &paths[0], "new\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert_eq!(fx.read(&paths[0]), "new\n", "a file the pulled commit tracks was deleted");
+    assert!(paths[1..].iter().all(|path| !fx.exists(path)), "deleted files came back");
+    assert_eq!(porcelain(&fx).lines().count(), 699);
+}
+
+#[test]
+fn pull_keeps_a_folder_that_existed_empty_before_saving() {
+    let (fx, bare) = Fixture::with_origin();
+    added_then_deleted(&fx, "dir/new.txt");
+    assert!(fx.path("dir").is_dir());
+    fx.push_from_other(&bare, "remote.txt", "remote\n");
+    let (cancel, out) = quiet();
+    fx.repo().pull(false, &cancel, &out).unwrap();
+    assert!(!fx.exists("dir/new.txt"));
+    assert!(fx.path("dir").is_dir(), "the empty folder was removed");
+}
+
+#[test]
+fn deleting_more_added_files_than_one_command_line_holds_drops_them_all() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    let folder = "f".repeat(100);
+    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{}.txt", "n".repeat(110)))).collect();
+    for path in &paths {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "new\n").unwrap();
+    }
+    fx.git(&["add", "-A"]);
+    std::fs::remove_dir_all(fx.path(&folder)).unwrap();
+    Backend::files_deleted(&fx.repo(), &paths).unwrap();
+    assert_eq!(porcelain(&fx), "");
 }
 
 #[test]
