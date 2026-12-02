@@ -3436,8 +3436,6 @@
   "Scroll line up": "Défiler d'une ligne vers le haut",
   "Jump forward": "Saut en avant",
   "Jump back / one Normal command": "Saut en arrière / une commande Normal",
-  "Next line": "Ligne suivante",
-  "Previous line": "Ligne précédente",
   "Visual block": "Bloc visuel",
   "Redo / insert register": "Rétablir / insérer un registre",
   "Delete word before caret": "Supprimer le mot avant le curseur",

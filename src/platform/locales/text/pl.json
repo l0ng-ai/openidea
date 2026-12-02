@@ -3531,8 +3531,6 @@
   "Scroll line up": "Przewiń linię w górę",
   "Jump forward": "Przejdź do przodu",
   "Jump back / one Normal command": "Przejdź w tył / jedno polecenie trybu normalnego",
-  "Next line": "Następna linia",
-  "Previous line": "Poprzednia linia",
   "Visual block": "Blok wizualny",
   "Redo / insert register": "Ponów / wstaw rejestr",
   "Delete word before caret": "Usuń słowo przed kursorem",

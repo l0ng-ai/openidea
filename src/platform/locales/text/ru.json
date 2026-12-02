@@ -4979,8 +4979,6 @@
   "Scroll line up": "Прокрутить на строку вверх",
   "Jump forward": "Перейти вперёд",
   "Jump back / one Normal command": "Перейти назад / одна обычная команда",
-  "Next line": "Следующая строка",
-  "Previous line": "Предыдущая строка",
   "Visual block": "Визуальный блок",
   "Redo / insert register": "Повторить / вставить регистр",
   "Delete word before caret": "Удалить слово перед кареткой",

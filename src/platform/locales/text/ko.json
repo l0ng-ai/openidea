@@ -3610,8 +3610,6 @@
   "Scroll line up": "한 줄 위로 스크롤",
   "Jump forward": "앞으로 점프",
   "Jump back / one Normal command": "뒤로 점프 / Normal 명령 한 번 실행",
-  "Next line": "다음 줄",
-  "Previous line": "이전 줄",
   "Visual block": "Visual 블록",
   "Redo / insert register": "다시 실행 / 레지스터 삽입",
   "Delete word before caret": "캐럿 앞 단어 삭제",

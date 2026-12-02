@@ -6240,8 +6240,6 @@
   "Scroll line up": "Bir satır yukarı kaydır",
   "Jump forward": "İleri atla",
   "Jump back / one Normal command": "Geri atla / bir Normal komutu",
-  "Next line": "Sonraki satır",
-  "Previous line": "Önceki satır",
   "Visual block": "Görsel blok",
   "Redo / insert register": "Yinele / kayıt ekle",
   "Delete word before caret": "İmleçten önceki sözcüğü sil",

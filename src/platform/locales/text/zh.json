@@ -5315,8 +5315,6 @@
   "Scroll line up": "向上滚动一行",
   "Jump forward": "前进跳转",
   "Jump back / one Normal command": "后退跳转 / 执行一条 Normal 命令",
-  "Next line": "下一行",
-  "Previous line": "上一行",
   "Visual block": "可视块",
   "Redo / insert register": "重做 / 插入寄存器",
   "Delete word before caret": "删除光标前的单词",
@@ -12048,5 +12046,7 @@
   "Auto uses 3.0.x for Vue 2 projects and the latest release for Vue 3.": "自动选择时，Vue 2 项目使用 3.0.x，Vue 3 项目使用最新版本。",
   "Enter latest, 3.0.x, or an exact Vue Language Server version.": "请输入 latest、3.0.x 或 Vue 语言服务器的具体版本。",
   "Increase Preview Font Size": "增大预览字体",
-  "Decrease Preview Font Size": "减小预览字体"
+  "Decrease Preview Font Size": "减小预览字体",
+  "Next line / next suggestion": "下一行 / 下一个建议",
+  "Previous line / previous suggestion": "上一行 / 上一个建议"
 }
