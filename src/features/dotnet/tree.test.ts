@@ -132,6 +132,53 @@ describe("the .NET solution tree", () => {
     ]);
   });
 
+  it("nests solution folders with their projects and solution items under the solution", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/repo/src/libs/Core/Core.csproj", "Core"), project("/repo/App/App.csproj", "App")],
+      solutions: [
+        {
+          path: "/repo/App.sln",
+          projects: ["/repo/src/libs/Core/Core.csproj", "/repo/App/App.csproj"],
+          folders: [
+            { path: ["src"], files: ["/repo/README.md"], projects: [] },
+            { path: ["src", "libs"], files: [], projects: ["/repo/src/libs/Core/Core.csproj"] },
+            { path: ["empty"], files: [], projects: [] },
+          ],
+        },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    type Shape = { label: string; file?: boolean; children?: readonly Shape[] };
+    const shape = (e: Shape): unknown =>
+      e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : "node"];
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(solution.children!.map(shape)).toEqual([
+      [
+        "src",
+        [
+          ["libs", [["Core", "file"]]],
+          ["README.md", "file"],
+        ],
+      ],
+      ["empty", []],
+      ["App", "file"],
+    ]);
+  });
+
+  it("lists a solution that only has folders", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [],
+      solutions: [
+        { path: "/repo/App.sln", projects: [], folders: [{ path: ["Items"], files: ["/repo/a.txt"], projects: [] }] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+  });
+
   it("shows the solution label through the tx template", async () => {
     indexed(["/repo/App.sln"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
