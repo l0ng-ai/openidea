@@ -426,6 +426,21 @@
   height: 100%;
   object-fit: cover;
 }
+.inlineImage {
+  border-radius: var(--radius-small);
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+.inlineImagePreview {
+  padding: 4px;
+  background: var(--bg-popup);
+}
+.inlineImagePreview img {
+  display: block;
+  max-width: min(620px, 80vw);
+  max-height: min(440px, 55vh);
+  object-fit: contain;
+}
 .removeImage {
   position: absolute;
   top: 2px;

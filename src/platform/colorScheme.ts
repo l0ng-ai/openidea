@@ -649,22 +649,13 @@ export function _setSchemeSource(css: string) {
  * All tokens of a theme with `var()` references resolved (so they survive under another theme);
  * with `redGreen`, as Adjust colors for red-green vision deficiency recolours it. `fixed` values
  * replace the theme's own and are kept as written, and the tokens derived from them follow them.
- * `extra` layers active plugin theme declarations on top of the built-in base before resolving.
  */
-export function schemeTokens(
-  id: SchemeId,
-  css: string = source,
-  redGreen = false,
-  fixed?: Vars,
-  extra?: ReadonlyMap<string, string>,
-): Vars {
+export function schemeTokens(id: SchemeId, css: string = source, redGreen = false, fixed?: Vars): Vars {
   const key = redGreen ? `${id}+red-green` : id;
-  const cacheable = css === source && !fixed?.size && !extra?.size;
+  const cacheable = css === source && !fixed?.size;
   const cached = cacheable ? resolvedCache.get(key) : undefined;
   if (cached) return cached;
-  // Plugin themes keep their own editor colours even when red-green deficiency mode is on (tokens.css).
-  const merged = declaredSchemeTokens(id, css, redGreen && !extra?.size);
-  if (extra) for (const [k, v] of extra) merged.set(k, v);
+  const merged = declaredSchemeTokens(id, css, redGreen);
   const resolve = (value: string, depth = 0): string =>
     depth > 8
       ? value
@@ -731,34 +722,6 @@ function pythonFallbacks(
     }
   }
   return out;
-}
-
-const PLUGIN_THEME_STYLE_ID = "openidea-plugin-theme";
-
-/**
- * Whether `setting` keeps the active plugin theme's own editor tokens (as opposed to an
- * explicit built-in or custom scheme replacing them).
- */
-export function usesPluginThemeTokens(
-  setting: string | undefined,
-  root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null,
-  customs: CustomColorSchemes = {},
-): boolean {
-  if (!root?.dataset.pluginTheme) return false;
-  return !isBuiltinTheme(setting) && !(setting && Object.hasOwn(customs, setting));
-}
-
-/** Custom properties declared by the active plugin theme's stylesheet, if any. */
-export function activePluginThemeTokens(
-  root: HTMLElement | null = typeof document !== "undefined" ? document.documentElement : null,
-): Vars | undefined {
-  if (!root?.dataset.pluginTheme) return undefined;
-  const css = root.ownerDocument?.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent;
-  if (!css) return undefined;
-  const out: Vars = new Map();
-  for (const b of blocks(css))
-    if (b.selectors.some((s) => s.includes("[data-plugin-theme]"))) for (const [k, v] of b.decls) out.set(k, v);
-  return out.size ? out : undefined;
 }
 
 /** The scheme the editor shows for `setting` under the current theme. */
@@ -916,21 +879,25 @@ export function listSchemes(customs: CustomColorSchemes = {}) {
  * A scheme's tokens with a custom scheme's attributes and then `overrides` applied; tokens that
  * tokens.css derives from an overridden one follow it unless they are overridden themselves. With
  * `redGreen`, a built-in scheme's red-green variant; a custom scheme keeps its parent's own colours.
- * With `pluginTokens`, the active plugin theme's declarations layer over the built-in base.
+ * `themeTokens` are those of a plugin theme the scheme follows, over the scheme's and under overrides.
  */
 export function resolvedSchemeTokens(
   id: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
   overrides?: Record<string, TextAttributesOverride>,
-  pluginTokens?: ReadonlyMap<string, string>,
+  themeTokens?: Record<string, string>,
 ): Vars {
   const custom = customSchemes(customs)[id];
   const builtin = isBuiltinTheme(id);
   const base = builtin ? id : (custom?.parent ?? "light");
-  const fixed: Vars = new Map([...overrideDeclarations(custom?.attributes), ...overrideDeclarations(overrides)]);
-  const extra = builtin ? pluginTokens : undefined;
-  return new Map(schemeTokens(base, source, redGreen && builtin && !extra?.size, fixed, extra));
+  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor.
+  const fixed: Vars = new Map([
+    ...Object.entries(themeTokens ?? {}),
+    ...overrideDeclarations(custom?.attributes),
+    ...overrideDeclarations(overrides),
+  ]);
+  return new Map(schemeTokens(base, source, redGreen && builtin, fixed));
 }
 
 const hexIn = (value: string | undefined): string | undefined =>
@@ -961,24 +928,23 @@ const italicFromCss = (value: string | undefined): boolean | undefined => {
 
 /**
  * The attributes an editor shows for a scheme before user overrides: imported
- * values where the scheme sets them, otherwise the theme token (including an active
- * plugin theme's tokens when supplied) and the editor's built-in defaults. For
- * language-scoped attributes, Language Defaults overrides in `baseOverrides` also
- * flow through as inherited values.
+ * values where the scheme sets them, otherwise the theme token and the editor's
+ * built-in defaults.
  */
 export function resolvedAttribute(
   id: string,
   attrId: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
-  pluginTokens?: ReadonlyMap<string, string>,
+  themeTokens?: Record<string, string>,
   baseOverrides?: Record<string, TextAttributesOverride>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, pluginTokens);
+  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
+  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);

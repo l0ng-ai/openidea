@@ -12,6 +12,7 @@ pub mod db;
 pub mod debug;
 pub mod dependencies;
 pub mod deploy;
+pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;

@@ -55,10 +55,20 @@ export function whileGitEnabled(register: () => () => void): () => void {
  * does not turn off: the shared version control UI (Commit, log, annotate) stays for it, and
  * what only Git has is hidden by the root's system (`vcsKind`).
  */
-export const useOtherVcsRoots = create<{ present: boolean }>(() => ({ present: false }));
+/**
+ * `menu`: the version control menu's name, as IDEA names it: the project's one system (`git`,
+ * `svn`), else `vcs`.
+ */
+export type VcsMenuName = "git" | "svn" | "vcs";
 
-export function setOtherVcsRoots(present: boolean): void {
-  if (useOtherVcsRoots.getState().present !== present) useOtherVcsRoots.setState({ present });
+export const useOtherVcsRoots = create<{ present: boolean; menu: VcsMenuName }>(() => ({
+  present: false,
+  menu: "git",
+}));
+
+export function setOtherVcsRoots(present: boolean, menu: VcsMenuName = "git"): void {
+  const s = useOtherVcsRoots.getState();
+  if (s.present !== present || s.menu !== menu) useOtherVcsRoots.setState({ present, menu });
 }
 
 /** Git integration is on, or the project has a working copy of another system. */

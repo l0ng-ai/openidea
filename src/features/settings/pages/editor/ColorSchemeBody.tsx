@@ -11,7 +11,6 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type CSSProperties,
   type MouseEvent,
   type ReactNode,
@@ -33,18 +32,15 @@ import { fontWeightVars, type CustomColorSchemes, type TextAttributesOverride } 
 import {
   ATTRIBUTES,
   EFFECT_CSS,
-  activePluginThemeTokens,
   overrideDeclarations,
   effectiveScheme,
   resolvedSchemeTokens,
   resolvedAttribute,
-  usesPluginThemeTokens,
   CLEAR_COLOR,
   listSchemes,
   customSchemes,
   type AttributeDef,
 } from "@/platform/colorScheme";
-import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { HEX_COLOR } from "../../model/schema";
 import { Row, Select } from "../../components/Form";
 import { useSetting } from "../../components/context";
@@ -56,6 +52,7 @@ import { useContributions } from "@/workbench/contributions";
 import { parseIcls, SchemeParseError, importScheme, deleteScheme, exportIcls } from "@/platform/icls";
 import { tx, txPart, useTx } from "@/platform/i18n";
 import { selectPage } from "../../model/staging";
+import { usePlugins } from "@/features/plugins/store";
 
 type Overrides = Record<string, Record<string, TextAttributesOverride>>;
 
@@ -138,10 +135,10 @@ function previewVars(
   customs: CustomColorSchemes,
   language?: string,
   redGreen = false,
-  pluginTokens?: ReadonlyMap<string, string>,
+  themeTokens?: Record<string, string>,
 ): CSSProperties {
   const vars: Record<string, string> = {};
-  const tokens = resolvedSchemeTokens(id, customs, redGreen, o, pluginTokens);
+  const tokens = resolvedSchemeTokens(id, customs, redGreen, o, themeTokens);
   for (const [k, v] of tokens)
     if (
       k.startsWith("--syn-") ||
@@ -635,7 +632,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "pyParentheses"],
       ],
       [],
-      [["@property", "pyDecorator"]],
+      [["    @property", "pyDecorator"]],
       [
         ["    def ", "pyKeyword"],
         ["alias", "pyProperty"],
@@ -1783,15 +1780,11 @@ export function ColorSchemePage({
     }
     crossPageReveal = null;
   });
-  const themeSnap = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   const id = effectiveScheme(scheme, undefined, customs);
-  const pluginThemeActive = usesPluginThemeTokens(scheme, undefined, customs);
-  const pluginTokens = useMemo(
-    () => (pluginThemeActive ? activePluginThemeTokens() : undefined),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- themeSnap invalidates when root theme attributes change
-    [pluginThemeActive, themeSnap],
-  );
-  const effectiveRedGreen = redGreen && !pluginThemeActive;
+  // A scheme that follows the IDE theme shows a plugin theme's colours, as the editor does (`schemeCss`).
+  const pluginTheme = usePlugins((s) => s.activeTheme);
+  const followed = pluginTheme && id !== scheme ? pluginTheme.theme : undefined;
+  const themeTokens = followed?.tokens;
   const mine = overrides?.[id];
   /** Keys of every group containing an overridden attribute, so the blue marks the path to the root. */
   const modifiedKeys = useMemo(() => {
@@ -1810,25 +1803,25 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, effectiveRedGreen, pluginTokens, mine) : {}),
-    [id, attr, customs, effectiveRedGreen, pluginTokens, mine],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {
-      ...previewVars(id, mine, customs, language, effectiveRedGreen, pluginTokens),
+      ...previewVars(id, mine, customs, language, redGreen, themeTokens),
       ...fontWeightVars(weight, boldFontWeight),
     } as CSSProperties & Record<string, string>;
     // Console preview sits on the console background, not the editor surface.
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
-  }, [id, mine, customs, language, weight, boldFontWeight, scopes, effectiveRedGreen, pluginTokens]);
+  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, effectiveRedGreen, pluginTokens),
+        ...previewVars(id, mine, customs, undefined, redGreen, themeTokens),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
-    [id, mine, customs, weight, boldFontWeight, effectiveRedGreen, pluginTokens],
+    [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],
   );
   const update = (attrId: string, v: TextAttributesOverride | undefined) => {
     const next: Overrides = { ...(overrides ?? {}) };
@@ -1980,9 +1973,11 @@ export function ColorSchemePage({
         </div>
       )}
       {scheme === "theme-default" && (
-        <div className={styles.note}>{tx`Follows the IDE theme: currently ${txPart(schemeName)}.`}</div>
+        <div
+          className={styles.note}
+        >{tx`Follows the IDE theme: currently ${txPart(followed?.name ?? schemeName)}.`}</div>
       )}
-      {effectiveRedGreen && (id === "dark" || id === "light") && (
+      {redGreen && (id === "dark" || id === "light") && (
         <div className={styles.note}>
           <T>Adjust colors for red-green vision deficiency is on, so this scheme shows its red-green colors.</T>{" "}
           <button type="button" className={styles.schemeLink} onClick={() => selectPage("appearance")}>

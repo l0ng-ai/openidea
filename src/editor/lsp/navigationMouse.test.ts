@@ -123,6 +123,18 @@ describe("mouse navigation", () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it("underlines the symbol for the Option+Command hover, like the click it advertises", async () => {
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true, altKey: true }));
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-link")).not.toBeNull());
+  });
+
+  it("keeps the text cursor for Option+Command hover when the mouse binding is removed", async () => {
+    useKeymap.setState({ overrides: { "navigate.implementation": ["Meta+Alt+B"] } });
+    view.contentDOM.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, metaKey: true, altKey: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.dom.querySelector(".cm-lsp-link")).toBeNull();
+  });
+
   it.each([
     { os: "macos", mods: { metaKey: true } },
     { os: "windows", mods: { ctrlKey: true } },

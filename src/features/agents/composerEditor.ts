@@ -13,8 +13,10 @@
  * on the card, or the caret at its end, opens it as text.
  */
 import { EditorState, StateEffect, StateField, type Extension, type Range, type Text } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "@codemirror/view";
-import type { AgentCommand } from "@/bindings";
+import { invertedEffects } from "@codemirror/commands";
+import { Decoration, EditorView, WidgetType, hoverTooltip, keymap, type DecorationSet } from "@codemirror/view";
+import type { AgentCommand, AgentImage } from "@/bindings";
+import { tx } from "@/platform/i18n";
 import {
   commandArgHintAt,
   fencedBlocks,
@@ -26,6 +28,59 @@ import {
 } from "./composerModel";
 import { linkSpans } from "./composerLinks";
 import { chipElement, chipStyles, codeCardElement, linkChipElement, openReference } from "./ReferenceChip";
+import { imagePlaceholders, retainedImages } from "./composerImages";
+import { imageSrc } from "./imageActions";
+import styles from "./Composer.module.css";
+
+export const setComposerImages = StateEffect.define<AgentImage[]>();
+export const composerImages = StateField.define<{ images: AgentImage[]; marks: DecorationSet }>({
+  create: () => ({ images: [], marks: Decoration.none }),
+  update(previous, tr) {
+    const input = tr.effects.find((effect) => effect.is(setComposerImages))?.value ?? previous.images;
+    if (input === previous.images && !tr.docChanged) return previous;
+    const text = tr.newDoc.toString();
+    const images = retainedImages(text, input);
+    const marks = Decoration.set(
+      imagePlaceholders(text, images).map(({ from, to }) =>
+        Decoration.mark({ class: styles.inlineImage }).range(from, to),
+      ),
+    );
+    return { images, marks };
+  },
+});
+
+export function composerImageExtensions(): Extension {
+  return [
+    composerImages,
+    EditorView.decorations.from(composerImages, (value) => value.marks),
+    EditorView.atomicRanges.of((view) => view.state.field(composerImages).marks),
+    invertedEffects.of((tr) => {
+      const before = tr.startState.field(composerImages).images;
+      return before === tr.state.field(composerImages).images ? [] : [setComposerImages.of(before)];
+    }),
+    hoverTooltip((view, pos, side) => {
+      const { doc } = view.state;
+      const marker = imagePlaceholders(doc.toString(), view.state.field(composerImages).images).find(
+        ({ from, to }) => (pos > from || (pos === from && side > 0)) && (pos < to || (pos === to && side < 0)),
+      );
+      if (!marker) return null;
+      return {
+        pos: marker.from,
+        end: marker.to,
+        above: true,
+        create() {
+          const dom = document.createElement("div");
+          dom.className = styles.inlineImagePreview!;
+          const image = document.createElement("img");
+          image.src = imageSrc(marker.image);
+          image.alt = marker.image.name ?? tx("Image");
+          dom.append(image);
+          return { dom };
+        },
+      };
+    }),
+  ];
+}
 
 /** The draft's referenced files: mentions of these are chips. */
 export const setReferences = StateEffect.define<readonly FileRef[]>();

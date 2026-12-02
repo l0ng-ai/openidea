@@ -44,6 +44,7 @@ import { registerRstLiveSource } from "./rst/live";
 import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
 import { SvgLayoutActions, svgModes } from "./svg/SvgEditor";
 import { MarkdownLayoutActions } from "./markdown/MarkdownLayoutActions";
+import { markdownPreviewFontActions } from "./markdown/previewFontActions";
 import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE } from "./markdown/extractImages";
 
 const titleOf = (input: EditorInput) => basename(input.path ?? input.key);
@@ -197,7 +198,7 @@ export function activate(): () => void {
       items: (_menu, { paths: [path] }) =>
         path === activeEditor()?.ctx.path && canExtractImages() ? [{ kind: "action", action: EXTRACT_IMAGES }] : [],
     }),
-    registerActions([...imageActions(), ...markdownActions()]),
+    registerActions([...imageActions(), ...markdownActions(), ...markdownPreviewFontActions()]),
   ];
   return () => disposers.reverse().forEach((d) => d());
 }

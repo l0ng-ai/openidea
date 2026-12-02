@@ -73,7 +73,7 @@ impl LspManager {
                 Some((jar, entry)) => json!({ "archive": uri::path_to_uri_string(&jar), "entry": entry }),
                 None => disk_class_params(path, &internal_name.await?),
             };
-            let target = Target { server: server.clone(), run };
+            let target = Target::new(server.clone(), run);
             let result: Option<ClassFileDocument> =
                 self.call(&target, CLASS_FILE, params, None, REQUEST_TIMEOUT).await?;
             let doc = result

@@ -242,6 +242,12 @@ export interface EditorDocumentLifecycle {
 /** Bumped by `notifyTabTitlesChanged`; tab labels whose `title(input)` changed re-render. */
 export const useEditorTabTitles = create<{ revision: number }>(() => ({ revision: 0 }));
 
+/**
+ * The newer version of each installed language server or debugger that has one, by tool name:
+ * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ */
+export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+
 /** An editor kind's tab title may have changed outside the tab state (e.g. a renamed agent task). */
 export function notifyTabTitlesChanged() {
   useEditorTabTitles.setState((s) => ({ revision: s.revision + 1 }));
@@ -1519,6 +1525,8 @@ export function searchableSettings(): Promise<SettingsSearchEntry[]> {
 // Project view roots shown below the project ("External Libraries", "Scratches").
 
 export interface ProjectViewRootEntry {
+  /** Key of a child entry whose label is not unique among its siblings. */
+  id?: string;
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
@@ -1530,6 +1538,12 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** Untranslated text after `detail` (the parent folder of a same-named library root). */
+  note?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
+  leaf?: boolean;
+  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }
@@ -1994,7 +2008,10 @@ export interface RunConfigTypeContribution {
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
-  prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  prepareLaunch?(
+    config: RunConfig,
+    options?: { report?: (text: string, kind?: "system" | "stderr") => void },
+  ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
    * command line: a detached container keeps running, so its log is shown in the Services

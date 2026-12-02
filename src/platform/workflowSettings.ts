@@ -135,6 +135,8 @@ export interface LogLevelColorsValid {
 export interface BuildSettingsValid {
   openToolWindow: BuildToolWindowWhen;
   focusToolWindow: BuildToolWindowWhen;
+  /** Build an Xcode project in the background until it has a build log for code insight. */
+  xcodeIndexBuild: boolean;
 }
 
 export interface ConsoleSettingsValid {
@@ -216,7 +218,6 @@ export interface TerminalSettingsValid {
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
   highlightHyperlinks: boolean;
-  highlightSelection: boolean;
   runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
@@ -390,6 +391,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
   build: {
     openToolWindow: "always",
     focusToolWindow: "never",
+    xcodeIndexBuild: true,
   },
   console: {
     softWrap: false,
@@ -456,7 +458,6 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     overrideIdeShortcuts: true,
     shellIntegration: true,
     highlightHyperlinks: true,
-    highlightSelection: true,
     runCommandsUsingIde: true,
     optionAsMeta: false,
     escapeToEditor: false,
@@ -608,6 +609,7 @@ export function validateBuild(raw: unknown): BuildSettingsValid {
   return {
     openToolWindow: oneOf(v.openToolWindow, when, d.openToolWindow),
     focusToolWindow: oneOf(v.focusToolWindow, when, d.focusToolWindow),
+    xcodeIndexBuild: bool(v.xcodeIndexBuild, d.xcodeIndexBuild),
   };
 }
 
@@ -715,7 +717,6 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
-    highlightSelection: bool(v.highlightSelection, d.highlightSelection),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),

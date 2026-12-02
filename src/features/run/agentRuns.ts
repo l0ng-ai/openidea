@@ -1,19 +1,14 @@
 /** The Run tool window's agent tabs: starting them, and archiving finished ones. */
-import type { IpcPath } from "@/bindings";
+import type { McpUiRequest } from "@/bindings";
 import { agentRunSettings } from "@/platform/workflowSettings";
 import { agentConfig, agentName } from "./agentConfig";
 import { closeSession, isLive, startRun, useRun, type RunSession } from "./store";
 
-export interface AgentRunRequest {
-  name: string;
-  command: string;
-  cwd: IpcPath;
-  env: Record<string, string>;
-}
+export type AgentRunRequest = Omit<Extract<McpUiRequest, { type: "agentRun" }>, "type">;
 
 /** Starts an agent's command in its tab (reused once its last command finished). */
 export async function startAgentRun(request: AgentRunRequest): Promise<void> {
-  const config = agentConfig(request.name, request.command, request.cwd, request.env);
+  const config = agentConfig(request.name, request.command, request.cwd, request.env, request.target);
   const existing = useRun.getState().sessions.find((s) => s.config.id === config.id);
   // The backend refuses a running name first; nothing here stops a run on the agent's behalf.
   if (existing && isLive(existing)) throw new Error(`${request.name} is still running`);

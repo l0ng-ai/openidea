@@ -80,6 +80,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("proto", include_str!("../../../languages/proto.toml")),
     ("python", include_str!("../../../languages/python.toml")),
     ("r", include_str!("../../../languages/r.toml")),
+    ("razor", include_str!("../../../languages/razor.toml")),
     ("restructuredtext", include_str!("../../../languages/restructuredtext.toml")),
     ("ruby", include_str!("../../../languages/ruby.toml")),
     ("rust", include_str!("../../../languages/rust.toml")),
@@ -397,7 +398,7 @@ impl LanguageRegistry {
 
     /// Detects by Override File Type, exact file name, then file-name pattern
     /// (`Dockerfile.*`), then extension (longest compound first, e.g. `d.ts`),
-    /// then hashbang / first line; falls back to plaintext. The user's patterns
+    /// then hashbang / first line and toolchain headers; falls back to plaintext. The user's patterns
     /// win over the definitions'.
     pub fn detect(&self, path: &Path, first_line: Option<&str>) -> LanguageId {
         let state = self.state();
@@ -440,8 +441,27 @@ impl LanguageRegistry {
                 return languages[*i].id.clone();
             }
         }
+        if is_cpp_toolchain_header(path, file_name)
+            && let Some(cpp) = languages.iter().find(|l| l.id.as_str() == "cpp")
+        {
+            return cpp.id.clone();
+        }
         LanguageId::plain_text()
     }
+}
+
+fn is_cpp_toolchain_header(path: &Path, name: &str) -> bool {
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+        return false;
+    }
+    let named = |dir: &Path, expected: &str| {
+        dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    };
+    path.ancestors().skip(1).any(|dir| {
+        // libstdc++ and libc++ use include/c++; MSVC uses MSVC/<version>/include.
+        (named(dir, "c++") && dir.parent().is_some_and(|parent| named(parent, "include")))
+            || (named(dir, "include") && dir.parent().and_then(Path::parent).is_some_and(|p| named(p, "MSVC")))
+    })
 }
 
 /// `path` has a listed extension and lies under a matching folder with a root marker.
@@ -654,6 +674,7 @@ mod tests {
         "Thymeleaf",
         "ERB",
         "JSP",
+        "Razor",
         "FreeMarker",
         "Astro",
         "GoMod",
@@ -690,6 +711,43 @@ mod tests {
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
+    }
+
+    #[test]
+    fn detects_extensionless_cpp_toolchain_headers() {
+        let reg = reg();
+        for path in [
+            "/usr/include/c++/13/vector",
+            "/sdk/usr/include/c++/v1/__algorithm/copy",
+            "C:/Program Files/LLVM/include/c++/v1/iostream",
+            "C:/Program Files/Microsoft Visual Studio/VC/Tools/MSVC/14.40.33807/include/vector",
+        ] {
+            assert_eq!(detect(&reg, path), "cpp", "{path}");
+        }
+        assert_eq!(detect(&reg, "/project/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/project/include/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/usr/include/c++/13/README"), "plaintext");
+    }
+
+    #[test]
+    fn razor_shares_the_csharp_roslyn_server() {
+        let reg = reg();
+        let razor = reg.get(&LanguageId::new("razor")).unwrap();
+        assert_eq!(razor.ui_mode.as_deref(), Some("Razor"));
+        assert_eq!(razor.block_comment, Some(("@*".to_owned(), "*@".to_owned())));
+        assert!(razor.debugger.is_some(), "breakpoints go into views");
+        // One instance per project serves both: the server keys instances by name and root,
+        // and the first file opened decides its configuration.
+        let csharp = reg.get(&LanguageId::new("csharp")).unwrap();
+        let roslyn = |cfg: &crate::LanguageConfig| {
+            cfg.language_servers.iter().find(|s| s.name == "roslyn-language-server").cloned().unwrap()
+        };
+        let (a, b) = (roslyn(&razor), roslyn(&csharp));
+        assert_eq!(
+            (&a.command, &a.args, &a.root_markers, &a.settings),
+            (&b.command, &b.args, &b.root_markers, &b.settings)
+        );
+        assert!(!razor.language_servers.iter().any(|s| s.name == "csharp-ls"), "csharp-ls has no Razor");
     }
 
     #[test]
@@ -1295,6 +1353,8 @@ mod tests {
             ("x.cc", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
+            ("Views/Home/Index.cshtml", "razor"),
+            ("Components/Pages/Counter.razor", "razor"),
             ("V.swift", "swift"),
             ("AppDelegate.m", "objective-c"),
             ("App.entitlements", "xml"),

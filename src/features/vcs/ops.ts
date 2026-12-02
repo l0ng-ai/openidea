@@ -139,8 +139,7 @@ export async function saveAll() {
   try {
     await saveDiffWindows();
   } catch (error) {
-    notifications().notify({
-      group: "vcs",
+    notify({
       level: "error",
       title: tx("Could not save diff"),
       body: errorMessage(error),
@@ -155,7 +154,9 @@ export async function saveAll() {
   await flushChangelists();
 }
 
-export function startShelfBatch(roots: readonly (string | null)[], enabled = true) {
+export function startShelfBatch(targets: readonly (string | null)[], enabled = true) {
+  // Shelving around an update is Git's: a Subversion working copy's update keeps its changes.
+  const roots = targets.filter((root) => root === null || vcsKindOf(root) === "git");
   const id = enabled && roots.length > 1 ? crypto.randomUUID() : null;
   const project = useProject.getState().project;
   let finished: Promise<string | null> | undefined;

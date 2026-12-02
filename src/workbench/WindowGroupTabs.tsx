@@ -225,7 +225,10 @@ export function WindowGroupTabs() {
                 aria-selected={tab.current}
                 tabIndex={tab.current ? 0 : -1}
                 title={tabTitle}
-                onClick={() => {
+                onClick={(e) => {
+                  // Mouse clicks leave focus on the clicked tab in the outgoing window, which would
+                  // resurface its hover/focus controls when switching back later.
+                  if (e.detail > 0) e.currentTarget.blur();
                   if (!dragEnded.current) run(executeAction("window.selectTab", tab.label));
                 }}
                 onKeyDown={(e) => {

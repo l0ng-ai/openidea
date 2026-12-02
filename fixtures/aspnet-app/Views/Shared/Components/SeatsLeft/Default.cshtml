@@ -1,0 +1,10 @@
+@model int
+
+@if (Model == 0)
+{
+    <span class="badge sold-out">Sold out</span>
+}
+else
+{
+    <span class="badge">@Model seats</span>
+}

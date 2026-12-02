@@ -1,6 +1,7 @@
 # Contributing to OpenIDEA
 
 These rules apply to everyone, and to any coding agent working on their behalf.
+Project layout, coding rules, commands, checks and the evidence a PR needs are in [AGENTS.md](AGENTS.md).
 
 ## Issues
 
@@ -26,7 +27,12 @@ These rules apply to everyone, and to any coding agent working on their behalf.
 - **How it was verified** is required: the commands you ran and their results,
   and what else the change could affect. Changes to what users see need before/after
   screenshots; multi-step interactions need a recording. UI that goes away with a removed
-  feature, copy-only and non-visual changes don't; say what you checked instead.
+  feature, copy-only and non-visual changes don't; write "No visible change" and say what
+  you checked instead. [AGENTS.md](AGENTS.md#issues--prs) lists the evidence for each kind of
+  change (tests, smoke output, perf numbers, real-machine logs…).
+- Changes to what users see follow [DESIGN.md](DESIGN.md) and the existing UI: tokens,
+  `src/ui/` primitives, both themes, keyboard access. Restructuring a layout or navigation
+  needs a maintainer's decision first.
 - If a change needs a product decision you can't make, ask in the issue and stop
   rather than guessing.
 
@@ -35,4 +41,4 @@ and the plugin API. Community plugins live in their authors' repositories and
 are listed through [l0ng-ai/openidea-plugins](https://github.com/l0ng-ai/openidea-plugins);
 see [`plugins/README.md`](plugins/README.md) § 8.1.
 
-A check on each PR adds `needs-info` when the verification section is missing, and removes it once it's filled in.
+A check on each PR adds `needs-info` when the verification section is missing, or when the PR changes UI files and the section has neither a screenshot nor a recording nor "No visible change". It removes the label once that's fixed.

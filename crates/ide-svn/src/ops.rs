@@ -4,9 +4,10 @@
 //! Commands that may meet a conflict pass `--accept postpone`: in interactive
 //! mode svn would otherwise ask how to resolve it on the terminal it does not have.
 
-use crate::cli::{REMOTE, Svn, SvnContext, args, is_absent, target, url_target};
+use crate::cli::{REMOTE, Svn, SvnContext, args, is_absent, is_login_required, target, url_target};
 use crate::workspace::{BATCH, Layout, WorkingCopy};
 use crate::xml;
+use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use std::ffi::OsString;
 use std::io::Write;
@@ -307,8 +308,20 @@ impl WorkingCopy {
         let mut lines = Vec::new();
         let list =
             |url: &str| self.remote(&[args(["list", "--xml", "--"]), vec![url_target(url)]].concat(), Some(cancel));
-        let top = xml::lists(&list(&base)?)?;
-        let folders: Vec<xml::ListEntry> = top.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect();
+        let folders: Vec<xml::ListEntry> = match list(&base) {
+            Ok(out) => xml::lists(&out)?.into_iter().flat_map(|(_, e)| e).filter(|e| e.kind == "dir").collect(),
+            // A server that authorizes by path may refuse the project folder (or, at the
+            // repository root, the root) while `trunk`, `branches` and `tags` are readable: each
+            // is asked on its own. svnserve refuses a path as it asks for a login (E170001).
+            Err(e) if e.kind == ErrorKind::PermissionDenied || is_login_required(&e) => {
+                let found = self.readable_lines(&base, cancel);
+                if found.is_empty() {
+                    return Err(e);
+                }
+                found
+            }
+            Err(e) => return Err(e),
+        };
         let line = |name: String, entry: &xml::ListEntry| ide_vcs::Branch {
             current: name == layout.line,
             name,
@@ -337,6 +350,26 @@ impl WorkingCopy {
         }
         *self.lines_cache.lock() = Some((std::time::Instant::now(), base, lines.clone()));
         Ok(lines)
+    }
+
+    /// `trunk`, `branches` and `tags` of `base` that can be read, as `svn list` of `base` would
+    /// list them.
+    fn readable_lines(&self, base: &str, cancel: &CancellationToken) -> Vec<xml::ListEntry> {
+        ["trunk", "branches", "tags"]
+            .into_iter()
+            .filter_map(|name| {
+                let url = format!("{base}/{name}");
+                let out = self.remote(&[args(["info", "--xml", "--"]), vec![url_target(&url)]].concat(), Some(cancel));
+                let info = xml::info(&out.ok()?).ok()?.into_iter().next()?;
+                (info.kind == "dir").then(|| xml::ListEntry {
+                    name: name.to_owned(),
+                    kind: info.kind,
+                    size: None,
+                    revision: info.last_changed_revision,
+                    time_ms: info.last_changed_ms,
+                })
+            })
+            .collect()
     }
 
     /// The URL of line `line` (`trunk`, `branches/x`) for this working copy:

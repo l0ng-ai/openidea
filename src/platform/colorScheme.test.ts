@@ -5,13 +5,12 @@ import {
   CLEAR_COLOR,
   SCHEMES,
   _setSchemeSource,
-  activePluginThemeTokens,
   overrideDeclarations,
   resolvedAttribute,
+  resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
   schemeTokens,
-  usesPluginThemeTokens,
 } from "./colorScheme";
 import { fontWeightVars, validateEditorExtras } from "./editorSettings";
 import type { Settings } from "./ipc";
@@ -396,6 +395,21 @@ describe("color schemes", () => {
     });
   });
 
+  it("resolves a followed plugin theme's tokens under the user's overrides", () => {
+    // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
+    const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };
+    expect(resolvedAttribute("dark", "lineComment", {}, false, theme)).toMatchObject({
+      foreground: "#5c6370",
+      italic: true,
+    });
+    expect(resolvedAttribute("dark", "go.lineComment", {}, false, theme)).toMatchObject({ italic: true });
+    expect(resolvedAttribute("dark", "docComment", {}, false, theme).foreground).toBe("#98c379");
+    const tokens = resolvedSchemeTokens("dark", {}, false, { lineComment: { italic: false } }, theme);
+    expect(tokens.get("--syn-comment")).toBe("#5c6370");
+    expect(tokens.get("--syn-comment-style")).toBe("normal");
+    expect(tokens.get("--syn-comment-italic")).toBe("normal");
+  });
+
   it("resolves package references from the editor foreground and emits their overrides", () => {
     for (const theme of ["light", "dark", "dark-hc"] as const) {
       expect(resolvedAttribute(theme, "packageReference").foreground).toBe(schemeTokens(theme).get("--fg-editor"));
@@ -684,52 +698,5 @@ describe("color schemes", () => {
     expect(resolvedAttribute("dark", "deprecated")).toMatchObject({ effect: "strikeout", effectColor: "#8c8f95" });
     expect(resolvedAttribute("dark", "deprecated").foreground).toBeUndefined();
     expect(resolvedAttribute("dark", "error")).toMatchObject({ effect: "wave", bold: false, italic: false });
-  });
-
-  it("layers active plugin theme tokens under theme-default so italic comments and colours resolve accurately (#7453)", () => {
-    const root = document.documentElement;
-    root.dataset.theme = "dark";
-    root.dataset.pluginTheme = "theme-one/one-dark";
-    const style = document.createElement("style");
-    style.id = "openidea-plugin-theme";
-    style.textContent = [
-      ':root[data-plugin-theme]:not([data-plugin-theme=""]) {',
-      "  color-scheme: dark;",
-      "  --syn-comment: #5c6370;",
-      "  --syn-comment-style: italic;",
-      "  --syn-doc-comment: var(--syn-comment);",
-      "  --syn-keyword: #c678dd;",
-      "}",
-    ].join("\n");
-    document.head.appendChild(style);
-    const customs = { "custom-x": { name: "X", parent: "dark" as const, attributes: {} } };
-    try {
-      expect(usesPluginThemeTokens("theme-default", root, customs)).toBe(true);
-      expect(usesPluginThemeTokens(undefined, root, customs)).toBe(true);
-      expect(usesPluginThemeTokens("dark", root, customs)).toBe(false);
-      expect(usesPluginThemeTokens("custom-x", root, customs)).toBe(false);
-
-      const tokens = activePluginThemeTokens(root);
-      expect(tokens?.get("--syn-comment-style")).toBe("italic");
-      expect(resolvedAttribute("dark", "lineComment", {}, false, tokens)).toMatchObject({
-        foreground: "#5c6370",
-        bold: false,
-        italic: true,
-      });
-      expect(resolvedAttribute("dark", "docComment", {}, false, tokens).foreground).toBe("#5c6370");
-      // Plugin themes keep their own syntax colours even when red-green mode is on.
-      expect(resolvedAttribute("dark", "keyword", {}, true, tokens).foreground).toBe("#c678dd");
-      // Language-scoped comment inherits Language Defaults' override when present.
-      expect(
-        resolvedAttribute("dark", "javascript.lineComment", {}, false, tokens, { lineComment: { italic: false } }),
-      ).toMatchObject({ foreground: "#5c6370", italic: false });
-
-      const css = schemeCss("theme-default", { dark: { lineComment: { italic: false } } }, root);
-      expect(css).toContain("--syn-comment-italic: normal !important;");
-      expect(css).toContain("--syn-comment-style: normal !important;");
-    } finally {
-      style.remove();
-      delete root.dataset.pluginTheme;
-    }
   });
 });

@@ -82,10 +82,7 @@ const markdown = {
   ".tok-string, .tok-string2": { color: "var(--syn-string)" },
   ".tok-number, .tok-bool, .tok-atom": { color: "var(--syn-number)" },
   ".tok-typeName, .tok-className, .tok-namespace": { color: "var(--syn-type)" },
-  ".tok-comment": {
-    color: "var(--syn-comment)",
-    fontStyle: "var(--syn-comment-italic, var(--syn-comment-style, italic))",
-  },
+  ".tok-comment": { color: "var(--syn-comment)", fontStyle: "var(--syn-comment-italic, var(--syn-comment-style))" },
   ".tok-meta, .tok-macroName": { color: "var(--syn-annotation)" },
   ".tok-propertyName": { color: "var(--syn-property)" },
   ".tok-variableName.tok-definition": { color: "var(--syn-function)" },

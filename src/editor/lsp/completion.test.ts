@@ -308,6 +308,45 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
   });
 
+  it.each([
+    {
+      name: "break in a switch case",
+      doc: "switch (c) {\n  case A:\n    bre|\n  default:\n}",
+      label: "break",
+      expected: "switch (c) {\n  case A:\n    break;|\n  default:\n}",
+    },
+    {
+      name: "continue in a loop",
+      doc: "for (var e : list) {\n  if (e == null) cont|\n}",
+      label: "continue",
+      expected: "for (var e : list) {\n  if (e == null) continue;|\n}",
+    },
+    {
+      name: "break inside a labeled loop, which can name the label",
+      doc: "outer:\nfor (int i = 0; i < n; i++) {\n  while (true) {\n    bre|\n  }\n}",
+      label: "break",
+      expected: "outer:\nfor (int i = 0; i < n; i++) {\n  while (true) {\n    break |\n  }\n}",
+    },
+    { name: "break before its semicolon", doc: "bre|;", label: "break", expected: "break|;" },
+    { name: "break before a label", doc: "bre| outer;", label: "break", expected: "break| outer;" },
+  ])("completes a Java $name as IDEA does (#7358)", ({ doc, label, expected }) => {
+    const { view, req, pos } = setup(doc);
+    const typed = doc.slice(0, doc.indexOf("|")).match(/\w+$/)![0];
+    apply(
+      view,
+      makeCompletion(item({ label, kind: "keyword", insertText: label }), { ...req, language: "java" }),
+      pos - typed.length,
+    );
+    expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
+    expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
+  });
+
+  it("leaves other languages' break alone", () => {
+    const { view, req, pos } = setup("bre|");
+    apply(view, makeCompletion(item({ label: "break", kind: "keyword", insertText: "break" }), req), pos - 3);
+    expect(view.state.doc.toString()).toBe("break");
+  });
+
   it("replaces a Java annotation name before its existing arguments with Tab", () => {
     const { view, req, pos } = setup('@Sup|pressWarnings("unused")');
     const suggestion = item({
