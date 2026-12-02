@@ -71,8 +71,10 @@ export interface LanguageSemantics {
   implementMethods?(view: EditorView): Promise<boolean>;
   /** Fallback for the Override Methods action when the server offers no code action. */
   overrideMethods?(view: EditorView): Promise<boolean>;
-  /** Generate (⌘N) entries when the server offers no code action. */
+  /** Generate (⌘N) entries when the server offers no code action (or beside its actions, see `generateWithServer`). */
   generate?(view: EditorView): GenerateEntry[];
+  /** List the `generate` entries before the server's generate actions instead of only when it has none. */
+  generateWithServer?: boolean;
 }
 
 /** A row of the Generate popup contributed by a language. */
@@ -81,6 +83,8 @@ export interface GenerateEntry {
   label: string;
   icon: string;
   run: () => unknown;
+  /** Shown greyed out with this reason (e.g. no field to write an accessor for). */
+  disabled?: string;
 }
 
 const registry: Record<string, LanguageSemantics> = {};

@@ -290,8 +290,10 @@ function sourceResizeAnchor(view: EditorView) {
   if (pos !== null && coords) return { view, doc: view.state.doc, pos, inset: coords.top - viewport.top, top };
 }
 
-function blocksOf(root: HTMLElement) {
+function blocksOf(root: HTMLElement, source: Text) {
   const blocks = [];
+  const topOf = (element: HTMLElement) =>
+    element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
   for (const el of root.querySelectorAll<HTMLElement>(":scope > [data-preview-blocks] > [data-line]")) {
     const line = Number(el.dataset.line);
     const endLine = Number(el.dataset.endLine);
@@ -307,7 +309,7 @@ function blocksOf(root: HTMLElement) {
           line: start,
           endLine: i === 0 ? line + 2 : start + 1,
           get top() {
-            return row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+            return topOf(row);
           },
           get bottom() {
             return row.getBoundingClientRect().bottom - root.getBoundingClientRect().top + root.scrollTop;
@@ -315,9 +317,14 @@ function blocksOf(root: HTMLElement) {
         });
       }
     } else {
+      const listItems = listItemPositions(el, line, endLine, topOf);
+      const offsetForLine = listItems.length
+        ? (target: number) => previewOffsetForLine(listItems, target, el.offsetTop + el.offsetHeight)
+        : paragraphPosition(root, el, source, line, endLine);
       blocks.push({
         line,
         endLine,
+        offsetForLine,
         get top() {
           return el.offsetTop;
         },
@@ -328,6 +335,54 @@ function blocksOf(root: HTMLElement) {
     }
   }
   return blocks;
+}
+
+function listItemPositions(block: HTMLElement, start: number, end: number, topOf: (element: HTMLElement) => number) {
+  if (!block.firstElementChild?.matches("ol, ul")) return [];
+  const positions = [];
+  let previous = start - 1;
+  for (const item of block.querySelectorAll<HTMLElement>("li[data-markdown-line-offset]")) {
+    const line = start + Number(item.dataset.markdownLineOffset);
+    if (!Number.isInteger(line) || line <= previous || line >= end) continue;
+    previous = line;
+    positions.push({
+      line,
+      get top() {
+        return topOf(item);
+      },
+    });
+  }
+  return positions;
+}
+
+function paragraphPosition(root: HTMLElement, block: HTMLElement, source: Text, start: number, end: number) {
+  const paragraph = block.firstElementChild;
+  const text = paragraph?.firstChild;
+  if (
+    paragraph?.tagName !== "P" ||
+    paragraph.childNodes.length !== 1 ||
+    !(text instanceof globalThis.Text) ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    start >= source.lines
+  )
+    return;
+  const from = source.line(start + 1).from;
+  const to = end < source.lines ? source.line(end + 1).from : source.length;
+  if (source.sliceString(from, to).trimEnd() !== text.data) return;
+  return (target: number) => {
+    const line = source.line(Math.floor(target) + 1);
+    const progress = target - Math.floor(target);
+    const offset = Math.min(text.length - 1, Math.floor(line.from - from + progress * (line.length + 1)));
+    if (offset < 0) return;
+    const range = root.ownerDocument.createRange();
+    range.setStart(text, offset);
+    range.setEnd(text, offset + 1);
+    const bounds = range.getBoundingClientRect();
+    if (bounds.height) return bounds.top - root.getBoundingClientRect().top + root.scrollTop;
+  };
 }
 
 let svgRenderer: Promise<typeof renderMathSvg | null> | undefined;
@@ -758,7 +813,7 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
-    blocks.current = blocksOf(root);
+    blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
       if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });

@@ -460,18 +460,28 @@ const SCHEME_EDITORS: Record<string, readonly string[]> = {
   "C/C++": ["C", "C++"],
 };
 
+const GO_SCHEME_TOKENS = new Map([
+  ["packageReference", "go-package"],
+  ["className", "go-type"],
+  ["functionCall", "go-call"],
+]);
+
 export const ATTRIBUTES: readonly AttributeDef[] = [
   ...BASE_ATTRIBUTES,
   ...Object.entries(SCHEME_LANGUAGES).flatMap(([id, language]) =>
     BASE_ATTRIBUTES.filter(
       // WebStorm's page has a Decorator instead of Metadata.
       (a) => a.path[0] === LD && !/^(semantic|bracket)\d$/.test(a.id) && !(language === JS && a.id === "metadata"),
-    ).map((a) => ({
-      ...a,
-      id: `${id}.${a.id}`,
-      path: [language, ...a.path.slice(1)],
-      language,
-    })),
+    ).map((a) => {
+      const token = id === "go" ? GO_SCHEME_TOKENS.get(a.id) : undefined;
+      return {
+        ...a,
+        ...(token && { token, fg: `--syn-${token}` }),
+        id: `${id}.${a.id}`,
+        path: [language, ...a.path.slice(1)],
+        language,
+      };
+    }),
   ),
   // WebStorm's JavaScript / TypeScript page: the whole `@Name` of a decorator, and module-level functions.
   { ...syn("javascript.decorator", "Decorator", [JS], "decorator"), language: JS },
@@ -937,12 +947,14 @@ export function resolvedAttribute(
   customs: CustomColorSchemes = {},
   redGreen = false,
   themeTokens?: Record<string, string>,
+  baseOverrides?: Record<string, TextAttributesOverride>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen, undefined, themeTokens);
+  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
+  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);

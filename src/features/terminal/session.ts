@@ -25,7 +25,6 @@ import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
 import { installDomRowCache } from "./domRowCache";
-import { installSelectionHighlights, type SelectionHighlightController } from "./highlight";
 import { installLinkHighlights, xtermLink, type LinkHighlightController } from "./linkHighlights";
 import { installModifierPathLinks, type ModifierPathLinksController } from "./pathLinks";
 import {
@@ -283,7 +282,6 @@ export class TerminalSession {
   private readonly searchListeners = new Set<(r: TerminalSearchResult) => void>();
   private selectingSearchMatch = false;
   private searchSelection = false;
-  private readonly selectionHighlights: SelectionHighlightController;
   private readonly linkHighlights: LinkHighlightController;
   private readonly pathLinks: ModifierPathLinksController;
   private readonly smartCommands: SmartCommandController;
@@ -409,7 +407,6 @@ export class TerminalSession {
           const found = fn(...args);
           if (found) {
             this.searchSelection = this.term.hasSelection();
-            this.selectionHighlights.clear();
           }
           return found;
         } finally {
@@ -526,9 +523,6 @@ export class TerminalSession {
         return modes.length > 0 && modes.every((m) => MOUSE_MODES.has(m));
       }),
     );
-    this.selectionHighlights = installSelectionHighlights(this.term, {
-      isSearchSelection: () => this.searchSelection,
-    });
     this.linkHighlights = installLinkHighlights(this.term, readLinkColor);
     this.pathLinks = installModifierPathLinks(this.term, this.host, {
       cwd: () => this.snapshot.cwd,
@@ -539,7 +533,7 @@ export class TerminalSession {
       () => (this.snapshot.commandRunning ? null : this.promptEnd),
       () => this.commandContext(),
     );
-    this.disposables.push(this.selectionHighlights, this.linkHighlights, this.pathLinks, this.smartCommands, {
+    this.disposables.push(this.linkHighlights, this.pathLinks, this.smartCommands, {
       dispose: () => this.setPromptEnd(undefined),
     });
     this.disposables.push(
@@ -611,7 +605,6 @@ export class TerminalSession {
     o.cursorStyle = CURSOR[t.cursorShape];
     o.cursorBlink = t.cursorBlink;
     o.macOptionIsMeta = t.optionAsMeta;
-    this.selectionHighlights.refresh();
     this.linkHighlights.refresh();
     this.pathLinks.refresh();
     this.smartCommands.refresh();
@@ -1218,7 +1211,6 @@ export class TerminalSession {
       this.clearSearch();
       return false;
     }
-    this.selectionHighlights.clear();
     this.searchDecorations ??= readSearchDecorations();
     const options: ISearchOptions = {
       ...opts,
@@ -1240,7 +1232,6 @@ export class TerminalSession {
     this.searchAddon.clearDecorations();
     this.term.clearSelection();
     this.searchSelection = false;
-    this.selectionHighlights.clear();
     for (const l of this.searchListeners) l({ index: -1, count: 0 });
   }
 

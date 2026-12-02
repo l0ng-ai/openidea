@@ -38,9 +38,17 @@ clangd 会在文件的各级父目录以及这些目录下的 `build/` 子目录
 
 文件夹里有 `buildServer.json`（Xcode 项目的构建服务器配置，见 [Swift › Xcode 项目](/zh/languages/swift#xcode-项目)）时，C、C++、Objective-C 和 Objective-C++ 文件改由 sourcekit-lsp 处理，不再用 clangd。sourcekit-lsp 从构建服务器拿到每个文件的编译参数，再交给它自带的 clangd，因此 target 搜索路径里的头文件和生成的 `<Module>-Swift.h` 都能找到。同一项目的 Swift 文件和 C 系文件共用一个 sourcekit-lsp。只放在 `.bsp/` 下的构建服务器配置不在此列，因为 sbt、Mill 和 Bazel 也会写这个文件夹。没有 `buildServer.json`，或者没有安装 sourcekit-lsp 时，仍由 clangd 处理，方式同上。
 
+### 实时模板
+
+C/C++ 的实时模板包括 `main`、`fori`、`iter`（基于范围的 `for`）、`itit`、`incg`（按文件名命名的头文件保护）、`cl`、`nsp`、`lam`、`cout`、`uptr`，以及 `test`（GoogleTest）/ `tc`（Catch2 或 doctest），列在 **设置 › 编辑器 › 实时模板** 中。
+
 ### 头文件与源文件
 
 **切换头文件/源文件**（可在“查找操作”中运行；`F10`，VS Code 键位下为 `⌥O` / `Alt+O`）打开当前文件对应的另一半：在 `Foo.h` 中打开 `Foo.m` 或 `Foo.cpp`，反之亦然。它先询问 clangd（`textDocument/switchSourceHeader`，能找到放在其他文件夹里的源文件）；clangd 没有为该文件运行或没有给出结果时，打开项目中同名、扩展名对应的文件，优先同一文件夹。**相关符号…**（`⌃⌘↑` / `Ctrl+Alt+Home`）则按名称列出所有匹配。
+
+### 生成
+
+在 C++ 类或结构体中，**生成…**（`⌘N` / `Alt+Insert`）提供 **构造函数**、**Getter**、**Setter**、**Getter 和 Setter**、**相等运算符**（`operator==` 与 `operator!=`）和 **流输出运算符**（`operator<<`，需要时添加 `#include <ostream>`），与 clangd 自己的生成操作并列。字段在对话框中选择，成员以内联方式写在类末尾的 `public:` 段中。访问器按去掉 `m_`、`_` 前缀或末尾 `_` 的字段名命名（`getName`、`isEnabled`、`setName`），标量和指针按值返回，其他类型按 `const &` 返回。
 
 ### Apple 自带的 clangd
 
@@ -75,6 +83,8 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 目标来自 CMake 的 File API，因此要在第一次配置之后才会出现。接口库、工具目标（例如 Qt 的 `*_autogen`）以及 CMake 自己添加的目标（`ZERO_CHECK`、`ALL_BUILD`）不会生成配置。嵌套的 CMake 项目（例如一个文件夹里放了多个仓库）各自生成一套配置。
 
 没有已保存的配置也没有启用的预设时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
+
+**重新加载 CMake 项目**（在 **构建 › CMake**、“查找操作”和标题栏的 CMake 配置切换器中）会重新配置当前配置，刷新其目标和 `compile_commands.json`。**重置缓存并重新加载 CMake 项目** 会先删除构建目录中的 `CMakeCache.txt` 和 `CMakeFiles`。配置输出显示在运行窗口中。
 
 #### CMake 配置
 
