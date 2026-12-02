@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import { ConsoleModel } from "./console";
-import { buildTomcatDeployment, isTomcatStartupLine, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
+import { buildTomcatArtifact, isTomcatStartupLine, tomcatDeploymentConfigs, tomcatDeploymentUrl } from "./tomcat";
 
 export type TomcatTabId = "server" | "deployment" | "localhost" | "catalina";
 export type TomcatLogKind = "catalina" | "localhost";
@@ -380,7 +380,7 @@ export async function runTomcatDeploymentOp(
   try {
     const depConfig = tomcatDeploymentConfigs(config)[index];
     if (action !== "undeploy" && (depConfig?.params?.deployment ?? "artifact") === "artifact") {
-      await buildTomcatDeployment(config, index);
+      await buildTomcatArtifact(config, { deploymentIndex: index, fullWar: action === "redeploy" });
     }
     const res = await call(commands.runTomcatDeploymentAction(config, index, action));
     const doneText =

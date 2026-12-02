@@ -218,12 +218,43 @@ describe("HTTP port", () => {
 
 describe("Tomcat browser launch", () => {
   it.each([
-    ["true", undefined, "http://localhost:18080/demo/"],
-    ["true", "https://example.test/custom", "https://example.test/custom"],
-    ["false", undefined, null],
+    ["true", undefined, "Server startup in [800] milliseconds\n", "http://localhost:18080/demo/"],
+    ["true", "https://example.test/custom", "Server startup in [800] milliseconds\n", "https://example.test/custom"],
+    [
+      "true",
+      undefined,
+      "02-Dec-2026 12:00:00.123 信息 [main] org.apache.catalina.startup.Catalina.start 服务器在[12,345]毫秒内启动\n",
+      "http://localhost:18080/demo/",
+    ],
+    ["true", undefined, "信息: 服务器在 1234 毫秒内启动\n", "http://localhost:18080/demo/"],
+    [
+      "true",
+      undefined,
+      "資訊 [main] org.apache.catalina.startup.Catalina.start 伺服器在[980]毫秒內啟動\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "情報 [main] org.apache.catalina.startup.Catalina.start サーバーは [1,200] ミリ秒で起動しました\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "정보 [main] org.apache.catalina.startup.Catalina.start 서버가 [850] 밀리초 내에 시작되었습니다\n",
+      "http://localhost:18080/demo/",
+    ],
+    [
+      "true",
+      undefined,
+      "INFO [main] org.apache.catalina.startup.Catalina.start Avvio del server in [750] ms\n",
+      "http://localhost:18080/demo/",
+    ],
+    ["false", undefined, "Server startup in [800] milliseconds\n", null],
   ] as const)(
-    "opens the configured URL once after startup (openBrowser=%s)",
-    async (openBrowser, browserUrl, expected) => {
+    "opens the configured URL once after startup (openBrowser=%s, line=%s)",
+    async (openBrowser, browserUrl, startupLine, expected) => {
       const open = vi.spyOn(navigate, "openUrl").mockResolvedValue();
       try {
         const app = config("tomcat", {
@@ -233,9 +264,17 @@ describe("Tomcat browser launch", () => {
         const session = (await startRun(app))!;
         const console = runtime(session.id)!.console;
         console.append({ kind: "stdout", text: "Starting service Catalina\n" });
+        console.append({
+          kind: "stderr",
+          text: "严重 [main] org.apache.catalina.startup.Catalina.start 必需的服务组件启动失败\n",
+        });
+        console.append({
+          kind: "stderr",
+          text: "SEVERE [main] org.apache.catalina.startup.Catalina.start Failed in [500] ms\n",
+        });
         expect(open).not.toHaveBeenCalled();
-        console.append({ kind: "stdout", text: "Server startup in [800] milliseconds\n" });
-        console.append({ kind: "stdout", text: "Server startup in [900] milliseconds\n" });
+        console.append({ kind: "stderr", text: startupLine });
+        console.append({ kind: "stderr", text: startupLine });
         expect(useRun.getState().sessions[0]!.httpPort).toBe(18080);
         if (expected) {
           expect(open).toHaveBeenCalledOnce();

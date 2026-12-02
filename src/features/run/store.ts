@@ -1214,7 +1214,12 @@ async function startRunIn(
       typeFor(launch.kind)?.prepareLaunch ??
       (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined);
     if (prepare) {
-      launch = await prepare(launch);
+      launch = await prepare(launch, {
+        report: (text, kind = "system") => {
+          enqueue(sessionId, { kind, text });
+          flush(sessionId);
+        },
+      });
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }

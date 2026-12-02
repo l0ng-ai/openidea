@@ -2881,7 +2881,6 @@
   "Trusted locations": "Güvenilen konumlar",
   "Revoke Trust": "Güveni Kaldır",
   "Project Trust": "Proje Güveni",
-  "Security": "Güvenlik",
   "Remove Trusted Location": "Güvenilen Konumu Kaldır",
   "Cannot determine the module for main class '{value}'": "'{value}' ana sınıfının modülü belirlenemiyor",
   "Java module '{value}' is not imported. Wait for Java project import to finish. If it still fails, check the run configuration's module and whether it is included in the parent Maven or Gradle build, or open its folder as a project.": "'{value}' Java modülü içe aktarılmadı. Java projesinin içe aktarılmasının tamamlanmasını bekleyin. Sorun devam ederse çalıştırma yapılandırmasındaki modülü, üst Maven veya Gradle derlemesine dahil edilip edilmediğini kontrol edin ya da klasörünü proje olarak açın.",

@@ -54,9 +54,24 @@ If something fails (no `devcontainer.json`, Docker not installed, the build fail
   **File › Reload Environment** to apply it to new processes.
 - `forwardPorts`: forwarded to your machine automatically. Forward more in the **Ports** tool window, as in an
   [SSH window](/en/guide/remote/ssh#forward-ports).
+- `hostRequirements` (`cpus`, `memory`, `storage`): checked against this machine and the Docker VM before building.
+  When they fall short, **Reopen in Container** (and MCP `devcontainer_up`) warns before running `devcontainer up`.
+- Resource limits in `runArgs` (`--cpus`, `--memory` / `-m`, `--cpu-quota`) and Compose `deploy.resources.limits`:
+  read-only — OpenIDEA displays them alongside live usage without rewriting `devcontainer.json` or Compose files.
 
 Language servers and debuggers that OpenIDEA installs go into the container, under the container user's
 `~/.openidea/data`.
+
+### Resource limits, usage and out-of-memory exits
+
+- **While the container runs:** **Services › Docker › Dev Containers** and the remote window's status bar resources
+  widget show the container's CPU and memory limits next to current usage (`docker stats`), together with where the
+  limit is set (`devcontainer.json`, Docker Compose, or the Docker VM). The MCP `devcontainer_status` tool returns the
+  same limits, usage, `hostRequirements` check and OOM state.
+- **When the container hits its memory limit:** If Docker reports `OOMKilled`, OpenIDEA explains
+  it in plain words (for example, _"The dev container ran out of its 4 GB memory limit."_) in the disconnect
+  notification and in **Services › Docker › Dev Containers**, with an action to open the `devcontainer.json` or Compose
+  file that sets the limit.
 
 ### Limits
 

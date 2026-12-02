@@ -75,7 +75,7 @@ function registerResultsDestination() {
     registerToolWindow({
       id: DB_OUTPUT_WINDOW,
       title: "Database Output",
-      icon: "db-console",
+      icon: "db-table",
       anchor: "bottom",
       stripe: "onUse",
       sessionContent: true,
@@ -222,7 +222,7 @@ export function activate(): () => void {
         unregisterConsolesRoot = registerProjectViewRoot({
           id: "db-consoles",
           label: tx("Database Consoles"),
-          icon: "db-folder",
+          icon: "database",
           path,
           order: 20,
           scope: "scratches",
