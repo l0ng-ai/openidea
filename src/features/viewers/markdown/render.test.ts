@@ -160,6 +160,17 @@ describe("markdown preview rendering", () => {
     expect(root.querySelector("h1")?.id).toBe("user-content-title");
   });
 
+  it("records nested list item offsets relative to their top-level block", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("# Title\n\n- parent\n  continued\n  - nested\n  - next\n\n- last\n");
+    expect([...root.querySelectorAll<HTMLElement>("li")].map((item) => item.dataset.markdownLineOffset)).toEqual([
+      "0",
+      "2",
+      "3",
+      "5",
+    ]);
+  });
+
   it("keeps embedded image destinations and code samples intact", () => {
     const url = "data:image/png;base64," + "abcd".repeat(100);
     const line = `![](${url})`;
