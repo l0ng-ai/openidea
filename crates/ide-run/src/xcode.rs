@@ -203,7 +203,7 @@ pub fn prepare_test(config: &mut crate::RunConfig, dir: &Path, bundles: &Path) -
     {
         config.args.extend(["-destination".to_owned(), format!("id={udid}")]);
     }
-    config.env.insert(XCODEBUILD_ENV.0.to_owned(), XCODEBUILD_ENV.1.to_owned());
+    set_xcodebuild_env(&mut config.env);
     if let Some(at) = config.args.iter().position(|a| a == "-resultBundlePath") {
         config.args.drain(at..(at + 2).min(config.args.len()));
     }
@@ -344,6 +344,11 @@ pub fn built_app(settings: &str, device: bool) -> Result<(PathBuf, String), Stri
 /// large workspace's build with nothing to do. A fixed seed lets it reuse the last one, as
 /// Xcode's long-lived build service does.
 pub const XCODEBUILD_ENV: (&str, &str) = ("SWIFT_DETERMINISTIC_HASHING", "1");
+
+/// Adds [`XCODEBUILD_ENV`] to the environment of a configuration that runs `xcodebuild`.
+pub fn set_xcodebuild_env(env: &mut BTreeMap<String, String>) {
+    env.insert(XCODEBUILD_ENV.0.to_owned(), XCODEBUILD_ENV.1.to_owned());
+}
 
 /// `xcodebuild` with [`XCODEBUILD_ENV`] in a script; the app it launches doesn't get it.
 fn xcodebuild() -> String {
