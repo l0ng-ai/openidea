@@ -205,56 +205,6 @@ fn stop(child: &mut std::process::Child) {
 pub struct SvnContext {
     settings: RwLock<Settings>,
     prompts: RwLock<Option<Arc<dyn PromptHandler>>>,
-    /// Logins the user cancelled, by realm, and when: see [`Declined`].
-    declined: Arc<parking_lot::Mutex<Vec<(String, Instant)>>>,
-}
-
-/// How long a cancelled login is not asked for again: the background reads (status, the branch
-/// list) would otherwise ask once more on every refresh.
-const DECLINED_FOR: Duration = Duration::from_secs(120);
-
-/// The context's prompt handler. It notes the logins the user cancels; a command the user did
-/// not start ([`in_background`]: the branch list) cancels a user name or password prompt of such
-/// a server at once for [`DECLINED_FOR`], without asking.
-struct Declined {
-    inner: Arc<dyn PromptHandler>,
-    declined: Arc<parking_lot::Mutex<Vec<(String, Instant)>>>,
-    background: bool,
-}
-
-/// The server a realm names: svn's `<svn://h:3690> Test` gives `svn://h:3690`, the login
-/// dialog's URL `svn://h:3690/repo/trunk` too (each command names its own URL).
-fn server_of(realm: &str) -> String {
-    let realm = realm.strip_prefix('<').and_then(|r| r.split_once('>')).map_or(realm, |(inner, _)| inner);
-    match realm.split_once("://") {
-        Some((scheme, rest)) => format!("{scheme}://{}", rest.split('/').next().unwrap_or_default()),
-        None => realm.to_owned(),
-    }
-}
-
-impl PromptHandler for Declined {
-    fn answer(&self, prompt: &Prompt) -> Option<String> {
-        self.answer_until(prompt, &CancellationToken::new())
-    }
-
-    fn answer_until(&self, prompt: &Prompt, cancel: &CancellationToken) -> Option<String> {
-        let realm = match prompt {
-            Prompt::Username { realm } | Prompt::Password { realm, .. } => Some(server_of(realm)),
-            _ => None,
-        };
-        if let Some(realm) = realm.as_ref().filter(|_| self.background) {
-            let mut declined = self.declined.lock();
-            declined.retain(|(_, at)| at.elapsed() < DECLINED_FOR);
-            if declined.iter().any(|(r, _)| r == realm) {
-                return None;
-            }
-        }
-        let answer = self.inner.answer_until(prompt, cancel);
-        if let (None, Some(realm)) = (&answer, realm) {
-            self.declined.lock().push((realm, Instant::now()));
-        }
-        answer
-    }
 }
 
 impl std::fmt::Debug for SvnContext {
@@ -268,14 +218,7 @@ impl std::fmt::Debug for SvnContext {
 
 impl SvnContext {
     pub fn new(settings: Settings) -> Self {
-        Self { settings: RwLock::new(settings), prompts: RwLock::new(None), declined: Default::default() }
-    }
-
-    /// The prompt handler, remembering cancelled logins ([`Declined`]).
-    fn prompter(&self) -> Option<Arc<dyn PromptHandler>> {
-        let inner = self.prompts.read().clone()?;
-        let background = BACKGROUND.with(std::cell::Cell::get);
-        Some(Arc::new(Declined { inner, declined: self.declined.clone(), background }))
+        Self { settings: RwLock::new(settings), prompts: RwLock::new(None) }
     }
 
     pub fn settings(&self) -> Settings {
@@ -300,23 +243,6 @@ impl SvnContext {
     pub fn version(&self) -> IdeResult<(u32, u32)> {
         version_of(&self.executable()?)
     }
-}
-
-thread_local! {
-    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `f` as a read the user did not start (the branch widget's list): it does not ask again
-/// for a login the user cancelled a moment ago ([`Declined`]). Everything else is the user's.
-pub fn in_background<T>(f: impl FnOnce() -> T) -> T {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            BACKGROUND.with(|b| b.set(self.0));
-        }
-    }
-    let _restore = Restore(BACKGROUND.with(|b| b.replace(true)));
-    f()
 }
 
 /// Runs `f` with every svn command of this thread signing in as `username`
@@ -456,7 +382,7 @@ impl Svn {
             Err(e) if is_login_required(&e) => e,
             result => return result,
         };
-        let handler = self.ctx.prompter();
+        let handler = self.ctx.prompts.read().clone();
         let signing_in = CREDENTIALS.with(|c| c.borrow().is_some());
         let (Some(handler), false, false) = (handler, interactive(&self.ctx.settings()), signing_in) else {
             return Err(error);
@@ -503,7 +429,7 @@ impl Svn {
             // svn reads the line up to APR's line end, CRLF on Windows (an LF would stay in it).
             stdin = Some(format!("{password}{}", if cfg!(windows) { "\r\n" } else { "\n" }));
         }
-        let prompts = self.ctx.prompter().filter(|_| interactive(&settings) && stdin.is_none());
+        let prompts = self.ctx.prompts.read().clone().filter(|_| interactive(&settings) && stdin.is_none());
         argv.push(if prompts.is_some() { "--force-interactive" } else { "--non-interactive" }.into());
         let split = args.len().min(1);
         let argv: Vec<OsString> =
@@ -915,14 +841,6 @@ mod tests {
         assert_eq!(password_input("café\n", encoding_rs::UTF_8).unwrap(), "café\n".as_bytes());
         let err = password_input("密码\r\n", western).unwrap_err();
         assert!(!err.message.contains("密码"), "{err:?}");
-    }
-
-    #[test]
-    fn realms_name_their_server() {
-        assert_eq!(server_of("<svn://h:3690> Test"), "svn://h:3690");
-        assert_eq!(server_of("svn://h:3690/repo/trunk"), "svn://h:3690");
-        assert_eq!(server_of("<https://h:443> Realm"), "https://h:443");
-        assert_eq!(server_of("plain"), "plain");
     }
 
     #[test]

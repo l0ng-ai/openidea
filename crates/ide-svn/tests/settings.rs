@@ -165,11 +165,11 @@ impl PromptHandler for Counting {
     }
 }
 
-/// Review #3 Medium-16: after the user cancels a login, the reads the user did not start (the
-/// branch widget's list) do not ask again for a while; they asked on every refresh. A command
-/// the user starts still asks.
+/// After the user cancels a login, the next command the user starts asks again: opening the
+/// branch list (review of #7266: it was taken for a background read and refused at once) and a
+/// commit, which has no cancellation token. Refreshes never read a working copy's lines.
 #[test]
-fn a_cancelled_login_is_not_asked_again_by_background_reads() {
+fn a_cancelled_login_is_asked_again_by_the_next_command() {
     if !common::have(&["svn", "svnadmin", "svnserve"]) {
         return;
     }
@@ -202,10 +202,9 @@ fn a_cancelled_login_is_not_asked_again_by_background_reads() {
     assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
     let after_first = count();
     assert!(after_first >= 1, "the user's own command asks");
-    for _ in 0..3 {
-        assert!(wc.branches().is_err(), "the branch list needs the server");
-    }
-    assert_eq!(count(), after_first, "background reads do not ask again");
+    assert!(wc.branches().is_err(), "the branch list needs the server");
+    assert!(count() > after_first, "opening the branch list asks again");
+    let after_first = count();
     assert!(wc.log(&ide_vcs::LogQuery { limit: 1, ..Default::default() }, &cancel).is_err());
     assert!(count() > after_first, "a command the user starts asks again");
     // A commit passes no cancellation token and is still the user's (review of #7266).
