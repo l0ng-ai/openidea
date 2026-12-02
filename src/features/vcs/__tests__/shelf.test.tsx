@@ -82,7 +82,7 @@ beforeEach(() => {
   useCommit.setState({ selectedShelf: "work\u0000a.txt" });
   localStorage.removeItem("openidea.vcs.shelf.groupByDir");
   localStorage.removeItem("openidea.vcs.shelf.diffPreview");
-  useShelf.setState({ shelves: [entry], loaded: true, diffs: { work: diffs } });
+  useShelf.setState({ shelves: [entry], loaded: true, diffs: { work: diffs }, expanded: null });
   mocks.ipc.mockResolvedValueOnce([entry]).mockResolvedValue(diffs);
 });
 afterEach(cleanup);
@@ -285,10 +285,22 @@ describe("shelf scope and diffs", () => {
       "Delete…",
     ])
       expect(labels.some((s) => s?.includes(label))).toBe(true);
-    expect(screen.getByRole("menuitem", { name: "Rename…" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("menuitem", { name: /^Rename…/ }).getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy as Patch to Clipboard" }));
     expect(mocks.execute).toHaveBeenCalledWith("vcs.shelf.copyPatch", { id: "work", path: "a.txt" });
   });
+  it("starts expanded and keeps collapsed shelves when the tab is remounted", async () => {
+    const view = render(<ShelfPanel />);
+    expect(await screen.findByText("a.txt")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByText("a.txt")).toBeNull();
+    view.unmount();
+    mocks.ipc.mockReset().mockResolvedValueOnce([entry]).mockResolvedValue([]);
+    render(<ShelfPanel />);
+    expect(await screen.findByText("Work")).toBeTruthy();
+    expect(screen.queryByText("a.txt")).toBeNull();
+  });
+
   it("deletes the selected shelf with the Delete key", async () => {
     useShelf.setState({ shelves: [entry] });
     useCommit.setState({ selectedShelf: "work" });

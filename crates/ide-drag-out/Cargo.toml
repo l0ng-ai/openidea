@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 raw-window-handle = "0.6"

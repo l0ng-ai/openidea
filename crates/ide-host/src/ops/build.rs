@@ -1002,19 +1002,6 @@ pub async fn maven_exclude_dependency(
     .await
 }
 
-/// Build / Rebuild / Build Artifacts of a Java project without a build tool, from its
-/// Project Structure; `None` when it has no Java sources under its source roots.
-fn structure_plan(
-    root: &Path,
-    settings: &Settings,
-    detected: &[ide_workspace::roots::SourceFolder],
-    kind: BuildKind,
-    cache: &Path,
-) -> IdeResult<Option<compile::BuildPlan>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    compile::structure_plan(root, &ps, &roots, jdk.as_ref(), &settings.languages.java.language_level, kind, cache)
-}
-
 /// The Project Structure, roots and JDK a build of a project without a build tool uses.
 /// An Eclipse project's `.classpath` libraries and its web content folder count as if they
 /// were configured, and a web project with no artifacts gets IDEA's `<name>:war exploded`.
@@ -1238,7 +1225,65 @@ pub async fn build_run(
                 Ok(plan) => prepare_plan(plan, &root, &settings),
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
-                    structure_plan(&root, &settings, &detected, kind, &cache)?.ok_or(e)?
+                    let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
+                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                        let ctx = compile::StructureBuildContext {
+                            root: &root,
+                            ps: &ps,
+                            roots: &roots,
+                            jdk,
+                            language_level: &settings.languages.java.language_level,
+                            cache: &cache,
+                            jar: &jar,
+                            service: &service,
+                        };
+                        match compile::structure_build(&ctx, kind, &token, &|ev| {
+                            let _ = on_event.send(ev);
+                        }) {
+                            Ok(Some(res)) => {
+                                if kind == BuildKind::Rebuild {
+                                    for cache in launch_caches {
+                                        launch_project
+                                            .java_launches
+                                            .for_cache(&cache)
+                                            .snapshots
+                                            .lock()
+                                            .forget_reusable_snapshots();
+                                    }
+                                }
+                                for (path, items) in compile::diagnostics(&res.messages) {
+                                    sink.emit(IdeEvent::Diagnostics {
+                                        path: path.into(),
+                                        source: compile::DIAGNOSTICS_SOURCE.into(),
+                                        items,
+                                    });
+                                }
+                                return Ok(res);
+                            }
+                            Ok(None) => return Err(e),
+                            Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Incremental Project Structure build failed, falling back to javac: {}",
+                                    err.message
+                                );
+                                let _ = on_event.send(BuildEvent::Output {
+                                    text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
+                                    stderr: true,
+                                });
+                            }
+                        }
+                    }
+                    compile::structure_plan(
+                        &root,
+                        &ps,
+                        &roots,
+                        jdk.as_ref(),
+                        &settings.languages.java.language_level,
+                        kind,
+                        &cache,
+                    )?
+                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }

@@ -93,7 +93,7 @@ beforeEach(() => {
 describe("Tomcat application updates", () => {
   it("builds and copies the deployment before requesting scoped HotSwap", async () => {
     await updateTomcat(session, "classes");
-    expect(mocks.build).toHaveBeenCalledWith(session.config);
+    expect(mocks.build).toHaveBeenCalledWith(session.config, { fullWar: true });
     expect(mocks.update).toHaveBeenCalledWith(session.config, "classes");
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "tomcat:one" });
     expect(mocks.build.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]!);
@@ -107,7 +107,7 @@ describe("Tomcat application updates", () => {
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "tomcat:one" });
     await updateTomcat(session, "redeploy");
-    expect(mocks.build).toHaveBeenCalledWith(session.config);
+    expect(mocks.build).toHaveBeenCalledWith(session.config, { fullWar: true });
     expect(mocks.update).toHaveBeenCalledWith(session.config, "redeploy");
   });
   it("does not replace classes when updating only resources", async () => {
