@@ -154,6 +154,9 @@ const REPLAY_GRACE: Duration = Duration::from_millis(300);
 /// Notifications are delivered on their own thread: the last `session/update`s of a turn
 /// can trail its `session/prompt` response by this much.
 const TURN_GRACE: Duration = Duration::from_millis(100);
+
+const CURSOR_CAPACITY_MESSAGE: &str = "Error: RetriableError: [resource_exhausted] Error";
+const CURSOR_RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(30)];
 /// A session open can arrive before the agent finishes activating its plugins and MCP
 /// servers (OpenCode: "Location plugins did not finish activating"). That is a transient
 /// startup race. The window bounds the session-open requests and the waits between them.
@@ -2815,6 +2818,7 @@ impl AgentManager {
             let approval_drifted = intr.approval_mode != current_fp;
             let eligible = first_reconcile
                 && policy_allows
+                && intr.reason != InterruptionReason::CursorCapacity
                 && safe_session
                 && !intr.was_waiting_for_input
                 && !approval_drifted
@@ -3619,6 +3623,7 @@ impl AgentManager {
         };
         self.detach_sinks();
         for task in tasks {
+            task.network_poke.notify_waiters();
             let was_live = task.kill().is_some();
             task.finish_shutdown(was_live, reason);
         }
@@ -4204,6 +4209,7 @@ impl Task {
                         done_ms: None,
                         steered: false,
                         recovery: None,
+                        retry_attempt: None,
                     });
                 }
                 if in_flight {
@@ -4443,12 +4449,13 @@ impl Task {
         self.explicit_stop.store(false, Ordering::Release);
         self.force_resume_now.store(false, Ordering::Release);
         let mut network_resumes_this_turn: u32 = 0;
+        let mut capacity_retries = 0;
         loop {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
             self.state.lock().active_scheduled_turn = scheduled.clone();
-            if recovery.is_none() {
+            if recovery.is_none() || recovery == Some(InterruptionReason::CursorCapacity) {
                 if let Err(err) = self.verify_worktree_cwd_confined() {
                     self.state.lock().active_scheduled_turn = None;
                     return self.fail(Failure::from(err.to_string()), epoch);
@@ -4469,7 +4476,9 @@ impl Task {
                 }
             }
             // The message shows before the checkout is recorded, which can take a while in a large repository.
-            if !self.show_prompt(&prompt, recovery.take(), epoch) {
+            let retry_attempt = (recovery == Some(InterruptionReason::CursorCapacity) && capacity_retries > 0)
+                .then_some(capacity_retries as u32);
+            if !self.show_prompt(&prompt, recovery.take(), retry_attempt, epoch) {
                 self.state.lock().active_scheduled_turn = None;
                 return;
             }
@@ -4481,11 +4490,6 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
-            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
-            if explicit_stop && result.is_err() {
-                result = Ok("cancelled".into());
-            }
-            self.cancel_pending.store(false, Ordering::Release);
             tokio::time::sleep(TURN_GRACE).await;
             if self.shared.shut_down_since(epoch) {
                 return;
@@ -4494,13 +4498,41 @@ impl Task {
             if self.shared.shut_down_since(epoch) {
                 return;
             }
+            // Cursor ACP ends the turn successfully even when its final response is a
+            // capacity error. Check after TURN_GRACE so trailing chunks have arrived.
+            if self.cursor_at_capacity(&result) {
+                if self.cancel_pending.load(Ordering::Acquire) || self.send_now.load(Ordering::Acquire) {
+                    result = Ok("cancelled".into());
+                } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
+                    capacity_retries += 1;
+                    if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
+                        let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                        self.mark_dirty(changed);
+                        recovery = Some(InterruptionReason::CursorCapacity);
+                        prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
+                        continue;
+                    }
+                    if self.shared.shut_down_since(epoch) {
+                        return;
+                    }
+                    result = Ok("cancelled".into());
+                } else {
+                    self.settle_interrupted(InterruptionReason::CursorCapacity, epoch);
+                    return;
+                }
+            }
+            let explicit_stop = self.explicit_stop.swap(false, Ordering::AcqRel);
+            if explicit_stop && result.is_err() {
+                result = Ok("cancelled".into());
+            }
+            self.cancel_pending.store(false, Ordering::Release);
             if let Err(ref failure) = result
                 && failure.network
                 && !explicit_stop
             {
                 let window_mins = self.effective_recovery_window_mins();
                 if window_mins == 0 {
-                    self.settle_network_timeout(epoch);
+                    self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                     return;
                 }
                 if network_resumes_this_turn < MAX_NETWORK_RESUMES_PER_TURN {
@@ -4514,7 +4546,7 @@ impl Task {
                             result = Ok("cancelled".into());
                         }
                         NetworkWaitOutcome::Expired => {
-                            self.settle_network_timeout(epoch);
+                            self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                             return;
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
@@ -4526,7 +4558,7 @@ impl Task {
                                 recovery = Some(InterruptionReason::NetworkTimeout);
                                 continue;
                             } else {
-                                self.settle_network_timeout(epoch);
+                                self.settle_interrupted(InterruptionReason::NetworkTimeout, epoch);
                                 return;
                             }
                         }
@@ -4573,6 +4605,7 @@ impl Task {
                     }
                     self.emit_task();
                     network_resumes_this_turn = 0;
+                    capacity_retries = 0;
                     prompt = queued.prompt;
                     scheduled = queued.scheduled;
                     recovery = None;
@@ -4699,9 +4732,53 @@ impl Task {
         }
     }
 
-    fn settle_network_timeout(self: &Arc<Self>, epoch: u64) {
+    fn cursor_at_capacity(&self, result: &Result<String, Failure>) -> bool {
+        let s = self.state.lock();
+        if s.task.provider != "cursor" {
+            return false;
+        }
+        matches!(result, Ok(stop) if stop == "end_turn")
+            && matches!(
+                s.history.conversation.main.entries.last(),
+                Some(AgentEntry::Agent { text }) if text.trim() == CURSOR_CAPACITY_MESSAGE
+            )
+    }
+
+    async fn wait_for_cursor_retry(&self, attempt: usize, delay: Duration, epoch: u64) -> bool {
+        #[cfg(test)]
+        let delay = delay.min(Duration::from_millis(150));
+        let until = tokio::time::Instant::now() + delay;
+        self.set_retry(Some(AgentRetry {
+            attempt: attempt as u32,
+            max_retries: Some(CURSOR_RETRY_DELAYS.len() as u32),
+            retry_at_ms: now_ms() + delay.as_secs_f64() * 1000.0,
+            error: Some(CURSOR_CAPACITY_MESSAGE.into()),
+            deadline_ms: None,
+        }));
+        loop {
+            let notified = self.network_poke.notified();
+            if self.shared.shut_down_since(epoch)
+                || self.cancel_pending.load(Ordering::Acquire)
+                || self.explicit_stop.load(Ordering::Acquire)
+                || self.send_now.load(Ordering::Acquire)
+            {
+                return false;
+            }
+            if tokio::time::Instant::now() >= until {
+                return true;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(until) => {}
+                _ = notified => {}
+            }
+        }
+    }
+
+    fn settle_interrupted(self: &Arc<Self>, reason: InterruptionReason, epoch: u64) {
         self.cancel_permissions();
-        if let Some(live) = self.live.lock().take() {
+        if reason == InterruptionReason::NetworkTimeout
+            && let Some(live) = self.live.lock().take()
+        {
             live.peer.kill();
         }
         let mut file = self.file.lock();
@@ -4714,12 +4791,15 @@ impl Task {
             let dirty = s.history.conversation.settle(now);
             let approval_mode = config::approval_fingerprint(&s.task.config);
             s.busy = false;
-            s.task.background.clear();
-            s.background_tasks.clear();
+            s.active_scheduled_turn = None;
+            if reason == InterruptionReason::NetworkTimeout {
+                s.task.background.clear();
+                s.background_tasks.clear();
+            }
             s.change_status(AgentStatus::Ready, None);
             s.task.unread = true;
             s.task.interrupted = Some(Box::new(AgentInterrupted {
-                reason: InterruptionReason::NetworkTimeout,
+                reason,
                 at_ms: now,
                 was_waiting_for_input: false,
                 approval_mode,
@@ -4733,6 +4813,9 @@ impl Task {
         self.mark_dirty(dirty);
         self.emit_task();
         self.emit_attention(AgentAttentionReason::Failed);
+        if reason == InterruptionReason::CursorCapacity {
+            self.release_when_idle();
+        }
     }
 
     /// Drops an idle resumable live session so the next turn reloads it.
@@ -4976,7 +5059,9 @@ impl Task {
         let live = self.live.lock().clone().filter(|l| l.capabilities.steer && !l.peer.is_closed());
         let running = {
             let s = self.state.lock();
-            s.busy && s.task.status == AgentStatus::Running
+            // During Cursor backoff the ACP turn has already ended. Send Now must
+            // cancel the wait and dispatch the new prompt as a turn of its own.
+            s.busy && s.task.status == AgentStatus::Running && !(s.task.provider == "cursor" && s.task.retry.is_some())
         };
         let Some((live, method)) = live
             .filter(|l| running && (prompt.images.is_empty() || l.capabilities.images))
@@ -5015,12 +5100,19 @@ impl Task {
             done_ms: None,
             steered: true,
             recovery: None,
+            retry_attempt: None,
         });
         Ok(())
     }
 
     /// Adds the user's message to the conversation and shows the task starting.
-    fn show_prompt(self: &Arc<Self>, prompt: &AgentPrompt, recovery: Option<InterruptionReason>, epoch: u64) -> bool {
+    fn show_prompt(
+        self: &Arc<Self>,
+        prompt: &AgentPrompt,
+        recovery: Option<InterruptionReason>,
+        retry_attempt: Option<u32>,
+        epoch: u64,
+    ) -> bool {
         let attachments = prompt
             .files
             .iter()
@@ -5044,6 +5136,7 @@ impl Task {
                 done_ms: None,
                 steered: false,
                 recovery,
+                retry_attempt,
             });
             s.change_status(if starting { AgentStatus::Starting } else { AgentStatus::Running }, None);
             i
@@ -6038,6 +6131,7 @@ impl Task {
                     done_ms: None,
                     steered: false,
                     recovery: None,
+                    retry_attempt: None,
                 })
             }
         };
@@ -6733,6 +6827,7 @@ fn continuation_prompt_for(reason: InterruptionReason) -> AgentPrompt {
         InterruptionReason::BackendStop => "the OpenIDEA backend stopped",
         InterruptionReason::UnexpectedExit => "OpenIDEA exited unexpectedly",
         InterruptionReason::NetworkTimeout => "the network connection dropped",
+        InterruptionReason::CursorCapacity => "Cursor reported a capacity limit",
     };
     AgentPrompt {
         text: format!(

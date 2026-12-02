@@ -1,7 +1,7 @@
 import { javascript } from "@codemirror/lang-javascript";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { registerEditorActions } from "@/editor/core/actions";
@@ -36,6 +36,36 @@ function pane(doc: string, readOnly: boolean, anchor = 0, head = anchor): Editor
 }
 
 describe("text actions in a diff", () => {
+  it("copies the focused read-only selection in the requested format", async () => {
+    const view = pane("let a = 1;", true, 4, 9);
+    const clipboard = new Map<string, string>();
+    const copy = vi.fn(() => {
+      const event = new Event("copy", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", {
+        value: {
+          setData: (type: string, value: string) => clipboard.set(type, value),
+          clearData: () => clipboard.clear(),
+        },
+      });
+      document.activeElement?.dispatchEvent(event);
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
+    try {
+      await executeAction("code.copyAsRichText");
+      expect(clipboard.get("text/plain")).toBe("a = 1");
+      expect(clipboard.get("text/html")).toContain("<pre");
+      clipboard.clear();
+      await executeAction("code.copyAsPlainText");
+      expect(clipboard.get("text/plain")).toBe("a = 1");
+      expect(clipboard.has("text/html")).toBe(false);
+      expect(copy).toHaveBeenCalledTimes(2);
+      expect(document.activeElement).toBe(view.contentDOM);
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
   it("edit the focused editable side", async () => {
     const view = pane("let a = 1;\nlet b = 2;", false);
     expect(await executeAction("code.commentLine")).toBe(true);

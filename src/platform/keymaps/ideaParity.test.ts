@@ -136,6 +136,19 @@ describe("IDEA keymap parity", () => {
     // Back / Forward also carry the mouse side buttons (`<mouse-shortcut keystroke="button4"/>`).
     ["editor.codeBlockStartWithSelection", ["Meta+Alt+Shift+["], ["Ctrl+Shift+["]],
     ["editor.codeBlockEndWithSelection", ["Meta+Alt+Shift+]"], ["Ctrl+Shift+]"]],
+    // Plain caret moves and their With Selection variants stay unbound so CodeMirror handles arrows and Home/End by default.
+    ["editor.up", [], []],
+    ["editor.down", [], []],
+    ["editor.left", [], []],
+    ["editor.right", [], []],
+    ["editor.lineStart", [], []],
+    ["editor.lineEnd", [], []],
+    ["editor.upWithSelection", [], []],
+    ["editor.downWithSelection", [], []],
+    ["editor.leftWithSelection", [], []],
+    ["editor.rightWithSelection", [], []],
+    ["editor.lineStartWithSelection", [], []],
+    ["editor.lineEndWithSelection", [], []],
     // EditorForwardParagraph / EditorBackwardParagraph (and with Selection) have no shortcut.
     ["editor.paragraphForward", [], []],
     ["editor.paragraphBackward", [], []],

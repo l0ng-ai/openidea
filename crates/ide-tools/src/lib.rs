@@ -29,6 +29,7 @@ mod process;
 pub mod registry;
 pub mod server;
 pub mod sources;
+pub mod vue;
 
 use ide_core::error::ErrorKind;
 use ide_core::settings::ToolDownloadSettings;
@@ -502,6 +503,7 @@ pub struct Tools {
     /// The project the tools are used for: tools that install into "the active runtime" (gems) run here,
     /// so a version manager picks the project's Ruby.
     work_dir: Option<PathBuf>,
+    vue_version: Option<String>,
     /// Tools › Download sources: the mirror prefix and its fallback behaviour.
     downloads: ToolDownloadSettings,
 }
@@ -528,6 +530,7 @@ impl Tools {
             runtime_env: BTreeMap::new(),
             version_timeout: Duration::from_secs(4),
             work_dir: None,
+            vue_version: None,
             downloads: ToolDownloadSettings::default(),
         }
     }
@@ -778,9 +781,29 @@ impl Tools {
         }
     }
 
+    fn vue_release(&self) -> &str {
+        vue::release(self.work_dir.as_deref(), &self.downloads.vue_language_server_version)
+    }
+
+    fn for_tool(&self, spec: &ToolSpec) -> Self {
+        let mut tools = self.for_method(spec.method);
+        if spec.name == vue::SERVER && self.vue_version.is_none() {
+            let release = self.vue_release();
+            if release != "latest" {
+                tools.root = vue::managed_prefix(&tools.root, release);
+                tools.vue_version = Some(release.to_owned());
+            }
+        }
+        tools
+    }
+
+    fn install_key(&self, name: &str) -> String {
+        self.vue_version.as_ref().map_or_else(|| name.to_owned(), |release| format!("{name}@{release}"))
+    }
+
     fn info_for(&self, name: &str, usage: Option<&Usage>) -> Option<ToolInfo> {
         match registry::find(name) {
-            Some(spec) => self.for_method(spec.method).info_for_runtime(name, usage),
+            Some(spec) => self.for_tool(spec).info_for_runtime(name, usage),
             None => self.info_for_runtime(name, usage),
         }
     }
@@ -896,6 +919,9 @@ impl Tools {
             .or_else(|| self.query_version(spec, &path));
             return (ToolStatus::Installed, Some(path), version);
         }
+        if self.vue_version.is_some() {
+            return (ToolStatus::Missing, None, None);
+        }
         match self.install_method(spec) {
             Method::Rustup { .. } => {
                 let Some(path) = self.which(main) else { return (ToolStatus::Missing, None, None) };
@@ -1004,7 +1030,7 @@ impl Tools {
         emit: Emit,
     ) -> IdeResult<ToolInfo> {
         match registry::find(name) {
-            Some(spec) => self.for_method(spec.method).install_for_runtime(name, langs, cancel, emit),
+            Some(spec) => self.for_tool(spec).install_for_runtime(name, langs, cancel, emit),
             None => self.install_for_runtime(name, langs, cancel, emit),
         }
     }
@@ -1026,7 +1052,8 @@ impl Tools {
         if let Some(reason) = self.unavailable_reason(spec) {
             return Err(IdeError::unavailable(reason));
         }
-        let slot = match install_slot(name, cancel) {
+        let install_key = self.install_key(name);
+        let slot = match install_slot(&install_key, cancel) {
             Ok(slot) => slot,
             Err(slot) => return join_install(&slot, cancel, emit),
         };
@@ -1053,7 +1080,16 @@ impl Tools {
                     c.args(["component", "add", component]);
                     run_streamed(c, cancel, emit)?;
                 }
-                Method::Npm { packages } => self.install_npm(packages, cancel, emit)?,
+                Method::Npm { packages } => {
+                    if let Some(release) = &self.vue_version {
+                        let primary = format!("{}@{release}", vue::PACKAGE);
+                        let mut packages = packages.to_vec();
+                        packages[0] = &primary;
+                        self.install_npm(&packages, cancel, emit)?;
+                    } else {
+                        self.install_npm(packages, cancel, emit)?;
+                    }
+                }
                 Method::Go { module } => self.install_go(spec, module, cancel, emit)?,
                 Method::Gem { gem } => self.install_gem(spec, gem, cancel, emit)?,
                 Method::GemActive { gem } => self.install_gem_active(gem, cancel, emit)?,
@@ -1081,7 +1117,7 @@ impl Tools {
             });
             Ok(info)
         })();
-        release_install_slot(name, &slot);
+        release_install_slot(&install_key, &slot);
         slot.finish(result.clone());
         result
     }
@@ -1720,6 +1756,10 @@ impl Tools {
         let installed: Vec<(&ToolSpec, Method, String)> = TOOLS
             .iter()
             .filter_map(|spec| {
+                // Alternate Vue releases are version constraints, like pinned npm packages.
+                if spec.name == vue::SERVER && self.vue_release() != "latest" {
+                    return None;
+                }
                 let method = self.install_method(spec);
                 Some((spec, method, self.installed_version(spec, method)?))
             })
@@ -1801,7 +1841,7 @@ impl Tools {
     /// Removes a tool the IDE installed.
     pub fn uninstall(&self, name: &str, langs: &[LanguageConfig]) -> IdeResult<ToolInfo> {
         match registry::find(name) {
-            Some(spec) => self.for_method(spec.method).uninstall_for_runtime(name, langs),
+            Some(spec) => self.for_tool(spec).uninstall_for_runtime(name, langs),
             None => self.uninstall_for_runtime(name, langs),
         }
     }
@@ -1809,10 +1849,11 @@ impl Tools {
     fn uninstall_for_runtime(&self, name: &str, langs: &[LanguageConfig]) -> IdeResult<ToolInfo> {
         let spec = registry::find(name).ok_or_else(|| IdeError::not_found(format!("unknown tool `{name}`")))?;
         // Uninstalling mid-install would tear down the directory under the running installer.
-        if INSTALLING.lock().as_ref().is_some_and(|m| m.contains_key(name)) {
+        let install_key = self.install_key(name);
+        if INSTALLING.lock().as_ref().is_some_and(|m| m.contains_key(&install_key)) {
             return Err(IdeError::new(ErrorKind::AlreadyExists, format!("{name} is already being installed")));
         }
-        let _guard = InstallGuard::acquire(&format!("uninstall-{name}"))?;
+        let _guard = InstallGuard::acquire(&format!("uninstall-{install_key}"))?;
         let cancel = CancellationToken::new();
         let quiet = |_: InstallEvent| {};
         match self.install_method(spec) {
