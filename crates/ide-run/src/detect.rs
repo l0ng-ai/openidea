@@ -6,7 +6,7 @@
 pub(crate) mod cmake;
 mod dotnet;
 mod swiftpm;
-mod xcode;
+pub(crate) mod xcode;
 mod xcode_test;
 mod zig;
 

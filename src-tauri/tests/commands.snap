@@ -1015,3 +1015,4 @@ xcode_bsp_setup                              trusted            project_host bin
 xcode_delete_derived_data                    trusted            project_host bindings async
 xcode_derived_data                           trusted            project_host bindings async
 xcode_file_sync                              trusted            project_host bindings async
+xcode_index_build                            trusted            project_host bindings async

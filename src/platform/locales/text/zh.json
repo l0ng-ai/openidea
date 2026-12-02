@@ -11904,5 +11904,10 @@
   "Cannot find root-relative module \"{rawSpec}\"": "无法找到根相对模块 \"{rawSpec}\"",
   "Cannot resolve module \"{rawSpec}\" from {importerPath}": "无法从 {importerPath} 解析模块 \"{rawSpec}\"",
   "Open External Link?": "打开外部链接？",
-  "This MDX preview wants to open an external URL in your browser:": "此 MDX 预览请求在浏览器中打开外部链接："
+  "This MDX preview wants to open an external URL in your browser:": "此 MDX 预览请求在浏览器中打开外部链接：",
+  "Build Xcode projects in the background for code insight": "在后台构建 Xcode 项目以提供代码智能",
+  "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.": "Xcode 项目首次构建之前，sourcekit-lsp 无法解析来自其他 target 的类型。以低优先级构建一次运行所构建的内容。",
+  "Code insight for {container} reads its last build. Without one yet, it is built in the background.": "{container} 的代码智能读取最近一次构建。尚无构建时，会在后台构建。",
+  "Background build for code insight failed": "为代码智能进行的后台构建失败",
+  "Code insight reads what it built. Run shows the whole build log.": "代码智能会读取已构建的部分。运行可查看完整的构建日志。"
 }

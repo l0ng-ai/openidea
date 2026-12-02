@@ -591,6 +591,14 @@ fn run_target(dir: &Path, params: &BTreeMap<String, String>, progress: Progress)
     Ok((device.clone(), build_settings(dir, params, Some(&device), progress)?))
 }
 
+/// The params of the configuration Run discovery lists first in `root` (its first scheme, built
+/// through the root workspace): what Run builds unless another configuration is picked.
+pub fn first_run_params(root: &Path) -> Option<BTreeMap<String, String>> {
+    let mut out = Vec::new();
+    crate::detect::xcode::detect(root, &mut out);
+    out.into_iter().next().map(|c| c.extras.params)
+}
+
 /// Where a run of `params` builds ([`run_target`]).
 pub fn destination(dir: &Path, params: &BTreeMap<String, String>) -> IdeResult<String> {
     Ok(run_target(dir, params, &|_| {})?.0)

@@ -49,7 +49,7 @@ sourcekit-lsp cannot read `.xcodeproj` or `.xcworkspace` files. Without a build 
   xcode-build-server config -workspace App.xcworkspace -scheme App
   ```
 
-  Use `-project App.xcodeproj` instead of `-workspace` for a project without a workspace. xcode-build-server takes the compile flags from Xcode's build logs, so build the scheme once in Xcode or with `xcodebuild` first, and build again after adding files or changing build settings.
+  Use `-project App.xcodeproj` instead of `-workspace` for a project without a workspace. xcode-build-server takes the compile flags from Xcode's build logs, so build the scheme once in Xcode or with `xcodebuild` first, and build again after adding files or changing build settings. When the project has no build log yet, the IDE builds what Run builds once in the background, at low priority (**Building … for code insight** in the status bar, with Cancel), and restarts sourcekit-lsp when it ends; Run then builds on top of it. It skips this while Xcode is using the build folder. Turn it off with **Settings › Build, Execution, Deployment › Compiler › Build Xcode projects in the background for code insight**.
 
 - **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**: needs Xcode 26 or newer. Install it with `brew install slime-studio/tap/sourcekit-xcode-bsp` and run `sourcekit-xcode-bsp init` in the project root; it finds the `.xcworkspace` or `.xcodeproj` itself and targets the iOS Simulator by default (the `platform` field in `buildServer.json`). It is an early release (0.1.x).
 
