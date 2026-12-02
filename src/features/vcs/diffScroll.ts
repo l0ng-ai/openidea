@@ -170,6 +170,47 @@ function loadRatio(fallback = 50): number {
   return fallback;
 }
 
+function verticalWheelPixels(view: EditorView, event: WheelEvent): number {
+  const mode = event.deltaMode;
+  const scale =
+    mode === WheelEvent.DOM_DELTA_LINE
+      ? view.defaultLineHeight
+      : mode === WheelEvent.DOM_DELTA_PAGE
+        ? view.scrollDOM.clientHeight
+        : 1;
+  return event.deltaY * scale;
+}
+
+/** Routes a divider's wheel to its editor so pane synchronization can handle the scroll. */
+export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeScroll?: (event: WheelEvent) => void) {
+  const scroller = view.scrollDOM;
+  const onWheel = (event: WheelEvent) => {
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    beforeScroll?.(event);
+    const mode = event.deltaMode;
+    const x = event.deltaX;
+    const y = verticalWheelPixels(view, event);
+    // Use offsets to avoid stale compositor positions in WebKit's scrollBy.
+    if (x) {
+      const scale =
+        mode === WheelEvent.DOM_DELTA_LINE
+          ? view.defaultCharacterWidth
+          : mode === WheelEvent.DOM_DELTA_PAGE
+            ? scroller.clientWidth
+            : 1;
+      scroller.scrollLeft += x * scale;
+    }
+    if (y) scroller.scrollTop += y;
+  };
+  divider.setAttribute("data-wheel-scroll", "");
+  divider.addEventListener("wheel", onWheel, { passive: false });
+  return () => {
+    divider.removeEventListener("wheel", onWheel);
+    divider.removeAttribute("data-wheel-scroll");
+  };
+}
+
 /**
  * The scroll machinery of a side-by-side diff's panes: added to both editors,
  * attached to their MergeView, and torn down with the diff.
@@ -395,7 +436,6 @@ export class UnalignedPanes implements DiffPanes {
     this.divider.className = "cm-diffDivider";
     // A lone arrow is centred in the divider; a pair keeps to the two edges.
     this.divider.classList.toggle("cm-diffDivider-lone", !!opts.arrows && opts.arrows.toA !== opts.arrows.toB);
-    this.divider.setAttribute("data-wheel-scroll", "");
     this.divider.setAttribute("role", "separator");
     this.divider.setAttribute("aria-orientation", "vertical");
     this.divider.setAttribute("aria-label", "Resize diff panes");
@@ -498,18 +538,13 @@ export class UnalignedPanes implements DiffPanes {
       this.divider.removeEventListener("dblclick", onDblClick);
     });
     // The divider scrolls the right pane (and, when synchronized, through it the left one).
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      this.interruptScroll();
-      this.leadWheel("b");
-      this.passOn("b", e);
-      // Offsets rather than scrollBy, which can leave WebKit's compositor at a stale, unpainted offset.
-      const scroller = mv.b.scrollDOM;
-      scroller.scrollLeft += e.deltaX;
-      scroller.scrollTop += e.deltaY;
-    };
-    this.divider.addEventListener("wheel", onWheel, { passive: false });
-    this.cleanup.push(() => this.divider.removeEventListener("wheel", onWheel));
+    this.cleanup.push(
+      bindDividerWheel(this.divider, mv.b, (event) => {
+        this.interruptScroll();
+        this.leadWheel("b");
+        this.passOn("b", event);
+      }),
+    );
     if (typeof ResizeObserver !== "undefined") {
       this.resize = new ResizeObserver(() => this.schedule());
       this.resize.observe(this.divider);
@@ -615,7 +650,7 @@ export class UnalignedPanes implements DiffPanes {
     const el = view.scrollDOM;
     const to: Side = side === "a" ? "b" : "a";
     const other = this.view(to).scrollDOM;
-    const dy = e.deltaMode === 1 ? e.deltaY * view.defaultLineHeight : e.deltaY;
+    const dy = verticalWheelPixels(view, e);
     const room = dy > 0 ? el.scrollHeight - el.clientHeight - el.scrollTop : el.scrollTop;
     const scroll = (by: number, dir: number) => {
       const before = other.scrollTop;
