@@ -79,9 +79,9 @@ export function syntaxDecorationSet(doc: EditorState["doc"], marks: readonly Syn
   const built: CmRange<Decoration>[] = [];
   const seen = new Set<string>();
   for (const mark of marks) {
-    if (!Object.hasOwn(SYNTAX_TOKEN_CLASS, mark.token)) continue;
-    const cls = SYNTAX_TOKEN_CLASS[mark.token];
     const foreground = foregroundStyle(mark.token);
+    if (!foreground && !Object.hasOwn(SYNTAX_TOKEN_CLASS, mark.token)) continue;
+    const cls = SYNTAX_TOKEN_CLASS[mark.token];
     if ((!cls && !foreground) || mark.plugin.length === 0 || mark.plugin.length > 200) continue;
     let from: number;
     let to: number;
