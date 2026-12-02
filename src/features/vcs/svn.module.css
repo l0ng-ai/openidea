@@ -44,3 +44,84 @@
   margin: 0;
   color: var(--danger);
 }
+
+.modeTabs {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.inlineRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.eligibleList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 220px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control, 4px);
+}
+
+.eligibleRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control, 4px);
+  font-size: var(--fs-ui);
+  cursor: pointer;
+}
+
+.eligibleRow:hover {
+  background: var(--bg-hover, var(--bg-button));
+}
+
+.badge {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+
+.metaCell {
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+.path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.emptyBox {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-3);
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+}
+
+.logBox {
+  max-height: 140px;
+  overflow: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-control, 4px);
+  background: var(--bg-field, var(--bg-button));
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  white-space: pre-wrap;
+  color: var(--fg-secondary);
+}

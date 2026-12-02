@@ -33,6 +33,7 @@ import {
 } from "./spring/editor";
 import { endpointEditorExtension, OPEN_ENDPOINT, openEndpoint } from "./endpoints";
 import type { EndpointEntry } from "@/workbench/contributions";
+import { registerPhpEndpointProvider } from "./php/routeIndex";
 import { registerPythonEndpointProvider } from "./python/routeIndex";
 import { registerSpringEndpointProvider } from "./spring/routeIndex";
 import {
@@ -147,6 +148,7 @@ export function activate(): () => void {
   const disposers = [
     registerSpringEndpointProvider(),
     registerPythonEndpointProvider(),
+    registerPhpEndpointProvider(),
     registerFeignNavigation(),
     registerVariableNavigation(),
     registerUrlNavigation(),
