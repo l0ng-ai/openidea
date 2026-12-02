@@ -8517,7 +8517,6 @@
   "Execute branch operations on all repositories": "Выполнять операции с ветками во всех репозиториях",
   "Only applies to projects with several Git repositories.": "Применяется только к проектам с несколькими репозиториями Git.",
   "Up to date with {upstream}": "Актуально относительно {upstream}",
-  "Highlight occurrences of selected text": "Подсвечивать вхождения выделенного текста",
   "Some shortcuts are already used by another app": "Некоторые сочетания клавиш уже используются другим приложением",
   "These shortcuts never reach the IDE: {shortcuts}. Open Keymap to reassign them.": "Эти сочетания клавиш не передаются в IDE: {shortcuts}. Откройте раскладку клавиатуры, чтобы переназначить их.",
   "Open Keymap": "Открыть раскладку клавиатуры",

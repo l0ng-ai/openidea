@@ -84,6 +84,8 @@ Xcode 和 Command Line Tools 自带的 `clangd` 不运行 clang-tidy。如果项
 
 没有已保存的配置也没有启用的预设时，IDE 使用项目中所有含 `CMakeCache.txt` 的子目录；一个都没有时使用 `build/`。
 
+**重新加载 CMake 项目**（在 **构建 › CMake**、“查找操作”和标题栏的 CMake 配置切换器中）会重新配置当前配置，刷新其目标和 `compile_commands.json`。**重置缓存并重新加载 CMake 项目** 会先删除构建目录中的 `CMakeCache.txt` 和 `CMakeFiles`。配置输出显示在运行窗口中。
+
 #### CMake 配置
 
 要自己控制构建目录，可在 **设置 › 构建、执行、部署 › CMake** 中添加配置。页面布局与 CLion 相同：同一个列表包含已保存的配置和预设，提供 **添加**、**移除**、**复制**（<kbd>Ctrl+D</kbd>）、**上移**、**下移**。每个配置包含：
