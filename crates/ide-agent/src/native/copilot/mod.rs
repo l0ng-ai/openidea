@@ -68,7 +68,7 @@ pub(crate) fn connect(
 ) -> std::io::Result<Peer> {
     let launch_args = spec.args.clone();
     attach_with_args(client, launch_args, |events| {
-        let command = super::newest_install(&spec.command);
+        let command = super::newest_install(spec.executable());
         let args = headless_args(&spec.args);
         Peer::spawn_framed(&command, &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
     })

@@ -125,6 +125,7 @@ for line in sys.stdin:
         name: "Codex".into(),
         driver: crate::provider::Driver::Codex,
         command: script.to_string_lossy().into_owned(),
+        managed_cli: None,
         args: Vec::new(),
         additional_args_len: 0,
         env: Vec::new(),

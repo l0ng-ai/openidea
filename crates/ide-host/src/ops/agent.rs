@@ -5,14 +5,14 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent,
-    AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides,
-    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
-    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
+    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
+    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
+    AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
+    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
+    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
+    AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
     InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
     McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult,
     RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
@@ -611,6 +611,35 @@ pub async fn agent_cli_update_check(
     request: RequestId,
 ) -> IdeResult<AgentCliUpdateResult> {
     cli_update(host, window, provider, None, request).await
+}
+
+/// Installs a missing built-in CLI on the project host using the command shown in Agent Setup.
+#[command(trust = trusted)]
+pub async fn agent_cli_install(
+    host: &Host,
+    window: &str,
+    provider: String,
+    approved_command: String,
+    request: RequestId,
+) -> IdeResult<AgentCliInstallResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
+    let result = blocking(move || {
+        let _installing = installing;
+        let result = project.agents.cli_install(&provider, &approved_command, &cancel)?;
+        if result == AgentCliInstallResult::Installed {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
+    })
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Installs the exact version offered if the selected installation still matches.
@@ -2823,6 +2852,7 @@ ide_command::domain!(
     agent_cancel,
     agent_context_usage,
     agent_changes,
+    agent_cli_install,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,
