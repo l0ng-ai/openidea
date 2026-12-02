@@ -168,6 +168,129 @@ describe("blocking prompt keyboard ownership", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("filters the candidates as the query is typed, and Enter acts on the first match", async () => {
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({
+        title: "Go to Route",
+        multiple: false,
+        filter: true,
+        filterPlaceholder: "Search routes",
+        items: [
+          { key: "a", label: "GET /users" },
+          { key: "b", label: "POST /orders" },
+          { key: "c", label: "GET /orders" },
+        ],
+        signal: signal(),
+      });
+    });
+    const field = screen.getByRole("textbox", { name: "Search routes" });
+    // Typing narrows the list; the rows that no longer match leave the listbox.
+    fireEvent.change(field, { target: { value: "orders" } });
+    const options = screen.getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["POST /orders", "GET /orders"]);
+    // Enter takes the first match, without a second click on the list.
+    await act(async () => press(field, "Enter", "Enter"));
+    await expect(result).resolves.toEqual(["b"]);
+  });
+
+  it("moves the selection with the arrows from inside the filter field", async () => {
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({
+        title: "Go to Route",
+        multiple: false,
+        filter: true,
+        items: [
+          { key: "a", label: "GET /users" },
+          { key: "b", label: "POST /orders" },
+        ],
+        signal: signal(),
+      });
+    });
+    // The field keeps the focus, so the arrows have to move the list from there; the list itself
+    // is not focusable when a filter is shown.
+    const field = screen.getByRole("textbox", { name: "Go to Route" });
+    await act(async () => press(field, "ArrowDown", "ArrowDown"));
+    await act(async () => press(field, "Enter", "Enter"));
+    await expect(result).resolves.toEqual(["b"]);
+  });
+
+  it("says nothing matches when the query hides every item", async () => {
+    act(() => {
+      void pickItems({
+        title: "Go to Route",
+        multiple: false,
+        filter: true,
+        items: [{ key: "a", label: "GET /users" }],
+        signal: signal(),
+      });
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "Go to Route" }), { target: { value: "zzz" } });
+    expect(screen.getByText("Nothing matches the filter")).toBeTruthy();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+
+  it("keeps a checked item that the query hides, and returns it on OK", async () => {
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({
+        title: "Pick",
+        multiple: true,
+        filter: true,
+        items: [
+          { key: "a", label: "Alpha" },
+          { key: "b", label: "Beta" },
+        ],
+        signal: signal(),
+      });
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Alpha" }));
+    // Narrowing the list must not silently drop the choice made before it.
+    fireEvent.change(screen.getByRole("textbox", { name: "Pick" }), { target: { value: "Beta" } });
+    expect(screen.queryAllByRole("option")).toHaveLength(1);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "OK" })));
+    await expect(result).resolves.toEqual(["a"]);
+  });
+
+  it("shows the filter field on a long list without being asked, and not on a short one", async () => {
+    act(() => {
+      void pickItems({
+        title: "Many",
+        multiple: false,
+        // No `filter`: a list this long gets the field on its own, which is what makes an
+        // existing plugin's unfilterable pick searchable without any API change.
+        items: Array.from({ length: 20 }, (_, i) => ({ key: `k${i}`, label: `Route ${i}` })),
+        signal: signal(),
+      });
+    });
+    const field = screen.getByRole("textbox", { name: "Many" });
+    fireEvent.change(field, { target: { value: "Route 17" } });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Route 17"]);
+    await act(async () => press(field, "Escape", "Escape"));
+  });
+
+  it("leaves a short list unfiltered so the arrows keep working as before", async () => {
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({
+        title: "Few",
+        multiple: false,
+        items: [
+          { key: "a", label: "Alpha" },
+          { key: "b", label: "Beta" },
+        ],
+        signal: signal(),
+      });
+    });
+    // No field, no filter: the list is the one that has to take the focus.
+    expect(screen.queryByRole("textbox")).toBeNull();
+    const list = screen.getByRole("listbox", { name: "Few" });
+    await act(async () => press(list, "ArrowDown", "ArrowDown"));
+    await act(async () => press(list, "Enter", "Enter"));
+    await expect(result).resolves.toEqual(["b"]);
+  });
+
   it("preserves multiple-choice selection and confirmation", async () => {
     let result!: Promise<string[] | null>;
     act(() => {

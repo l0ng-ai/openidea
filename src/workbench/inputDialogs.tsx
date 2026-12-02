@@ -7,7 +7,7 @@
  *
  * Rendered by `InputDialogsHost` (in `OverlayHost`).
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
 import { registerHostPathChooser, type HostPathOptions } from "@/platform/choosePath";
 import { t, tx, VerbatimTextContext } from "@/platform/i18n";
@@ -15,6 +15,8 @@ import { call, commands, isErrorKind, type FileEntry } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { Checkbox, Dialog, Given, Icon, IconButton, Input, List, T } from "@/ui";
+import { fuzzyMatch } from "@/ui/match";
+import { listNavigate } from "@/ui/List";
 import { confirm } from "./messages";
 import styles from "./inputDialogs.module.css";
 
@@ -59,7 +61,27 @@ export interface PickItemsOptions {
   signal?: AbortSignal;
   /** Title, text and labels come from outside the IDE (a plugin) and are shown as written. */
   verbatim?: boolean;
+  /**
+   * Show a filter field above the list, where typing narrows the candidates and the arrows move
+   * the selection. Off by default: a caller that passes a handful of fixed items gets the plain
+   * list it always had, with the arrows and Enter doing what they did.
+   */
+  filter?: boolean;
+  /** The filter field's placeholder; only read with `filter`. */
+  filterPlaceholder?: string;
+  /**
+   * Show the filter field only when there are at least this many items. Ignored when `filter` is
+   * set, since that asks for it outright.
+   */
+  filterFrom?: number;
 }
+
+/**
+ * A plain `pick` is a list you arrow through, which is fine for a handful of choices and
+ * unworkable above a screenful. Rather than give plugins a second entry point, the field appears
+ * once the list is long enough to need it.
+ */
+const FILTER_FROM = 15;
 
 type Request =
   | { kind: "prompt"; id: number; options: PromptInputOptions; resolve: (v: string | null) => void }
@@ -287,17 +309,50 @@ function ChooseDialog({ options, done }: { options: ChooseItemOptions; done: (v:
 function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: string[] | null) => void }) {
   const [active, setActive] = useState(0);
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [query, setQuery] = useState("");
+  // A long list gets the field without asking; a short one keeps the arrows-only behaviour every
+  // existing caller has, so nothing changes for a dialog with five choices.
+  const filtering = options.filter ?? options.items.length >= (options.filterFrom ?? FILTER_FROM);
   const toggle = (key: string) =>
     setChecked((prev) => {
       const next = new Set(prev);
       if (!next.delete(key)) next.add(key);
       return next;
     });
+  // A filtered pick keeps every item reachable by typing, so a checked item that the current
+  // query hides is still returned; `picked` therefore reads `options.items`, not `items`.
+  const items = useMemo(() => {
+    if (!filtering || !query.trim()) return options.items;
+    const q = query.trim();
+    return options.items.filter((i) => fuzzyMatch(i.label, q) || (i.description && fuzzyMatch(i.description, q)));
+  }, [filtering, options.items, query]);
+  // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
+  // Reset from the change that causes it rather than from an effect, which would render twice.
+  const narrow = (value: string) => {
+    setQuery(value);
+    setActive(0);
+  };
   const picked = options.multiple ? options.items.filter((i) => checked.has(i.key)).map((i) => i.key) : [];
-  const activeKey = options.items[active]?.key;
+  const activeKey = items[active]?.key;
   const confirm = () => {
     if (options.multiple) return done(picked);
     if (activeKey !== undefined) done([activeKey]);
+  };
+  // With a filter field the rows are not focusable, so the keys a list would handle arrive here.
+  const onFilterKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "PageDown" || e.key === "PageUp") {
+      e.preventDefault();
+      const next = listNavigate(e.key, { items, active, wrap: false });
+      if (next !== null) setActive(next);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      confirm();
+      return;
+    }
+    // Escape must reach the dialog, which cancels; every other key stays in the field.
+    if (e.key !== "Escape") e.stopPropagation();
   };
   return (
     <Dialog
@@ -317,11 +372,24 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       ]}
     >
       <div className={styles.form}>
+        {filtering && (
+          <Input
+            data-autofocus
+            className={styles.filterInput}
+            aria-label={options.filterPlaceholder ?? options.title}
+            placeholder={options.filterPlaceholder}
+            value={query}
+            onChange={(e) => narrow(e.target.value)}
+            onKeyDown={onFilterKeyDown}
+          />
+        )}
         <List
-          items={options.items}
+          items={items}
           getKey={(item) => item.key}
           activeIndex={active}
           onActiveChange={setActive}
+          // With a filter field the focus belongs to it; the rows still respond to the mouse.
+          focusable={!filtering}
           onActivate={(item, _index, e) => {
             if (!options.multiple) return done([item.key]);
             if (e.type === "keydown") toggle(item.key);
@@ -331,7 +399,7 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
           aria-label={options.title}
           empty={
             <div className={styles.hint}>
-              <T>Nothing to choose from</T>
+              {filtering && query.trim() ? <T>Nothing matches the filter</T> : <T>Nothing to choose from</T>}
             </div>
           }
           renderItem={(item, state) => (
