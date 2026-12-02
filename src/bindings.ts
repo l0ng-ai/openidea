@@ -10773,7 +10773,7 @@ export type InlayHint = {
 /**  Editor › Inlay Hints. */
 export type InlayHintsSettings = {
 	types?: boolean,
-	/**  Inferred variable types from the JavaScript and TypeScript servers (off, as in WebStorm). */
+	/**  Inferred variable and field types from the JavaScript and TypeScript servers (on, as in WebStorm). */
 	jsTsTypes?: boolean,
 	parameters?: boolean,
 	/**  Hints of other kinds (chaining, closing labels…). */

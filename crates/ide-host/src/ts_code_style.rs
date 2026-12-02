@@ -2,7 +2,7 @@
 //! servers' `typescript.format.*` / `typescript.preferences.*` settings (`javascript.*` for
 //! JavaScript and JSX). tsserver applies them to Reformat Code and to the code it writes:
 //! quick fixes, auto-imports, refactorings and organize imports.
-//! Editor › Inlay Hints › JavaScript and TypeScript types as their variable type hint preference.
+//! Editor › Inlay Hints › JavaScript and TypeScript types as their variable and field type hint preferences.
 
 use ide_core::editor_settings::LanguageCodeStyle;
 use ide_core::settings::Settings;
@@ -58,17 +58,18 @@ pub fn configure(cfg: &mut LanguageServerConfig, server_root: &Path, settings: &
     cfg.settings = Some(merged);
 }
 
-/// Turns the servers' inferred variable type hints on only while Editor › Inlay Hints shows
-/// types and JavaScript and TypeScript types; WebStorm leaves them off, and they can run to a
-/// whole object type. Sent either way, so turning them off reaches a running server; the
-/// server's own settings win.
+/// The servers' inferred variable and field type hints, on while Editor › Inlay Hints shows types
+/// and JavaScript and TypeScript types (both on by default, as in WebStorm). Sent either way, so a
+/// change reaches a running server; the server's own settings win.
 pub fn configure_inlay_hints(cfg: &mut LanguageServerConfig, settings: &Settings) {
     let inlay = &settings.editor.inlay;
     let on = inlay.types && inlay.js_ts_types;
     // vtsls reads VS Code's names, typescript-language-server tsserver's.
     let hints = match cfg.name.as_str() {
-        "vtsls" => json!({ "variableTypes": { "enabled": on } }),
-        "typescript-language-server" => json!({ "includeInlayVariableTypeHints": on }),
+        "vtsls" => json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } }),
+        "typescript-language-server" => {
+            json!({ "includeInlayVariableTypeHints": on, "includeInlayPropertyDeclarationTypeHints": on })
+        }
         _ => return,
     };
     let mut merged = json!({ "typescript": { "inlayHints": hints }, "javascript": { "inlayHints": hints } });
@@ -247,29 +248,60 @@ mod tests {
             configure_inlay_hints(&mut cfg, &settings);
             cfg.settings
         };
-        // Off by default, as in WebStorm, and sent so that a running server turns them off.
-        let off = json!({ "variableTypes": { "enabled": false } });
-        assert_eq!(
-            hints("vtsls", true, false, None),
-            Some(json!({ "typescript": { "inlayHints": off }, "javascript": { "inlayHints": off } }))
-        );
-        let on = json!({ "variableTypes": { "enabled": true } });
+        let vtsls =
+            |on: bool| json!({ "variableTypes": { "enabled": on }, "propertyDeclarationTypes": { "enabled": on } });
+        // On by default, as in WebStorm.
+        assert!(Settings::default().editor.inlay.js_ts_types);
         assert_eq!(
             hints("vtsls", true, true, None),
-            Some(json!({ "typescript": { "inlayHints": on }, "javascript": { "inlayHints": on } }))
+            Some(json!({ "typescript": { "inlayHints": vtsls(true) }, "javascript": { "inlayHints": vtsls(true) } }))
+        );
+        // Sent when off too, so that a running server turns them off.
+        assert_eq!(
+            hints("vtsls", true, false, None),
+            Some(json!({ "typescript": { "inlayHints": vtsls(false) }, "javascript": { "inlayHints": vtsls(false) } }))
         );
         // Type hints off as a whole: none asked for.
-        assert_eq!(hints("vtsls", false, true, None).unwrap()["typescript"]["inlayHints"], off);
+        assert_eq!(hints("vtsls", false, true, None).unwrap()["typescript"]["inlayHints"], vtsls(false));
         let tls = hints("typescript-language-server", true, true, None).unwrap();
-        assert_eq!(tls["javascript"]["inlayHints"], json!({ "includeInlayVariableTypeHints": true }));
+        assert_eq!(
+            tls["javascript"]["inlayHints"],
+            json!({ "includeInlayVariableTypeHints": true, "includeInlayPropertyDeclarationTypeHints": true })
+        );
         // The server's own settings win, and keep their other keys.
         let own = json!({ "typescript": { "inlayHints": { "variableTypes": { "enabled": true }, "x": 1 } } });
         let s = hints("vtsls", true, false, Some(own)).unwrap();
-        assert_eq!(s["typescript"]["inlayHints"], json!({ "variableTypes": { "enabled": true }, "x": 1 }));
-        assert_eq!(s["javascript"]["inlayHints"], off);
+        assert_eq!(
+            s["typescript"]["inlayHints"],
+            json!({ "variableTypes": { "enabled": true }, "propertyDeclarationTypes": { "enabled": false }, "x": 1 })
+        );
+        assert_eq!(s["javascript"]["inlayHints"], vtsls(false));
         // Other servers (Rust, Kotlin, ESLint…) keep their own defaults.
         assert_eq!(hints("rust-analyzer", true, false, None), None);
         assert_eq!(hints("eslint", true, false, None), None);
+    }
+
+    /// The bundled language definitions leave the switch's keys to it: a value there would win.
+    #[test]
+    fn bundled_settings_leave_type_hints_to_the_switch() {
+        let reg = ide_language::LanguageRegistry::load(None).unwrap();
+        for language in ["typescript", "javascript", "typescriptreact", "javascriptreact", "vue"] {
+            let Some(lang) = reg.get(&ide_core::LanguageId::new(language)) else { continue };
+            for server in lang.language_servers.iter().filter(|s| SERVERS.contains(&s.name.as_str())) {
+                let mut settings = Settings::default();
+                settings.editor.inlay.js_ts_types = false;
+                let mut cfg = server.clone();
+                configure_inlay_hints(&mut cfg, &settings);
+                let s = cfg.settings.unwrap();
+                for section in ["typescript", "javascript"] {
+                    let hints = &s[section]["inlayHints"];
+                    let off = hints
+                        .get("includeInlayVariableTypeHints")
+                        .map_or_else(|| hints["variableTypes"]["enabled"] == json!(false), |v| v == &json!(false));
+                    assert!(off, "{language} / {}: {hints}", server.name);
+                }
+            }
+        }
     }
 
     #[test]

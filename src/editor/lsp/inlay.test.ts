@@ -193,6 +193,9 @@ describe("inlay hints", () => {
     expect(el.textContent).toHaveLength(MAX_LABEL_LENGTH);
     expect(el.textContent).toBe(`${long.slice(0, MAX_LABEL_LENGTH - 1)}…`);
     expect(el.title).toBe(long);
+    // The server's tooltip stays, below the full label.
+    const withTooltip = editorWith([{ ...hint, label: long, parts: [], tooltip: "Inferred type" }]);
+    expect(withTooltip.dom.querySelector<HTMLElement>(".cm-lsp-inlay")!.title).toBe(`${long}\n\nInferred type`);
     // A short label is shown whole, with no hover text of its own.
     const short = editorWith([{ ...hint, label: ": number", parts: [] }]).dom.querySelector<HTMLElement>(
       ".cm-lsp-inlay",
@@ -209,6 +212,8 @@ describe("inlay hints", () => {
     expect(el.textContent).toHaveLength(MAX_LABEL_LENGTH);
     expect(el.querySelector(".cm-lsp-inlay-part")!.textContent).toBe("Foo");
     expect(el.title).toBe(`: Foo${tail}`);
+    // The navigable part keeps its tooltip, below the full label.
+    expect(el.querySelector<HTMLElement>(".cm-lsp-inlay-part")!.title).toBe(`: Foo${tail}\n\nstruct Foo`);
   });
 
   it("truncates across parts at exactly the maximum length", () => {

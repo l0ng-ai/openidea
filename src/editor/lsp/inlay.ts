@@ -101,13 +101,15 @@ class InlayWidget extends WidgetType {
     if (this.hint.paddingLeft) el.classList.add("cm-lsp-inlay-pl");
     if (this.hint.paddingRight) el.classList.add("cm-lsp-inlay-pr");
     const parts = this.hint.parts ?? [];
+    const cut = this.hint.label.length > MAX_LABEL_LENGTH;
     if (parts.some((p) => p.location || p.tooltip)) {
       const shown = truncateParts(parts.map((p) => p.value));
       for (const [i, value] of shown.entries()) {
         const part = parts[i]!;
         const span = document.createElement("span");
         span.textContent = value;
-        if (part.tooltip) span.title = part.tooltip;
+        // A part's own tooltip hides the hint's: put the full label above it when the label is cut.
+        if (part.tooltip) span.title = cut ? `${this.hint.label}\n\n${part.tooltip}` : part.tooltip;
         if (part.location) {
           span.className = "cm-lsp-inlay-part";
           const loc = part.location;
@@ -138,8 +140,9 @@ class InlayWidget extends WidgetType {
         void gotoTargets(view, "typeDefinition", offset);
       });
     }
-    if (this.hint.tooltip) el.title = this.hint.tooltip;
-    else if (this.hint.label.length > MAX_LABEL_LENGTH) el.title = this.hint.label;
+    // A cut label shows in full on hover, above the server's own tooltip.
+    const title = [cut ? this.hint.label : "", this.hint.tooltip ?? ""].filter(Boolean).join("\n\n");
+    if (title) el.title = title;
     el.setAttribute("aria-hidden", "true");
     el.addEventListener("contextmenu", (e) => {
       e.preventDefault();
