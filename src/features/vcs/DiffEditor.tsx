@@ -136,6 +136,7 @@ import {
 import { baseName, effectiveKind, stripSlash } from "./model";
 import { errorMessage, logConsole, readWorkingText, runOp, saveAll } from "./ops";
 import { annotateLabel, refreshNow, repoOf, useVcs } from "./store";
+import { hasIndex } from "./staging";
 import styles from "./DiffEditor.module.css";
 
 /** Commands of the focused diff viewer (diff.* actions, vcs.nextChange / prevChange). */
@@ -1855,7 +1856,8 @@ function TwoPaneDiff({
       : null;
   const canStage = indexSide
     ? canStageIndex
-    : editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root;
+    : // Git's index: a working copy of another system has none.
+      editableB && isWorktree(right) && left.type === "rev" && !!useVcs.getState().root && hasIndex(path);
   const hasSource = !!source;
 
   const paneTitle = (s: DiffSide): PaneTitle => {

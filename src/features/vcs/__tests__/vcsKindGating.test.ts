@@ -6,12 +6,13 @@ import { gitMenuItems, vcsMenuLabel } from "@/workbench/contributions";
 import { registerVcsActions } from "../actions";
 import { actionRows } from "../branches";
 import { registerHistoryActions } from "../historyActions";
+import { registerLogPaneActions } from "../logPaneActions";
 
 const GIT = { vcsAvailable: true, vcsKind: "git", vcsAnyGit: true };
 const SVN = { vcsAvailable: true, vcsKind: "subversion", vcsAnyGit: false };
 
 function withActions(run: () => void) {
-  const off = [registerVcsActions(), registerHistoryActions()];
+  const off = [registerVcsActions(), registerHistoryActions(), registerLogPaneActions()];
   try {
     run();
   } finally {
@@ -45,9 +46,21 @@ describe("the Git feature's actions for a Subversion working copy", () => {
         "vcs.unstageGutterChange",
         "vcs.revertResolved",
         "vcs.log.cherryPick",
+        // Review #2: Git patches, Compare with Branch, History for Selection.
+        "vcs.createPatch",
+        "vcs.copyPatch",
+        "vcs.applyPatch",
+        "vcs.applyPatchFromClipboard",
+        "vcs.log.createPatch",
+        "vcs.log.changes.createPatch",
+        "vcs.log.changes.copyPatch",
+        "vcs.log.changes.apply",
+        "vcs.compareWithBranch",
+        "vcs.showHistoryForSelection",
       ];
       for (const id of gitOnly) {
         const action = getAction(id);
+        expect(action, id).toBeDefined();
         if (!action) continue;
         expect(isActionVisible(action, SVN), id).toBe(false);
         expect(isActionEnabled(action, SVN), id).toBe(false);

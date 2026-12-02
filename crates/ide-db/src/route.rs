@@ -165,6 +165,17 @@ impl DbManager {
             .collect()
     }
 
+    /// Snapshot an existing connection without allocating a slot or opening a route.
+    pub(super) fn connected_pool(&self, id: &str) -> IdeResult<Arc<Pool>> {
+        self.pools
+            .lock()
+            .get(id)
+            .and_then(|slot| slot.value.get())
+            .filter(|connection| !connection.is_closed())
+            .map(|connection| connection.pool.clone())
+            .ok_or_else(|| IdeError::invalid("Connect the data source in the Database tool window first"))
+    }
+
     pub async fn pool(&self, id: &str) -> IdeResult<Arc<Pool>> {
         Ok(self.connection(id).await?.pool)
     }

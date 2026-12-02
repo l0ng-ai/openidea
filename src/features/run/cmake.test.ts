@@ -4,7 +4,7 @@ import { setContext } from "@/platform/context";
 import type { RunConfig } from "@/platform/ipc";
 import { provideNotificationService } from "@/workbench/contributions";
 import { validateConfig } from "./configs";
-import { cmakeBuildId, isCMakeBuild } from "./cmake";
+import { cmakeBuildId, isCMakeBuild, NEEDS_CONFIGURE, reloadCMakeProjects } from "./cmake";
 import { runBeforeLaunch, taskLabel } from "./beforeLaunch";
 import { resetRuns, startRun, useRun } from "./store";
 
@@ -103,4 +103,20 @@ it("validates target build prerequisites while allowing a generic project build"
   expect(
     validateConfig({ ...app, beforeLaunch: [{ kind: "build", target: "" }] }, configs).beforeLaunch,
   ).toBeUndefined();
+});
+
+it("configures once the build directories CMake never described, as CLion reloads the project", () => {
+  const start = vi.fn(async () => null);
+  const stale = {
+    ...config("cmake:profile:configure", "cmake", ["--preset", "dev"]),
+    params: { [NEEDS_CONFIGURE]: "true" },
+  };
+  const configs = [stale, config("cmake:profile:build", "cmake", ["--build", "out"])];
+  reloadCMakeProjects("/reload", configs, start);
+  reloadCMakeProjects("/reload", configs, start);
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(start).toHaveBeenCalledWith(stale);
+  // Another command (a profile switch, edited options) is tried again.
+  reloadCMakeProjects("/reload", [{ ...stale, args: ["--preset", "release"] }], start);
+  expect(start).toHaveBeenCalledTimes(2);
 });

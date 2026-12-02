@@ -431,6 +431,9 @@ pub struct AgentImage {
     /// Base64, without a `data:` prefix.
     pub data: String,
     pub name: Option<String>,
+    /// The `[Image #n]` label in the prompt text for an inline attachment.
+    #[specta(optional)]
+    pub inline_number: Option<u32>,
 }
 
 impl AgentImage {
