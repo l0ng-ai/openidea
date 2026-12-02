@@ -12448,6 +12448,8 @@ export type LocatedTool = {
 export type LocatedTools = {
 	tools: LocatedTool[],
 	compileDir: IpcPath,
+	/**  macOS SDK for `clang -isysroot`; absent off macOS or when no SDK is installed. */
+	macosSysroot: IpcPath | null,
 };
 
 /**
