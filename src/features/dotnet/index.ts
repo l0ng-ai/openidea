@@ -15,6 +15,14 @@ import {
   searchPackages,
   selectDotnet,
 } from "./store";
+import {
+  addProjectReference,
+  addProjectsToSolution,
+  cancelDotnetEdit,
+  editItems,
+  removeProjectFromSolution,
+  removeProjectReference,
+} from "./edit";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { activateTree } from "./tree";
 
@@ -40,7 +48,56 @@ export function activate() {
         when: "projectOpen",
         run: () => reloadDotnet(),
       },
-      { id: "dotnet.cancel", title: "Cancel .NET Operation", category: "Build", run: () => cancelDotnet() },
+      {
+        id: "dotnet.cancel",
+        title: "Cancel .NET Operation",
+        category: "Build",
+        run: () => {
+          cancelDotnet();
+          cancelDotnetEdit();
+        },
+      },
+      // #7421: solution and project-reference edits; the Project view menu passes the paths.
+      {
+        id: "dotnet.solution.addProject",
+        title: "Add Existing Project to Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; projects?: string[] };
+          return addProjectsToSolution(a.solution, a.projects);
+        },
+      },
+      {
+        id: "dotnet.solution.removeProject",
+        title: "Remove Project from Solution",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { solution: string; project: string };
+          return removeProjectFromSolution(a.solution, a.project);
+        },
+      },
+      {
+        id: "dotnet.project.addReference",
+        title: "Add Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference?: string };
+          return addProjectReference(a.project, a.reference);
+        },
+      },
+      {
+        id: "dotnet.project.removeReference",
+        title: "Remove Project Reference",
+        category: "Build",
+        hidden: true,
+        run: ({ arg }) => {
+          const a = arg as { project: string; reference: string };
+          return removeProjectReference(a.project, a.reference);
+        },
+      },
       {
         id: "dotnet.select",
         title: "Select .NET Project",
@@ -127,6 +184,7 @@ export function activate() {
           { kind: "action", action: "dotnet.build", arg: path },
           { kind: "action", action: "dotnet.restore", arg: path },
           { kind: "action", action: "dotnet.clean", arg: path },
+          ...editItems(path),
         ];
       },
     }),

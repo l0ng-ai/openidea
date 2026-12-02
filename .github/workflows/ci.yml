@@ -370,6 +370,9 @@ jobs:
           node-version: 22
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      # src/features/dotnet/edit.test.ts runs the real `dotnet sln` / `dotnet add reference`.
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: 10.0.x }
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint

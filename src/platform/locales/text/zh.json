@@ -11985,5 +11985,21 @@
   "Product Name:": "产品名称:",
   "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore": "只能使用字母、数字、空格、连字符和下划线，并以字母、数字或下划线开头",
   "iOS": "iOS",
-  "macOS": "macOS"
+  "macOS": "macOS",
+  "Add Existing Project": "添加现有项目",
+  "Could not add the project to the solution": "无法将项目添加到解决方案",
+  "Could not remove the project from the solution": "无法从解决方案中移除项目",
+  "Add Project Reference": "添加项目引用",
+  "Could not add the project reference": "无法添加项目引用",
+  "Could not remove the project reference": "无法移除项目引用",
+  "Add Existing Project…": "添加现有项目…",
+  "Add Project Reference…": "添加项目引用…",
+  "Remove Project Reference": "移除项目引用",
+  "Remove from Solution": "从解决方案中移除",
+  "Add Existing Project to Solution": "将现有项目添加到解决方案",
+  "Remove Project from Solution": "从解决方案中移除项目",
+  "Remove from Solution '{name}'": "从解决方案 '{name}' 中移除",
+  "The project was not added to the solution": "项目未添加到解决方案",
+  "The solution already contains a project with the same name as {names}.": "解决方案中已有与 {names} 同名的项目。",
+  "Language server updates are available": "语言服务器有可用更新"
 }
