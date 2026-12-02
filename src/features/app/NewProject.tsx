@@ -144,14 +144,73 @@ function initialLocation(): string {
   return root ? root.slice(0, Math.max(root.lastIndexOf("/"), 1)) : "";
 }
 
-/** Generators in list order, with a heading per group. */
+/** The list entry standing for every Xcode template (generators with `platforms`). */
+const XCODE_ENTRY = "xcode";
+/** Tabs of the Xcode Project chooser, in order. */
+const APPLE_PLATFORMS: readonly { id: string; label: string }[] = [
+  { id: "multiplatform", label: "Multiplatform" },
+  { id: "ios", label: "iOS" },
+  { id: "macos", label: "macOS" },
+];
+const isXcodeTemplate = (g: GeneratorInfo | null | undefined) => !!g && g.platforms.length > 0;
+
+/**
+ * Generators in list order, with a heading per group. The Xcode templates are one entry, where
+ * the first of them is, that opens the template chooser.
+ */
 function groupedEntries(catalog: readonly GeneratorInfo[], query: string) {
   const q = query.trim().toLowerCase();
   const matches = (g: GeneratorInfo) =>
     !q || g.name.toLowerCase().includes(q) || g.group.toLowerCase().includes(q) || g.id.includes(q);
+  const xcodeMatches = !q || ["xcode", "ios", "macos", "apple"].some((w) => w.includes(q) || q.includes(w));
   const groups = new Map<string, GeneratorInfo[]>();
-  for (const g of catalog) if (matches(g)) groups.set(g.group, [...(groups.get(g.group) ?? []), g]);
+  let xcodeListed = false;
+  for (const g of catalog) {
+    let entry: GeneratorInfo | null = g;
+    if (isXcodeTemplate(g)) {
+      entry =
+        xcodeListed || !(xcodeMatches || matches(g))
+          ? null
+          : { ...g, id: XCODE_ENTRY, name: "Xcode Project", icon: "project-apple-app" };
+      xcodeListed ||= entry !== null;
+    } else if (!matches(g)) entry = null;
+    if (entry) groups.set(g.group, [...(groups.get(g.group) ?? []), entry]);
+  }
   return [...groups];
+}
+
+const REMEMBERED_KEY = "openidea.newProject.remembered";
+
+/** Values of `remember` fields from the last project that had them, by field id. */
+function rememberedValues(): Values {
+  try {
+    const v = JSON.parse(localStorage.getItem(REMEMBERED_KEY) ?? "{}") as unknown;
+    return v && typeof v === "object" ? (v as Values) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRemembered(fields: readonly Field[], values: Values) {
+  const kept = { ...rememberedValues() };
+  for (const f of fields) if (f.remember && f.id in values) kept[f.id] = values[f.id] ?? "";
+  try {
+    localStorage.setItem(REMEMBERED_KEY, JSON.stringify(kept));
+  } catch {
+    // Not kept: the next project starts from the defaults.
+  }
+}
+
+/** Why `name` does not match the generator's `namePattern`, or null. */
+function namePatternError(pattern: string | null | undefined, name: string): string | null {
+  if (!pattern) return null;
+  try {
+    return new RegExp(pattern, "u").test(name.trim())
+      ? null
+      : "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore";
+  } catch {
+    return null;
+  }
 }
 
 const NO_VALUES: Values = {};
@@ -250,6 +309,10 @@ export function NewProjectDialog({
   const [catalog, setCatalog] = useState<GeneratorInfo[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [selected, setSelected] = useState("empty");
+  /** The Xcode Project chooser: its tab, and whether the template's options are shown. */
+  const [platform, setPlatform] = useState("ios");
+  const [xcodeStep, setXcodeStep] = useState<"template" | "options">("template");
+  const [templateFilter, setTemplateFilter] = useState("");
   const [query, setQuery] = useState("");
   const [name, setName] = useState(DEFAULT_NAME);
   /** Until the user types a name, it follows the first free `untitled…` in the location. */
@@ -304,7 +367,15 @@ export function NewProjectDialog({
   const dynamicKey = `${selected}\0${ownValues.server ?? ""}`;
   const dynamicFields = dynamic && dynamic.key === dynamicKey ? dynamic.fields : NO_FIELDS;
   const fields = useMemo(() => [...(generator?.fields ?? []), ...dynamicFields], [generator, dynamicFields]);
-  const values = useMemo(() => effectiveValues(fields, name, ownValues), [fields, name, ownValues]);
+  const xcode = isXcodeTemplate(generator);
+  const values = useMemo(() => {
+    const remembered = rememberedValues();
+    const seeded: Values = {};
+    for (const f of fields) if (f.remember && f.id in remembered) seeded[f.id] = remembered[f.id] ?? "";
+    const out = effectiveValues(fields, name, { ...seeded, ...ownValues });
+    if (xcode) out.platform = platform;
+    return out;
+  }, [fields, name, ownValues, xcode, platform]);
   const valuesKey = JSON.stringify(values);
 
   useEffect(() => {
@@ -358,7 +429,9 @@ export function NewProjectDialog({
   const folder = projectFolder(generator?.directory, fields, name, ownValues);
   const path = location.trim() && !syntaxError ? joinPath(location.trim(), folder) : "";
   const nameError =
-    syntaxError ?? (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
+    syntaxError ??
+    namePatternError(generator?.namePattern, name) ??
+    (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
 
   useEffect(() => {
     const dir = location.trim();
@@ -428,6 +501,7 @@ export function NewProjectDialog({
       );
     const submitted: Values = {};
     for (const f of fields) if (isVisible(f, values)) submitted[f.id] = values[f.id] ?? "";
+    if (xcode) submitted.platform = platform;
     try {
       const dir = await call(
         commands.scaffoldCreate(
@@ -443,6 +517,7 @@ export function NewProjectDialog({
         ),
       );
       saveLocation(location.trim());
+      saveRemembered(fields, submitted);
       if (onCreated) {
         await onCreated(dir);
         return;
@@ -457,10 +532,22 @@ export function NewProjectDialog({
 
   if (job) return <ProgressView job={job} standalone={standalone} onBack={() => setJob(null)} onClose={onClose} />;
 
-  const buttons: DialogButton[] = [
-    { label: "Create", role: "default", disabled: invalid, onClick: () => void createProject() },
-    { label: "Cancel", role: "cancel" },
-  ];
+  const choosingTemplate = xcode && xcodeStep === "template";
+  const buttons: DialogButton[] = choosingTemplate
+    ? [
+        { label: "Continue", role: "default", onClick: () => setXcodeStep("options") },
+        { label: "Cancel", role: "cancel" },
+      ]
+    : [
+        { label: "Create", role: "default", disabled: invalid, onClick: () => void createProject() },
+        ...(xcode ? [{ label: "Back", role: "extra" as const, onClick: () => setXcodeStep("template") }] : []),
+        { label: "Cancel", role: "cancel" },
+      ];
+  /** Picks a template of the Xcode Project chooser. */
+  const chooseTemplate = (id: string) => {
+    setSelected(id);
+    setXcodeStep("template");
+  };
   const generators = (
     <>
       <Input
@@ -480,10 +567,14 @@ export function NewProjectDialog({
                 key={g.id}
                 type="button"
                 role="option"
-                aria-selected={g.id === selected}
+                aria-selected={g.id === XCODE_ENTRY ? xcode : g.id === selected}
                 className={styles.entry}
                 title={tx(g.name)}
-                onClick={() => setSelected(g.id)}
+                onClick={() =>
+                  g.id === XCODE_ENTRY
+                    ? chooseTemplate(xcode ? selected : (catalog?.find(isXcodeTemplate)?.id ?? selected))
+                    : setSelected(g.id)
+                }
               >
                 <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
                 <span>{tx(g.name)}</span>
@@ -502,10 +593,15 @@ export function NewProjectDialog({
         void createProject();
       }}
     >
-      {generator?.description && <div className={styles.description}>{tx(generator.description)}</div>}
+      {generator?.description && (
+        <div className={styles.description}>
+          {xcode && `${tx(APPLE_PLATFORMS.find((p) => p.id === platform)?.label ?? "")} ${tx(generator.name)} · `}
+          {tx(generator.description)}
+        </div>
+      )}
       <div className={styles.grid}>
         <label className={styles.label} htmlFor="np-name">
-          <T>Name:</T>
+          {xcode ? <T>Product Name:</T> : <T>Name:</T>}
         </label>
         <Input
           id="np-name"
@@ -584,10 +680,34 @@ export function NewProjectDialog({
     </form>
   );
 
+  const content = choosingTemplate ? (
+    <TemplateChooser
+      templates={(catalog ?? []).filter(isXcodeTemplate)}
+      platform={platform}
+      onPlatform={(p) => {
+        setPlatform(p);
+        if (!generator?.platforms.includes(p)) {
+          const first = catalog?.find((g) => g.platforms.includes(p));
+          if (first) setSelected(first.id);
+        }
+      }}
+      filter={templateFilter}
+      onFilter={setTemplateFilter}
+      selected={selected}
+      onSelect={setSelected}
+      onOpen={(id) => {
+        setSelected(id);
+        setXcodeStep("options");
+      }}
+    />
+  ) : (
+    formView
+  );
+
   if (standalone)
     return (
       <Frame standalone onClose={onClose} buttons={buttons} sidebar={generators}>
-        {formView}
+        {content}
       </Frame>
     );
   return (
@@ -609,10 +729,100 @@ export function NewProjectDialog({
         </SplitPanel>
         <SplitHandle aria-label={tx("Generators")} />
         <SplitPanel id="new-project-form" defaultSize="75%">
-          {formView}
+          {content}
         </SplitPanel>
       </SplitGroup>
     </Frame>
+  );
+}
+
+/**
+ * Xcode's "Choose a template" step: platform tabs and a filter above the templates of the
+ * chosen platform, as a grid of tiles under their section headings.
+ */
+function TemplateChooser({
+  templates,
+  platform,
+  onPlatform,
+  filter,
+  onFilter,
+  selected,
+  onSelect,
+  onOpen,
+}: {
+  templates: readonly GeneratorInfo[];
+  platform: string;
+  onPlatform: (platform: string) => void;
+  filter: string;
+  onFilter: (filter: string) => void;
+  selected: string;
+  onSelect: (id: string) => void;
+  onOpen: (id: string) => void;
+}) {
+  const tx = useTx();
+  const q = filter.trim().toLowerCase();
+  const shown = templates.filter(
+    (t) =>
+      t.platforms.includes(platform) &&
+      (!q || t.name.toLowerCase().includes(q) || (tx(t.name) ?? "").toLowerCase().includes(q)),
+  );
+  const sections = new Map<string, GeneratorInfo[]>();
+  for (const t of shown) sections.set(t.section, [...(sections.get(t.section) ?? []), t]);
+  return (
+    <div className={styles.chooser}>
+      <div className={styles.chooserBar}>
+        <div className={styles.segmented} role="tablist" aria-label={tx("Platform")}>
+          {APPLE_PLATFORMS.filter((p) => templates.some((t) => t.platforms.includes(p.id))).map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={p.id === platform}
+              aria-pressed={p.id === platform}
+              onClick={() => onPlatform(p.id)}
+            >
+              {tx(p.label)}
+            </button>
+          ))}
+        </div>
+        <Input
+          className={styles.chooserFilter}
+          value={filter}
+          placeholder="Filter"
+          aria-label={tx("Filter templates")}
+          onChange={(e) => onFilter(e.target.value)}
+        />
+      </div>
+      <div className={styles.templates}>
+        {[...sections].map(([section, items]) => (
+          <section key={section} aria-label={tx(section)}>
+            <div className={styles.sectionLabel}>{tx(section)}</div>
+            <div className={styles.tiles} role="listbox" aria-label={tx(section)}>
+              {items.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="option"
+                  aria-selected={t.id === selected}
+                  className={styles.tile}
+                  title={tx(t.description)}
+                  onClick={() => onSelect(t.id)}
+                  onDoubleClick={() => onOpen(t.id)}
+                >
+                  <Icon name={hasIcon(t.icon) ? t.icon : "folder"} size={32} />
+                  <span>{tx(t.name)}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+        {!shown.length && (
+          <div className={styles.hint}>
+            <T>No templates match the filter</T>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -699,6 +909,8 @@ function FieldRow({
       <Input
         id={id}
         value={value}
+        readOnly={kind.readonly}
+        className={kind.readonly ? styles.readonly : undefined}
         placeholder={kind.placeholder ? tx(kind.placeholder) : undefined}
         invalid={!!fieldError(field, value)}
         onChange={(e) => onChange(e.target.value)}

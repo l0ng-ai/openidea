@@ -18,6 +18,24 @@ The IDE does not install Swift tools. Install a toolchain, which brings `swift`,
 
 When `sourcekit-lsp` is not found, opening a Swift file shows an install hint instead of an **Install** button. On macOS, `/usr/bin/sourcekit-lsp` runs the copy from the Xcode chosen with `xcode-select` (or `DEVELOPER_DIR`, see [Several Xcode versions](#several-xcode-versions)). To use another binary, set **Executable** for sourcekit-lsp in **Settings › Languages & Frameworks › Language Servers**.
 
+## New projects
+
+**File › New Project** creates Swift projects in two ways:
+
+- **Swift** runs `swift package init` and makes a SwiftPM package: an executable, a library or a command-line tool.
+- **Xcode Project** writes an Xcode project without any generator tool (no XcodeGen or Tuist). It works like Xcode's template chooser: pick a platform tab (**Multiplatform**, **iOS** or **macOS**), then a template from the **Application** or **Framework & Library** section (**Filter** narrows them; double-click a template, or select it and click **Continue**). The next page asks for the project's options:
+
+  | Option                      | What it sets                                                                                                                  |
+  | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+  | **Product Name**            | The project, target and scheme name. Letters, digits, spaces, hyphens and underscores.                                        |
+  | **Team**                    | `DEVELOPMENT_TEAM`, a 10-character Team ID. Empty signs to run locally, which is enough for the simulator and the Mac.        |
+  | **Organization Identifier** | The bundle identifier's prefix, such as `com.example`. The IDE offers the one you used last.                                  |
+  | **Bundle Identifier**       | Read-only: the organization identifier and the product name, with characters a bundle identifier cannot have replaced by `-`. |
+  | **Interface**, **Language** | SwiftUI and Swift.                                                                                                            |
+  | **Testing System**          | **Swift Testing** or **XCTest** for a unit-test target (apps also get an XCTest UI-test target), or **None**.                 |
+
+  The templates are **App** (a SwiftUI app: `<Name>App.swift`, `ContentView.swift` and `Assets.xcassets` with AppIcon and AccentColor; a Multiplatform app is one target for iOS and macOS) and **Framework** (a Swift framework). The project needs Xcode 16 or newer: its folders are synchronized folders, so files you add later in the IDE belong to their target without editing `project.pbxproj` (see [New files in Xcode projects](#new-files-in-xcode-projects)). It has a shared scheme named after the product, so the new project opens with its scheme and a simulator chosen, ready for **Run** and the tests (see [Xcode schemes](#xcode-schemes)).
+
 ## Language server
 
 sourcekit-lsp finds the workspace root by looking up from the file for one of these files: `Package.swift`, `buildServer.json`, `compile_commands.json` or `.sourcekit-lsp`. The outermost folder within the project that has one becomes the root; without any, the project folder is the root.
