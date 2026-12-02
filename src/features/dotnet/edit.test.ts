@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.setConfig({ testTimeout: 90_000, hookTimeout: 90_000 });
+
 const mocks = vi.hoisted(() => ({ reload: vi.fn(async () => {}), pick: vi.fn(), notify: vi.fn() }));
 vi.mock("./store", async (orig) => ({ ...(await orig<typeof import("./store")>()), reloadDotnet: mocks.reload }));
 vi.mock("@/platform/choosePath", () => ({ choosePaths: mocks.pick }));
@@ -118,6 +120,12 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
     expect(read(sln)).not.toContain("测试 App.csproj");
   });
 
+  real("a project that was added raises no warning (relative .. path resolved against the list)", async () => {
+    const sln = solution(format);
+    await addProjectsToSolution(sln, [file("out/Out/Out.csproj"), file("in/In.csproj")]);
+    expect(mocks.notify).not.toHaveBeenCalled();
+  });
+
   real("adds several picked projects in one command", async () => {
     const sln = solution(format);
     await addProjectsToSolution(sln, [file("A/A.csproj"), file("B/B.csproj")]);
@@ -125,12 +133,17 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
     expect(read(sln)).toContain("B.csproj");
   });
 
-  real("same-named projects from two folders: the CLI keeps the first and reports success", async () => {
+  real("same-named projects from two folders: the CLI keeps the first and a warning names the other", async () => {
     const sln = solution(format);
     await addProjectsToSolution(sln, [file("one/Core/Core.csproj"), file("two/Core/Core.csproj")]);
     // `dotnet sln add` matches by file name and exits 0 with "already contains project".
     expect(read(sln).match(/Core\.csproj/g)).toHaveLength(1);
-    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.notify).toHaveBeenCalledTimes(1);
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({
+      level: "warning",
+      body: expect.stringContaining("Core.csproj"),
+    });
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 
   real("removes a project whose file was deleted from disk", async () => {
