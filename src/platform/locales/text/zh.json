@@ -11954,5 +11954,7 @@
   "Remove from Solution": "从解决方案中移除",
   "Add Existing Project to Solution": "将现有项目添加到解决方案",
   "Remove Project from Solution": "从解决方案中移除项目",
-  "Remove from Solution '{name}'": "从解决方案 '{name}' 中移除"
+  "Remove from Solution '{name}'": "从解决方案 '{name}' 中移除",
+  "The project was not added to the solution": "项目未添加到解决方案",
+  "The solution already contains a project with the same name as {names}.": "解决方案中已有与 {names} 同名的项目。"
 }

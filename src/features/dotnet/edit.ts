@@ -34,13 +34,56 @@ export const referenceArgs = (op: "add" | "remove", project: string, references:
   ...references,
 ];
 
+/** `rel` (as `dotnet sln list` prints it, `\` or `/`) resolved against `dir`. */
+function resolveIn(dir: string, rel: string): string {
+  const parts = dir.split("/");
+  for (const part of rel.replace(/\\/g, "/").split("/")) {
+    if (part === "..") parts.pop();
+    else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+/**
+ * `dotnet sln add` exits 0 without adding a project whose file name another project of the
+ * solution already has ("already contains project"); the projects missing from `dotnet sln list`
+ * afterwards are warned about instead of passing as added.
+ */
+async function warnIfNotAdded(solution: string, projects: string[], signal: AbortSignal) {
+  let output: string;
+  try {
+    output = await dotnet(["sln", solution, "list"], dirname(solution), signal);
+  } catch {
+    return; // The add itself succeeded; a failing list is not worth a false alarm.
+  }
+  const listed = output
+    .split(/\r?\n/)
+    .filter((line) => /\.(?:cs|fs|vb)proj$/i.test(line.trim()))
+    .map((line) => resolveIn(dirname(solution), line.trim()));
+  const missing = projects.filter((p) => !listed.includes(p));
+  const names = missing.map(basename).join(", ");
+  if (missing.length)
+    notifications().notify({
+      level: "warning",
+      title: tx("The project was not added to the solution"),
+      body: tx`The solution already contains a project with the same name as ${names}.`,
+      group: "tools",
+    });
+}
+
 /** Runs `args` after the edits queued before it, then reloads the model. */
-function run(title: string, args: string[], cwd: string): Promise<void> {
+function run(
+  title: string,
+  args: string[],
+  cwd: string,
+  check?: (signal: AbortSignal) => Promise<void>,
+): Promise<void> {
   const abort = new AbortController();
   pending.add(abort);
   const next = queue.then(async () => {
     try {
       await dotnet(args, cwd, abort.signal);
+      await check?.(abort.signal);
     } catch (e) {
       if (!abort.signal.aborted)
         notifications().notify({ level: "error", title, body: String(e).trim(), group: "tools" });
@@ -66,7 +109,12 @@ export async function addProjectsToSolution(solution: string, projects?: string[
       filters: PROJECT_FILTER,
     }));
   if (!picked.length) return;
-  return run(tx("Could not add the project to the solution"), slnArgs("add", solution, picked), dirname(solution));
+  return run(
+    tx("Could not add the project to the solution"),
+    slnArgs("add", solution, picked),
+    dirname(solution),
+    (signal) => warnIfNotAdded(solution, picked, signal),
+  );
 }
 
 export function removeProjectFromSolution(solution: string, project: string) {
