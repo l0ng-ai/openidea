@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
 import { Button, Input } from "@/ui";
-import { useCentral } from "./central";
+import { compareVersions, useCentral } from "./central";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { SourcesPanel } from "./SourcesPanel";
 import styles from "./Nuget.module.css";
@@ -22,13 +22,19 @@ export function NugetView() {
   for (const p of s.found) results.set(p.id, [...new Set([...(results.get(p.id) ?? []), p.version])]);
   const project = s.model.projects.find((p) => p.path === s.selected);
   const central = useCentral();
-  const info = central.project === s.selected ? central.info : null;
+  const matches =
+    central.project === s.selected && central.framework === s.framework && central.configuration === s.configuration;
+  const info = matches ? central.info : null;
   const working = s.busy || central.busy;
-  const note = (p: { id: string; transitive?: boolean }) => {
+  const knownLatest = (p: { id: string; version: string }) => {
+    const latest = matches ? central.latest[p.id.toLowerCase()] : undefined;
+    return latest && compareVersions(latest, p.version) > 0 ? latest : undefined;
+  };
+  const note = (p: { id: string; version: string; transitive?: boolean }) => {
     const key = p.id.toLowerCase();
     const override = info?.overrides[key];
     const file = baseName(info?.versions[key]?.file ?? "");
-    const latest = central.latest[key];
+    const latest = knownLatest(p);
     return [
       override ? tx`Version override ${override} in the project` : "",
       !override && file ? (p.transitive ? tx`Pinned in ${file}` : tx`Defined in ${file}`) : "",
@@ -46,7 +52,7 @@ export function NugetView() {
   // Where versions live (Directory.Packages.props, VersionOverride) follows the selected project.
   useEffect(() => {
     if (s.selected) void executeAction("dotnet.centralRefresh");
-  }, [s.selected]);
+  }, [s.selected, s.framework, s.configuration]);
   return (
     <div className={styles.view}>
       <div className={styles.toolbar}>
@@ -60,13 +66,14 @@ export function NugetView() {
           <input
             type="checkbox"
             checked={central.prerelease}
+            disabled={working}
             onChange={(e) => useCentral.setState({ prerelease: e.target.checked })}
           />
           {tx("Include prereleases")}
         </label>
         {working && <Button onClick={() => action("cancel")}>{tx("Cancel")}</Button>}
       </div>
-      {central.error && (
+      {matches && central.error && (
         <div role="alert" className={styles.error}>
           {central.error}
         </div>
@@ -142,15 +149,14 @@ export function NugetView() {
           </ul>
           <ul className={styles.list}>
             {s.packages.map((p) => {
-              const key = p.id.toLowerCase();
-              const latest = central.latest[key];
+              const latest = knownLatest(p);
               return (
                 <li key={`${p.id}:${p.version}`}>
                   <span>
                     {p.id} {p.version} {p.transitive ? tx("Transitive") : ""}
                     {note(p) && ` · ${note(p)}`}
                   </span>
-                  {latest && !p.transitive && (
+                  {latest && !p.transitive && (project?.frameworks.length ?? 0) <= 1 && (
                     <Button disabled={working} onClick={() => action("packageChange", { id: p.id, version: latest })}>
                       {tx`Update to ${latest}`}
                     </Button>

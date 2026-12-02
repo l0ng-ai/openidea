@@ -107,6 +107,25 @@ describe("running", () => {
     expect(useCentral.getState().checked).toBe(false);
     expect(useCentral.getState().busy).toBe(false);
   });
+  it("checks versions while the newly opened tool window loads metadata", async () => {
+    select();
+    let finish!: (value: string) => void;
+    vi.spyOn(platform, "dotnet").mockImplementation((args) =>
+      args[0] === "list"
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : Promise.resolve('{"Properties":{"ManagePackageVersionsCentrally":"true"}}'),
+    );
+    const checking = checkUpdates();
+    await refreshCentral();
+    expect(useCentral.getState().info?.enabled).toBe(true);
+    expect(useCentral.getState().busy).toBe(true);
+    finish('{"projects":[]}');
+    await checking;
+    expect(useCentral.getState().checked).toBe(true);
+  });
+
   it("passes --include-prerelease only when asked", async () => {
     select();
     const run = vi.spyOn(platform, "dotnet").mockResolvedValue('{"projects":[]}');

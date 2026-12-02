@@ -3,6 +3,7 @@ import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import {
+  useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
@@ -10,6 +11,7 @@ import {
   installTrx,
   listPackages,
   reloadDotnet,
+  ensureDotnetModel,
   resetDotnet,
   runTests,
   searchPackages,
@@ -97,9 +99,11 @@ export function activate() {
         run: ({ arg }) => {
           const a = arg as { id: string; version: string | null };
           // A change can write Directory.Packages.props or the project: re-read where versions live.
+          const project = useDotnet.getState().selected;
+          const checked = useCentral.getState().project === project && useCentral.getState().checked;
           return Promise.resolve(changePackage(a.id, a.version))
-            .then(() => refreshCentral())
-            .then(() => (useCentral.getState().checked ? checkUpdates() : undefined));
+            .then(() => (useDotnet.getState().selected === project ? refreshCentral() : undefined))
+            .then(() => (checked && useDotnet.getState().selected === project ? checkUpdates() : undefined));
         },
       },
       {
@@ -114,9 +118,11 @@ export function activate() {
         title: "Check NuGet Package Updates",
         category: "Build",
         when: "projectOpen",
-        run: () => {
+        run: async () => {
           toolWindowService().show(NUGET, true);
-          return checkUpdates();
+          const root = useProject.getState().project?.root;
+          await ensureDotnetModel();
+          if (useProject.getState().project?.root === root) return checkUpdates();
         },
       },
       {
