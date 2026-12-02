@@ -24,6 +24,7 @@ vi.mock("@/platform/dotnet", async (orig) => ({
     }),
 }));
 
+import { useProject } from "@/platform/project";
 import { provideNotificationService } from "@/workbench/contributions";
 import { useDotnet } from "./store";
 import {
@@ -83,6 +84,21 @@ describe("CLI arguments", () => {
       "/b/B.csproj",
     ]);
   });
+});
+
+it("does not run an edit queued for the previous project", async () => {
+  const previous = useProject.getState().project;
+  const projectAt = (root: string) => ({ root }) as NonNullable<typeof previous>;
+  useProject.setState({ project: projectAt("/first") });
+  try {
+    const queued = removeProjectFromSolution("/first/App.sln", "/first/App.csproj");
+    useProject.setState({ project: projectAt("/second") });
+    await queued;
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(mocks.reload).not.toHaveBeenCalled();
+  } finally {
+    useProject.setState({ project: previous });
+  }
 });
 
 describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)", (format) => {
@@ -167,7 +183,7 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
     expect(read(b)).toContain("Shared.csproj");
   });
 
-  real("reports a CLI failure as a notification and skips the reload", async () => {
+  real("reports a CLI failure and refreshes the model after the process exits", async () => {
     const sln = solution(format);
     await addProjectsToSolution(sln, [join(dir, "missing/Nope.csproj")]);
     expect(mocks.notify).toHaveBeenCalledTimes(1);
@@ -175,7 +191,7 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
       level: "error",
       title: expect.stringContaining("solution"),
     });
-    expect(mocks.reload).not.toHaveBeenCalled();
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 
   real("a read-only solution file fails with a notification", async () => {
@@ -184,7 +200,7 @@ describe.each(["sln", "slnx"] as const)("solution edits on .%s (real dotnet CLI)
     execFileSync("chmod", ["444", sln]);
     await addProjectsToSolution(sln, [file("A/A.csproj")]);
     expect(mocks.notify).toHaveBeenCalledTimes(1);
-    expect(mocks.reload).not.toHaveBeenCalled();
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 
   real("concurrent edits run one after another and both land", async () => {
@@ -235,10 +251,10 @@ describe("project reference edits (real dotnet CLI)", () => {
     const app = file("App/App.csproj");
     await addProjectReference(app, join(dir, "nope/Nope.csproj"));
     expect(mocks.notify).toHaveBeenCalledTimes(1);
-    expect(mocks.reload).not.toHaveBeenCalled();
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 
-  real("cancelling a running edit reports nothing and skips the reload", async () => {
+  real("cancelling a queued edit reports nothing and skips the reload", async () => {
     const sln = solution("sln");
     const running = addProjectsToSolution(sln, [file("A/A.csproj")]);
     cancelDotnetEdit();
