@@ -14,7 +14,14 @@ import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
-import { provideFindResults, registerMenuGroup, registerOverlay, registerToolWindow } from "@/workbench/contributions";
+import {
+  onSearchCategoriesChanged,
+  provideFindResults,
+  registerMenuGroup,
+  registerOverlay,
+  registerToolWindow,
+  searchCategories,
+} from "@/workbench/contributions";
 import { BookmarkPopupsOverlay } from "./bookmarks/BookmarkPopups";
 import { bookmarkGutter } from "./bookmarks/gutter";
 import {
@@ -171,7 +178,30 @@ export function activate(): void | (() => void) {
     showSearchEverywhere(tab, { query: editorSelectionText() ?? undefined });
   };
 
+  // Each plugin's Search Everywhere category gets its own action: tabs follow the enabled
+  // plugins' order, so Tab-cycling to one is unreliable, while a keymap can name it directly.
+  // No default shortcut: the user binds one in Settings › Keymap.
+  let disposeCategoryActions: () => void = () => {};
+  const registerCategoryActions = () => {
+    disposeCategoryActions();
+    const categories = searchCategories();
+    disposeCategoryActions = categories.length
+      ? registerActions(
+          categories.map((category) => ({
+            id: `navigate.searchEverywhere.${category.id.replace(/[^A-Za-z0-9_.-]/g, ".")}`,
+            title: tx`Search Everywhere: ${category.title}`,
+            category: "Navigate" as const,
+            keywords: ["search everywhere", category.title],
+            when: "projectOpen",
+            run: se(category.id),
+          })),
+        )
+      : () => {};
+  };
+  registerCategoryActions();
+
   const disposers: Array<() => void> = [
+    onSearchCategoriesChanged(registerCategoryActions),
     installTracking(),
     provideFindResults(openEditorResults),
 
@@ -346,6 +376,16 @@ export function activate(): void | (() => void) {
         keywords: ["function", "method", "field"],
         when: "projectOpen",
         run: se("symbols"),
+      },
+      {
+        // The request mappings the IDE indexed (Search Everywhere's Endpoints): type a URL, open its
+        // handler. No default shortcut; RestfulToolkit users bind `Ctrl+\` in Settings › Keymap.
+        id: "navigate.gotoEndpoint",
+        title: "Go to Endpoint…",
+        category: "Navigate",
+        keywords: ["url", "route", "request mapping", "service url"],
+        when: "projectOpen",
+        run: se("endpoints"),
       },
       {
         id: "navigate.findAction",
@@ -625,6 +665,7 @@ export function activate(): void | (() => void) {
   return () => {
     closeAllPopups();
     disposeFindWindow();
+    disposeCategoryActions();
     disposers.reverse().forEach((d) => d());
   };
 }

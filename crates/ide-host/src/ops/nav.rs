@@ -467,10 +467,11 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
             return Ok(PythonStubLinks { candidates: watched, ..Default::default() });
         };
         // A counterpart too large to parse still opens; it just gets no markers.
+        let limit = project.documents.max_code_insight_bytes();
         let other = match project.documents.text_of(&counterpart) {
-            Some(text) => Some(text).filter(|t| t.len() as u64 <= ide_vfs::LARGE_FILE_THRESHOLD),
+            Some(text) => Some(text).filter(|t| t.len() as u64 <= limit),
             None => std::fs::metadata(&counterpart)
-                .is_ok_and(|m| m.len() <= ide_vfs::LARGE_FILE_THRESHOLD)
+                .is_ok_and(|m| m.len() <= limit)
                 .then(|| project.text_of(&counterpart))
                 .transpose()?,
         };

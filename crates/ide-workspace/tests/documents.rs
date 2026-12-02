@@ -604,7 +604,9 @@ fn external_change_in_two_places_patches_each() {
     std::thread::sleep(std::time::Duration::from_millis(10));
     let new = old.replace("line 20\n", "line 20x\n").replace("line 299\n", "line 299x\n");
     fs::write(&path, &new).unwrap();
+    let started = std::time::Instant::now();
     f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let in_budget = started.elapsed() < ide_text::DIFF_BUDGET;
 
     assert_eq!(f.docs.snapshot(id).unwrap().text, new);
     let events = f.events.lock();
@@ -612,7 +614,18 @@ fn external_change_in_two_places_patches_each() {
         IdeEvent::DocPatched { changes, .. } => Some(changes),
         _ => None,
     });
-    assert_eq!(changes.map(Vec::len), Some(2));
+    let changes = changes.expect("a patch");
+    let mut replayed = ide_text::Document::new(&old);
+    replayed.apply(0, &ChangeSet { changes: changes.clone() }).unwrap();
+    assert_eq!(replayed.text(), new);
+    // Merged or not, the patch stays between the two edited lines.
+    let first = old.find("line 20\n").unwrap() as u32;
+    let last = (old.find("line 299\n").unwrap() + "line 299\n".len()) as u32;
+    assert!(changes[0].from >= first && changes[changes.len() - 1].to <= last, "{changes:?}");
+    // Past the diff budget (a loaded machine) the two regions may come as one, still correctly.
+    if in_budget {
+        assert_eq!(changes.len(), 2);
+    }
 }
 
 #[test]
@@ -932,6 +945,69 @@ fn observers_receive_byte_edits() {
     let snap = f.docs.text_snapshot(info.id).unwrap();
     assert_eq!((snap.version, snap.text.as_str(), snap.large), (3, "nothing", false));
     assert_eq!(snap.language, LanguageId::new("rust"));
+}
+
+#[test]
+fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
+    use ide_core::settings::Settings;
+    use ide_workspace::FileDefaults;
+
+    let f = fixture();
+    let set_limit = |mb| {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "editor": {"maxCodeInsightFileSizeMb": mb},
+        }))
+        .unwrap();
+        f.docs.set_file_defaults(FileDefaults::from_settings(&settings, Some(&f.root)));
+    };
+    set_limit(1);
+    let path = f.root.join("data.go");
+    // The on-disk UTF-16LE bytes cross 1 MiB, although the decoded buffer is smaller.
+    let decoded = "x".repeat(512 * 1024);
+    fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.large && !doc.too_large && !doc.read_only);
+    assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
+    f.docs.close(doc.id);
+    set_limit(2);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(!reopened.large);
+    set_limit(1);
+    f.docs.set_encoding(reopened.id, "utf-16le", true).unwrap();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large, "reloading retains the open document's limit");
+    fs::write(&path, ide_vfs::encode(&(decoded + "y"), "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large);
+    f.docs.close(reopened.id);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(reopened.large, "reopening applies the new limit");
+    fs::write(&path, ide_vfs::encode("small", "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(f.docs.snapshot(reopened.id).unwrap().large, "observers still use the decision made on open");
+    f.docs.close(reopened.id);
+    let small = f.docs.open(&path).unwrap();
+    assert!(!small.large);
+    set_limit(2);
+    let mut text = "x".repeat(2 * 1024 * 1024);
+    let doc = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(!doc.large, "the configured limit is inclusive");
+    set_limit(1);
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    text.push('x');
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    f.docs.close(doc.id);
+    text.pop();
+    let reopened = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(reopened.large);
+
+    // A user raising the threshold can open a previously degraded file with full analysis.
+    let larger = f.root.join("generated.pb.go");
+    fs::write(&larger, "x".repeat(5 * 1024 * 1024 + 1)).unwrap();
+    set_limit(6);
+    let doc = f.docs.open(&larger).unwrap();
+    assert!(!doc.large && !doc.read_only);
 }
 
 #[test]
@@ -1663,6 +1739,34 @@ fn undo_back_to_the_disk_text_leaves_the_document_clean() {
     let v = f.docs.edit(id, v, change(0, 0, "y")).unwrap();
     f.docs.edit(id, v, change(0, 1, "")).unwrap();
     assert!(f.docs.is_dirty(id).unwrap(), "line ending still differs from the file");
+}
+
+#[test]
+fn undo_clean_snapshot_keeps_its_file_byte_limit_when_code_insight_changes() {
+    // UTF-16 source bytes determine the snapshot budget, even when the rope is smaller.
+    for (insight_limit, units, expect_clean) in [(1, 1024 * 1024, true), (50, 5 * 1024 * 1024 / 2, false)] {
+        let f = fixture();
+        let mut defaults = f.docs.file_defaults();
+        defaults.max_code_insight_bytes = insight_limit * 1024 * 1024;
+        f.docs.set_file_defaults(defaults);
+        let path = f.root.join("undo.txt");
+        let bytes = ide_vfs::encode(&"x".repeat(units), "utf-16le", true).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        assert_eq!(doc.large, expect_clean);
+        let undo = |version| {
+            let version = f.docs.edit(doc.id, version, change(0, 0, "a")).unwrap();
+            let version = f.docs.edit(doc.id, version, change(0, 1, "")).unwrap();
+            assert_eq!(!f.docs.is_dirty(doc.id).unwrap(), expect_clean);
+            version
+        };
+        let version = undo(doc.version);
+        let version = f.docs.edit(doc.id, version, change(0, 0, "b")).unwrap();
+        f.docs.save(doc.id).unwrap();
+        undo(version);
+        f.docs.discard_and_reload(doc.id).unwrap();
+        undo(f.docs.snapshot(doc.id).unwrap().version);
+    }
 }
 
 /// A buffer undone back to the disk text follows a checkout instead of warning about it.

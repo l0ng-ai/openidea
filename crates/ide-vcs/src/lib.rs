@@ -52,7 +52,17 @@ pub struct StagingPatchEntry {
     pub side: StagingPatchSide,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+/// The version control system holding a root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum VcsKind {
+    #[default]
+    Git,
+    Perforce,
+    Subversion,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchInfo {
     /// `None` when HEAD is detached.
@@ -131,6 +141,10 @@ pub struct BlameLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub origin_path: Option<ide_core::IpcPath>,
+    /// The line's 0-based number in the attributed commit's version of the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub origin_line: Option<u32>,
 }
 
 /// History for Selection: the commits that changed a block of lines, newest first.
@@ -931,6 +945,38 @@ pub enum ConflictSide {
     Theirs,
 }
 
+/// What is in conflict at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictKind {
+    /// The file's content: the merge editor resolves it.
+    Text,
+    /// A versioned property (Subversion's `svn:ignore`…): pick a value.
+    Property,
+    /// The item itself: edited here and deleted there, added on both sides…
+    Tree,
+}
+
+/// One conflict at a path, for the conflicts dialog: what a backend knows beyond the
+/// three versions of [`MergeVersions`]. Git reports none (its conflicts are all text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictDetail {
+    pub kind: ConflictKind,
+    /// What happened, in the version control system's terms: `local file edit, incoming
+    /// file delete upon update`.
+    pub description: String,
+    /// The property in conflict, with its local and incoming values (`None`: not set there).
+    pub property: Option<String>,
+    pub mine: Option<String>,
+    pub theirs: Option<String>,
+    /// A tree conflict whose incoming change deletes the item.
+    pub incoming_delete: bool,
+    /// The revisions holding the incoming change's two sides, for a diff of what came in.
+    pub left: Option<String>,
+    pub right: Option<String>,
+}
+
 /// The versions of a conflicted file as the merge editor shows them.
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -958,6 +1004,18 @@ pub struct Changelist {
     pub comment: String,
     #[serde(default)]
     pub applied_commit: Option<CommitApplySource>,
+}
+
+/// A changelist a version control system keeps itself (`svn changelist`, a Perforce
+/// pending change), with its files. Id [`changelists::DEFAULT_ID`] is the default list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BackendChangelist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub comment: String,
+    pub files: Vec<ide_core::IpcPath>,
 }
 
 /// User change lists of a project and which list each changed file belongs to.
@@ -1025,11 +1083,11 @@ pub use submodules::SubmoduleRollbackSource;
 mod text_encoding;
 mod write;
 
-pub use backend::Backend;
+pub use backend::{Backend, BackendProvider};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
-    GitCommandObserver, detected_git_executable, filter_overrides_from, git_version, restrict, set_askpass_env,
-    set_default_git_executable, set_git_command_observer,
+    GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
+    set_askpass_env, set_default_git_executable, set_git_command_observer,
 };
 pub use diff::build_partial_patch;
 pub use external_diff::{ExternalDiffSide, launch_external_diff};
@@ -1048,7 +1106,7 @@ pub use rebase_editor::{
     RebaseEdit, RebaseEditKind, RebaseEditorOperation, RebaseEditorReply, RebaseFixupMessage, RebaseTodoRow,
 };
 pub use remotes::{FetchReport, Remote};
-pub use roots::{ProjectUpdateTarget, Repos};
+pub use roots::{ProjectUpdateTarget, Repos, marked_folders};
 pub use signing::{GitSigningConfig, GitSigningEdit, GpgSigningKey, SshSigningKey};
 pub use staged_text::{StagedText, StagedTextEdit, StagingLineHunk, StagingLineHunks};
 
@@ -1448,7 +1506,9 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        let out = cli::run(self.root(), &["log", "--all", "--format=%an <%ae>"], None)?;
+        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
+        // covers all name variants of the same person.
+        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
@@ -1582,6 +1642,12 @@ impl Repo {
     pub fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
         let _scope = self.execution_scope();
         history::commit_files(self, commit)
+    }
+    /// What `commit` did to the one file `path`, as `commit_files` lists it; `None` when it left
+    /// the file as it was. Does not read the commit's other changes.
+    pub fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        let _scope = self.execution_scope();
+        history::commit_file_change(self, commit, path)
     }
     /// Combined changes of several commits (oldest first): per file, before the first commit
     /// that touched it ↔ after the last one (IDEA's multi-commit Git Log selection).

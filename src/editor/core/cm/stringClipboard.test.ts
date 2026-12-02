@@ -98,6 +98,26 @@ describe("string clipboard", () => {
     expect(view.state.doc.toString()).toBe('value = ""\\\n"');
   });
 
+  it.each([
+    ["JavaScript", "javascript", "https://example.test"],
+    ["TypeScript", "typescript", "https://example.test"],
+    ["Python", "python", "https:\\/\\/example.test"],
+  ])("%s unescapes an escaped slash only where the language does", async (mode, language, expected) => {
+    const view = await make(mode, language, 'value = "«https:\\/\\/example.test»"');
+    expect(copiedText(view.state)).toBe(expected);
+  });
+
+  it("keeps an escaped slash in a string of a language embedded in JavaScript", async () => {
+    // The embedded mode loads lazily; load it first so the first parse mounts it.
+    await loadSupport(findLanguageDescription("SQL", "")!);
+    const views = await Promise.all(
+      ["", "// filler\n".repeat(400)].map((before) =>
+        make("JavaScript", "javascript", before + "const q = sql`SELECT '«a\\/b»'`;"),
+      ),
+    );
+    for (const view of views) expect(copiedText(view.state)).toBe("a\\/b");
+  });
+
   it("disables both escaping and unescaping with the setting", async () => {
     const settings = { smartKeys: { escapeOnPaste: false, reformatOnPaste: "none" } };
     const view = await make("Java", "java", 'value = "«a\\nb»"', settings);

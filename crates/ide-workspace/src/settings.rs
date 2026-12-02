@@ -78,6 +78,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    // MDX JSX execution policy: projects must never opt themselves into automatic execution.
+    &["languages", "markdown", "mdxExecution"],
 ];
 
 /// The [`USER_ONLY`] setting that writing `value` at `key` would set, as a dotted key.
@@ -884,6 +886,21 @@ mod tests {
     }
 
     #[test]
+    fn cmake_profiles_can_be_saved_next_to_the_other_cmake_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        let store = SettingsStore::load(&tmp.path().join("cfg"), Some(&proj));
+        store.set(SettingsScope::Project, "cmake.activeProfile", json!("Debug")).unwrap();
+        store.set(SettingsScope::Project, "cmake.profiles", json!([{"name": "Debug", "enabled": true}])).unwrap();
+        let cmake = SettingsStore::load(&tmp.path().join("cfg"), Some(&proj)).effective().cmake;
+        assert_eq!(cmake.profiles.unwrap()[0].name, "Debug");
+        assert_eq!(cmake.active_profile, "Debug");
+        store.set(SettingsScope::Project, "cmake.profiles", serde_json::Value::Null).unwrap();
+        assert!(store.effective().cmake.profiles.is_none());
+    }
+
+    #[test]
     fn compose_file_choices_are_project_settings_and_survive_reload() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = tmp.path().join("cfg");
@@ -929,6 +946,36 @@ mod tests {
         assert_eq!(store.reload().editor.custom_schemes["custom-forest"].name, "Forest");
         store.set(SettingsScope::Global, "editor.customSchemes", json!({})).unwrap();
         assert!(SettingsStore::load(&cfg, Some(&proj)).effective().editor.custom_schemes.is_empty());
+    }
+
+    #[test]
+    fn maven_compile_goal_overrides_are_loaded_per_project_and_can_be_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let project = tmp.path().join("project");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(
+            project.join(".openidea/settings.toml"),
+            "[languages.java.maven]\nignoredCompileGoals = [\"org.apache.maven.plugins:maven-jar-plugin:jar\"]\n",
+        )
+        .unwrap();
+        let store = SettingsStore::load(&cfg, Some(&project));
+        assert_eq!(
+            store.effective().languages.java.maven.ignored_compile_goals,
+            ["org.apache.maven.plugins:maven-jar-plugin:jar"]
+        );
+        assert!(!store.effective().languages.java.maven.delegate_build);
+        assert!(
+            SettingsStore::load(&cfg, Some(&other)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
+        store
+            .set(SettingsScope::Global, "languages.java.maven.ignoredCompileGoals", json!(["org.example:checks:check"]))
+            .unwrap();
+        store.set(SettingsScope::Project, "languages.java.maven.ignoredCompileGoals", json!([])).unwrap();
+        assert!(
+            SettingsStore::load(&cfg, Some(&project)).effective().languages.java.maven.ignored_compile_goals.is_empty()
+        );
     }
 
     #[test]
@@ -1157,6 +1204,25 @@ mod tests {
 
         let reloaded = SettingsStore::load(&cfg, Some(&proj)).effective();
         assert_eq!(reloaded, store.effective());
+    }
+
+    #[test]
+    fn code_insight_limit_validates_both_layers_and_survives_reload() {
+        let cfg = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(cfg.path(), Some(project.path()));
+        let key = "editor.maxCodeInsightFileSizeMb";
+        let limit = |s: Settings| serde_json::to_value(s).unwrap()["editor"]["maxCodeInsightFileSizeMb"].clone();
+        assert_eq!(limit(store.effective()), json!(5));
+        assert_eq!(limit(store.set(SettingsScope::Global, key, json!(1)).unwrap()), json!(1));
+        assert_eq!(limit(store.set(SettingsScope::Project, key, json!(50)).unwrap()), json!(50));
+        store.set(SettingsScope::Project, "editor.tabSize", json!(8)).unwrap();
+        for bad in [json!(0), json!(51), json!(1.5), json!("10")] {
+            let settings = store.set(SettingsScope::Project, key, bad).unwrap();
+            assert_eq!(settings.editor.tab_size, 8);
+            assert_eq!(limit(settings), json!(5));
+        }
+        assert_eq!(limit(SettingsStore::load(cfg.path(), Some(project.path())).effective()), json!(5));
     }
 
     #[test]
@@ -1718,6 +1784,25 @@ mod tests {
         assert!(s.agent_security.blocked_commands.contains(&"rm -rf /".to_owned()));
         let s = store.set(SettingsScope::Project, "agents.showCost", json!(true)).unwrap();
         assert!(s.agents.show_cost);
+    }
+
+    #[test]
+    fn mdx_execution_is_a_user_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[languages.markdown]\nmdxExecution = \"trusted\"\n")
+            .unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        use ide_core::settings::MdxExecutionPolicy;
+        assert_eq!(settings.effective().languages.markdown.mdx_execution, MdxExecutionPolicy::Ask);
+        assert!(settings.set(SettingsScope::Project, "languages.markdown.mdxExecution", json!("trusted")).is_err());
+        assert!(
+            settings.set(SettingsScope::Project, "languages.markdown", json!({"mdxExecution": "trusted"})).is_err()
+        );
+        let s = settings.set(SettingsScope::Global, "languages.markdown.mdxExecution", json!("trusted")).unwrap();
+        assert_eq!(s.languages.markdown.mdx_execution, MdxExecutionPolicy::Trusted);
     }
 
     #[test]

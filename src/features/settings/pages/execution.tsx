@@ -11,6 +11,7 @@ import { useProject } from "@/platform/project";
 import type { SelectOption } from "@/ui";
 import { ColorSwatches, FormGroup, GlobListEditor, Row, SettingNumber, Toggle } from "../components/Form";
 import { usePageContext, useSetting } from "../components/context";
+import { PathInput } from "../languages/PathInput";
 import { useSettingsDialog } from "../model/staging";
 import { lazyPage } from "./lazyPage";
 import type { PageSpec } from "./spec";
@@ -18,12 +19,42 @@ import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
 
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
+const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
 const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
 
 export const BUILD_GROUP = "Build, Execution, Deployment";
 
 const L = WORKFLOW_LIMITS;
+
+const gdbLabel = "GDB executable";
+const lldbDapLabel = "LLDB DAP executable";
+
+function GdbExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.gdbExecutable"
+      label={gdbLabel}
+      title={gdbLabel}
+      placeholder="Auto"
+      hint="Requires GDB 14 or newer. Leave blank for automatic discovery."
+      file
+    />
+  );
+}
+
+function LldbDapExecutable() {
+  return (
+    <PathInput
+      k="debugger.cpp.lldbDapExecutable"
+      label={lldbDapLabel}
+      title={lldbDapLabel}
+      placeholder="Auto"
+      hint="Leave blank for automatic discovery."
+      file
+    />
+  );
+}
 
 export const CONSOLE_ENCODINGS: SelectOption[] = [
   "UTF-8",
@@ -173,6 +204,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Focus Build tool window",
       "automatic build",
       "before launch",
+      "Xcode",
+      "code insight",
     ],
     sections: [
       {
@@ -190,6 +223,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Focus Build tool window",
             options: BUILD_WINDOW_WHEN,
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
+          },
+          {
+            kind: "toggle",
+            key: "build.xcodeIndexBuild",
+            label: "Build Xcode projects in the background for code insight",
+            hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
           },
         ],
       },
@@ -209,10 +248,22 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Build type",
       "CMake arguments",
       "Build directory",
-      "Build arguments",
-      "Environment variables",
+      "CMake options",
+      "Build options",
+      "Enable profile",
+      "Toolchain",
+      "Presets",
+      "Environment",
     ],
     component: CMakeProfiles,
+  },
+  {
+    id: "build.toolchains",
+    title: "Toolchains",
+    group: BUILD_GROUP,
+    order: 356.5,
+    keywords: ["MinGW", "MSYS2", "compiler", "gcc", "clang", "make", "ninja", "gdb", "debugger", "CMake", "C++"],
+    component: Toolchains,
   },
   {
     id: "build.gradle",
@@ -380,6 +431,13 @@ export const EXECUTION_PAGES: PageSpec[] = [
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
           },
+        ],
+      },
+      {
+        title: "C/C++",
+        options: [
+          { kind: "custom", label: gdbLabel, component: GdbExecutable },
+          { kind: "custom", label: lldbDapLabel, component: LldbDapExecutable },
         ],
       },
     ],

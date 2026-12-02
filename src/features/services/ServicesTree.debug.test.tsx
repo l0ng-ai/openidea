@@ -6,10 +6,13 @@ import { useProject } from "@/platform/project";
 import { validateSettings } from "@/features/settings/model/schema";
 import { adoptSession, appendConsole, useDebug } from "@/features/debugger/state";
 import { DebugServiceConsole } from "@/features/debugger/ui/DebugConsole";
-import { registerRunServiceActions, runServiceProvider } from "@/features/run/services";
+import { DebugServiceView } from "@/features/debugger/ui/DebugToolWindow";
+import { registerRunServiceActions, runServiceProvider, useAddedTypes } from "@/features/run/services";
+import { tomcatDebugExtension } from "@/features/run/TomcatSessionPanel";
 import { onRunExited, runtime, startRun, useRun } from "@/features/run/store";
 import {
   provideToolWindowService,
+  registerDebugSessionExtension,
   registerServiceProvider,
   useDebugRunSessions,
   type DebugServiceSession,
@@ -56,6 +59,7 @@ let dispose: () => void;
 let disposeActions: () => void;
 beforeEach(() => {
   localStorage.clear();
+  useAddedTypes.setState({ root: null, types: [] });
   // The types are added by hand, as in the real window (nothing shows by default).
   localStorage.setItem("openidea.services.runTypes:/services-debug", JSON.stringify(["spring-boot", "shell"]));
   useProject.setState({
@@ -118,7 +122,7 @@ it("shows the service port announced by a debug session's application", () => {
   appendConsole(1, "stdout", "Tomcat started on port 8080 (http) with context path '/'\n");
   useDebugRunSessions.setState({ serviceSessions: [summary(1, { httpPort: 8080 })] });
   render(<ServicesTreeView />);
-  expect(within(screen.getByRole("tree")).getByText(":8080")).toBeTruthy();
+  expect(within(screen.getByRole("tree")).getByText(":8080/")).toBeTruthy();
 });
 
 it("debugs a service in place without switching to the Debug tool window", async () => {
@@ -258,4 +262,103 @@ it("group Stop All stops all roots but terminates a shared Maven process only on
   await vi.waitFor(() => expect(second.stop).toHaveBeenCalledOnce());
   expect(first.stop).toHaveBeenCalledExactlyOnceWith({ stopProcess: false });
   expect(second.stop).toHaveBeenCalledExactlyOnceWith();
+});
+
+it("renders Tomcat Server, Deployment, and Log tabs beside Threads & Variables when debugging Tomcat", async () => {
+  const tc: RunConfig = {
+    ...config,
+    id: "tomcat-dbg",
+    name: "Tomcat 10",
+    kind: "tomcat",
+    command: "catalina",
+    params: { tomcatHome: "/opt/tomcat", httpPort: "8080", contextPath: "/shop" },
+  };
+  const s = await startRun(tc);
+  expect(s).not.toBeNull();
+  const active = { ...s!, config: tc, status: "running" as const, runId: 77 };
+  runtime(s!.id)!.console.append({ kind: "stdout", text: "Server startup in [120] ms\n" });
+  useRun.setState({ configs: [tc], sessions: [active] });
+
+  const disposeExt = registerDebugSessionExtension("tomcat", tomcatDebugExtension);
+  useDebugRunSessions.setState({ View: DebugServiceView });
+  localStorage.setItem("openidea.services.runTypes:/services-debug", JSON.stringify(["tomcat"]));
+  useServicesTree.setState({ expanded: new Set(["run:type:tomcat"]) });
+  adoptSession(9, { runConfig: tc, process: 77 });
+  useDebugRunSessions.setState({ serviceSessions: [summary(9, { config: tc, processId: 77 })] });
+
+  try {
+    render(<ServicesTreeView />);
+    fireEvent.mouseDown(
+      within(screen.getByRole("tree", { name: "Services" }))
+        .getByText("Tomcat 10")
+        .closest('[role="treeitem"]')!,
+    );
+    expect(screen.getByRole("tab", { name: "Threads & Variables" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Server" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Deployment" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Tomcat Localhost Log" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Tomcat Catalina Log" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Server" }));
+    expect(await screen.findByText("http://localhost:8080/shop/")).toBeTruthy();
+  } finally {
+    disposeExt();
+  }
+});
+
+it("starts and stops a Tomcat service directly from its inline row buttons in the Services list", async () => {
+  const show = vi.fn();
+  provideToolWindowService({ show, isVisible: () => false } as unknown as ToolWindowService);
+  const stopRun = vi.spyOn(commands, "runStop").mockImplementation(async (id) => {
+    queueMicrotask(() => onRunExited(id, 0));
+    return { status: "ok", data: null };
+  });
+
+  const tc: RunConfig = {
+    ...config,
+    id: "tomcat-inline",
+    name: "Tomcat Local",
+    kind: "tomcat",
+    command: "catalina",
+    params: { tomcatHome: "/opt/tomcat", httpPort: "8080", contextPath: "/inline" },
+  };
+  localStorage.removeItem("openidea.services.runTypes:/services-debug");
+  useAddedTypes.setState({ root: null, types: [] });
+  useRun.setState({ configs: [tc], sessions: [], loaded: true });
+  useServicesTree.setState({ expanded: new Set(["run:type:tomcat"]) });
+
+  render(<ServicesTreeView />);
+  const tree = screen.getByRole("tree", { name: "Services" });
+  const tcRow = within(tree).getByText("Tomcat Local").closest<HTMLElement>('[role="treeitem"]')!;
+
+  expect(within(tcRow).getByRole("button", { name: "Run" })).toBeTruthy();
+  expect(within(tcRow).getByRole("button", { name: "Debug" })).toBeTruthy();
+
+  fireEvent.click(within(tcRow).getByRole("button", { name: "Run" }));
+
+  await vi.waitFor(() => {
+    expect(useServicesTree.getState().selectedKey).toBe("run:config:tomcat-inline");
+    expect(screen.getByRole("tab", { name: "Server" })).toBeTruthy();
+  });
+  expect(screen.getByRole("tab", { name: "Deployment" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Tomcat Localhost Log" })).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Tomcat Catalina Log" })).toBeTruthy();
+  expect(show).not.toHaveBeenCalled();
+
+  const created = useRun.getState().sessions.find((s) => s.config.id === tc.id)!;
+  act(() => {
+    useRun.setState((st) => ({
+      sessions: st.sessions.map((x) => (x.id === created.id ? { ...x, status: "running", runId: 91 } : x)),
+    }));
+  });
+
+  const liveRow = within(screen.getByRole("tree", { name: "Services" }))
+    .getByText("Tomcat Local")
+    .closest<HTMLElement>('[role="treeitem"]')!;
+  const stopBtn = within(liveRow).getByRole("button", { name: "Stop" });
+  expect(stopBtn).toBeEnabled();
+  await act(async () => {
+    fireEvent.click(stopBtn);
+  });
+  expect(stopRun).toHaveBeenCalledWith(91);
 });

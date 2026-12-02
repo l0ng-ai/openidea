@@ -213,4 +213,17 @@ describe("installIncomingCheck", () => {
       dispose();
     }
   });
+
+  it("skips incoming checks and does not fall back to s.root when all repositories are unavailable", async () => {
+    vi.useFakeTimers();
+    useVcs.setState({ roots: [], unavailableRoots: ["/ws"] });
+    useProject.setState({ settings: { vcs: { git: { incomingCheck: "always" } } } } as never);
+    const dispose = installIncomingCheck();
+    try {
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls).toEqual([]);
+    } finally {
+      dispose();
+    }
+  });
 });

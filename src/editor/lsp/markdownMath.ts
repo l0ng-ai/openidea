@@ -72,10 +72,18 @@ function matchInlineDollar(src: string, protectedDollar: RegExp): { end: number;
   return null;
 }
 
+/**
+ * Real `\[ ... \]` math is padded with whitespace and never nests another `\[`: with
+ * `strictBrackets`, others are text. Servers such as basedpyright escape the literal brackets of
+ * a signature in hover Markdown (`str(x\[, encoding\])`, #7454).
+ */
+const isPaddedBracketMath = (text: string) => /^\s/.test(text) && /\s$/.test(text) && !text.includes("\\[");
+
 /** Matches inline `$$...$$`, `$...$`, `\(...\)`, or `\[...\]` starting at index 0 of `src`. */
 function matchInlineMath(
   src: string,
   protectedDollar = PROTECTED_INLINE_DOLLAR,
+  strictBrackets = false,
 ): { raw: string; text: string; display: boolean } | null {
   if (src.startsWith("$$")) {
     const close = findClosingDelimiter(src, 2, "$$");
@@ -107,6 +115,7 @@ function matchInlineMath(
     const close = findClosingDelimiter(src, 2, "\\]");
     if (close > 2 && src[close + 2] !== "(") {
       const text = src.slice(2, close);
+      if (strictBrackets && !isPaddedBracketMath(text)) return null;
       if (text.trim()) return { raw: src.slice(0, close + 2), text, display: true };
     }
     return null;
@@ -119,39 +128,48 @@ const BLOCK_DOLLAR_SINGLE = /^ {0,3}\$\$((?:\\[\s\S]|[^$\n]|\$(?!\$))+?)\$\$[ \t
 const BLOCK_BRACKET_MULTI = /^ {0,3}\\\[[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\\\][ \t]*(?:\r?\n+|$)/;
 const BLOCK_BRACKET_SINGLE = /^ {0,3}\\\[((?:\\[\s\S]|[^\\\n]|\\(?!\]))+?)\\\][ \t]*(?:\r?\n+|$)/;
 
-function matchBlockMath(src: string): { raw: string; text: string } | null {
+function matchBlockMath(src: string, strictBrackets = false): { raw: string; text: string } | null {
   for (const re of [BLOCK_DOLLAR_MULTI, BLOCK_DOLLAR_SINGLE, BLOCK_BRACKET_MULTI, BLOCK_BRACKET_SINGLE]) {
     const m = re.exec(src);
-    if (m && m[1]!.trim()) return { raw: m[0], text: m[1]! };
+    if (m && m[1]!.trim() && (!strictBrackets || re !== BLOCK_BRACKET_SINGLE || isPaddedBracketMath(m[1]!)))
+      return { raw: m[0], text: m[1]! };
   }
   return null;
 }
 
 /** Masks math spans with `a`s (preserving newlines) so `*` and `_` inside math never trigger emphasis. */
-function maskInlineMath(src: string): string {
-  const delimiters = /[$\\]/g;
+function maskInlineMath(src: string, strictBrackets = false): string {
   let out = "";
   let start = 0;
+  for (const { index, raw } of inlineMathSpans(src, MASKED_PROTECTED_INLINE_DOLLAR, strictBrackets)) {
+    out += src.slice(start, index) + raw.replace(/[^\r\n]/g, "a");
+    start = index + raw.length;
+  }
+  return start ? out + src.slice(start) : src;
+}
+
+export function* inlineMathSpans(src: string, protectedDollar = PROTECTED_INLINE_DOLLAR, strictBrackets = false) {
+  const delimiters = /[$\\]/g;
   for (let at = delimiters.exec(src); at; at = delimiters.exec(src)) {
     const i = at.index;
     if (src[i] === "\\" && src[i + 1] !== "(" && src[i + 1] !== "[") {
       delimiters.lastIndex++;
       continue;
     }
-    const math = matchInlineMath(src.slice(i), MASKED_PROTECTED_INLINE_DOLLAR);
+    const math = matchInlineMath(src.slice(i), protectedDollar, strictBrackets);
     if (math) {
-      out += src.slice(start, i) + math.raw.replace(/[^\r\n]/g, "a");
-      start = delimiters.lastIndex = i + math.raw.length;
+      yield { ...math, index: i };
+      delimiters.lastIndex = i + math.raw.length;
     }
   }
-  return start ? out + src.slice(start) : src;
 }
 
-export function mathExtension(): MarkedExtension {
+/** `strictBrackets`: single-line `\[...\]` is math only when padded (LSP hovers, see `isPaddedBracketMath`). */
+export function mathExtension({ strictBrackets = false }: { strictBrackets?: boolean } = {}): MarkedExtension {
   return {
     hooks: {
       emStrongMask(src) {
-        return maskInlineMath(src);
+        return maskInlineMath(src, strictBrackets);
       },
     },
     renderer: {
@@ -169,7 +187,7 @@ export function mathExtension(): MarkedExtension {
           return m ? m.index : undefined;
         },
         tokenizer(src): MathToken | undefined {
-          const m = matchBlockMath(src);
+          const m = matchBlockMath(src, strictBrackets);
           if (!m) return undefined;
           return { type: "blockMath", raw: m.raw, text: m.text, display: true };
         },
@@ -195,7 +213,7 @@ export function mathExtension(): MarkedExtension {
           return undefined;
         },
         tokenizer(src): MathToken | undefined {
-          const m = matchInlineMath(src);
+          const m = matchInlineMath(src, PROTECTED_INLINE_DOLLAR, strictBrackets);
           if (!m) return undefined;
           return { type: "inlineMath", raw: m.raw, text: m.text, display: m.display };
         },

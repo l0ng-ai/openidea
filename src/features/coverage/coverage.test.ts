@@ -108,6 +108,17 @@ describe("coverage tree", () => {
     expect(formatPercent(1, 1000)).toBe("<1% (1/1000)");
     expect(formatPercent(0, 0)).toBe("n/a");
   });
+
+  it("shows every whole percentage of 100 without rounding it down", () => {
+    for (let n = 0; n <= 100; n++) {
+      expect(formatPercent(n, 100)).toBe(`${n}% (${n}/100)`);
+      const badges = coverageBadges(coverageTree(suite([file("/p/a.ts", n, 100)]), "/p", false));
+      expect(badges.get("/p/a.ts")).toBe(`${n}% lines`);
+    }
+    expect(formatPercent(2, 3)).toBe("66% (2/3)");
+    expect(formatPercent(1, 200)).toBe("<1% (1/200)");
+    expect(formatPercent(7, 7)).toBe("100% (7/7)");
+  });
 });
 
 describe("gutter and suites", () => {

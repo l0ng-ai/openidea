@@ -91,16 +91,11 @@ describe("session restore", () => {
 describe("project groups", () => {
   const formatRow = (r: ReturnType<typeof recentRows>[number]) => {
     if (r.kind === "group") return `[${r.group.name} ${r.count}]`;
-    if (r.kind === "host")
-      return `{${r.host.kind === "local" ? "Local" : `${r.host.kindLabel} · ${r.host.host}`} ${r.count}}`;
-    return `${r.group || r.hostGroup ? "  " : ""}${r.m.project.name}`;
+    return `${r.group ? "  " : ""}${r.m.project.name}`;
   };
-  const rows = (query = "") =>
-    recentRows(projects, useRecent.getState().groups, query, "/Users/me", useRecent.getState().collapsedHosts).map(
-      formatRow,
-    );
+  const rows = (query = "") => recentRows(projects, useRecent.getState().groups, query, "/Users/me").map(formatRow);
   afterEach(() => {
-    useRecent.setState({ groups: [], collapsedHosts: [] });
+    useRecent.setState({ groups: [] });
     localStorage.clear();
   });
 
@@ -138,7 +133,7 @@ describe("project groups", () => {
     expect(rows()).toEqual(["acme-api", "openidea-ide", "tokio", "notes"]);
   });
 
-  it("groups ungrouped projects by Local and remote host when remote entries exist", async () => {
+  it("keeps ungrouped local and remote projects together in recency order", async () => {
     const mixed = [
       { path: "ssh://devbox/srv/acme", name: "acme-remote", openedAtMs: 50, branch: null },
       ...projects,
@@ -149,25 +144,12 @@ describe("project groups", () => {
     expect(recentRows(mixed, useRecent.getState().groups, "", "/Users/me").map(formatRow)).toEqual([
       "[Pinned 1]",
       "  acme-api",
-      "{SSH · devbox 2}",
-      "  acme-remote",
-      "  lib-remote",
-      "{Local 3}",
-      "  openidea-ide",
-      "  tokio",
-      "  notes",
-      "{WSL · Ubuntu 1}",
-      "  tokio-wsl",
-    ]);
-    expect(recentRows(mixed, useRecent.getState().groups, "", "/Users/me", ["local"]).map(formatRow)).toEqual([
-      "[Pinned 1]",
-      "  acme-api",
-      "{SSH · devbox 2}",
-      "  acme-remote",
-      "  lib-remote",
-      "{Local 3}",
-      "{WSL · Ubuntu 1}",
-      "  tokio-wsl",
+      "acme-remote",
+      "openidea-ide",
+      "tokio",
+      "notes",
+      "tokio-wsl",
+      "lib-remote",
     ]);
   });
 });

@@ -99,8 +99,8 @@ fn get_repositories() -> Tool {
         "get_repositories",
         "Retrieves the list of VCS roots in the project.
 This is useful to detect all repositories in a multi-repository project.
-In OpenIDEA each root also tells its current `branch` (absent when HEAD is detached), `headCommit` and a merge, \
-rebase or cherry-pick in progress (`operationInProgress`).",
+In OpenIDEA each root also tells its current `branch` (absent when HEAD is detached or the repository is unavailable), \
+`headCommit`, a merge, rebase or cherry-pick in progress (`operationInProgress`), and `unavailable` (`true` when the repository directory cannot be reached).",
         |call| async move {
             let roots = crate::ops::vcs::vcs_roots(&call.host(), &call.window).await?;
             let list: Vec<Value> = roots
@@ -116,6 +116,9 @@ rebase or cherry-pick in progress (`operationInProgress`).",
                     }
                     if let Some(op) = r.operation {
                         v["operationInProgress"] = op.into();
+                    }
+                    if r.unavailable {
+                        v["unavailable"] = true.into();
                     }
                     v
                 })
@@ -256,10 +259,10 @@ By default all Git repositories are returned.",
             let include_ignored = call.flag("includeIgnored", false)?;
             let page = Page::of(&call, STATUS_DEFAULT_LIMIT)?;
             let host = call.host();
-            let repos: Vec<(PathBuf, Option<String>)> = crate::ops::vcs::vcs_roots(&host, &call.window)
+            let repos: Vec<(PathBuf, (Option<String>, bool))> = crate::ops::vcs::vcs_roots(&host, &call.window)
                 .await?
                 .into_iter()
-                .map(|r| (r.root.into_path_buf(), r.head))
+                .map(|r| (r.root.into_path_buf(), (r.head, r.unavailable)))
                 .collect();
             let wanted = call.opt_str("repositoryPathRelativeToProject")?;
             let paths = super::search::PathScope::of(&call)?;
@@ -271,12 +274,25 @@ By default all Git repositories are returned.",
             };
             let mut roots: Vec<(PathBuf, Option<String>)> = if targets.is_empty() {
                 repos
+                    .into_iter()
+                    .filter(|(_, (_, unavailable))| !unavailable)
+                    .map(|(root, (head, _))| (root, head))
+                    .collect()
             } else {
                 let mut picked: Vec<(PathBuf, Option<String>)> = Vec::new();
                 for path in targets {
                     // The innermost repository containing the path.
                     let repo = match innermost_repo(repos.clone(), &path) {
-                        Some(repo) => repo,
+                        Some((root, (_, true))) => {
+                            if wanted.is_some() {
+                                return Err(IdeError::unavailable(format!(
+                                    "Git repository '{}' is currently unavailable",
+                                    relative_to_project(&call, &root)
+                                )));
+                            }
+                            continue;
+                        }
+                        Some((root, (head, false))) => (root, head),
                         None => match find_git_root(call.root(), &path) {
                             Some(root) => {
                                 // JetBrains reads the branch of any repository it reports.

@@ -180,6 +180,30 @@ pub fn find_javac(env: &BTreeMap<String, String>) -> String {
     exe.to_owned()
 }
 
+/// Existing system-scope dependencies of this module. Maven resolves these from
+/// their local files and does not pass them transitively to reactor dependents.
+pub fn maven_system_classpath(root: &Path, model: &BuildModel, module: &Path) -> Vec<PathBuf> {
+    let Some(maven) = &model.maven else { return Vec::new() };
+    let module = root.join(module);
+    maven
+        .projects
+        .iter()
+        .find(|p| root.join(&p.dir) == module)
+        .into_iter()
+        .flat_map(|p| &p.system_paths)
+        .filter(|p| p.is_file())
+        .cloned()
+        .collect()
+}
+
+fn with_system_classpath(root: &Path, model: &BuildModel, module: &Path, classpath: String) -> String {
+    let system = maven_system_classpath(root, model, module);
+    if system.is_empty() {
+        return classpath;
+    }
+    join_classpath(std::env::split_paths(&classpath).chain(system).map(|p| p.to_string_lossy().into_owned()))
+}
+
 /// Dependency classpath of the module: existing reactor class directories plus
 /// `mvn dependency:build-classpath` (which resolves without compiling anything,
 /// so `-am` stays cheap). Entries are platform-separated (`;` on Windows).
@@ -233,7 +257,7 @@ pub fn module_classpath_without_build(
         && cached.version == CLASSPATH_CACHE_VERSION
         && classpath_entries_exist(root, &cached.classpath)
     {
-        return Ok(cached.classpath);
+        return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
     }
     classpath(root, model, &target, if test { "test" } else { "runtime" }, false, cancel)
 }
@@ -270,7 +294,7 @@ pub fn module_classpaths(
             && classpath_entries_exist(root, &cached.classpath)
         {
             if i == 0 {
-                return Ok(cached.classpath);
+                return Ok(with_system_classpath(root, model, &target.module, cached.classpath));
             }
             continue;
         }
@@ -298,7 +322,7 @@ pub fn module_classpaths(
             }
         }
     }
-    Ok(classpaths.into_iter().next().unwrap())
+    Ok(with_system_classpath(root, model, &modules[0], classpaths.into_iter().next().unwrap()))
 }
 
 /// A module whose classpath the Maven probe resolves, with its cache key and file.
@@ -346,7 +370,8 @@ fn classpath(
     compile_first: bool,
     cancel: &CancellationToken,
 ) -> IdeResult<String> {
-    Ok(classpaths(root, model, &[target], scope, compile_first, cancel)?.pop().unwrap())
+    let classpath = classpaths(root, model, &[target], scope, compile_first, cancel)?.pop().unwrap();
+    Ok(with_system_classpath(root, model, &target.module, classpath))
 }
 
 /// The classpath of each of `targets` (modules of one reactor) from one Maven probe.
@@ -910,6 +935,64 @@ mod tests {
         assert!(paths.contains(&PathBuf::from("/repo/fixture/target/test-classes")), "{test}");
         let args = fs::read_to_string(root.join("args.txt")).unwrap();
         assert!(args.lines().any(|a| a == "-Dmdep.includeScope=test"), "{args}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_jars_augment_maven_javac_and_launch_classpaths() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        write(
+            &root,
+            "pom.xml",
+            r#"<project><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version>
+            <packaging>pom</packaging><modules><module>app</module></modules>
+            <properties><lib.dir>src/main/resources/lib</lib.dir></properties></project>"#,
+        );
+        write(
+            &root,
+            "app/pom.xml",
+            r#"<project><parent><groupId>demo</groupId><artifactId>parent</artifactId><version>1</version></parent>
+            <artifactId>app</artifactId>
+            <properties><lib.file>${lib.dir}/offline.jar</lib.file></properties>
+            <dependencies>
+                <dependency><groupId>local</groupId><artifactId>offline</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${pom.basedir}/${lib.file}</systemPath></dependency>
+                <dependency><groupId>local</groupId><artifactId>late</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${project.basedir}/${lib.dir}/late.jar</systemPath></dependency>
+                <dependency><groupId>local</groupId><artifactId>directory</artifactId><version>1</version>
+                    <scope>system</scope><systemPath>${project.basedir}/${lib.dir}</systemPath></dependency>
+            </dependencies></project>"#,
+        );
+        let jars = "app/src/main/resources/lib";
+        write(&root, &format!("{jars}/offline.jar"), "");
+        write(&root, "app/src/main/java/demo/Main.java", "class Main {}");
+        // The scope-filtered Maven classpath can contain no dependencies.
+        write(&root, "mvnw", "#!/bin/sh\nmkdir -p app/target\n: > app/target/ide-compile-cp.txt\n");
+        fs::set_permissions(root.join("mvnw"), fs::Permissions::from_mode(0o755)).unwrap();
+
+        let cache = root.join("cache");
+        let model = crate::load(&root, &cache, None);
+        let module = root.join("app");
+        let file = module.join("src/main/java/demo/Main.java");
+        let jar = root.join(jars).join("offline.jar");
+        let plan = compile_file_plan(&root, &model, &file).unwrap();
+        assert!(plan.steps[0].args.windows(2).any(|arg| arg[0] == "-cp" && Path::new(&arg[1]) == jar));
+        let cancel = CancellationToken::new();
+        let cp = module_classpath(&root, &model, &module, false, None, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert_eq!(paths, [module.join("target/classes"), jar.clone()]);
+        assert!(maven_system_classpath(&root, &model, &root).is_empty());
+
+        // Adding a previously absent jar or deleting an old one updates a no-build launch.
+        fs::remove_file(jar).unwrap();
+        write(&root, &format!("{jars}/late.jar"), "");
+        fs::remove_file(root.join("mvnw")).unwrap();
+        let cp = module_classpath_without_build(&root, &model, &module, false, &cache, &cancel).unwrap();
+        let paths: Vec<_> = std::env::split_paths(&cp).collect();
+        assert_eq!(paths, [module.join("target/classes"), root.join(jars).join("late.jar")]);
     }
 
     /// Modules launched together resolve their classpaths in one Maven probe and leave

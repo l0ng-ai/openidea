@@ -12,8 +12,10 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 8] = [
+const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
     "vcs_clone",        // clones a URL the user gives into a new folder
+    "svn_checkout",     // checks a URL the user gives out into a new folder
+    "svn_version",      // the version of svn on PATH, run in a temporary folder
     "vcs_diff_hunks",   // compares two texts
     "vcs_detected_git", // looks for the git executable
     "vcs_shelves",      // the shelf and the changelists are files of the IDE
@@ -246,10 +248,16 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_revision_files", "", vcs::vcs_revision_files(host, w, root(), project.head.clone())),
         call!("vcs_revision_files", "missing tree", vcs::vcs_revision_files(host, w, root(), project.promised.clone())),
         call!("vcs_commit_files", "", vcs::vcs_commit_files(host, w, root(), project.head.clone())),
+        call!(
+            "vcs_commit_file_change",
+            "",
+            vcs::vcs_commit_file_change(host, w, root(), project.head.clone(), "src/a.txt".into())
+        ),
         call!("vcs_commits_changes", "", vcs::vcs_commits_changes(host, w, root(), vec![project.head.clone()])),
         call!("vcs_branches", "", vcs::vcs_branches(host, w, root())),
         call!("vcs_stashes", "", vcs::vcs_stashes(host, w, root())),
         call!("vcs_conflict_versions", "", vcs::vcs_conflict_versions(host, w, file.clone())),
+        call!("vcs_conflict_details", "", vcs::vcs_conflict_details(host, w, file.clone())),
         call!("vcs_diff_text", "", vcs::vcs_diff_text(host, w, file.clone(), false)),
         call!("vcs_config_get", "", vcs::vcs_config_get(host, w, root(), "user.name".into())),
         call!("vcs_config_get_bool", "", vcs::vcs_config_get_bool(host, w, root(), "log.showSignature".into())),
@@ -325,6 +333,11 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         ),
         call!("vcs_revision_files", "external", vcs::vcs_revision_files(host, w, log(), external.head.clone())),
         call!("vcs_commit_files", "external", vcs::vcs_commit_files(host, w, log(), external.head.clone())),
+        call!(
+            "vcs_commit_file_change",
+            "external",
+            vcs::vcs_commit_file_change(host, w, log(), external.head.clone(), "src/a.txt".into())
+        ),
         (
             "vcs_review_apply_commit",
             "paused cherry-pick",
@@ -361,13 +374,13 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_init", "", vcs::vcs_init(host, w, project.root.clone())),
     ];
 
-    // The sweep covers every `vcs_*` command declared `trust = always`: a newly allowed one fails
+    // The sweep covers every `vcs_*` and `svn_*` command declared `trust = always`: a newly allowed one fails
     // here until it is swept or listed as not touching the project's repository.
     let dispatcher = ide_host::rpc::Dispatcher::standard();
     let allowed: BTreeSet<&str> = dispatcher
         .commands()
         .into_iter()
-        .filter(|c| c.starts_with("vcs_") && dispatcher.trust(c) == Some(TrustClass::Always))
+        .filter(|c| (c.starts_with("vcs_") || c.starts_with("svn_")) && dispatcher.trust(c) == Some(TrustClass::Always))
         .collect();
     let swept: BTreeSet<&str> = calls.iter().map(|(command, _, _)| *command).collect();
     let known: BTreeSet<&str> = swept.iter().copied().chain(NOT_THE_PROJECT_REPOSITORY).collect();

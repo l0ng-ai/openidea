@@ -290,7 +290,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const showDdl = async () => {
     setDdlBusy(true);
     try {
-      await openDdl(ref.id, ref.schema, ref.table);
+      await openDdl(ref.id, ref.schema, ref.table, ref.catalog);
     } finally {
       setDdlBusy(false);
     }

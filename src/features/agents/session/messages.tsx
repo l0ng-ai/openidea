@@ -16,11 +16,22 @@ import styles from "../Session.module.css";
 import { SubmitButton } from "../SubmitButton";
 import { useAgentSettings } from "../agentSettings";
 import { messageTokens, parseMention } from "../composerModel";
+import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
 import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
 import { useRevealedText } from "../reveal";
-import { forkTask, refreshProviders, rerunFrom, resendMessage, useAgents } from "../store";
+import {
+  composerDraft,
+  forkTask,
+  refreshProviders,
+  rerunFrom,
+  resendMessage,
+  retrySubmittedDraft,
+  submittedDraft,
+  updateComposer,
+  useAgents,
+} from "../store";
 import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
 import { providerName, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
@@ -242,17 +253,67 @@ export const Entry = memo(
   }),
 );
 
+/** Offers recovery for the current writer conflict without replacing the saved conversation. */
 function AgentErrorEntry({ task, message }: { task: AgentTask; message: string }) {
   const [signingIn, setSigningIn] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const text = useAgentErrorText(message);
   const providerCanSignIn = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.canSignIn ?? false);
+  const entries = useAgents((s) => s.entries.get(task.id));
   const canSignIn = isTauri() && providerCanSignIn && isSignInErrorMessage(message);
+  const locked =
+    task.provider === "codex" &&
+    task.status === "failed" &&
+    task.error === message &&
+    message.includes("already has an active writer");
+  const lastUser = locked
+    ? entries?.findLast((entry): entry is UserEntry => entry.type === "user" && !entry.steered)
+    : undefined;
   const name = providerName(task.provider);
+  // Restore the unsent message alongside any text typed since the failed attempt.
+  const recover = async (fork: boolean) => {
+    setRecovering(true);
+    try {
+      const original =
+        (lastUser && submittedDraft(task.id, lastUser.text)) ??
+        (lastUser ? { text: lastUser.text, images: lastUser.images ?? [], files: [] } : undefined);
+      if (!fork) {
+        if (original) await retrySubmittedDraft(task.id, original);
+        return;
+      }
+      const target = await forkTask(task.id, null);
+      if (target && original) {
+        const draft = composerDraft(task.id);
+        updateComposer(target, {
+          ...prependImagePrompt(draft, original),
+          files: [...original.files, ...draft.files],
+        });
+      }
+    } catch (error) {
+      notifications().notify({
+        level: "error",
+        title: fork ? "Couldn't fork the task" : "Couldn't retry the message",
+        body: String(error),
+      });
+    } finally {
+      setRecovering(false);
+    }
+  };
   return (
     <div className={styles.error} role="alert">
       <Icon name="error" size={14} />
       <div className={styles.errorContent}>
         <span>{text}</span>
+        {locked && (
+          <div>
+            <Button size="small" disabled={recovering || !lastUser} onClick={() => void recover(false)}>
+              <T>Retry</T>
+            </Button>
+            <Button size="small" disabled={recovering} onClick={() => void recover(true)}>
+              <T>Fork</T>
+            </Button>
+          </div>
+        )}
         {canSignIn && (
           <div>
             <Button size="small" onClick={() => setSigningIn(true)}>
@@ -291,12 +352,13 @@ function UserMessage({
   const [editWidth, setEditWidth] = useState<number | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   if (entry.recovery) {
+    const attempt = entry.retryAttempt;
     return (
       <div className={styles.recoveryDivider} role="separator">
         <span className={styles.recoveryRule} aria-hidden="true" />
         <span className={styles.recoveryPill}>
           <Icon name="agent-resume" size={12} />
-          <span>{tx(recoveryDividerLabel(entry.recovery))}</span>
+          <span>{attempt != null ? tx`Retry ${attempt}` : tx(recoveryDividerLabel(entry.recovery))}</span>
           <MessageTime sentMs={entry.sentMs ?? null} doneMs={null} />
         </span>
         <span className={styles.recoveryRule} aria-hidden="true" />

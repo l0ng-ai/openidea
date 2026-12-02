@@ -126,7 +126,13 @@ export const pythonType: RunConfigTypeContribution = {
       placeholder: "uvicorn",
       visible: (p) => p.mode === "module",
     },
-    { key: "args", label: "Arguments", mono: true, placeholder: "Space separated; quote with ' or \"" },
+    {
+      key: "args",
+      label: "Arguments",
+      control: "arguments",
+      mono: true,
+      placeholder: "Space separated; quote with ' or \"",
+    },
     interpreterField,
     {
       key: "command",

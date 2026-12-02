@@ -127,6 +127,42 @@ export function exportData(
   }
 }
 
+/** A WHERE clause of the selected cells: one column uses IN, multiple columns OR their row conditions. */
+export function selectionWhere(d: ExportData, rows: readonly number[], cols: readonly number[]): string {
+  const picked = rows.flatMap((row) => (d.rows[row] ? [d.rows[row]] : []));
+  const selected = cols.filter((col) => d.columns[col]);
+  if (!picked.length || !selected.length) return "";
+  const numeric = d.columns.map((c, i) =>
+    isNumericColumn(
+      c.type,
+      d.rows.slice(0, 50).map((r) => r[i] ?? null),
+    ),
+  );
+  const ident = (col: number) => quoteIdent(d.columns[col]!.name, d.driver);
+  const literal = (value: Cell | undefined, col: number) => sqlLiteral(value ?? null, numeric[col]!, d.driver);
+  const comparison = (row: readonly Cell[], col: number) =>
+    row[col] == null ? `${ident(col)} IS NULL` : `${ident(col)} = ${literal(row[col], col)}`;
+
+  if (selected.length === 1) {
+    const col = selected[0]!;
+    const values = [...new Set(picked.map((row) => row[col] ?? null))];
+    if (values.length === 1) return `WHERE ${comparison(picked[0]!, col)}`;
+    const nonNull = values.filter((value): value is string => value !== null);
+    const parts = [
+      ...(nonNull.length === 1
+        ? [`${ident(col)} = ${literal(nonNull[0], col)}`]
+        : nonNull.length
+          ? [`${ident(col)} IN (${nonNull.map((value) => literal(value, col)).join(", ")})`]
+          : []),
+      ...(values.includes(null) ? [`${ident(col)} IS NULL`] : []),
+    ];
+    return `WHERE ${parts.join(" OR ")}`;
+  }
+
+  const conditions = picked.map((row) => selected.map((col) => comparison(row, col)).join(" AND "));
+  return conditions.length === 1 ? `WHERE ${conditions[0]}` : `WHERE ${conditions.map((c) => `(${c})`).join(" OR ")}`;
+}
+
 /**
  * SQL Inserts, Updates, Deletes and the Where Clause of the rows, one statement per row in
  * their order. A row is identified by its primary key columns; with none known, by every

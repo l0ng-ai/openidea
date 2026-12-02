@@ -503,12 +503,30 @@ impl LaunchScope {
     }
 }
 
+/// m2e can run package-phase mojos such as `dependency:copy-dependencies` during
+/// `java/buildWorkspace`. In an incremental IDE build the reactor jars are not
+/// packaged, so the plugin fails with MDEP-187 (copy) or MDEP-98 (unpack). That is
+/// not a Java compile error, and a main-class launch does not need the copied jars.
+/// Debug uses this workspace build (so java-debug can HotSwap the classes jdtls
+/// compiled); Run uses the IDE's Java build and never hits the mojo. Ignoring the
+/// marker keeps the two consistent when the Java sources compiled.
+fn is_reactor_packaging_mojo_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("has not been packaged yet") && lower.contains("executed after packaging")
+}
+
 /// JDTLS reports all imported projects; report errors for the launch and its dependencies.
 fn launch_compile_errors(
     scope: &LaunchScope,
     diagnostics: Vec<(PathBuf, lsp_types::Diagnostic)>,
 ) -> (Vec<JavaCompileError>, u32) {
-    compile_errors(diagnostics.into_iter().filter(|(path, _)| scope.includes(path)).collect(), MAX_LAUNCH_ERRORS)
+    compile_errors(
+        diagnostics
+            .into_iter()
+            .filter(|(path, d)| scope.includes(path) && !is_reactor_packaging_mojo_error(&d.message))
+            .collect(),
+        MAX_LAUNCH_ERRORS,
+    )
 }
 
 /// `java.project.getClasspaths` result.
@@ -1239,7 +1257,7 @@ impl LspManager {
     /// Archive URIs must come from JDT's Java model: fabricated handles cannot map debug lines.
     /// A class in an output directory opens as itself even when its project source exists:
     /// the user asked for the compiled class, not the file it was built from.
-    pub async fn java_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
+    pub(crate) async fn jdtls_class_file(&self, path: &Path, archive: Option<(PathBuf, String)>) -> IdeResult<String> {
         if let Some((jar, entry)) = archive {
             return self.archive_class(jar, entry, false).await;
         }
@@ -1757,6 +1775,43 @@ mod tests {
                 assert!(!scope.includes(Path::new("/p/service/src/test/java/ServiceTest.java")));
             }
         }
+    }
+
+    #[test]
+    fn debug_launch_ignores_mdep_reactor_packaging_errors() {
+        let cp = JavaClasspath {
+            class_paths: vec!["/p/app/target/classes".into(), "/p/library/target/classes".into()],
+            ..Default::default()
+        };
+        let scope = LaunchScope::new(Path::new("/p/app"), false, Some(&cp));
+        let diagnostic = |message: &str| lsp_types::Diagnostic {
+            severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+            message: message.into(),
+            range: lsp_types::Range::new(lsp_types::Position::new(299, 21), lsp_types::Position::new(299, 31)),
+            ..Default::default()
+        };
+        // m2e's BuildProblemInfo: the CoreException message, then the execution key,
+        // then the stack whose cause is the plugin's MDEP-187 / MDEP-98 text.
+        let copy = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies} (org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies:copy-dependencies:package)\n\norg.eclipse.core.runtime.CoreException: Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:copy-dependencies {execution: copy-dependencies}\n\t at org.eclipse.m2e.core.project.configurator.MojoExecutionBuildParticipant.build(MojoExecutionBuildParticipant.java:57)\nCaused by: org.apache.maven.plugin.MojoExecutionException:\nArtifact has not been packaged yet. When used on reactor artifact, copy should be executed after packaging: see MDEP-187.";
+        let unpack = "Failed to execute mojo org.apache.maven.plugins:maven-dependency-plugin:3.6.1:unpack-dependencies {execution: unpack-dependencies}\nCaused by: org.apache.maven.plugin.MojoExecutionException: Artifact has not been packaged yet. When used on reactor artifact, unpack should be executed after packaging: see MDEP-98.";
+        let other_mojo = "Failed to execute mojo org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile {execution: default-compile}";
+        let (errors, count) = launch_compile_errors(
+            &scope,
+            vec![
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(copy)),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(unpack)),
+                (PathBuf::from("/p/app/src/main/java/App.java"), diagnostic("App cannot be resolved to a type")),
+                (PathBuf::from("/p/app/pom.xml"), diagnostic(other_mojo)),
+            ],
+        );
+        assert_eq!(count, 2);
+        assert_eq!(&*errors[0].path, Path::new("/p/app/pom.xml"));
+        assert_eq!(errors[0].message, other_mojo);
+        assert_eq!(&*errors[1].path, Path::new("/p/app/src/main/java/App.java"));
+        assert_eq!(errors[1].message, "App cannot be resolved to a type");
+        let (_, only_packaging) =
+            launch_compile_errors(&scope, vec![(PathBuf::from("/p/app/pom.xml"), diagnostic(copy))]);
+        assert_eq!(only_packaging, 0);
     }
 
     #[test]

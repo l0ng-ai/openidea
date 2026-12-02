@@ -20,6 +20,7 @@ import {
 } from "@/ui";
 import {
   GROUP_DRAG,
+  REGISTRY_PAGE,
   SESSION_KIND,
   TASK_DRAG,
   age,
@@ -62,6 +63,7 @@ import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
+import { automatedTaskVisible, useAutomations, useAutomationsSync } from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
@@ -71,7 +73,7 @@ export function AgentsHeaderActions() {
   return (
     <>
       <IconButton icon="plus" action="agents.newTask" />
-      <IconButton icon="settings" action="agents.mcpServers" />
+      <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
   );
 }
@@ -160,6 +162,7 @@ function TaskStatusIcon({ task }: { task: AgentTask }) {
 }
 
 export function AgentsView() {
+  useAutomationsSync();
   const project = useProject((s) => s.project);
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
@@ -169,6 +172,7 @@ export function AgentsView() {
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
+  const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -218,7 +222,9 @@ export function AgentsView() {
     return found;
   }, [tasks, query]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter((t) => !matches || matches.has(t.id));
+    const all = [...tasks.values()].filter((t) =>
+      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter),
+    );
     const pinned = pinnedMembers(all, organize);
     return [
       ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as Node] : []),
@@ -228,7 +234,7 @@ export function AgentsView() {
       }),
       ...statusGroups(all, organize).map((group): Node => ({ kind: "group", group })),
     ];
-  }, [tasks, organize, matches]);
+  }, [tasks, organize, matches, unread, automatedRunFilter]);
   const expanded = useMemo(
     () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
     [roots, collapsed, matches],
@@ -760,6 +766,11 @@ export function AgentsView() {
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
+                          {s.inUse && (
+                            <span className={styles.inUse} title={tx("Open in another app")}>
+                              <T>In use</T>
+                            </span>
+                          )}
                           <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
                           <button
                             type="button"

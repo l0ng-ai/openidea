@@ -6,7 +6,7 @@ import { branchMenu, inRepo } from "../branchMenu";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs } from "../store";
+import { currentRepoRoot, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
 
 /**
@@ -38,6 +38,7 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
   const branchInfo = repo ? vcs.heads[repo] : vcs.branch;
   const head = branchInfo?.head ?? null;
   const operation = repo ? vcs.operations[repo] : vcs.branch?.operation;
+  const isSvn = vcsKindOf(repo ?? currentRepoRoot()) === "subversion";
   const cannotApply = !canApplyCommits(commits);
   const compareArg: Commit[] | FileHistoryCommitsArg = fileHistoryTarget
     ? { kind: "file-history-commits", commits: selection, target: fileHistoryTarget }
@@ -108,7 +109,10 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     },
     { kind: "separator" },
     ...checkout,
-    { label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) },
+    // Browses Git's tree of the commit (`git ls-tree`).
+    ...(vcsKindOf(repo) === "git"
+      ? [{ label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) }]
+      : []),
     ...(fileHistoryTarget ? [single("vcs.log.showFileAtRevision", { arg: actionCommit })] : []),
     ...(selection.length === 2 && many
       ? [{ kind: "action" as const, action: "vcs.log.compareVersions", arg: compareArg, icon: null }]
@@ -118,6 +122,9 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     { kind: "separator" },
     single("vcs.log.resetToHere", { icon: "revert" }),
     { kind: "action", action: "vcs.log.revert", arg: many ? selection : c, icon: null, disabled: cannotApply },
+    ...(isSvn && !many
+      ? [{ kind: "action" as const, action: "svn.revertRevision", arg: actionCommit, icon: null }]
+      : []),
     // Editing one commit is hidden, not disabled, for a multiple selection.
     ...(many
       ? []

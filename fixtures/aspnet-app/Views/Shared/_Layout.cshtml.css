@@ -1,0 +1,25 @@
+/* Scoped to _Layout.cshtml. */
+header {
+    background: #512bd4;
+    padding: 0.75rem 1.5rem;
+}
+
+nav {
+    display: flex;
+    gap: 1.5rem;
+}
+
+nav a {
+    color: white;
+    text-decoration: none;
+}
+
+.brand {
+    font-weight: 700;
+    margin-right: auto;
+}
+
+footer {
+    color: #777;
+    padding: 2rem 1.5rem;
+}

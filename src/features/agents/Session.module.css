@@ -1764,6 +1764,11 @@
 .fitWidth .questionCardPinned {
   max-width: none;
 }
+/* In a panel shorter than the window, half the window would leave the conversation no room: it
+   keeps a share of the panel, and the card scrolls in what is left (#7359). */
+.conversation:has(.questionCardPinned) .streamArea {
+  min-height: min(35%, 200px);
+}
 .questionTabCheck {
   flex: none;
   color: var(--accent);
@@ -2083,6 +2088,19 @@
   cursor: pointer;
 }
 .toolPath:hover {
+  text-decoration: underline;
+}
+/* The file a title names ("Read src/pom.xml"): inline in the title text, opens on click. */
+.toolTitlePath {
+  display: inline;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  cursor: pointer;
+}
+.toolTitlePath:hover {
   text-decoration: underline;
 }
 .toolEnd {

@@ -142,6 +142,17 @@ const supports = new Map<string, Promise<LanguageSupport | null>>();
 /** Frontend modes that extend or replace the bundled parsers. */
 const OWN_MODES = [
   LanguageDescription.of({
+    name: "SQL",
+    extensions: ["sql"],
+    load: async () => {
+      const { sql, StandardSQL } = await import("@codemirror/lang-sql");
+      const support = sql({ dialect: StandardSQL });
+      // lang-sql tags `"public"."t"` like a string; it names a schema and a table, as IDEA colours it.
+      const language = (support.language as LRLanguage).configure({ props: [styleTags({ QuotedIdentifier: t.name })] });
+      return new LanguageSupport(language, support.support);
+    },
+  }),
+  LanguageDescription.of({
     name: "Julia",
     extensions: ["jl"],
     load: async () => {
@@ -247,12 +258,30 @@ const OWN_MODES = [
     load: () => import("./erb").then((m) => m.erb()),
   }),
   LanguageDescription.of({
+    name: "Blade",
+    alias: ["blade"],
+    extensions: ["blade.php"],
+    load: () => import("./blade").then((m) => m.blade()),
+  }),
+  LanguageDescription.of({
+    name: "Twig",
+    alias: ["twig"],
+    extensions: ["twig"],
+    load: () => import("./twig").then((m) => m.twig()),
+  }),
+  LanguageDescription.of({
     name: "FreeMarker",
     alias: ["freemarker", "ftl"],
     extensions: ["ftl", "ftlh", "ftlx"],
     load: () => import("./freemarker").then((m) => m.freemarker()),
   }),
   LanguageDescription.of({ name: "JSP", load: () => import("./jsp").then((m) => m.jsp()) }),
+  LanguageDescription.of({
+    name: "Razor",
+    alias: ["razor", "cshtml", "aspnetcorerazor"],
+    extensions: ["cshtml", "razor"],
+    load: () => import("./razor").then((m) => m.razor()),
+  }),
   LanguageDescription.of({
     name: "Django Template",
     alias: ["django-html", "djhtml"],
@@ -284,11 +313,11 @@ const OWN_MODES = [
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { VERSIONED_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: VERSIONED_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.

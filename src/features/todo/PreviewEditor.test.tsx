@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
+import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { _provideDocumentAttacher, type DocumentAttachment } from "@/editor/api";
 import { PreviewEditor, heldAttachment } from "./PreviewEditor";
@@ -16,6 +17,7 @@ function stubAttacher(docs: Map<string, { text: string; dirty?: boolean; readOnl
       path,
       doc: 1,
       text: () => docs.get(path)!.text,
+      contents: () => Text.of(docs.get(path)!.text.split("\n")),
       lineEnding: () => "lf",
       dirty: () => !!docs.get(path)!.dirty,
       uiMode: () => null,
@@ -24,6 +26,7 @@ function stubAttacher(docs: Map<string, { text: string; dirty?: boolean; readOnl
       subscribeReadOnly: () => () => {},
       subscribeExternalChanges: () => () => {},
       editorState: () => null,
+      formattingState: () => EditorState.create({ doc: docs.get(path)!.text }),
       dispatchTransactions: (trs, view) => view.update(trs),
       extension: EditorView.updateListener.of((u) => {
         for (const tr of u.transactions)

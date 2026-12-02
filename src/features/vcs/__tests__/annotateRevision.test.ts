@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   openDiff: vi.fn(),
   blame: vi.fn(),
   log: vi.fn(),
-  commitFiles: vi.fn(),
+  commitFileChange: vi.fn(),
   notify: vi.fn(),
 }));
 
@@ -30,7 +30,12 @@ vi.mock("@/platform/ipc", async (original) => {
   const actual = await original<typeof import("@/platform/ipc")>();
   return {
     ...actual,
-    commands: { ...actual.commands, vcsBlame: mocks.blame, vcsLog: mocks.log, vcsCommitFiles: mocks.commitFiles },
+    commands: {
+      ...actual.commands,
+      vcsBlame: mocks.blame,
+      vcsLog: mocks.log,
+      vcsCommitFileChange: mocks.commitFileChange,
+    },
   };
 });
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -58,7 +63,7 @@ beforeEach(() => {
   useVcs.setState({ available: true, root: "/repo", repo: "/repo", roots: ["/repo"] });
   mocks.openDiff.mockResolvedValue(undefined);
   mocks.log.mockResolvedValue({ status: "ok", data: [commit([parent])] });
-  mocks.commitFiles.mockResolvedValue({ status: "ok", data: [{ path: "a.py", kind: "modified", oldPath: null }] });
+  mocks.commitFileChange.mockResolvedValue({ status: "ok", data: { path: "a.py", kind: "modified", oldPath: null } });
   mocks.blame.mockResolvedValue({
     status: "ok",
     data: [
@@ -175,7 +180,7 @@ describe("show diff from the annotate gutter", () => {
       "/repo",
       expect.objectContaining({ branch: sha, path: "/repo/a.py", follow: true, limit: 1 }),
     );
-    expect(mocks.commitFiles).toHaveBeenCalledWith("/repo", sha);
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, "a.py");
     expect(mocks.openDiff).toHaveBeenCalledWith(
       {
         path: "/repo/a.py",
@@ -186,8 +191,15 @@ describe("show diff from the annotate gutter", () => {
     );
   });
 
+  it("opens at the clicked line's place in the commit's version of the file", async () => {
+    await showRevisionDiff("/repo/a.py", sha, 100);
+    expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ line: 100, lineSide: "right" }), {
+      preview: false,
+    });
+  });
+
   it("shows the file as added when the commit added it", async () => {
-    mocks.commitFiles.mockResolvedValue({ status: "ok", data: [{ path: "a.py", kind: "added", oldPath: null }] });
+    mocks.commitFileChange.mockResolvedValue({ status: "ok", data: { path: "a.py", kind: "added", oldPath: null } });
     await showRevisionDiff("/repo/a.py", sha);
     expect(mocks.openDiff).toHaveBeenCalledWith(
       expect.objectContaining({ left: absent("(does not exist)"), right: expect.objectContaining({ rev: sha }) }),
@@ -196,12 +208,9 @@ describe("show diff from the annotate gutter", () => {
   });
 
   it("shows the old name on the left when the commit renamed the file", async () => {
-    mocks.commitFiles.mockResolvedValue({
+    mocks.commitFileChange.mockResolvedValue({
       status: "ok",
-      data: [
-        { path: "b.py", kind: "modified", oldPath: null },
-        { path: "a.py", kind: "renamed", oldPath: "old/a.py" },
-      ],
+      data: { path: "a.py", kind: "renamed", oldPath: "old/a.py" },
     });
     await showRevisionDiff("/repo/a.py", sha);
     expect(mocks.openDiff).toHaveBeenCalledWith(
@@ -223,13 +232,13 @@ describe("show diff from the annotate gutter", () => {
 
   it("asks the line's repository, not the selected one", async () => {
     useVcs.setState({ repo: "/repo", roots: ["/repo", "/other"] });
-    mocks.commitFiles.mockResolvedValue({
+    mocks.commitFileChange.mockResolvedValue({
       status: "ok",
-      data: [{ path: "src/b.go", kind: "modified", oldPath: null }],
+      data: { path: "src/b.go", kind: "modified", oldPath: null },
     });
     await showRevisionDiff("/other/src/b.go", sha);
     expect(mocks.log).toHaveBeenCalledWith("/other", expect.anything());
-    expect(mocks.commitFiles).toHaveBeenCalledWith("/other", sha);
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/other", sha, "src/b.go");
     expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "/other/src/b.go" }), {
       preview: false,
     });
@@ -237,9 +246,13 @@ describe("show diff from the annotate gutter", () => {
 
   it("uses the file's name at the commit when it was renamed later", async () => {
     mocks.log.mockResolvedValue({ status: "ok", data: [{ ...commit([parent]), historyPath: "old.py" }] });
-    mocks.commitFiles.mockResolvedValue({ status: "ok", data: [{ path: "old.py", kind: "modified", oldPath: null }] });
+    mocks.commitFileChange.mockResolvedValue({
+      status: "ok",
+      data: { path: "old.py", kind: "modified", oldPath: null },
+    });
     await showRevisionDiff("/repo/a.py", sha);
     expect(mocks.log).toHaveBeenCalledTimes(1);
+    expect(mocks.commitFileChange).toHaveBeenCalledWith("/repo", sha, "old.py");
     expect(mocks.openDiff).toHaveBeenCalledWith(
       {
         path: "/repo/old.py",
@@ -267,14 +280,14 @@ describe("show diff from the annotate gutter", () => {
     );
   });
 
-  it("falls back to the current path when the commit doesn't list the file", async () => {
-    mocks.commitFiles.mockResolvedValue({ status: "ok", data: [{ path: "b.py", kind: "modified", oldPath: null }] });
+  it("falls back to the current path when the commit doesn't change the file", async () => {
+    mocks.commitFileChange.mockResolvedValue({ status: "ok", data: null });
     await showRevisionDiff("/repo/a.py", sha);
     expect(mocks.openDiff).toHaveBeenCalledWith(expect.objectContaining({ path: "/repo/a.py" }), { preview: false });
   });
 
   it("reports a failure instead of opening a diff", async () => {
-    mocks.commitFiles.mockResolvedValue({ status: "error", error: "bad revision" });
+    mocks.commitFileChange.mockResolvedValue({ status: "error", error: "bad revision" });
     await showRevisionDiff("/repo/a.py", sha);
     expect(mocks.openDiff).not.toHaveBeenCalled();
     expect(mocks.notify).toHaveBeenCalledWith(

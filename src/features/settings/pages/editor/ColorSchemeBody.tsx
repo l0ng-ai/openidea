@@ -52,6 +52,7 @@ import { useContributions } from "@/workbench/contributions";
 import { parseIcls, SchemeParseError, importScheme, deleteScheme, exportIcls } from "@/platform/icls";
 import { tx, txPart, useTx } from "@/platform/i18n";
 import { selectPage } from "../../model/staging";
+import { usePlugins } from "@/features/plugins/store";
 
 type Overrides = Record<string, Record<string, TextAttributesOverride>>;
 
@@ -134,9 +135,10 @@ function previewVars(
   customs: CustomColorSchemes,
   language?: string,
   redGreen = false,
+  themeTokens?: Record<string, string>,
 ): CSSProperties {
   const vars: Record<string, string> = {};
-  const tokens = resolvedSchemeTokens(id, customs, redGreen, o);
+  const tokens = resolvedSchemeTokens(id, customs, redGreen, o, themeTokens);
   for (const [k, v] of tokens)
     if (
       k.startsWith("--syn-") ||
@@ -630,7 +632,7 @@ const SAMPLES: Record<string, CodeSample> = {
         [")", "pyParentheses"],
       ],
       [],
-      [["@property", "pyDecorator"]],
+      [["    @property", "pyDecorator"]],
       [
         ["    def ", "pyKeyword"],
         ["alias", "pyProperty"],
@@ -1779,6 +1781,10 @@ export function ColorSchemePage({
     crossPageReveal = null;
   });
   const id = effectiveScheme(scheme, undefined, customs);
+  // A scheme that follows the IDE theme shows a plugin theme's colours, as the editor does (`schemeCss`).
+  const pluginTheme = usePlugins((s) => s.activeTheme);
+  const followed = pluginTheme && id !== scheme ? pluginTheme.theme : undefined;
+  const themeTokens = followed?.tokens;
   const mine = overrides?.[id];
   /** Keys of every group containing an overridden attribute, so the blue marks the path to the root. */
   const modifiedKeys = useMemo(() => {
@@ -1797,25 +1803,25 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen) : {}),
-    [id, attr, customs, redGreen],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {
-      ...previewVars(id, mine, customs, language, redGreen),
+      ...previewVars(id, mine, customs, language, redGreen, themeTokens),
       ...fontWeightVars(weight, boldFontWeight),
     } as CSSProperties & Record<string, string>;
     // Console preview sits on the console background, not the editor surface.
     if (scopes[0] === "Console Colors" && next["--bg-console"]) next["--bg-editor"] = next["--bg-console"];
     return next;
-  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen]);
+  }, [id, mine, customs, language, weight, boldFontWeight, scopes, redGreen, themeTokens]);
   const baseVars = useMemo(
     () =>
       ({
-        ...previewVars(id, mine, customs, undefined, redGreen),
+        ...previewVars(id, mine, customs, undefined, redGreen, themeTokens),
         ...fontWeightVars(weight, boldFontWeight),
       }) as CSSProperties,
-    [id, mine, customs, weight, boldFontWeight, redGreen],
+    [id, mine, customs, weight, boldFontWeight, redGreen, themeTokens],
   );
   const update = (attrId: string, v: TextAttributesOverride | undefined) => {
     const next: Overrides = { ...(overrides ?? {}) };
@@ -1967,7 +1973,9 @@ export function ColorSchemePage({
         </div>
       )}
       {scheme === "theme-default" && (
-        <div className={styles.note}>{tx`Follows the IDE theme: currently ${txPart(schemeName)}.`}</div>
+        <div
+          className={styles.note}
+        >{tx`Follows the IDE theme: currently ${txPart(followed?.name ?? schemeName)}.`}</div>
       )}
       {redGreen && (id === "dark" || id === "light") && (
         <div className={styles.note}>

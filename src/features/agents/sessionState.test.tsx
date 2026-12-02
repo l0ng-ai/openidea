@@ -55,9 +55,12 @@ const backend = vi.hoisted(() => ({
     title: string;
     cwd: string | null;
     updatedMs: number;
+    inUse?: boolean;
   }>,
   imported: [] as Array<[string, string]>,
   forked: [] as Array<[string, string, string]>,
+  retryPrompt: vi.fn(),
+  forkTask: vi.fn(),
   importError: null as string | null,
   importErrors: new Map<string, string>(),
   importWait: null as Promise<void> | null,
@@ -77,6 +80,8 @@ const backend = vi.hoisted(() => ({
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
   commands: {
+    agentPrompt: backend.retryPrompt,
+    agentFork: backend.forkTask,
     fsProbe: async () => ({
       status: "ok",
       data: { size: 1, binary: false, tooLarge: false },
@@ -283,6 +288,8 @@ beforeEach(() => {
   useChangesOptions.setState({ groupByCommit: false, scope: "task" });
   backend.imported = [];
   backend.forked = [];
+  backend.retryPrompt.mockReset().mockResolvedValue({ status: "ok", data: null });
+  backend.forkTask.mockReset().mockResolvedValue({ status: "ok", data: task("forked") });
   backend.importError = null;
   backend.importErrors = new Map();
   backend.importWait = null;
@@ -312,6 +319,25 @@ beforeEach(() => {
     external: [],
     externalError: null,
   });
+});
+
+it("offers recovery for a Codex writer conflict and keeps the failed message in a fork", async () => {
+  const message = "thread s1 already has an active writer";
+  const failed: AgentTask = { ...task("A"), status: "failed", error: message };
+  const entries: AgentEntry[] = [
+    { type: "user", text: "Please continue", attachments: [], images: [], steered: false, sentMs: null, doneMs: null },
+    { type: "error", message },
+  ];
+  backend.entries.set("A", entries);
+  useAgents.setState({ tasks: new Map([["A", failed]]), entries: new Map(backend.entries) });
+  render(<SessionEditor input={input("A")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(backend.retryPrompt).toHaveBeenCalledWith("A", expect.objectContaining({ text: "Please continue" }), false),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Fork" }));
+  await waitFor(() => expect(backend.forkTask).toHaveBeenCalledWith("A", null));
+  await waitFor(() => expect(useAgents.getState().composers.get("forked")?.text).toBe("Please continue"));
 });
 
 describe("conversation rows", () => {
@@ -1246,6 +1272,16 @@ describe("scrolling", () => {
 });
 
 describe("tool calls", () => {
+  it.each(["pnpm dev:app", null])("renders ANSI diagnostics with command %s", (command) => {
+    const output = "\x1b[1m\x1b[33mwarning\x1b[0m: 未使用的字段\n\x1b[94m12 |\x1b[0m authors";
+    const entry = tool("cargo", { kind: "execute", status: "running", command, output });
+    useAgents.setState({ entries: new Map([["A", [entry]]]) });
+    render(<SessionEditor input={input("A")} />);
+    const warning = screen.getByText("warning");
+    expect(warning.style.color).toBe("var(--ansi-yellow)");
+    expect(warning.closest("pre")?.textContent).toBe("warning: 未使用的字段\n12 | authors");
+  });
+
   it.each(["pending", "running"] as const)("keeps %s tools in their run, named on its summary", async (status) => {
     backend.entries.set("A", [tool("done one"), tool("done two"), tool("live", { status, output: "Reading files…" })]);
     useAgents.setState({ entries: new Map(backend.entries) });
@@ -2695,6 +2731,7 @@ describe("batch import", () => {
     title,
     cwd: null,
     updatedMs: 0,
+    inUse: false,
   });
   const a = session("a", "First");
   const b = session("b", "Second");
@@ -2814,7 +2851,14 @@ describe("import sessions dialog", () => {
     { provider: "claude", sessionId: "abc", title: "Login fix", cwd: "/work/app", updatedMs: 0 },
     { provider: "codex", sessionId: "thread-1", title: "Add tests", cwd: null, updatedMs: 0 },
   ];
-  const third = { provider: "claude", sessionId: "c3", title: "Fix flaky test", cwd: "/work/api", updatedMs: 0 };
+  const third = {
+    provider: "claude",
+    sessionId: "c3",
+    title: "Fix flaky test",
+    cwd: "/work/api",
+    updatedMs: 0,
+    inUse: false,
+  };
   const open = () => {
     render(<ImportSessionsOverlay />);
     act(() => showImportSessions());
@@ -3058,6 +3102,27 @@ describe("import sessions dialog", () => {
     expect(backend.imported).toEqual([["claude", "abc"]]);
     act(() => showImportSessions());
     await listed("Add tests");
+  });
+
+  it("forks by default when another app has a chosen session open", async () => {
+    backend.external = [...sessions, { ...third, inUse: true }];
+    open();
+    await listed("Fix flaky test");
+    expect(row(/Login fix/)).not.toHaveTextContent("In use");
+    expect(row(/Fix flaky test/)).toHaveTextContent("In use");
+    expect(screen.getByRole("button", { name: "Import" })).toHaveAttribute("data-dialog-default");
+    fireEvent.click(row(/Login fix/));
+    fireEvent.click(row(/Fix flaky test/), primary);
+    expect(screen.getByText(/Another app has this session open/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Fork 2" })).toHaveAttribute("data-dialog-default");
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+    });
+    expect(backend.imported).toEqual([]);
+    expect(backend.forked.map(([provider, id]) => [provider, id])).toEqual([
+      ["claude", "abc"],
+      ["claude", "c3"],
+    ]);
   });
 
   it("shows the full title and folder as a row tooltip", async () => {

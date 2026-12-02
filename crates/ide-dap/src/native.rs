@@ -6,7 +6,11 @@ use crate::LaunchConfig;
 use crate::adapter::{GDB_MIN_MAJOR, probe_gdb_version};
 use ide_core::{IdeError, IdeResult};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Launch argument naming the debugger to run (a toolchain's gdb or lldb-dap), which replaces
+/// the search: lldb-dap if its name says so, else GDB.
+pub const ADAPTER_COMMAND: &str = "__adapterCommand";
 
 /// Prefix of the error when none of them is there; the UI offers to install CodeLLDB on it.
 pub const NO_NATIVE_DEBUGGER: &str = "No C/C++ debugger found";
@@ -20,7 +24,16 @@ pub async fn choose(
     if config.adapter != "lldb-dap" || config.request != "launch" {
         return Ok(config);
     }
+    let chosen = config
+        .extra_json
+        .as_deref()
+        .and_then(|e| serde_json::from_str::<Value>(e).ok())
+        .and_then(|e| e[ADAPTER_COMMAND].as_str().map(PathBuf::from));
     let found = tokio::task::spawn_blocking(move || {
+        if let Some(chosen) = chosen {
+            let name = chosen.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            return if name.contains("lldb-dap") { Found::LldbDap } else { Found::Gdb(chosen) };
+        }
         if lookup("lldb-dap").is_some() {
             return Found::LldbDap;
         }
@@ -36,7 +49,7 @@ pub async fn choose(
         Found::LldbDap => {}
         Found::CodeLldb => convert(&mut config, "codelldb")?,
         Found::Gdb(gdb) => match probe_gdb_version(&gdb, &cwd, &[]).await {
-            Some((major, minor)) if major < GDB_MIN_MAJOR => return Err(missing(Some((major, minor)))),
+            Some((major, minor)) if major < GDB_MIN_MAJOR => return Err(missing(Some((&gdb, major, minor)))),
             // Unknown versions are left to GDB itself, as a GDB launch does.
             _ => convert(&mut config, "gdb")?,
         },
@@ -52,11 +65,12 @@ enum Found {
     Nothing,
 }
 
-fn missing(gdb: Option<(u32, u32)>) -> IdeError {
+fn missing(gdb: Option<(&Path, u32, u32)>) -> IdeError {
     let found = match gdb {
-        Some((major, minor)) => format!(
-            "lldb-dap and CodeLLDB are not installed, and GDB {major}.{minor} cannot debug through DAP \
-             (it needs GDB {GDB_MIN_MAJOR} or newer)"
+        Some((path, major, minor)) => format!(
+            "lldb-dap and CodeLLDB are not installed, and GDB {major}.{minor} at {} cannot debug through DAP \
+             (it needs GDB {GDB_MIN_MAJOR} or newer)",
+            path.display(),
         ),
         None => "lldb-dap, CodeLLDB and GDB are not installed".to_owned(),
     };
@@ -103,8 +117,6 @@ fn convert(config: &mut LaunchConfig, to: &str) -> IdeResult<()> {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    #[cfg(unix)]
-    use std::path::Path;
 
     fn cmake_launch() -> LaunchConfig {
         LaunchConfig {
@@ -156,6 +168,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_toolchain_debugger_replaces_the_search() {
+        let mut launch = cmake_launch();
+        launch.extra_json = Some(json!({"env": ["A=1"], ADAPTER_COMMAND: "/opt/mingw/bin/gdb.exe"}).to_string());
+        // lldb-dap is there, but the toolchain names its GDB (an unknown version is left to GDB).
+        let config = choose(launch, only(&["lldb-dap"])).await.unwrap();
+        assert_eq!(config.adapter, "gdb");
+        assert_eq!(extra(&config)[ADAPTER_COMMAND], "/opt/mingw/bin/gdb.exe", "kept for the adapter launch");
+        let mut launch = cmake_launch();
+        launch.extra_json = Some(json!({ADAPTER_COMMAND: "/opt/llvm/bin/lldb-dap"}).to_string());
+        assert_eq!(choose(launch, only(&[])).await.unwrap().adapter, "lldb-dap");
+    }
+
+    #[tokio::test]
     async fn without_any_debugger_says_what_to_install() {
         let e = choose(cmake_launch(), only(&[])).await.unwrap_err();
         assert_eq!(e.kind, ide_core::error::ErrorKind::Unavailable);
@@ -188,9 +213,11 @@ mod tests {
     async fn an_old_gdb_is_named_in_the_error() {
         let dir = tempfile::tempdir().unwrap();
         let gdb = fake_gdb(dir.path(), "GNU gdb (Ubuntu 12.1-0ubuntu1~22.04.2) 12.1");
-        let e = choose(cmake_launch(), move |c| (c == "gdb").then(|| gdb.clone())).await.unwrap_err();
+        let path = gdb.clone();
+        let e = choose(cmake_launch(), move |c| (c == "gdb").then(|| path.clone())).await.unwrap_err();
         assert!(e.message.starts_with(NO_NATIVE_DEBUGGER), "{}", e.message);
         assert!(e.message.contains("GDB 12.1"), "{}", e.message);
+        assert!(e.message.contains(gdb.to_str().unwrap()), "{}", e.message);
     }
 
     #[cfg(unix)]

@@ -3,7 +3,7 @@
  * shape, defaults and normalisation (mirrors `ide-core::settings`).
  */
 import { useMemo } from "react";
-import type { MarkdownPreviewLayout } from "@/bindings";
+import type { MarkdownPreviewLayout, MdxExecutionPolicy } from "@/bindings";
 import { useProject } from "./project";
 
 export interface GoBuildTags {
@@ -262,6 +262,8 @@ export interface LanguagesValid {
       activeProfiles: string;
       /** Delegate IDE build/run actions to Maven (`javac`) instead of jdtls (ECJ). */
       delegateBuild: boolean;
+      /** Exact Maven goals the IDE may skip in compile phases. */
+      ignoredCompileGoals: string[];
       /** Download dependencies' `-sources.jar` when jdtls imports the project. */
       downloadSources: boolean;
       /** Always update snapshots: `-U` on Maven runs, `java.maven.updateSnapshots` for jdtls. */
@@ -274,6 +276,8 @@ export interface LanguagesValid {
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
+    /** Whether `.mdx` previews ask before running JSX, run automatically in trusted projects, or stay disabled. */
+    mdxExecution: MdxExecutionPolicy;
     /** Run icons on shell code blocks and command lines. */
     runCommands: boolean;
     /** Where commands run; `null` asks when the project and the file's folder differ. */
@@ -379,12 +383,19 @@ export const DEFAULT_LANGUAGES: LanguagesValid = {
       threads: "",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
     },
   },
-  markdown: { previewLayout: "sideBySide", previewFontSize: null, runCommands: true, commandDirectory: null },
+  markdown: {
+    previewLayout: "sideBySide",
+    previewFontSize: null,
+    mdxExecution: "ask",
+    runCommands: true,
+    commandDirectory: null,
+  },
 };
 
 export const DEFAULT_PROJECT_STRUCTURE: ProjectStructureValid = {
@@ -413,6 +424,8 @@ const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T =>
   typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : d;
 const markdownPreviewLayout = (v: unknown): MarkdownPreviewLayout =>
   oneOf(v, ["sideBySide", "stacked"], DEFAULT_LANGUAGES.markdown.previewLayout);
+const mdxExecutionPolicy = (v: unknown): MdxExecutionPolicy =>
+  oneOf(v, ["ask", "trusted", "off"], DEFAULT_LANGUAGES.markdown.mdxExecution);
 
 /** Project-relative folder: `/`-separated, no leading `./` or `/`, no trailing `/`. */
 export function normalizeFolder(path: string): string {
@@ -602,6 +615,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
         threads: text(maven.threads, d.java.maven.threads),
         activeProfiles: text(maven.activeProfiles, d.java.maven.activeProfiles),
         delegateBuild: bool(maven.delegateBuild, d.java.maven.delegateBuild),
+        ignoredCompileGoals: strings(maven.ignoredCompileGoals),
         downloadSources: bool(maven.downloadSources, d.java.maven.downloadSources),
         updateSnapshots: bool(maven.updateSnapshots, d.java.maven.updateSnapshots),
         runTestsUsing: oneOf(maven.runTestsUsing, ["ide", "maven"] as const, d.java.maven.runTestsUsing),
@@ -610,6 +624,7 @@ export function validateLanguages(raw: unknown): LanguagesValid {
     markdown: {
       previewLayout: markdownPreviewLayout(markdown.previewLayout),
       previewFontSize: previewSize(markdown.previewFontSize),
+      mdxExecution: mdxExecutionPolicy(markdown.mdxExecution),
       runCommands: bool(markdown.runCommands, d.markdown.runCommands),
       commandDirectory:
         markdown.commandDirectory === "project" || markdown.commandDirectory === "file"
@@ -648,6 +663,10 @@ export function useMarkdownPreviewFontSize(): number {
 
 export function useMarkdownPreviewLayout(): MarkdownPreviewLayout {
   return useProject((s) => markdownPreviewLayout(s.settings?.languages?.markdown?.previewLayout));
+}
+
+export function useMdxExecutionPolicy(): MdxExecutionPolicy {
+  return useProject((s) => mdxExecutionPolicy(s.settings?.languages?.markdown?.mdxExecution));
 }
 
 function validateModuleDependencies(raw: unknown): ModuleDependencyValid[] {

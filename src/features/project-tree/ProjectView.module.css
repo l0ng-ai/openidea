@@ -185,3 +185,11 @@
   inset: 0;
   pointer-events: none;
 }
+
+/* Corner mark on the 16px stack. Inline width/height beat --oi-tree-icon-size. */
+.typeBadge {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+}

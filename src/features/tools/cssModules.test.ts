@@ -5,6 +5,7 @@ const ipc = vi.hoisted(() => ({
   docOpen: vi.fn(),
   applyWorkspaceEdit: vi.fn(),
   docSave: vi.fn(),
+  docAutosave: vi.fn(),
   docClose: vi.fn(),
   lspRestartNamed: vi.fn(),
 }));
@@ -13,9 +14,12 @@ vi.mock("@/platform/ipc", async (orig) => {
   return { ...real, commands: { ...real.commands, ...ipc } };
 });
 vi.mock("@/workbench/messages", () => ({ confirm: async () => true }));
+const notify = vi.hoisted(() => vi.fn());
+const attachDocument = vi.hoisted(() => vi.fn());
+vi.mock("@/editor/api", () => ({ attachDocument }));
 vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<object>()),
-  notifications: () => ({ notify: vi.fn(), expire: vi.fn() }),
+  notifications: () => ({ notify, expire: vi.fn() }),
 }));
 const store = vi.hoisted(() => ({ status: "installed", installTool: vi.fn(async () => null) }));
 vi.mock("./store", () => ({
@@ -88,7 +92,7 @@ describe("CSS Modules Kit hint", () => {
     const calls: string[] = [];
     ipc.docOpen.mockImplementation(async () => (calls.push("open"), ok({ id: 7, text, dirty: true })));
     ipc.applyWorkspaceEdit.mockImplementation(async () => (calls.push("edit"), ok(null)));
-    ipc.docSave.mockImplementation(async () => (calls.push("save"), ok(null)));
+    ipc.docAutosave.mockImplementation(async () => (calls.push("save"), ok(true)));
     ipc.docClose.mockImplementation(async () => (calls.push("close"), ok(null)));
     const run = async (status: string) => {
       calls.length = 0;
@@ -108,5 +112,24 @@ describe("CSS Modules Kit hint", () => {
     };
     await run("installed");
     await run("missing");
+  });
+
+  it("keeps another program's change to tsconfig.json: no install, and an editor keeps the buffer", async () => {
+    // The guarded save refuses a buffer whose file changed on disk after it was read.
+    const calls: string[] = [];
+    ipc.docOpen.mockImplementation(async () => (calls.push("open"), ok({ id: 7, text: "{}", dirty: true })));
+    ipc.applyWorkspaceEdit.mockImplementation(async () => (calls.push("edit"), ok(null)));
+    ipc.docAutosave.mockImplementation(async () => (calls.push("save"), ok(false)));
+    ipc.docClose.mockImplementation(async () => (calls.push("close"), ok(null)));
+    attachDocument.mockImplementation(async () => (calls.push("editor"), { release: () => calls.push("released") }));
+    store.status = "missing";
+    store.installTool.mockClear();
+    notify.mockClear();
+    await enable("/p/tsconfig.json", "tsconfig.json");
+    await Promise.resolve();
+    // The editor holds the buffer before Enable lets its own reference go.
+    expect(calls).toEqual(["open", "edit", "save", "editor", "released", "close"]);
+    expect(store.installTool).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "Could not enable CSS Modules Kit" }));
   });
 });

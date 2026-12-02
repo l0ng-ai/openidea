@@ -1,6 +1,6 @@
 import { showBackgroundTasks } from "./StatusBar";
 import { executeAction, getAction, registerActions } from "@/platform/actions";
-import { isCancelled, isTauri } from "@/platform/ipc";
+import { commands, isCancelled, isTauri } from "@/platform/ipc";
 import { confirmProjectTrust } from "@/platform/projectTrust";
 import { closeProject, confirmLeaveProject, openProject, useProject } from "@/platform/project";
 import { runSearchFieldCommand, showContextMenu } from "@/ui";
@@ -78,6 +78,12 @@ export function registerShellActions(): () => void {
         } catch (e) {
           maybeEditorService()?.cancelClose?.();
           throw e;
+        }
+        // IDEA shows Welcome only when no other project is open (as `returnsToWelcome` does for the
+        // close button); otherwise the now empty window closes.
+        if (isTauri() && ((await commands.windowCloseContext().catch(() => null))?.windows ?? 1) > 1) {
+          const { getCurrentWindow } = await import("@tauri-apps/api/window");
+          await getCurrentWindow().close();
         }
       },
     },

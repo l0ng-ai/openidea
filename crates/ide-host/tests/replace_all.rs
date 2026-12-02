@@ -165,6 +165,8 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     std::fs::write(&stale_path, "TOKEN\nexternal\n").unwrap();
     let mut search = query("TOKEN", false);
     search.scope = SearchScope::Directory { path: scope.into() };
+    let summary = Arc::new(Mutex::new(None));
+    let out = summary.clone();
     ops::search::replace_in_files(
         &host,
         "main",
@@ -174,10 +176,18 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
         false,
         vec![],
         true,
-        ops::Channel::new(|_| {}),
+        ops::Channel::new(move |e| {
+            if let ReplaceEvent::Done { summary } = e {
+                *out.lock().unwrap() = Some(summary);
+            }
+        }),
     )
     .await
     .unwrap();
+    let summary = summary.lock().unwrap().take().expect("Done");
+    // #7273: the stale tab is replaced (counted in `files`) and reported as not saved; the
+    // user's own unsaved buffer is not.
+    assert_eq!((summary.files, summary.replacements, summary.failed, summary.unsaved), (4, 4, 0, 1));
     let disk = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
     assert_eq!(disk("previewed.txt"), "DONE\n");
     assert_eq!(disk("closed.txt"), "DONE\n");

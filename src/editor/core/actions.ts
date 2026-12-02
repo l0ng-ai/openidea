@@ -2,7 +2,21 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { indentSelection, moveLineDown, moveLineUp } from "@codemirror/commands";
+import {
+  cursorCharLeft,
+  cursorCharRight,
+  cursorLineBoundaryBackward,
+  cursorLineBoundaryForward,
+  cursorLineStart,
+  indentSelection,
+  moveLineDown,
+  moveLineUp,
+  selectCharLeft,
+  selectCharRight,
+  selectLineBoundaryBackward,
+  selectLineBoundaryForward,
+  selectLineStart,
+} from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
@@ -112,10 +126,14 @@ import { isColumnMode, toggleColumnMode } from "./cm/columnMode";
 import {
   cloneCaretAbove,
   cloneCaretBelow,
+  cursorLineDown,
+  cursorLineUp,
   moveDownAndScroll,
   moveDownAndScrollWithSelection,
   moveUpAndScroll,
   moveUpAndScrollWithSelection,
+  selectLineDown,
+  selectLineUp,
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
@@ -137,7 +155,7 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
 import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
-import { toggleReadOnly } from "./fileAttributes";
+import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
@@ -538,6 +556,13 @@ const FOLD_LEVELS: Array<[number, string, string]> = [
   [5, "Expand to Level 5", "Expand All to Level 5"],
 ];
 
+/** File › File Properties › Line Separators (IDEA's ConvertTo…LineSeparators). */
+const LINE_SEPARATORS = [
+  ["file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)", "crLf"],
+  ["file.lineSeparators.lf", "LF - Unix and macOS (\\n)", "lf"],
+  ["file.lineSeparators.cr", "CR - Classic Mac OS (\\r)", "cr"],
+] as const;
+
 function foldLevel(view: EditorView, level: number, all: boolean) {
   const effects = expandToLevelEffects(view.state, level, all);
   if (!effects.length) return;
@@ -878,6 +903,10 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const lineStart = (view: EditorView, select: boolean) => {
+    if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
+    return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
+  };
   const activePaneTab = () => {
     const s = useTabs.getState();
     const pane = s.panes[s.activePane];
@@ -1098,12 +1127,12 @@ export function registerEditorActions(): () => void {
       icon: "paste",
     }),
     // Copy once in the format Settings › Editor › General › Rich-Text Copy doesn't give.
-    text("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
+    caret("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
       category: "Edit",
       icon: "copy",
       keywords: ["without formatting", "rich text"],
     }),
-    text("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
+    caret("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
       category: "Edit",
       icon: "copy",
       keywords: ["html", "syntax colors", "formatting"],
@@ -1196,6 +1225,64 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
+    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
+      category: "Editor Actions",
+      keywords: ["up", "cursorUp"],
+    }),
+    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
+      category: "Editor Actions",
+      keywords: ["down", "cursorDown"],
+    }),
+    caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
+      category: "Editor Actions",
+      keywords: ["left", "cursorLeft"],
+    }),
+    caret(
+      "editor.right",
+      "Move Caret Right",
+      (v) => (isStickySelection(v.state) ? selectCharRight : cursorCharRight)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["right", "cursorRight"],
+      },
+    ),
+    caret("editor.lineStart", "Move Caret to Line Start", (v) => lineStart(v, isStickySelection(v.state)), {
+      category: "Editor Actions",
+      keywords: ["line start", "home", "cursorHome"],
+    }),
+    caret(
+      "editor.lineEnd",
+      "Move Caret to Line End",
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["line end", "end", "cursorEnd"],
+      },
+    ),
+    caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
+      category: "Editor Actions",
+      keywords: ["up with selection", "cursorUpSelect"],
+    }),
+    caret("editor.downWithSelection", "Move Caret Down with Selection", (v) => selectLineDown(v), {
+      category: "Editor Actions",
+      keywords: ["down with selection", "cursorDownSelect"],
+    }),
+    caret("editor.leftWithSelection", "Move Caret Left with Selection", (v) => selectCharLeft(v), {
+      category: "Editor Actions",
+      keywords: ["left with selection", "cursorLeftSelect"],
+    }),
+    caret("editor.rightWithSelection", "Move Caret Right with Selection", (v) => selectCharRight(v), {
+      category: "Editor Actions",
+      keywords: ["right with selection", "cursorRightSelect"],
+    }),
+    caret("editor.lineStartWithSelection", "Move Caret to Line Start with Selection", (v) => lineStart(v, true), {
+      category: "Editor Actions",
+      keywords: ["line start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
+      category: "Editor Actions",
+      keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
     caret("editor.scrollDown", "Scroll Down", (v) => scrollDown(v), { category: "Editor Actions" }),
@@ -1527,6 +1614,22 @@ export function registerEditorActions(): () => void {
         if (slot && !focusedCellEditor()) toggleReadOnly(slot.model);
       },
     },
+    ...LINE_SEPARATORS.map(([id, title, lineEnding]) => ({
+      id,
+      title,
+      category: "File",
+      keywords: ["line separators", "line endings", "eol"],
+      when: "textEditorActive",
+      // Like the status bar widget: not for a read-only file, nor for a notebook cell.
+      enabled: () => {
+        const meta = focusedCellEditor() ? null : activeSlot()?.model.getMeta();
+        return !!meta && !meta.readOnly;
+      },
+      run: () => {
+        const slot = activeSlot();
+        if (slot && !focusedCellEditor()) void setLineSeparators(slot.model, lineEnding);
+      },
+    })),
     {
       id: "find.openInWindow",
       title: "Open Results in Find Window",
@@ -1783,6 +1886,14 @@ export function registerEditorActions(): () => void {
       category: "Window",
       when: "editorSplit",
       run: () => ctrl.changeSplitOrientation(useTabs.getState().activePane),
+    },
+    {
+      id: "editor.maximizeInSplit",
+      title: "Maximize Editor / Normalize Splits",
+      category: "Window",
+      keywords: ["split", "editor group", "pane"],
+      when: "editorSplit",
+      run: () => ctrl.maximizeInSplit(useTabs.getState().activePane),
     },
     {
       id: "editor.openInOppositeGroup",

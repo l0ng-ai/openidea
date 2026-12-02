@@ -13,6 +13,7 @@ mod clang_tidy;
 mod closing_labels;
 mod compose;
 mod convert;
+mod doc_selectors;
 mod external_project;
 mod file_ops;
 mod file_watch;
@@ -34,6 +35,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod razor;
 mod scope;
 mod server;
 mod source_actions;
@@ -41,6 +43,7 @@ mod switch_source_header;
 mod tcp;
 mod text;
 mod ts_file_moves;
+mod ts_parameter_hints;
 mod tsserver_bridge;
 pub mod types;
 mod uri;
@@ -93,6 +96,9 @@ const DART_SERVER: &str = "dart";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_TIMEOUT: Duration = Duration::from_secs(30);
+/// An explicit Find Usages in Java (#7376): searching a large workspace's sources takes jdtls
+/// longer than other requests, and the user cancels it from the Find tool window instead.
+const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn did_change_content(
     sync: SyncKind,
@@ -173,11 +179,12 @@ struct FlutterOutline {
 }
 
 impl DocState {
-    fn did_open_params(&self) -> Value {
+    /// `language_id`: what the receiving server knows the document's language as.
+    fn did_open_params(&self, language_id: &str) -> Value {
         json!({
             "textDocument": {
                 "uri": self.uri,
-                "languageId": self.language.as_str(),
+                "languageId": language_id,
                 "version": self.version,
                 "text": self.text.as_str(),
             }
@@ -190,14 +197,40 @@ impl DocState {
 struct Target {
     server: Arc<Server>,
     run: Running,
+    /// The capabilities for the document asked about, when registrations scoped to some
+    /// documents select it (Roslyn's Razor features); the instance's otherwise.
+    doc_caps: Option<Arc<ServerCaps>>,
+}
+
+/// A target's capabilities: its document's, or the instance's (read-locked).
+enum CapsRef<'a> {
+    Instance(parking_lot::RwLockReadGuard<'a, ServerCaps>),
+    Document(&'a ServerCaps),
+}
+
+impl std::ops::Deref for CapsRef<'_> {
+    type Target = ServerCaps;
+    fn deref(&self) -> &ServerCaps {
+        match self {
+            Self::Instance(caps) => caps,
+            Self::Document(caps) => caps,
+        }
+    }
 }
 
 impl Target {
+    /// A target not tied to one document.
+    fn new(server: Arc<Server>, run: Running) -> Self {
+        Self { server, run, doc_caps: None }
+    }
     fn enc(&self) -> Encoding {
         self.run.caps.read().encoding
     }
-    fn caps(&self) -> parking_lot::RwLockReadGuard<'_, ServerCaps> {
-        self.run.caps.read()
+    fn caps(&self) -> CapsRef<'_> {
+        match &self.doc_caps {
+            Some(caps) => CapsRef::Document(caps),
+            None => CapsRef::Instance(self.run.caps.read()),
+        }
     }
 }
 
@@ -296,6 +329,8 @@ pub struct LspManager {
     injections: injections::State,
     /// Open notebooks by path. Locked before `docs` when both are.
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
+    /// The HTML of open Razor documents, for Roslyn's HTML requests.
+    razor: razor::State,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -346,12 +381,19 @@ fn java_method_reference_at(text: &DocText, pos: Pos) -> bool {
     before[colon + 2..].trim_start().chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
+const TIMED_OUT: &str = " timed out";
+
+/// Whether `e` is a request that got no answer in time (see `rpc_err`).
+fn is_timeout(e: &IdeError) -> bool {
+    e.kind == ErrorKind::Protocol && e.message.ends_with(TIMED_OUT)
+}
+
 fn rpc_err(server: &str, method: &str, e: RpcError) -> IdeError {
     match e {
         RpcError::Cancelled => IdeError::cancelled(),
         RpcError::Server { code, .. } if code == ide_jsonrpc::codes::CONTENT_MODIFIED => IdeError::cancelled(),
         RpcError::Closed => IdeError::unavailable(format!("{server} is not running")),
-        RpcError::Timeout => IdeError::new(ErrorKind::Protocol, format!("{server}: {method} timed out")),
+        RpcError::Timeout => IdeError::new(ErrorKind::Protocol, format!("{server}: {method}{TIMED_OUT}")),
         RpcError::Server { message, .. } => IdeError::new(ErrorKind::Protocol, format!("{server}: {message}")),
         RpcError::Protocol(m) => IdeError::new(ErrorKind::Protocol, format!("{server}: {m}")),
     }
@@ -602,6 +644,7 @@ impl LspManager {
             virtual_stamps: Mutex::new(HashMap::new()),
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
+            razor: razor::State::default(),
         })
     }
 
@@ -746,8 +789,12 @@ impl LspManager {
                     "reusing language server for external file"
                 );
             }
-            s.add_language(language);
-            return s.clone();
+            let s = s.clone();
+            drop(servers);
+            if s.add_language(language) {
+                s.announce_languages(&self.sink);
+            }
+            return s;
         }
         let server = Arc::new(Server::new(cfg.clone(), root, language.clone()));
         tracing::debug!(
@@ -767,6 +814,20 @@ impl LspManager {
     /// only files below one, and stands in for no other. One that a server before
     /// it `replaces` is left out while that server serves the file.
     fn servers_for(&self, language: &LanguageId, path: &Path) -> Vec<Arc<Server>> {
+        let mut out = self.declared_servers_for(language, path, true);
+        let path = &*self.in_project_spelling(path);
+        for server in self.servers.lock().iter().filter(|s| s.config.dynamic_documents && path.starts_with(&s.root)) {
+            if !out.iter().any(|s| s.id == server.id)
+                && server.instance().is_some_and(|run| run.documents.read().opens(language.as_str(), path))
+            {
+                server.add_language(language);
+                out.push(server.clone());
+            }
+        }
+        out
+    }
+
+    fn declared_servers_for(&self, language: &LanguageId, path: &Path, allow_joins: bool) -> Vec<Arc<Server>> {
         let path = &*self.in_project_spelling(path);
         if let Some(servers) = self.arduino_servers(language, path) {
             return servers;
@@ -775,12 +836,21 @@ impl LspManager {
         let mut available_before = false;
         let mut replaced: Vec<String> = Vec::new();
         for sc in &self.language_servers(language) {
-            if (sc.fallback && available_before) || replaced.contains(&sc.name) {
+            if !self.in_scope(sc, path) {
                 continue;
             }
-            if sc.require_root_marker
-                && launch::marked_root(&self.project_root_for(path), path, &sc.root_markers).is_none()
-            {
+            if let Some(host) = sc.joins.as_deref().map(LanguageId::new).filter(|host| host != language) {
+                // The instance that serves the other language here, when this server is that one.
+                if allow_joins
+                    && let Some(server) =
+                        self.declared_servers_for(&host, path, false).into_iter().find(|s| s.name == sc.name)
+                {
+                    server.add_language(language);
+                    out.push(server);
+                }
+                continue;
+            }
+            if (sc.fallback && available_before) || replaced.contains(&sc.name) {
                 continue;
             }
             let server = self.server_for(sc, language, path);
@@ -791,6 +861,45 @@ impl LspManager {
             out.push(server);
         }
         out
+    }
+
+    /// Whether `sc` may serve `path` at all: below a root marker when it needs one
+    /// (also when it only joins another language's server), and among its `files`.
+    fn in_scope(&self, sc: &LanguageServerConfig, path: &Path) -> bool {
+        if (sc.require_root_marker || sc.joins.is_some())
+            && launch::marked_root(&self.project_root_for(path), path, &sc.root_markers).is_none()
+        {
+            return false;
+        }
+        sc.files.is_empty() || {
+            let path = path.to_string_lossy().replace('\\', "/");
+            sc.files.iter().any(|pattern| {
+                globset::GlobBuilder::new(pattern)
+                    .literal_separator(true)
+                    .build()
+                    .is_ok_and(|glob| glob.compile_matcher().is_match(&path))
+            })
+        }
+    }
+
+    /// Starts the servers a language of `path` joins, and the ones listed before
+    /// them there: whether a joined server serves the file is known once those
+    /// before it run or turn out to be missing.
+    fn wake_joined(&self, language: &LanguageId, path: &Path) {
+        let path = &*self.in_project_spelling(path);
+        for sc in self.language_servers(language).iter().filter(|sc| sc.joins.is_some() && self.in_scope(sc, path)) {
+            let host = LanguageId::new(sc.joins.as_deref().unwrap_or_default());
+            if &host == language {
+                continue;
+            }
+            let chain = self.language_servers(&host);
+            let upto = chain.iter().position(|c| c.name == sc.name).map_or(0, |at| at + 1);
+            for server in self.declared_servers_for(&host, path, false) {
+                if chain[..upto].iter().any(|c| c.name == server.name) {
+                    self.ensure_started(&server);
+                }
+            }
+        }
     }
 
     /// The definitions of the servers `language` uses.
@@ -831,8 +940,9 @@ impl LspManager {
                     }
                     let mut attached = Attached { server: server.clone(), opened_gen: None };
                     if let Some(run) = server.running() {
-                        if run.caps.read().open_close {
-                            user_did_open(server, &run, &d.path, &d.uri, d.did_open_params());
+                        if run.opens_document(&d.language, &d.path) {
+                            let language_id = self.languages.server_language_id(&d.language, &server.name);
+                            user_did_open(server, &run, &d.path, &d.uri, d.did_open_params(&language_id));
                         }
                         attached.opened_gen = Some(run.generation);
                         opened.push((id, server.clone()));
@@ -856,6 +966,13 @@ impl LspManager {
         }
         for server in &start {
             self.ensure_started(server);
+        }
+    }
+
+    /// Reconciles open documents when a server registers or withdraws a selector.
+    fn document_selectors_changed(&self) {
+        if let Some(me) = self.me.upgrade() {
+            self.runtime.spawn(async move { me.fallbacks_take_over().await });
         }
     }
 
@@ -1076,8 +1193,13 @@ impl LspManager {
                 return;
             }
         };
-        let run =
-            Running { generation, peer: peer.clone(), caps: Arc::new(RwLock::new(caps)), watchers: Default::default() };
+        let run = Running {
+            generation,
+            peer: peer.clone(),
+            caps: Arc::new(RwLock::new(caps)),
+            watchers: Default::default(),
+            documents: Default::default(),
+        };
         if !server.set_initializing(run.clone()) {
             Self::kill_peer(&server, &peer).await;
             return;
@@ -1105,9 +1227,9 @@ impl LspManager {
             if !server.mark_ready(generation, run.clone()) {
                 false
             } else {
-                let open_close = run.caps.read().open_close;
                 for (id, d) in docs.iter_mut().filter(|(_, d)| d.notebook.is_none()) {
-                    let params = d.did_open_params();
+                    let open_close = run.opens_document(&d.language, &d.path);
+                    let params = d.did_open_params(&self.languages.server_language_id(&d.language, &server.name));
                     for a in
                         d.servers.iter_mut().filter(|a| a.server.id == server.id && a.opened_gen != Some(generation))
                     {
@@ -1152,6 +1274,9 @@ impl LspManager {
         }
         let Some(delay) = server.on_closed(generation, &self.sink, code) else { return };
         self.file_watch_roots_changed();
+        if server.config.dynamic_documents {
+            self.document_selectors_changed();
+        }
         if !server.root.is_dir() {
             self.forget(std::slice::from_ref(&server));
             return;
@@ -1224,6 +1349,12 @@ impl LspManager {
         if server.name == "csharp-ls" {
             params["capabilities"]["experimental"]["csharp"]["metadataUris"] = json!(true);
         }
+        if cfg.dynamic_documents {
+            params["capabilities"]["textDocument"]["synchronization"]["dynamicRegistration"] = json!(true);
+        }
+        if server.name == razor::ROSLYN {
+            razor::configure_client_capabilities(&mut params["capabilities"]);
+        }
         if !init_options.is_null() {
             params["initializationOptions"] = init_options;
         }
@@ -1288,7 +1419,13 @@ impl LspManager {
             self.close_document(doc);
         }
         let servers = self.servers_for(language, path);
-        self.attach(doc, path.to_owned(), uri::path_to_uri(path), language, version, text, servers);
+        let uri = uri::path_to_uri(path);
+        if language.as_str() == "razor" {
+            // Before Roslyn sees the document, which it answers with the document's HTML.
+            self.open_razor_document(uri.as_str(), true);
+        }
+        self.attach(doc, path.to_owned(), uri, language, version, text, servers);
+        self.wake_joined(language, path);
         self.schedule_injections(doc);
     }
 
@@ -1343,15 +1480,18 @@ impl LspManager {
             let mut docs = self.docs.lock();
             let already_detected =
                 compose_detected && docs.values().any(|d| d.compose_detected && d.path == state.path);
-            let params = state.did_open_params();
-            for a in &mut state.servers {
+            let mut servers = std::mem::take(&mut state.servers);
+            for a in &mut servers {
                 if let Some(run) = a.server.running() {
-                    if run.caps.read().open_close {
-                        user_did_open(&a.server, &run, &state.path, &state.uri, params.clone());
+                    if run.opens_document(&state.language, &state.path) {
+                        let language_id = self.languages.server_language_id(&state.language, &a.server.name);
+                        let params = state.did_open_params(&language_id);
+                        user_did_open(&a.server, &run, &state.path, &state.uri, params);
                     }
                     a.opened_gen = Some(run.generation);
                 }
             }
+            state.servers = servers;
             docs.insert(doc, state);
             compose_detected && !already_detected
         };
@@ -1525,11 +1665,15 @@ impl LspManager {
         if compose_removed && let Some(me) = self.me.upgrade() {
             me.reconfigure_soon();
         }
+        if d.language.as_str() == "razor" {
+            let servers: Vec<Arc<Server>> = d.servers.iter().map(|a| a.server.clone()).collect();
+            self.close_razor_document(d.uri.as_str(), &servers);
+        }
         for a in &d.servers {
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
             let Some(run) = a.server.running() else { continue };
             if a.opened_gen == Some(run.generation)
-                && run.caps.read().open_close
+                && run.opens_document(&d.language, &d.path)
                 && let Err(e) = run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
             {
                 tracing::debug!("{}: didClose: {e}", a.server.name);
@@ -1564,14 +1708,40 @@ impl LspManager {
     }
 
     async fn ready_targets(&self, servers: &[Arc<Server>], pred: impl Fn(&ServerCaps) -> bool) -> Vec<Target> {
+        self.targets_for(servers, None, pred).await
+    }
+
+    /// [`Self::ready_targets`] for a request about `snap`'s document, with the capabilities
+    /// registered for that document ([`ServerCaps::for_document`]).
+    async fn doc_ready_targets(
+        &self,
+        snap: &DocSnap,
+        servers: &[Arc<Server>],
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
+        self.targets_for(servers, Some((&snap.language, snap.path.as_path())), pred).await
+    }
+
+    async fn targets_for(
+        &self,
+        servers: &[Arc<Server>],
+        doc: Option<(&LanguageId, &Path)>,
+        pred: impl Fn(&ServerCaps) -> bool,
+    ) -> Vec<Target> {
         let ready = join_all(servers.iter().map(|s| s.wait_ready(START_WAIT))).await;
         servers
             .iter()
             .zip(ready)
             .filter_map(|(s, run)| {
                 let run = run?;
-                let ok = pred(&run.caps.read());
-                ok.then(|| Target { server: s.clone(), run })
+                let doc_caps = doc
+                    .and_then(|(language, path)| run.caps.read().for_document(language.as_str(), path))
+                    .map(Arc::new);
+                let ok = match &doc_caps {
+                    Some(caps) => pred(caps),
+                    None => pred(&run.caps.read()),
+                };
+                ok.then(|| Target { server: s.clone(), run, doc_caps })
             })
             .collect()
     }
@@ -1583,7 +1753,7 @@ impl LspManager {
         pred: impl Fn(&ServerCaps) -> bool,
     ) -> IdeResult<(DocSnap, Vec<Target>)> {
         let snap = self.snapshot(doc)?;
-        let targets = self.ready_targets(&snap.servers, pred).await;
+        let targets = self.doc_ready_targets(&snap, &snap.servers, pred).await;
         if targets.is_empty() {
             return Err(unsupported(&snap.servers, feature));
         }
@@ -1731,7 +1901,9 @@ impl LspManager {
         let snap = self.snapshot(doc)?;
         let Some(server) = snap.servers.iter().find(|s| s.id == item.server) else { return Ok(original) };
         let Some(t) = self
-            .ready_targets(std::slice::from_ref(server), |c| c.has_sub("completionProvider", "resolveProvider"))
+            .doc_ready_targets(&snap, std::slice::from_ref(server), |c| {
+                c.has_sub("completionProvider", "resolveProvider")
+            })
             .await
             .pop()
         else {
@@ -1874,11 +2046,28 @@ impl LspManager {
         positions: &[Pos],
         cancel: CancellationToken,
     ) -> IdeResult<Vec<Vec<Location>>> {
-        let (method, cap, feature) = goto_method(GotoKind::Implementation);
+        self.goto_each(GotoKind::Implementation, doc, positions, cancel).await
+    }
+
+    /// The same `kind` of go-to request at each of `positions`, with the answers of
+    /// [`Self::implementations`] (the ↑ gutter markers of languages without a type hierarchy).
+    pub async fn goto_each(
+        &self,
+        kind: GotoKind,
+        doc: DocId,
+        positions: &[Pos],
+        cancel: CancellationToken,
+    ) -> IdeResult<Vec<Vec<Location>>> {
+        let (method, cap, feature) = goto_method(kind);
         let (snap, targets) = self.doc_targets(doc, feature, |c| c.has(cap)).await?;
         let requests = positions.iter().copied().map(|pos| {
             let (snap, targets, cancel) = (&snap, &targets, &cancel);
-            async move { self.goto_in(snap, targets, method, pos, Some(cancel), None).await }
+            async move {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                self.goto_in(snap, targets, method, pos, Some(cancel), None).await
+            }
         });
         let results: Vec<IdeResult<Vec<Location>>> =
             futures::stream::iter(requests).buffered(IMPLEMENTATION_CONCURRENCY).collect().await;
@@ -2256,7 +2445,7 @@ impl LspManager {
                             "workspace/executeCommand",
                             json!({ "command": "openidea.java.usages", "arguments": arguments }),
                             Some(cancel),
-                            LONG_TIMEOUT,
+                            if project_wide { USAGES_TIMEOUT } else { LONG_TIMEOUT },
                         )
                         .await;
                     if let Err(e) = &result {
@@ -2368,6 +2557,11 @@ impl LspManager {
                     {
                         return Err(IdeError::cancelled());
                     }
+                    // The standard references search the same sources and the dependencies too:
+                    // after a search that ran out of time, it would only make the wait longer.
+                    if is_timeout(&e) {
+                        return Err(e);
+                    }
                     if !self.java_usages_warned.swap(true, Ordering::Relaxed) {
                         tracing::warn!("Java usages extension failed; using standard references: {e}");
                     }
@@ -2424,7 +2618,7 @@ impl LspManager {
             if !targets.iter().any(listed) {
                 return Vec::new();
             }
-            let defining = self.ready_targets(&snap.servers, |c| c.has("definitionProvider")).await;
+            let defining = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("definitionProvider")).await;
             self.goto_in(&snap, &defining, "textDocument/definition", pos, Some(&cancel), None)
                 .await
                 .unwrap_or_default()
@@ -2511,7 +2705,7 @@ impl LspManager {
 
     pub async fn document_symbols(&self, doc: DocId) -> IdeResult<Option<Vec<OutlineItem>>> {
         let snap = self.snapshot(doc)?;
-        let targets = self.ready_targets(&snap.servers, |c| c.has("documentSymbolProvider")).await;
+        let targets = self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentSymbolProvider")).await;
         let mut out = Outcome::new();
         for t in &targets {
             let params = json!({ "textDocument": snap.ident() });
@@ -2763,7 +2957,8 @@ impl LspManager {
             Some(s) => vec![s.clone()],
             None => self.servers.lock().iter().filter(|s| s.id == action.server).cloned().collect(),
         };
-        let Some(t) = self.ready_targets(&servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
+        let Some(t) =
+            self.doc_ready_targets(&snap, &servers, |c| c.has_sub("codeActionProvider", "resolveProvider")).await.pop()
         else {
             return Ok(original);
         };
@@ -3264,7 +3459,7 @@ impl LspManager {
         }
         let ready = join_all(servers.iter().map(|s| s.wait_ready(FILE_OP_START_WAIT))).await;
         let targets: Vec<Target> =
-            servers.iter().zip(ready).filter_map(|(s, run)| Some(Target { server: s.clone(), run: run? })).collect();
+            servers.iter().zip(ready).filter_map(|(s, run)| Some(Target::new(s.clone(), run?))).collect();
         let mut out = FileRenameEdits::default();
         for t in targets {
             let Some(params) = Self::file_op_params(&t, "willRename", &moves) else {
@@ -3316,7 +3511,7 @@ impl LspManager {
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
         for s in servers {
             let Some(run) = s.running() else { continue };
-            let t = Target { server: s.clone(), run };
+            let t = Target::new(s.clone(), run);
             let Some(params) = Self::file_op_params(&t, "didRename", &moves) else { continue };
             if let Err(e) = t.run.peer.notify("workspace/didRenameFiles", params) {
                 tracing::debug!("{}: didRenameFiles: {e}", s.name);
@@ -3452,12 +3647,14 @@ impl LspManager {
     /// Checks initialized capabilities, including dynamic registrations, before choosing a formatter.
     pub async fn can_format(&self, doc: DocId) -> IdeResult<bool> {
         let snap = self.snapshot(doc)?;
-        Ok(!self.ready_targets(&snap.servers, |c| c.has("documentFormattingProvider")).await.is_empty())
+        Ok(!self.doc_ready_targets(&snap, &snap.servers, |c| c.has("documentFormattingProvider")).await.is_empty())
     }
 
+    /// Servers for a snapshot of `path` at `snapshot`, which the request is about.
     async fn snapshot_targets(
         &self,
         path: &Path,
+        snapshot: &Path,
         language: &LanguageId,
         feature: &str,
         supports: impl Fn(&ServerCaps) -> bool,
@@ -3467,7 +3664,10 @@ impl LspManager {
         for server in &servers {
             self.ensure_started(server);
         }
-        let mut targets = self.ready_targets(&servers, supports).await;
+        // With the capabilities registered for the snapshot: selectors match the document the
+        // server is sent, not the file it is a snapshot of.
+        let doc = Some((language, snapshot));
+        let mut targets = self.targets_for(&servers, doc, supports).await;
         if targets.is_empty() {
             // A primary server can become unavailable while it initializes.
             let candidates = self.servers_for(language, path);
@@ -3475,7 +3675,7 @@ impl LspManager {
                 for server in &candidates {
                     self.ensure_started(server);
                 }
-                targets = self.ready_targets(&candidates, supports).await;
+                targets = self.targets_for(&candidates, doc, supports).await;
             }
         }
         if targets.is_empty() {
@@ -3484,12 +3684,14 @@ impl LspManager {
         Ok(targets)
     }
 
-    async fn text_format_targets(&self, path: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
-        self.snapshot_targets(path, language, "snapshot formatting", |c| c.has("documentFormattingProvider")).await
+    async fn text_format_targets(&self, path: &Path, snapshot: &Path, language: &LanguageId) -> IdeResult<Vec<Target>> {
+        self.snapshot_targets(path, snapshot, language, "snapshot formatting", |c| c.has("documentFormattingProvider"))
+            .await
     }
 
     pub async fn can_format_text(&self, path: &Path, language: &LanguageId) -> bool {
-        self.text_format_targets(path, language).await.is_ok()
+        let Ok(snapshot) = scope::snapshot_path(path, "format") else { return false };
+        self.text_format_targets(path, &snapshot, language).await.is_ok()
     }
 
     /// Use a transient URI so requests in the editor still see the working buffer.
@@ -3501,7 +3703,7 @@ impl LspManager {
         options: FormatOptions,
     ) -> IdeResult<Vec<TextEdit>> {
         let path_to_snapshot = scope::snapshot_path(path, "format")?;
-        let targets = self.text_format_targets(path, language).await?;
+        let targets = self.text_format_targets(path, &path_to_snapshot, language).await?;
         let target = &targets[0];
         let mut opened = scope::TransientFiles::empty(self, target);
         opened.hold(&path_to_snapshot, language, text);
@@ -3557,9 +3759,20 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
+                    let tsserver = t.server.config.tsserver_project;
+                    let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
-                        hints.unwrap_or_default().into_iter().map(|h| convert::inlay_hint(&conv, &snap.path, h)),
+                        hints
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| convert::inlay_hint(&conv, &snap.path, h))
+                            // The TypeScript servers send all parameter names: keep WebStorm's.
+                            .filter(|h| {
+                                !tsserver
+                                    || h.kind != InlayKind::Parameter
+                                    || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
+                            }),
                     );
                 }
                 Err(e) => out.fail(e),
@@ -3573,8 +3786,9 @@ impl LspManager {
 
     pub async fn semantic_tokens(&self, doc: DocId) -> IdeResult<Option<SemanticTokens>> {
         let snap = self.snapshot(doc)?;
-        let targets =
-            self.ready_targets(&snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some()).await;
+        let targets = self
+            .doc_ready_targets(&snap, &snap.servers, |c| c.semantic_tokens_full() && c.semantic_legend.is_some())
+            .await;
         let Some(t) = targets.first() else { return Ok(None) };
         let params = json!({ "textDocument": snap.ident() });
         let r: Option<Value> =
@@ -3722,7 +3936,9 @@ impl LspManager {
     pub async fn color_presentations(&self, doc: DocId, color: DocumentColor) -> IdeResult<Vec<ColorPresentation>> {
         let snap = self.snapshot(doc)?;
         let Some(server) = snap.servers.iter().find(|s| s.id == color.server) else { return Ok(Vec::new()) };
-        let Some(t) = self.ready_targets(std::slice::from_ref(server), |c| c.has("colorProvider")).await.pop() else {
+        let Some(t) =
+            self.doc_ready_targets(&snap, std::slice::from_ref(server), |c| c.has("colorProvider")).await.pop()
+        else {
             return Ok(Vec::new());
         };
         let params = json!({
@@ -4507,7 +4723,8 @@ impl LspManager {
                 .iter()
                 .filter(|a| {
                     !wanted.iter().any(|w| w.id == a.server.id)
-                        && (configs.iter().any(|c| c.fallback && c.name == a.server.name)
+                        && (a.server.config.dynamic_documents
+                            || configs.iter().any(|c| (c.fallback || c.joins.is_some()) && c.name == a.server.name)
                             || configs.iter().any(|c| c.replaces.contains(&a.server.name))
                             || (a.server.name == "clangd" && wanted.iter().any(|s| s.name == arduino::SERVER)))
                 })
@@ -4531,7 +4748,7 @@ impl LspManager {
                 for a in leaving {
                     if let Some(run) = a.server.running()
                         && a.opened_gen == Some(run.generation)
-                        && run.caps.read().open_close
+                        && (a.server.config.dynamic_documents || run.caps.read().open_close)
                         && let Err(e) =
                             run.peer.notify("textDocument/didClose", json!({ "textDocument": { "uri": d.uri } }))
                     {
@@ -4619,6 +4836,11 @@ impl LspManager {
                 label: s.display_name(),
             })
             .collect()
+    }
+
+    /// Servers associated with this open document, including ones still starting or stopped.
+    pub fn document_servers(&self, doc: DocId) -> Vec<ide_core::ServerId> {
+        self.docs.lock().get(&doc).map(|d| d.servers.iter().map(|a| a.server.id).collect()).unwrap_or_default()
     }
 
     pub async fn restart(&self, server: ide_core::ServerId) -> IdeResult<()> {
@@ -4791,6 +5013,19 @@ mod send_check {
         assert_send(m.semantic_tokens(doc));
         assert_send(m.code_actions(doc, Range::default(), vec![]));
         assert_send(m.will_rename_files(&[], CancellationToken::new()));
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_request_without_an_answer_in_time_is_a_timeout() {
+        assert!(is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Timeout)));
+        assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Protocol("bad".into()))));
+        assert!(!is_timeout(&rpc_err("jdtls", "workspace/executeCommand", RpcError::Cancelled)));
+        assert!(!is_timeout(&IdeError::new(ErrorKind::Protocol, "jdtls: NoSuchMethodError")));
     }
 }
 

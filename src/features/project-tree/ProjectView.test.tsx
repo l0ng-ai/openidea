@@ -19,6 +19,7 @@ import { MessagesHost } from "@/workbench/messages";
 import { FileRefactorDialogHost } from "./FileRefactorDialogs";
 import { setRefactorBackendForTests } from "./fileRefactor";
 import { ProjectView, formatFileDetails } from "./ProjectView";
+import styles from "./ProjectView.module.css";
 import { beginNew, beginRename, canPaste } from "./operations";
 import { initProjectTree, selectModel, setSelection, setViewOption, useProjectTree } from "./store";
 import type { OutlineItem } from "@/bindings";
@@ -29,7 +30,7 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu } from "./HeaderActions";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import type { MenuItem } from "@/ui";
+import { FILES_DRAG, registerDropTarget, type MenuItem } from "@/ui";
 import { loadOutline } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -146,6 +147,90 @@ function setup() {
 }
 
 describe("ProjectView", () => {
+  describe("Java class names", () => {
+    const source = `${ROOT}/src/main/java`;
+    const testSource = `${ROOT}/src/test/java`;
+    const generated = `${ROOT}/generated`;
+    const resources = `${source}/resources`;
+    const foo = `${source}/Foo.java`;
+    const labels = [
+      [foo, "Foo"],
+      [`${testSource}/FooTest.java`, "FooTest"],
+      [`${generated}/生成$2.java`, "生成$2"],
+      [`${resources}/Foo.java`, "Foo.java"],
+      [`${ROOT}/Foo.java`, "Foo.java"],
+      [`${source}/package-info.java`, "package-info.java"],
+      [`${source}/my-file.java`, "my-file.java"],
+      [`${source}/class.java`, "class.java"],
+      [`${source}/Util.kt`, "Util.kt"],
+      [`${source}/folder.java`, "folder.java"],
+    ] as const;
+
+    beforeEach(() => {
+      fs = new MemoryFs(Object.fromEntries(labels.map(([path]) => [path, "x"])), ROOT);
+      fs.nodes.set(`${source}/folder.java`, { kind: "dir" });
+      setProjectFsForTests(fs, ROOT);
+      useProject.setState({
+        settings: {
+          projectStructure: {
+            sourceRoots: ["src/main/java", "generated"],
+            testRoots: ["src/test/java"],
+            resourceRoots: ["src/main/java/resources"],
+          },
+        },
+      });
+      initProjectTree(ROOT, "acme");
+      setViewOption("compact", false);
+      useProjectTree.setState({
+        expanded: new Set([
+          ROOT,
+          `${ROOT}/src`,
+          `${ROOT}/src/main`,
+          `${ROOT}/src/test`,
+          source,
+          testSource,
+          generated,
+          resources,
+        ]),
+      });
+    });
+
+    const content = (tree: HTMLElement, path: string) => tree.querySelector(`[data-project-path="${path}"]`);
+
+    it("shortens valid Java filenames in source roots and preserves the other row names", async () => {
+      const { tree } = setup();
+      await waitFor(() => {
+        for (const [path, label] of labels) expect(content(tree, path)?.textContent).toBe(label);
+      });
+      expect(content(tree, foo)).toHaveAttribute("data-project-icon", "file-java");
+    });
+
+    it("uses the displayed names for speed search", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      await waitFor(() => expect(content(tree, `${ROOT}/Foo.java`)?.textContent).toBe("Foo.java"));
+      const sourceRow = content(tree, foo)!.closest('[role="treeitem"]');
+      fireEvent.mouseDown(sourceRow!);
+      act(() => tree.focus());
+      for (const key of "Foo") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "true");
+      expect(sourceRow?.querySelector("mark")).toHaveTextContent("Foo");
+      for (const key of ".java") fireEvent.keyDown(tree, { key });
+      expect(sourceRow).toHaveAttribute("aria-selected", "false");
+      expect(tree.querySelector('[aria-selected="true"]')).toHaveTextContent("Foo.java");
+    });
+
+    it("starts inline rename with the full filename and selects the stem", async () => {
+      const { tree } = setup();
+      await waitFor(() => expect(content(tree, foo)?.textContent).toBe("Foo"));
+      act(() => beginRename(selectModel(useProjectTree.getState()).byKey.get(foo)!));
+      const name = await screen.findByRole<HTMLInputElement>("textbox", { name: "New name" });
+      expect(name).toHaveValue("Foo.java");
+      expect(name.selectionStart).toBe(0);
+      expect(name.selectionEnd).toBe(3);
+    });
+  });
+
   it("toggles Unity metadata and generated files independently in the rendered tree", async () => {
     fs = new MemoryFs(
       {
@@ -763,7 +848,127 @@ describe("ProjectView", () => {
     tree.scrollLeft = 600;
     fireEvent.scroll(tree);
     expect(tree.scrollLeft).toBe(0);
+    expect(tree.style.overflowX).toBe("hidden");
     act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+  });
+
+  it("keeps the horizontal overlay thumb still when a drag leaves the tree", async () => {
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("README.md"));
+    let scrollLeft = 120;
+    Object.defineProperties(tree, {
+      clientWidth: { configurable: true, value: 200 },
+      scrollWidth: { configurable: true, value: 800 },
+      offsetLeft: { configurable: true, value: 0 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => void (scrollLeft = value),
+      },
+    });
+    document.elementFromPoint = () => null;
+    const flushFrame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    fireEvent.scroll(tree);
+    await flushFrame();
+    const bar = document.querySelector<HTMLElement>("[data-horizontal-scrollbar]")!;
+    const thumb = bar.firstElementChild as HTMLElement;
+    const before = { active: bar.getAttribute("data-active"), transform: thumb.style.transform, left: tree.scrollLeft };
+    expect(before.active).toBe("");
+    fireEvent(
+      row("README.md").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 0 })));
+    // WebKit's autoscroll toward a pointer heading for the terminal.
+    tree.scrollLeft = 600;
+    fireEvent.scroll(tree);
+    await flushFrame();
+    expect({
+      active: bar.getAttribute("data-active"),
+      transform: thumb.style.transform,
+      left: tree.scrollLeft,
+      overflowX: tree.style.overflowX,
+    }).toEqual({ ...before, overflowX: "hidden" });
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    expect(tree.style.overflowX).toBe("");
+    expect(tree.scrollLeft).toBe(before.left);
+  });
+
+  it("drags an attached project root to a drop target outside the tree", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/acme/README.md": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { tree, row, rows } = setup();
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("lib"))).toBe(true));
+    // The terminal, an editor or an agent composer: a target of the same kind, outside the tree.
+    const outside = document.createElement("div");
+    document.body.appendChild(outside);
+    const dropped: string[] = [];
+    const unregister = registerDropTarget(outside, {
+      accepts: (type) => type === FILES_DRAG,
+      over: () => {},
+      leave: () => {},
+      drop: (data) => dropped.push(data.payload),
+    });
+    document.elementFromPoint = () => outside;
+    try {
+      fireEvent(
+        row("lib").querySelector("[data-project-path]")!,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+      act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 400, clientY: 0 })));
+      // WebKit's autoscroll of the pressed scroll container: a root drag holds the tree still too.
+      tree.scrollLeft = 600;
+      tree.scrollTop = 40;
+      fireEvent.scroll(tree);
+      act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 400, clientY: 0 })));
+      // Folders carry the trailing slash `findDirs` reads; a drop target strips it.
+      expect({ dropped, scrollLeft: tree.scrollLeft, scrollTop: tree.scrollTop }).toEqual({
+        dropped: ["/w/lib/"],
+        scrollLeft: 0,
+        scrollTop: 0,
+      });
+      // Outside the window a root is still not a file set to hand to another app: copying a
+      // whole project out on a drag is not something a drop on a terminal asks for.
+      dragOut.canDragOut.mockReturnValue(true);
+      fireEvent(
+        row("lib").querySelector("[data-project-path]")!,
+        new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+      );
+      act(
+        () =>
+          void window.dispatchEvent(
+            new MouseEvent("pointermove", { buttons: 1, clientX: window.innerWidth + 5, clientY: 0 }),
+          ),
+      );
+      expect(dragOut.dragOut).not.toHaveBeenCalled();
+      act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })));
+    } finally {
+      dragOut.canDragOut.mockReturnValue(false);
+      unregister();
+      outside.remove();
+    }
+  });
+
+  it("does not offer to move an attached project root inside the tree", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("lib"))).toBe(true));
+    // A folder of the other project: not below the dragged root, so only the "roots are not
+    // moved inside the tree" rule keeps this from being an in-tree drop.
+    await waitFor(() => expect(rows().some((r) => r?.startsWith("src"))).toBe(true));
+    const target = row("src").querySelector<HTMLElement>("[data-project-path]")!;
+    document.elementFromPoint = () => target;
+    fireEvent(
+      row("lib").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 10 })));
+    expect(target.className).not.toContain(styles.dropTarget);
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 40, clientY: 10 })));
   });
 
   it("hands the selected files to an OS drag once the pointer leaves the window", async () => {
@@ -867,6 +1072,70 @@ describe("ProjectView", () => {
       await waitFor(() => expect(rows()).toContain("note.txt"));
       fireEvent.mouseDown(row("note.txt"));
       expect(getContext().focusedDirectory).toBe("/scratches");
+    } finally {
+      act(() => remove());
+    }
+  });
+
+  it("tells same-named library roots apart with their parent folder (#7444)", async () => {
+    for (const d of ["/base/Lib", "/p/.venv/Lib", "/p/.venv/Lib/site-packages"]) fs.nodes.set(d, { kind: "dir" });
+    const remove = registerProjectViewRoot({
+      id: "externalLibraries",
+      label: "External Libraries",
+      icon: "library",
+      readOnly: true,
+      children: [
+        {
+          label: "< Python 3.12 >",
+          icon: "file-python",
+          children: [
+            {
+              label: "Lib",
+              icon: "folder-library",
+              path: "/base/Lib",
+              detail: "library root",
+              note: "base",
+            },
+            {
+              label: "Lib",
+              icon: "folder-library",
+              path: "/p/.venv/Lib",
+              detail: "library root",
+              note: ".venv",
+            },
+            {
+              label: "site-packages",
+              icon: "folder-library",
+              path: "/p/.venv/Lib/site-packages",
+              detail: "library root",
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      const { tree, row, rows } = setup();
+      await waitFor(() => expect(rows()).toContain("External Libraries"));
+      fireEvent.mouseDown(row("External Libraries"));
+      tree.focus();
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("< Python 3.12 >"));
+      fireEvent.mouseDown(row("< Python 3.12 >"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(rows()).toContain("site-packageslibrary root"));
+      const details = [...tree.querySelectorAll(`.${styles.detail}`)].map((d) => d.textContent);
+      // The project root shows its path first.
+      expect(details.slice(1)).toEqual(["library root · base", "library root · .venv", "library root"]);
+      // The `.venv/Lib` listing holds `site-packages` too: every row keeps its own key.
+      fireEvent.mouseDown(
+        within(tree)
+          .getAllByRole("treeitem")
+          .filter((r) => r.textContent?.startsWith("Lib"))[1]!,
+      );
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      await waitFor(() => expect(tree.querySelectorAll("[data-project-key]").length).toBeGreaterThan(5));
+      const keys = [...tree.querySelectorAll("[data-project-key]")].map((r) => r.getAttribute("data-project-key"));
+      expect(new Set(keys).size).toBe(keys.length);
     } finally {
       act(() => remove());
     }

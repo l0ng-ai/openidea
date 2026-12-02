@@ -1,0 +1,19 @@
+[package]
+name = "ide-svn"
+description = "Subversion integration on the installed svn CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dunce.workspace = true
+encoding_rs.workspace = true
+ide-core.workspace = true
+ide-vcs.workspace = true
+parking_lot.workspace = true
+quick-xml = "0.42"
+tempfile.workspace = true
+which = "8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

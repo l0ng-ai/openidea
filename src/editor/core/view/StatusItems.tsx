@@ -32,11 +32,12 @@ import {
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
+import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
 import { useDocMeta, useOutline, type DocMeta } from "../model/document";
 import { symbolChain } from "./outline";
 import { siblingSegment } from "./navBar";
-import { NavChildrenPopup } from "./NavBarPopup";
+import { NavChildrenPopup, revealNavFolder } from "./NavBarPopup";
 import type { NavSegment } from "./navBar";
 import styles from "./EditorArea.module.css";
 import { tx, useTx } from "@/platform/i18n";
@@ -273,9 +274,13 @@ function CrumbNav({
               aria-haspopup={s.nav ? "listbox" : undefined}
               onClick={(e) => {
                 const nav = s.nav;
+                if (nav?.kind === "dir" && e.detail > 1) return;
                 const anchor = e.currentTarget;
                 if (nav) setPopup((p) => (p?.anchor === anchor ? null : { nav, anchor }));
                 else s.run?.();
+              }}
+              onDoubleClick={() => {
+                if (s.nav?.kind === "dir") revealNavFolder(s.nav.path, () => setPopup(null));
               }}
             >
               {icon && (
@@ -471,17 +476,7 @@ export function LineEndingStatus() {
   if (!meta) return null;
   const choose = (le: LineEnding) => {
     const model = editorController().manager.get(meta.path);
-    if (!model || le === meta.lineEnding) return;
-    void editorController()
-      .manager.backend.setLineEnding(meta.doc, le)
-      .then(() => model.setMeta({ lineEnding: le, dirty: true }))
-      .catch((e: unknown) =>
-        notifications().notify({
-          level: "error",
-          title: "Cannot change line separators",
-          body: e instanceof Error ? e.message : String(e),
-        }),
-      );
+    if (model) void setLineSeparators(model, le);
   };
   return (
     <>

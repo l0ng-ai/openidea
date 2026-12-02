@@ -50,7 +50,8 @@ export async function chooseProjectWindow(
   if (mode !== "ask") return mode;
   const r = await ask({
     title: t("app.window.askTitle"),
-    width: canAttach ? 640 : undefined,
+    // Leave room for all four (or five) actions, including New Tab for remote projects.
+    width: canTab ? 640 : undefined,
     body: canAttach
       ? tx`Projects can be opened in a new window, replace the current project, be attached to the already opened projects, or open as a new tab of this window.\nHow would you like to open "${name}"?`
       : canTab

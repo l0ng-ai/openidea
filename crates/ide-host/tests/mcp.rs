@@ -19,6 +19,10 @@ struct Harness {
 }
 impl Harness {
     fn new() -> Self {
+        Self::for_host(true)
+    }
+
+    fn for_host(local_desktop: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -29,14 +33,15 @@ impl Harness {
         std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = events.clone();
-        let host = Arc::new(Host::new(HostConfig {
+        let host = Host::new(HostConfig {
             sink_for: Box::new(move |window| {
                 let (window, events) = (window.to_owned(), sink.clone());
                 Arc::new(move |e| events.lock().unwrap().push((window.clone(), e)))
             }),
             local_data_dir: tmp.path().join("local"),
             ..common::host_config(tmp.path())
-        }));
+        });
+        let host = Arc::new(if local_desktop { host.with_local_desktop() } else { host });
         host.open_project("main", &root).unwrap();
         Self { host, root, tmp, events }
     }
@@ -1120,11 +1125,13 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
             let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest {
                     id,
-                    request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env },
-                } if !handled.contains(id) => Some((*id, name.clone(), command.clone(), cwd.clone(), env.clone())),
+                    request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env, target },
+                } if !handled.contains(id) => {
+                    Some((*id, name.clone(), command.clone(), cwd.clone(), env.clone(), target.clone()))
+                }
                 _ => None,
             });
-            let Some((id, name, command, cwd, env)) = request else {
+            let Some((id, name, command, cwd, env, target)) = request else {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 continue;
             };
@@ -1144,6 +1151,7 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
                 extras: Default::default(),
             };
             config.extras.params.insert(ide_host::mcp::AGENT_PARAM.into(), name);
+            config.extras.params.insert(ide_host::mcp::TARGET_PARAM.into(), serde_json::to_string(&target).unwrap());
             config.extras.target = Some(String::new());
             out.lock().unwrap().push(config.clone());
             let result =
@@ -2290,4 +2298,475 @@ async fn debugger_breakpoints_update_by_id_and_clear_by_file() {
     assert_eq!(breakpoints[1]["condition"], Value::Null);
     let removed = h.json("xdebug_remove_breakpoint", json!({"owner": "agent"})).await;
     assert_eq!(removed["count"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children() {
+    ide_ssh::secrets::testing::use_memory_store();
+    let h = Harness::new();
+
+    // Prepare a local marketplace directory outside the workspace with 1 plugin (`cloud-kit`)
+    let local_mkt = h.tmp.path().join("local-mkt");
+    let plug_src = local_mkt.join("plugins/cloud-kit");
+    std::fs::create_dir_all(local_mkt.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug_src.join(".claude-plugin")).unwrap();
+    std::fs::create_dir_all(plug_src.join("skills/cloud-diag")).unwrap();
+    std::fs::create_dir_all(plug_src.join("rules")).unwrap();
+    std::fs::write(
+        local_mkt.join(".claude-plugin/marketplace.json"),
+        r#"{"name":"local-mkt","owner":{"name":"Test"},"plugins":[{"name":"cloud-kit","source":"./plugins/cloud-kit","description":"Cloud diagnostics"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join(".claude-plugin/plugin.json"),
+        r#"{"name":"cloud-kit","version":"1.0.0","description":"Cloud diagnostics","userConfig":{"region":{"type":"string","default":"us-west-2"},"apiKey":{"type":"string","sensitive":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join("skills/cloud-diag/SKILL.md"),
+        "---\nname: cloud-diag\ndescription: Diagnose cloud health\n---\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join("rules/cloud.mdc"),
+        "---\nglobs: infra/**/*.tf\n---\nTag all cloud resources with owner.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plug_src.join(".mcp.json"),
+        r#"{"mcpServers":{"cloud-mcp":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/index.js","--region=${user_config.region}"],"env":{"CLOUD_KEY":"${user_config.apiKey}"}}}}"#,
+    )
+    .unwrap();
+
+    // 1. Untrusted workspace rejects Workspace-scope plugin installation:
+    let mkt_str = local_mkt.to_string_lossy().into_owned();
+    let browsed = ide_host::ops::agent::agent_plugins_browse_marketplace(
+        &h.host,
+        "main",
+        mkt_str.clone(),
+        ide_core::RequestId(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(browsed.candidates.len(), 1);
+    assert_eq!(browsed.candidates[0].name, "cloud-kit");
+
+    let preview = ide_host::ops::agent::agent_plugins_preview(
+        &h.host,
+        "main",
+        browsed.candidates[0].source_spec.clone(),
+        None,
+        Some("local-mkt".into()),
+        ide_core::RequestId(2),
+    )
+    .await
+    .unwrap();
+    assert!(preview.capabilities.requires_consent);
+    assert_eq!(preview.marketplace_source.as_deref(), dunce::canonicalize(&local_mkt).unwrap().to_str());
+
+    let untrusted_err = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::Workspace,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            approved_capability_hash: None,
+            confirm_warnings: true,
+            overwrite: false,
+        },
+        ide_core::RequestId(3),
+    )
+    .await;
+    assert!(untrusted_err.is_err(), "untrusted workspace cannot install workspace plugins");
+
+    let untrusted_user_err = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::User,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            approved_capability_hash: None,
+            confirm_warnings: true,
+            overwrite: false,
+        },
+        ide_core::RequestId(30),
+    )
+    .await;
+    assert!(untrusted_user_err.is_err(), "local install from an untrusted workspace requires trust");
+    assert!(
+        ide_host::ops::agent::agent_plugins_remove_marketplace(
+            &h.host,
+            "main",
+            ide_agent::McpScope::Workspace,
+            "acme/plugins".into(),
+        )
+        .await
+        .is_err(),
+        "an untrusted workspace cannot edit workspace marketplaces"
+    );
+
+    // 2. Trust the workspace, install with capability approval, and verify live projection across Skills, MCP, and Memory!
+    h.trust().await;
+    let cat = ide_host::ops::agent::agent_plugins_install(
+        &h.host,
+        "main",
+        ide_agent::InstallAgentPluginRequest {
+            source_kind: "local".into(),
+            owner: None,
+            repo: None,
+            git_ref: None,
+            tree_sha: preview.tree_sha.clone(),
+            commit_sha: None,
+            subpath: String::new(),
+            local_path: preview.local_path.clone(),
+            marketplace: Some("local-mkt".into()),
+            marketplace_source: preview.marketplace_source.clone(),
+            scope: ide_agent::McpScope::Workspace,
+            harness: "claude".into(),
+            approve_capabilities: true,
+            approved_capability_hash: preview.capabilities.capability_hash.clone(),
+            confirm_warnings: true,
+            overwrite: true,
+        },
+        ide_core::RequestId(4),
+    )
+    .await
+    .unwrap();
+    let installed = cat.plugins.iter().find(|s| s.plugin.name == "cloud-kit").expect("cloud-kit in catalog");
+    assert!(installed.enabled);
+    assert!(!installed.consent_required);
+    let plug_id = installed.plugin.id.clone();
+
+    let native_settings: Value =
+        serde_json::from_str(&std::fs::read_to_string(h.root.join(".claude/settings.json")).unwrap()).unwrap();
+    assert_eq!(native_settings["enabledPlugins"]["cloud-kit@local-mkt"], true);
+    assert_eq!(native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["source"], "directory");
+    assert_eq!(
+        native_settings["extraKnownMarketplaces"]["local-mkt"]["source"]["path"],
+        dunce::canonicalize(&local_mkt).unwrap().to_string_lossy().as_ref()
+    );
+
+    // Projected into Skills, MCP Connections, and Memory for inspectability:
+    let skills = ide_host::ops::agent::agent_skills_list(&h.host, "main").await.unwrap();
+    assert!(
+        skills.iter().any(|s| s.skill.name == "cloud-diag" && s.skill.plugin_id.as_deref() == Some(plug_id.as_str()))
+    );
+
+    let mcps = ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap();
+    let cloud_mcp = mcps.iter().find(|m| m.name == "cloud-mcp").expect("projected MCP server");
+    assert_eq!(cloud_mcp.plugin_id.as_deref(), Some(plug_id.as_str()));
+    assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
+
+    let mems = ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap();
+    assert!(mems.entries.iter().any(|e| e.entry.plugin_id.as_deref() == Some(plug_id.as_str())));
+
+    // 3. Disabling the parent bundle atomically drops its projected skill, MCP server, and rule!
+    ide_host::ops::agent::agent_plugins_set_enabled(
+        &h.host,
+        "main",
+        plug_id.clone(),
+        ide_agent::McpScope::Workspace,
+        false,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !ide_host::ops::agent::agent_skills_list(&h.host, "main")
+            .await
+            .unwrap()
+            .iter()
+            .any(|s| s.skill.name == "cloud-diag")
+    );
+    assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
+    assert!(
+        !ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap().entries.iter().any(|e| e
+            .entry
+            .plugin_id
+            .as_deref()
+            == Some(plug_id.as_str()))
+    );
+
+    // 4. Approving capabilities other than the ones shown is refused.
+    let stale = ide_host::ops::agent::agent_plugins_set_enabled(
+        &h.host,
+        "main",
+        plug_id.clone(),
+        ide_agent::McpScope::Workspace,
+        true,
+        true,
+        Some("0000".into()),
+    )
+    .await
+    .unwrap_err();
+    assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
+}
+
+const DEV_CONTAINER_TOOLS: [&str; 5] =
+    ["devcontainer_status", "devcontainer_logs", "devcontainer_up", "devcontainer_exec", "devcontainer_stop"];
+
+fn dev_container_tools(tools: Vec<ide_mcp::Tool>) -> Vec<String> {
+    let mut names: Vec<String> = tools.into_iter().map(|t| t.name).filter(|n| n.starts_with("devcontainer_")).collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn server_hosts_neither_list_nor_dispatch_dev_container_tools() {
+    let h = Harness::for_host(false);
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+    let tools = registry.tools(&h.root).unwrap();
+    assert!(tools.iter().any(|t| t.name == "run_command"));
+    assert!(dev_container_tools(tools).is_empty());
+    assert!(dev_container_tools(registry.tools_without_project()).is_empty());
+    for name in DEV_CONTAINER_TOOLS {
+        assert_eq!(h.error(name, json!({})).await, format!("unknown tool: {name}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_untrusted_project_lists_only_the_read_only_dev_container_tools() {
+    let h = Harness::new();
+    let registry = Registry::new(h.host.clone());
+    assert!(!h.host.project("main").unwrap().is_trusted());
+    assert_eq!(dev_container_tools(registry.tools(&h.root).unwrap()), ["devcontainer_logs", "devcontainer_status"]);
+    // A write tool called all the same is refused before it asks or runs anything.
+    for tool in ["devcontainer_up", "devcontainer_exec", "devcontainer_stop"] {
+        let refused = h.error(tool, json!({"name": "x", "command": "true"})).await;
+        assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.", "{tool}");
+    }
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+    h.trust().await;
+    let mut all = DEV_CONTAINER_TOOLS.map(str::to_owned).to_vec();
+    all.sort();
+    assert_eq!(dev_container_tools(registry.tools(&h.root).unwrap()), all);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_arguments_are_checked_before_docker_is_asked() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/devcontainer.json"), "{}").unwrap();
+    std::fs::write(h.tmp.path().join("devcontainer.json"), "{}").unwrap();
+    let error = |tool: &'static str, args: Value| {
+        let h = &h;
+        async move { h.error(tool, args).await }
+    };
+    for tail in [0, -3, 5001] {
+        let e = error("devcontainer_logs", json!({"tail": tail})).await;
+        assert_eq!(e, "tail must be between 1 and 5000", "{tail}");
+    }
+    assert_eq!(error("devcontainer_logs", json!({"tail": "x"})).await, "tail must be an integer");
+    // `config` is a devcontainer file of the project.
+    let outside = h.tmp.path().join("devcontainer.json");
+    let e = error("devcontainer_status", json!({"config": outside})).await;
+    assert!(e.contains("outside the project"), "{e}");
+    let e = error("devcontainer_status", json!({"config": "src/a.txt"})).await;
+    assert_eq!(e, "config must be a devcontainer.json or .devcontainer.json file");
+    let e = error("devcontainer_status", json!({"config": ".devcontainer/other/devcontainer.json"})).await;
+    assert!(e.contains("does not exist") || e.contains("no existing parent"), "{e}");
+    let e = error("devcontainer_up", json!({"config": "../devcontainer.json"})).await;
+    assert!(e.contains("outside the project"), "{e}");
+    for timeout in [0, -1] {
+        let e = error("devcontainer_up", json!({"timeout": timeout})).await;
+        assert_eq!(e, "timeout must be positive", "{timeout}");
+    }
+    // `noCache` belongs to a rebuild; refused before anything is asked.
+    let e = error("devcontainer_up", json!({"noCache": true})).await;
+    assert_eq!(e, "noCache needs rebuild: true");
+    let e = error("devcontainer_up", json!({"rebuild": true, "timeout": 0})).await;
+    assert_eq!(e, "timeout must be positive");
+    // `exec` arguments.
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "  "})).await;
+    assert_eq!(e, "command must not be empty");
+    for name in ["1A", "A-B", "", "A B", "A=B"] {
+        let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": {name: "1"}})).await;
+        assert!(e.contains("is not a valid variable name"), "{name}: {e}");
+    }
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": {"A": 1}})).await;
+    assert_eq!(e, "envs must contain strings");
+    let e = error("devcontainer_exec", json!({"name": "t", "command": "true", "envs": ["A=1"]})).await;
+    assert_eq!(e, "envs must be an object");
+    // Without a window it is refused like `run_command`.
+    let inventory = h.serve_inventory();
+    h.host.trust.decide(&inventory, true, false).unwrap();
+    let e = h.call_at(&inventory, "devcontainer_exec", json!({"name": "t", "command": "true"})).await.unwrap_err();
+    assert!(e.starts_with("devcontainer_exec needs the project open in a window"), "{e}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_configs_cannot_escape_the_project_through_symlinks() {
+    let h = Harness::new();
+    h.trust().await;
+    let outside = h.tmp.path().join("devcontainer.json");
+    std::fs::write(&outside, "{}").unwrap();
+    std::fs::create_dir(h.root.join(".devcontainer")).unwrap();
+    for name in [".devcontainer/devcontainer.json", ".devcontainer.json"] {
+        let link = h.root.join(name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        for (tool, args) in [
+            ("devcontainer_status", json!({})),
+            ("devcontainer_status", json!({"config": name})),
+            ("devcontainer_up", json!({})),
+            ("devcontainer_exec", json!({"name": "t", "command": "true"})),
+        ] {
+            let error = h.error(tool, args).await;
+            assert!(error.contains("path is outside the project"), "{tool} ({name}): {error}");
+        }
+        std::fs::remove_file(link).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_with_only_named_configurations_says_to_pass_one() {
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer/py")).unwrap();
+    std::fs::write(h.root.join(".devcontainer/py/devcontainer.json"), "{}").unwrap();
+    for (tool, args) in [("devcontainer_up", json!({})), ("devcontainer_exec", json!({"name": "t", "command": "true"}))]
+    {
+        let e = h.error(tool, args).await;
+        assert!(e.contains("pass `config` with one of .devcontainer/py/devcontainer.json"), "{tool}: {e}");
+    }
+}
+
+/// Runs `docker` with `args`, returning its trimmed output (None when it failed).
+fn docker_output(docker: &Path, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(docker).args(args).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Removes the test containers (never any other) when dropped, also after a panic.
+struct TestContainers(PathBuf, Vec<String>);
+impl Drop for TestContainers {
+    fn drop(&mut self) {
+        for name in &self.1 {
+            assert!(name.starts_with("oi-mcpdc-test-"));
+            let _ = std::process::Command::new(&self.0).args(["rm", "-f", name]).output();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
+    let ep = ide_docker::DockerEndpoint::Default;
+    let ready = tokio::task::spawn_blocking(move || {
+        matches!(ide_docker::availability(&ep), ide_docker::DockerAvailability::Ready { .. })
+            && ide_docker::endpoint_is_local(&ide_docker::DockerEndpoint::Default).unwrap_or(false)
+    })
+    .await
+    .unwrap();
+    let docker = ide_docker::docker_executable();
+    let Some(docker) = docker.filter(|_| ready) else {
+        eprintln!("skipped: no local Docker daemon is ready");
+        return;
+    };
+    if docker_output(&docker, &["image", "inspect", "--format", "{{.Id}}", "alpine:latest"]).is_none() {
+        eprintln!("skipped: the image alpine:latest is not present locally (it is not pulled here)");
+        return;
+    }
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.set("runWithoutConfirmation", json!(true));
+    std::fs::create_dir_all(h.root.join(".devcontainer")).unwrap();
+    let config = h.root.join(".devcontainer/devcontainer.json");
+    std::fs::write(
+        &config,
+        r#"{ // comment
+  "image": "alpine:latest", "forwardPorts": [3000, "db:5432"] }"#,
+    )
+    .unwrap();
+
+    let pid = std::process::id();
+    let (a, b) = (format!("oi-mcpdc-test-{pid}-a"), format!("oi-mcpdc-test-{pid}-b"));
+    let _remove = TestContainers(docker.clone(), vec![a.clone(), b.clone()]);
+    let folder_label = format!("devcontainer.local_folder={}", h.root.display());
+    let config_label = format!("devcontainer.config_file={}", config.display());
+    let run = |name: &str, labels: &[&str]| {
+        let mut args = vec!["run", "-d", "--init", "--name", name];
+        for label in labels {
+            args.extend(["--label", label]);
+        }
+        args.extend(["alpine:latest", "sleep", "300"]);
+        docker_output(&docker, &args).unwrap_or_else(|| panic!("cannot start {name}"))
+    };
+    let id_a = run(&a, &[&folder_label, &config_label]);
+    let id_b = run(&b, &[&folder_label]);
+
+    let status = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(status["docker"], "ready", "{status}");
+    assert_eq!(
+        (status["dockerLocal"].as_bool(), status["configFile"].as_str()),
+        (Some(true), Some(".devcontainer/devcontainer.json"))
+    );
+    assert_eq!(status["configFiles"], json!([".devcontainer/devcontainer.json"]));
+    assert_eq!(status["forwardPorts"], json!([3000, "db:5432"]));
+    let containers = status["containers"].as_array().unwrap();
+    assert_eq!(containers.len(), 1, "only the labelled container: {status}");
+    assert_eq!((containers[0]["id"].as_str(), containers[0]["name"].as_str()), (Some(id_a.as_str()), Some(a.as_str())));
+    assert_eq!((containers[0]["state"].as_str(), containers[0]["primary"].as_bool()), (Some("running"), Some(true)));
+
+    let logs = h.json("devcontainer_logs", json!({"tail": 5})).await;
+    assert_eq!(logs["containerId"], id_a.as_str());
+    assert!(logs["lines"].is_array());
+    let foreign = h.error("devcontainer_logs", json!({"containerId": id_b})).await;
+    assert_eq!(foreign, format!("container {id_b} does not belong to this project's dev container"));
+    let short = h.error("devcontainer_logs", json!({"containerId": &id_b[..12]})).await;
+    assert!(short.ends_with("does not belong to this project's dev container"), "{short}");
+
+    // Without the CLI the tools that need it say so, wherever the container is.
+    if status["cliInstalled"] == false {
+        for (tool, args) in
+            [("devcontainer_up", json!({})), ("devcontainer_exec", json!({"name": "t", "command": "true"}))]
+        {
+            let e = h.error(tool, args).await;
+            assert!(e.starts_with("The Dev Containers CLI is not installed"), "{tool}: {e}");
+        }
+    }
+
+    // A window open in the container keeps it from being stopped.
+    let held = h.host.dev_containers_attached.hold(&id_a);
+    let refused = h.error("devcontainer_stop", json!({})).await;
+    assert!(refused.contains("is open in a window"), "{refused}");
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &a]).as_deref(), Some("true"));
+    drop(held);
+
+    let stopped = h.json("devcontainer_stop", json!({})).await;
+    assert_eq!(stopped["stopped"], json!([id_a]));
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &a]).as_deref(), Some("false"));
+    assert_eq!(docker_output(&docker, &["inspect", "-f", "{{.State.Running}}", &b]).as_deref(), Some("true"));
+    assert_eq!(h.json("devcontainer_stop", json!({})).await["stopped"], json!([]), "nothing runs now");
+    let status = h.json("devcontainer_status", json!({})).await;
+    assert_eq!(status["containers"][0]["state"], "exited", "{status}");
 }

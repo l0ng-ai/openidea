@@ -919,3 +919,257 @@ async fn run_target_validation_gates_launches_and_preserves_selection() {
     );
     plugins.shutdown();
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_run_config_types_enforce_process_grants_for_run_debug_and_stop() {
+    use ide_host::plugins::{Consent, PluginEvent, PluginHost};
+    use ide_plugin::Limits;
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Harness::new();
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let plugins = Arc::new(
+        PluginHost::new(
+            f._tmp.path().join("plugins"),
+            Arc::new(|_: Option<&str>, _: PluginEvent| {}),
+            Limits::default(),
+        )
+        .unwrap(),
+    );
+    plugins.set_workspace(Some(Arc::new(f.workspace())));
+    f.host.set_plugin_host(&plugins);
+
+    let pkg = f._tmp.path().join("custom-run-plugin");
+    std::fs::create_dir_all(pkg.join("web")).unwrap();
+    std::fs::write(pkg.join("web/form.html"), "<form></form>").unwrap();
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"id = "run-form-test"
+name = "Run Form Test"
+version = "0.1.0"
+engines.openidea = "^1.20"
+
+[capabilities]
+optional = ["process:custom-tool", "process:custom-stop"]
+
+[[contributes.runConfigTypes]]
+id = "custom"
+label = "Custom Tool"
+web = "web/form.html"
+debugAdapter = "debugpy"
+"#,
+    )
+    .unwrap();
+    plugins.install_from_dir(&pkg, &Consent::default()).unwrap();
+
+    let tool = f._tmp.path().join("custom-tool-bin");
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nif [ \"$1\" = \"--sleep\" ]; then\n  echo \"sleeping\"\n  sleep 30\n  exit 0\nfi\necho \"pinned-custom-tool:$1\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let stop_tool = f._tmp.path().join("custom-stop-bin");
+    std::fs::write(&stop_tool, "#!/bin/sh\nprintf 'stopped' > \"$1\"\n").unwrap();
+    std::fs::set_permissions(&stop_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let make_config = |command: &str, stop_command: Option<&str>| ide_run::RunConfig {
+        id: "user:custom-1".into(),
+        name: "Custom Tool".into(),
+        kind: "plugin:run-form-test:custom".into(),
+        command: command.into(),
+        args: vec!["--hello".into()],
+        cwd: None,
+        env: Default::default(),
+        detected: false,
+        is_test: false,
+        debug_adapter: Some("debugpy".into()),
+        allow_parallel: false,
+        extras: ide_run::RunExtras { stop_command: stop_command.map(str::to_owned), ..Default::default() },
+    };
+
+    // 1. Without `process:custom-tool` granted: Run, Debug, and saved overrides are all refused.
+    let ungranted = make_config("custom-tool", None);
+    let err =
+        ide_host::ops::run::run_start(&f.host, "main", ungranted.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::PermissionDenied, "{err}");
+
+    let shell_err = ide_host::ops::run::run_start(
+        &f.host,
+        "main",
+        make_config("/bin/sh", None),
+        ide_host::ops::Channel::new(|_| {}),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(shell_err.kind, ide_core::error::ErrorKind::PermissionDenied, "{shell_err}");
+
+    let dbg_err = plugins.prepare_debug_run("main", ungranted.clone()).unwrap_err();
+    assert_eq!(dbg_err.kind, ide_core::error::ErrorKind::PermissionDenied, "{dbg_err}");
+    let debug_launch = |program: &std::path::Path| ide_dap::LaunchConfig {
+        name: ungranted.name.clone(),
+        adapter: "debugpy".into(),
+        request: "launch".into(),
+        program: None,
+        args: vec![],
+        cwd: Some(f.root.clone().into()),
+        env: Default::default(),
+        extra_json: Some(
+            serde_json::json!({ "__openideaPluginRun": { "config": ungranted, "program": program } }).to_string(),
+        ),
+    };
+
+    let malformed = ide_run::RunConfig { kind: "plugin:run-form-test".into(), ..ungranted.clone() };
+    assert!(
+        ide_host::ops::run::run_start(&f.host, "main", malformed.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .is_err()
+    );
+    assert!(plugins.prepare_debug_run("main", malformed).is_err());
+
+    let unknown_type = ide_run::RunConfig { kind: "plugin:run-form-test:missing".into(), ..ungranted.clone() };
+    assert!(
+        ide_host::ops::run::run_start(&f.host, "main", unknown_type.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .is_err()
+    );
+    assert!(plugins.prepare_debug_run("main", unknown_type).is_err());
+
+    let saved_detected = ide_run::RunConfig {
+        id: "plugin:run-form-test:saved".into(),
+        kind: "plugin".into(),
+        detected: false,
+        ..ungranted.clone()
+    };
+    let saved_err =
+        ide_host::ops::run::run_start(&f.host, "main", saved_detected, ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap_err();
+    assert_eq!(saved_err.kind, ide_core::error::ErrorKind::PermissionDenied, "{saved_err}");
+
+    // 2. Grant & pin `process:custom-tool`: Run and Debug resolve the pinned executable,
+    //    while env/cwd escapes are still rejected.
+    plugins.choose_program("run-form-test", "process:custom-tool", Some(&f.root), Some(&tool)).unwrap();
+    let canonical_tool = dunce::canonicalize(&tool).unwrap();
+
+    let output = Arc::new(parking_lot::Mutex::new(String::new()));
+    let captured = output.clone();
+    let run = ide_host::ops::run::run_start(
+        &f.host,
+        "main",
+        ungranted.clone(),
+        ide_host::ops::Channel::new(move |chunk| {
+            if let ide_run::OutputChunk::Stdout { text } = chunk {
+                captured.lock().push_str(&text);
+            }
+        }),
+        None,
+    )
+    .await
+    .unwrap();
+    for _ in 0..100 {
+        if f.host.processes.list().iter().any(|r| r.id == run.id && !r.running) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(output.lock().contains("pinned-custom-tool:--hello"), "{}", output.lock());
+
+    let prepared_dbg = plugins.prepare_debug_run("main", ungranted.clone()).unwrap();
+    assert_eq!(std::path::Path::new(&prepared_dbg.command), canonical_tool);
+    assert_eq!(prepared_dbg.debug_adapter.as_deref(), Some("debugpy"));
+
+    let mut bad_env = ungranted.clone();
+    bad_env.env.insert("LD_PRELOAD".into(), "/tmp/evil.so".into());
+    assert!(
+        ide_host::ops::run::run_start(&f.host, "main", bad_env.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .is_err()
+    );
+    assert!(plugins.prepare_debug_run("main", bad_env).is_err());
+
+    let outside_dir = f._tmp.path().join("outside");
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let mut bad_cwd = ungranted.clone();
+    bad_cwd.cwd = Some(outside_dir.into());
+    assert!(
+        ide_host::ops::run::run_start(&f.host, "main", bad_cwd.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .is_err()
+    );
+    assert!(plugins.prepare_debug_run("main", bad_cwd).is_err());
+
+    // 3. Stop command enforcement: requires grant, rejects shell syntax, and re-checks grant at Stop time.
+    let ungranted_stop = make_config("custom-tool", Some("custom-stop marker.txt"));
+    let stop_err =
+        ide_host::ops::run::run_start(&f.host, "main", ungranted_stop, ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap_err();
+    assert_eq!(stop_err.kind, ide_core::error::ErrorKind::PermissionDenied, "{stop_err}");
+
+    let shell_stop = make_config("custom-tool", Some("custom-tool; touch evil"));
+    let shell_stop_err =
+        ide_host::ops::run::run_start(&f.host, "main", shell_stop, ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap_err();
+    assert_eq!(shell_stop_err.kind, ide_core::error::ErrorKind::InvalidInput, "{shell_stop_err}");
+
+    plugins.choose_program("run-form-test", "process:custom-stop", Some(&f.root), Some(&stop_tool)).unwrap();
+    let mut sleep_cfg = make_config("custom-tool", Some("custom-stop stopped.txt"));
+    sleep_cfg.args = vec!["--sleep".into()];
+    let sleep_run =
+        ide_host::ops::run::run_start(&f.host, "main", sleep_cfg, ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap();
+    ide_host::ops::run::run_stop(&f.host, "main", sleep_run.id).unwrap();
+    for _ in 0..100 {
+        if f.host.processes.list().iter().any(|r| r.id == sleep_run.id && !r.running) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(f.host.processes.list().iter().any(|r| r.id == sleep_run.id && !r.running));
+    assert_eq!(std::fs::read_to_string(f.root.join("stopped.txt")).unwrap(), "stopped");
+
+    // Revoking `process:custom-stop` after Start prevents the stop command from running on Stop.
+    let mut revoked_stop_cfg = make_config("custom-tool", Some("custom-stop revoked.txt"));
+    revoked_stop_cfg.args = vec!["--sleep".into()];
+    let revoked_run =
+        ide_host::ops::run::run_start(&f.host, "main", revoked_stop_cfg, ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap();
+    plugins.set_capability("run-form-test", "process:custom-stop", false).unwrap();
+    ide_host::ops::run::run_stop(&f.host, "main", revoked_run.id).unwrap();
+    for _ in 0..100 {
+        if f.host.processes.list().iter().any(|r| r.id == revoked_run.id && !r.running) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(f.host.processes.list().iter().any(|r| r.id == revoked_run.id && !r.running));
+    assert!(!f.root.join("revoked.txt").exists());
+
+    // 4. Revoking `process:custom-tool` immediately blocks subsequent Run and Debug launches.
+    plugins.set_capability("run-form-test", "process:custom-tool", false).unwrap();
+    let debug_err =
+        ide_host::ops::debug::debug_start(&f.host, "main", debug_launch(&canonical_tool)).await.unwrap_err();
+    assert_eq!(debug_err.kind, ide_core::error::ErrorKind::PermissionDenied, "{debug_err}");
+    assert_eq!(
+        ide_host::ops::run::run_start(&f.host, "main", ungranted.clone(), ide_host::ops::Channel::new(|_| {}), None)
+            .await
+            .unwrap_err()
+            .kind,
+        ide_core::error::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        plugins.prepare_debug_run("main", ungranted).unwrap_err().kind,
+        ide_core::error::ErrorKind::PermissionDenied
+    );
+
+    plugins.shutdown();
+}

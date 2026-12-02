@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { NIGHTLY_ENDPOINT, msiVersion, nightlyVersion, setNightlyConfig } from "./nightly-prepare.ts";
+import { NIGHTLY_ENDPOINT, NIGHTLY_TARGETS, msiVersion, nightlyVersion, setNightlyConfig } from "./nightly-prepare.ts";
 
 describe("nightlyVersion", () => {
   it("is the next patch's nightly once the current version is released", () => {
@@ -36,7 +36,7 @@ describe("msiVersion", () => {
 });
 
 describe("setNightlyConfig", () => {
-  it("sets the version, the nightly manifest and the MSI version, keeping the rest", () => {
+  it("sets the version, the nightly manifest, the MSI version and drops RPM, keeping the rest", () => {
     const json = JSON.stringify(
       {
         version: "0.1.55",
@@ -50,10 +50,11 @@ describe("setNightlyConfig", () => {
     expect(config.version).toBe("0.1.56-nightly.20261130");
     expect(config.plugins.updater).toEqual({ pubkey: "key", endpoints: [NIGHTLY_ENDPOINT] });
     expect(config.bundle).toEqual({
-      targets: "all",
+      targets: NIGHTLY_TARGETS,
       macOS: { minimumSystemVersion: "11.0" },
       windows: { wix: { version: "0.1.55.42" } },
     });
+    expect(config.bundle.targets).not.toContain("rpm");
   });
 
   it("refuses a config without the updater", () => {
