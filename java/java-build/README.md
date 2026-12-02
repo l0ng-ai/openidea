@@ -26,10 +26,10 @@ The IDE's own build of Maven and Gradle modules (`ide_build::jbuild`). The jar h
 OpenIDEA runs `mvn process-resources resources:testResources` with the extension when the POMs,
 settings or generator inputs change, then compiles the launch's modules with the server.
 
-### 项目级 Maven 编译目标忽略配置
+### Ignoring Maven goals during IDE compilation
 
-如果项目在编译阶段绑定了本地运行无需执行的插件目标（例如只生成发布 JAR），可在项目的
-`.openidea/settings.toml` 中显式指定：
+When the project binds a goal to a compile phase and local runs can skip its output, add the
+goal to the project's `.openidea/settings.toml`. For example, local runs may not need a release JAR.
 
 ```toml
 [languages.java.maven]
@@ -37,16 +37,14 @@ delegateBuild = false
 ignoredCompileGoals = ["org.apache.maven.plugins:maven-jar-plugin:jar"]
 ```
 
-列表默认为空。每项按 `groupId:artifactId:goal` 精确匹配，不支持通配符，匹配该目标的所有
-execution；不会匹配同一插件的其他目标。仅对 Maven 的 `compile`、`process-classes`、
-`test-compile`、`process-test-classes` 阶段中被识别为额外编译步骤的执行生效。
-配置表示这些目标在 IDE 自带 javac 构建时可以跳过，并不会执行它们。只有确认本地运行不依赖
-其输出时才添加；依赖字节码增强、其他语言编译或生成代码的项目应保留相应步骤的回退行为。
+The list defaults to empty. Each entry matches all executions of exactly one `groupId:artifactId:goal`
+in `compile`, `process-classes`, `test-compile` or `process-test-classes`. The IDE's javac build skips
+those executions. Leave out goals whose output local runs require, including bytecode enhancement,
+compilation of another language and source generation.
 
-设置在每次构建检查时读取，已缓存的项目模型同样适用；清空列表即可恢复默认判断。
-配置沿用现有设置层级，项目列表覆盖全局列表，项目可用 `ignoredCompileGoals = []` 清空继承项。
-它不影响 Gradle、JDT LS/m2e 构建、显式 Maven 委托或终端 Maven 命令，也不跳过依赖解析、
-编译器配置、注解处理器和测试源码生成等其他检查。准备依赖与资源仍可能运行 Maven。
+The IDE reads the list on every build, including builds that use a cached model. The project list
+overrides the global list. Set `ignoredCompileGoals = []` to clear inherited entries. This applies
+only to the IDE's Maven javac build. Dependency and resource preparation can still invoke Maven.
 
 Gradle builds get the same model from an init script instead
 (`crates/ide-build/src/jbuild/gradle-build.init.gradle`, task `openideaBuildModel`, with

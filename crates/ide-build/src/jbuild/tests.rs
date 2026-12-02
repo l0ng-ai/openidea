@@ -238,6 +238,17 @@ impl Fixture {
     }
 
     fn build(&self, target: Target) -> LaunchOutputs {
+        match self.try_build(target, &[]) {
+            Ok(Built::Done(outputs)) => outputs,
+            Ok(Built::Unsupported(reason)) => {
+                let output = build_output_tail(&self.events.lock().unwrap());
+                panic!("unsupported: {reason}\n{output}");
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+
+    fn try_build(&self, target: Target, ignored_maven_compile_goals: &[String]) -> IdeResult<Built> {
         let jdk = |_: Option<u32>| None;
         let build = JavaBuild {
             root: &self.root,
@@ -246,19 +257,12 @@ impl Fixture {
             jar: Path::new(JAR),
             jar_version: "test",
             local_repo: None,
-            ignored_maven_compile_goals: &[],
+            ignored_maven_compile_goals,
             service: &self.service,
             jdk: &jdk,
         };
         let on_event = |e: BuildEvent| self.events.lock().unwrap().push(e);
-        match build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event) {
-            Ok(Built::Done(outputs)) => outputs,
-            Ok(Built::Unsupported(reason)) => {
-                let output = build_output_tail(&self.events.lock().unwrap());
-                panic!("unsupported: {reason}\n{output}");
-            }
-            Err(e) => panic!("{e:?}"),
-        }
+        build.build(target, BuildKind::Build, &CancellationToken::new(), &on_event)
     }
 
     /// The steps of the launch builds since the last call.
@@ -281,6 +285,37 @@ impl Fixture {
         assert_eq!(built.failure, None, "{:?}", built.messages);
         self.steps()
     }
+}
+
+#[test]
+fn a_real_maven_compile_goal_can_be_skipped_with_a_cached_reactor() {
+    let pom = APP_POM.replace(
+        "</build>",
+        concat!(
+            "<plugins><plugin><groupId>org.apache.maven.plugins</groupId>",
+            "<artifactId>maven-jar-plugin</artifactId><version>3.4.1</version>",
+            "<executions><execution><id>early-jar</id><phase>compile</phase>",
+            "<goals><goal>jar</goal></goals></execution></executions></plugin></plugins></build>",
+        ),
+    );
+    let Some(f) = Fixture::new(&[
+        ("app/pom.xml", &pom),
+        ("lib/src/main/java/l/L.java", "package l; public class L {}"),
+        ("app/src/main/java/a/A.java", "package a; public class A { l.L dependency; }"),
+    ]) else {
+        return;
+    };
+    let module = f.root.join("app");
+    let go = |ignored: &[String]| f.try_build(Target::Launch { module: &module, test: false }, ignored).unwrap();
+    let goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
+    f.steps();
+    let Built::Done(output) = go(&[goal.into()]) else { panic!("expected the configured build to use javac") };
+    assert!(output.failure.is_none(), "{:?}", output.messages);
+    assert!(f.out("t.app/classes/a/A.class").is_file());
+    assert!(!f.root.join("app/target/app-1.jar").exists());
+    assert!(f.steps().iter().all(|step| step.starts_with("javac")), "the prepared model was reused");
+    assert!(matches!(go(&[]), Built::Unsupported(reason) if reason.contains(goal)));
 }
 
 #[test]
