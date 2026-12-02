@@ -64,6 +64,11 @@ pub(crate) struct LogIndex {
     pub views: HashMap<String, Arc<IndexedView>>,
     pub nodes: HashMap<ObjectId, NodeEntry>,
     pub shallow: HashSet<ObjectId>,
+    /// `.mailmap` as of `mailmap_stamp`: kept out of the caches, so an edit shows on the next
+    /// Log refresh without a restart.
+    mailmap: gix::mailmap::Snapshot,
+    mailmap_stamp: Option<(SystemTime, u64)>,
+    mailmap_loaded: bool,
 }
 
 impl LogIndex {
@@ -295,6 +300,37 @@ impl LogIndex {
         self.get_with_table(repo, id, None)
     }
 
+    /// Reloads `.mailmap` when the file changed since the last read, so a Log refresh applies an
+    /// edit with no restart. Called once per top-level operation, not per commit.
+    pub(crate) fn mailmap(&mut self, repo: &gix::Repository) -> &gix::mailmap::Snapshot {
+        let stamp = repo
+            .workdir()
+            .and_then(|root| std::fs::metadata(root.join(".mailmap")).ok())
+            .map(|m| (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()));
+        if !self.mailmap_loaded || stamp != self.mailmap_stamp {
+            self.mailmap = repo.open_mailmap();
+            self.mailmap_stamp = stamp;
+            self.mailmap_loaded = true;
+        }
+        &self.mailmap
+    }
+
+    /// The commit with the author mapped through `.mailmap`, as `git log --format=%aN` shows it.
+    /// Caches keep the raw values: the mapping is applied on read, so it never goes stale.
+    fn mailmapped(&self, commit: Arc<Commit>) -> Arc<Commit> {
+        if let Some(mapped) = self.mailmap.try_resolve(gix::actor::SignatureRef {
+            name: commit.author.as_bytes().as_bstr(),
+            email: commit.email.as_bytes().as_bstr(),
+            time: "",
+        }) {
+            let mut out = (*commit).clone();
+            out.author = to_string(mapped.name.as_bstr());
+            out.email = to_string(mapped.email.as_bstr());
+            return Arc::new(out);
+        }
+        commit
+    }
+
     pub fn get_with_table(
         &mut self,
         repo: &gix::Repository,
@@ -302,7 +338,7 @@ impl LogIndex {
         open_table: Option<&ReadOnlyTable<&str, &[u8]>>,
     ) -> IdeResult<Arc<Commit>> {
         if let Some(commit) = self.memory.get(&id) {
-            return Ok(commit.clone());
+            return Ok(self.mailmapped(commit.clone()));
         }
         let key = id.to_string();
         let cached = if let Some(table) = open_table {
@@ -366,7 +402,7 @@ impl LogIndex {
             self.memory.clear();
         }
         self.memory.insert(id, commit.clone());
-        Ok(commit)
+        Ok(self.mailmapped(commit))
     }
 
     pub fn message(&mut self, repo: &gix::Repository, id: ObjectId) -> IdeResult<String> {
@@ -557,5 +593,73 @@ mod tests {
             assert_eq!(commit.message_truncated, message.trim() != expected, "{message:?}");
         }
         assert_eq!(index.get(&repo, ids[0]).unwrap().summary, messages[0].replace('\n', " "));
+    }
+
+    /// Commits with a per-command author identity, next to the shared `git()` helper's defaults.
+    fn git_as(dir: &Path, name: &str, email: &str, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                &format!("user.name={name}"),
+                "-c",
+                &format!("user.email={email}"),
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn mailmap_shows_canonical_authors_and_refreshes_after_an_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        std::fs::write(
+            dir.join(".mailmap"),
+            "Canonical Name <canonical@example.com> Variant Name <variant@example.com>\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        git(dir, &["add", "a.txt"]);
+        git_as(dir, "Variant Name", "variant@example.com", &["commit", "-qm", "variant"]);
+        git_as(dir, "Other Name", "other@example.com", &["commit", "--allow-empty", "-qm", "other"]);
+
+        let repo = crate::Repo::discover(dir).unwrap().unwrap();
+        // Annotate blame resolves `.mailmap` natively, matching the Log's Author column.
+        let blamed = repo.blame(&dir.join("a.txt"), None, None, encoding_rs::UTF_8).unwrap();
+        assert_eq!(blamed.iter().map(|l| l.author.as_str()).collect::<Vec<_>>(), ["Canonical Name"]);
+        // The Log's User filter selects the canonical identity; every variant shows under it.
+        let canonical = crate::LogQuery {
+            authors: vec!["Canonical Name <canonical@example.com>".into()],
+            authors_exact: true,
+            ..Default::default()
+        };
+        let commits = repo.log(&canonical).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Canonical Name"]);
+        assert_eq!(commits[0].email, "canonical@example.com");
+        // Commits without a matching rule keep the raw name and email.
+        let all = repo.log(&crate::LogQuery::default()).unwrap();
+        let other = all.iter().find(|c| c.author == "Other Name").expect("the unmapped author stays raw");
+        assert_eq!(other.email, "other@example.com");
+        // The User filter lists the canonical identity once, without the variant duplicate.
+        assert_eq!(
+            repo.log_users().unwrap(),
+            ["Canonical Name <canonical@example.com>", "Other Name <other@example.com>"]
+        );
+        // Editing `.mailmap` takes effect on the next Log refresh, with no restart.
+        std::fs::write(
+            dir.join(".mailmap"),
+            "Renamed Canonical <canonical@example.com> Variant Name <variant@example.com>\n",
+        )
+        .unwrap();
+        let commits = repo.log(&canonical).unwrap();
+        assert_eq!(commits.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["Renamed Canonical"]);
     }
 }

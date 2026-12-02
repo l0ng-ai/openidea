@@ -113,6 +113,31 @@ describe("Git Log branches pane", () => {
     expect(screen.getByText("feature").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
   });
 
+  it("collapses and expands every group from the toolbar", () => {
+    render(<BranchesPanel />);
+    expect(screen.getByText("feature")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  it("keeps the selected branch's groups open when collapsing", () => {
+    render(<BranchesPanel />);
+    fireEvent.mouseDown(screen.getByText("feature"));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  it("binds Expand All / Collapse All to the primary modifier with plus and minus", () => {
+    render(<BranchesPanel />);
+    const tree = screen.getByRole("tree", { name: "Branches" });
+    fireEvent.keyDown(tree, { key: "-", ...cmd() });
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.keyDown(tree, { key: "=", ...cmd() });
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
   it("passes the selected branch to New Worktree", async () => {
     render(
       <>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentTask } from "@/bindings";
-import { commandTitle } from "./shared";
+import { commandTitle, shortTitle } from "./shared";
 
 const task = { cwd: "/repo/app" } as AgentTask;
 
@@ -22,5 +22,26 @@ describe("commandTitle", () => {
     expect(commandTitle(task, "git status && cd x && ls")).toEqual({ title: "git status && cd x && ls", dir: null });
     expect(commandTitle(task, "cd /tmp")).toEqual({ title: "cd /tmp", dir: null });
     expect(commandTitle(task, "cat /repo/app/src/a.ts")).toEqual({ title: "cat src/a.ts", dir: null });
+  });
+});
+
+describe("shortTitle", () => {
+  const at = (cwd: string) => ({ cwd }) as AgentTask;
+  it("drops the task's folder from paths", () => {
+    expect(shortTitle(at("/repo/app"), "Read /repo/app/src/index.ts")).toBe("Read src/index.ts");
+    expect(shortTitle(at("/repo/app/"), "Read /repo/app/a.ts and /repo/app/b.ts")).toBe("Read a.ts and b.ts");
+    // A sibling folder that only starts with the same name stays as written.
+    expect(shortTitle(at("/repo/app"), "Read /repo/app-icons/a.svg")).toBe("Read /repo/app-icons/a.svg");
+    expect(shortTitle(at("/"), "Read /etc/hosts")).toBe("Read /etc/hosts");
+  });
+  it("matches Windows paths with either separator and any letter case (#7286)", () => {
+    const task = at("C:\\work\\project");
+    expect(shortTitle(task, "Read C:\\work\\project\\src\\index.ts")).toBe("Read src\\index.ts");
+    expect(shortTitle(task, "Read c:/work/Project/src/index.ts")).toBe("Read src/index.ts");
+    expect(shortTitle(at("D:/work/project"), "Edit d:\\work\\project\\a.ts")).toBe("Edit a.ts");
+    expect(shortTitle(task, "Read C:\\work\\project2\\a.ts")).toBe("Read C:\\work\\project2\\a.ts");
+  });
+  it("treats a Windows cd into the task folder as no folder change", () => {
+    expect(commandTitle(at("C:\\work\\project"), "cd c:/work/project && dir")).toEqual({ title: "dir", dir: null });
   });
 });

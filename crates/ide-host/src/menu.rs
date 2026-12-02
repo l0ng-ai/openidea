@@ -264,7 +264,22 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
-        sub("fileProperties", "File Properties", vec![act("file.toggleReadOnly", "Make File Read-only / Writable")]),
+        sub(
+            "fileProperties",
+            "File Properties",
+            vec![
+                sub(
+                    "lineSeparators",
+                    "Line Separators",
+                    vec![
+                        act("file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)"),
+                        act("file.lineSeparators.lf", "LF - Unix and macOS (\\n)"),
+                        act("file.lineSeparators.cr", "CR - Classic Mac OS (\\r)"),
+                    ],
+                ),
+                act("file.toggleReadOnly", "Make File Read-only / Writable"),
+            ],
+        ),
         SEP,
         act("file.projectStructure", "Project Structure…"),
         SEP,
@@ -915,6 +930,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("editor.moveToOppositeGroup", "Move to Opposite Group"),
                 act("editor.openInOppositeGroup", "Open in Opposite Group"),
                 act("editor.changeSplitOrientation", "Change Splitter Orientation"),
+                act("editor.maximizeInSplit", "Maximize Editor / Normalize Splits"),
                 act("editor.unsplitAll", "Unsplit All"),
                 act("editor.nextSplitter", "Go to Next Splitter"),
                 act("editor.prevSplitter", "Go to Previous Splitter"),

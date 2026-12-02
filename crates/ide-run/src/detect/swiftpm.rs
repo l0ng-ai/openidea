@@ -19,9 +19,11 @@ pub(super) fn detect(dir: &Path, out: &mut Vec<RunConfig>) {
             &["run", "--skip-build", &product],
         )
         .debug("lldb-dap");
-        c.extras
-            .before_launch
-            .push(BeforeLaunchTask { kind: "command".into(), target: format!("swift build --product {product}") });
+        c.extras.before_launch.push(BeforeLaunchTask {
+            kind: "command".into(),
+            target: format!("swift build --product {product}"),
+            ..Default::default()
+        });
         let exe = if cfg!(windows) { ".exe" } else { "" };
         c.extras.params.insert("program".into(), format!(".build/debug/{product}{exe}"));
         c.extras.params.insert("product".into(), product);

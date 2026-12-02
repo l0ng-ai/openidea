@@ -4,6 +4,7 @@ import { _provideOpenEditorPaths } from "@/editor/api";
 import { TodoView, useTodoView, useTodoViewOptions } from "./TodoView";
 import { setLiveTodos, useTodos } from "./store";
 import { setLocalChanges } from "@/workbench/contributions";
+import type { TodoReview } from "@/workbench/todoReview";
 
 vi.mock("./store", async (original) => ({
   ...(await original<typeof import("./store")>()),
@@ -111,6 +112,66 @@ describe("TodoView", () => {
         useTodoView.setState(initialView);
         useTodos.setState(initialTodos);
       });
+    }
+  });
+
+  it("expands and collapses every file group from the toolbar, as IDEA", () => {
+    const initialView = useTodoView.getState();
+    act(() =>
+      useTodos.setState({
+        scannedOnce: true,
+        scanned: new Map([
+          ["/p/src/a.ts", [{ path: "/p/src/a.ts", line: 0, col: 3, keyword: "TODO", text: "TODO alpha" }]],
+          ["/p/src/b.ts", [{ path: "/p/src/b.ts", line: 0, col: 3, keyword: "TODO", text: "TODO beta" }]],
+        ]),
+      }),
+    );
+    // A group collapsed on another scope tab stays collapsed.
+    act(() => useTodoView.setState({ collapsed: new Set(["/p/src/other.ts"]) }));
+    render(<TodoView />);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+      expect(screen.queryByText("alpha")).toBeNull();
+      expect(screen.queryByText("beta")).toBeNull();
+      expect(screen.getByText("a.ts")).toBeVisible();
+      expect(useTodoView.getState().collapsed).toEqual(new Set(["/p/src/other.ts", "/p/src/a.ts", "/p/src/b.ts"]));
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+      expect(screen.getByText("alpha")).toBeVisible();
+      expect(screen.getByText("beta")).toBeVisible();
+      expect(useTodoView.getState().collapsed).toEqual(new Set(["/p/src/other.ts"]));
+    } finally {
+      act(() => useTodoView.setState(initialView));
+    }
+  });
+
+  it("expands and collapses a commit review's files without touching the scope tabs", () => {
+    const initialView = useTodoView.getState();
+    const item = { path: "/p/src/c.ts", line: 2, col: 0, keyword: "TODO", text: "TODO gamma" };
+    const review: TodoReview = {
+      kind: "pending",
+      subject: "Fix",
+      files: [{ path: item.path, text: "\n\nTODO gamma", items: [item], open: async () => {} }],
+      skipped: [],
+    };
+    act(() =>
+      useTodoView.setState({
+        reviewTabs: [{ id: "review:1", review, collapsed: new Set() }],
+        activeReview: "review:1",
+        collapsed: new Set(),
+      }),
+    );
+    render(<TodoView />);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+      expect(screen.queryByText("gamma")).toBeNull();
+      expect(useTodoView.getState().reviewTabs[0]?.collapsed).toEqual(new Set([item.path]));
+      expect(useTodoView.getState().collapsed).toEqual(new Set());
+
+      fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+      expect(screen.getByText("gamma")).toBeVisible();
+    } finally {
+      act(() => useTodoView.setState(initialView));
     }
   });
 

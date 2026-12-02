@@ -163,6 +163,12 @@ pub trait Backend: Send + Sync + Any {
     /// Files `commit` changed.
     fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>>;
 
+    /// What `commit` did to the one file `path`; `None` when it left the file as it was. Backends
+    /// that can read one file's change without listing the whole commit override this.
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Ok(self.commit_files(commit)?.into_iter().find(|f| f.path == path))
+    }
+
     /// The per-file changes a set of commits made, for a combined diff.
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>>;
 
@@ -307,8 +313,8 @@ pub trait Backend: Send + Sync + Any {
 
     /// Files or folders the IDE deleted (project tree Delete, refactorings).
     /// A checkout backend opens them for delete (`p4 delete`); Git records the
-    /// deletion at commit time, so this is a no-op. Called after they are gone
-    /// from disk.
+    /// deletion at commit time, but drops files that were only added from the
+    /// index. Called after they are gone from disk.
     fn files_deleted(&self, _paths: &[PathBuf]) -> IdeResult<()> {
         Ok(())
     }
@@ -433,6 +439,10 @@ impl Backend for Repo {
         Repo::commit_files(self, commit)
     }
 
+    fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        Repo::commit_file_change(self, commit, path)
+    }
+
     fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {
         Repo::commits_changes(self, commits)
     }
@@ -455,6 +465,11 @@ impl Backend for Repo {
 
     fn unstage(&self, paths: &[PathBuf]) -> IdeResult<()> {
         Repo::unstage(self, paths)
+    }
+
+    fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        crate::write::forget_deleted_added(self, paths)
     }
 
     fn discard(&self, paths: &[PathBuf]) -> IdeResult<()> {

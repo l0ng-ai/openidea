@@ -722,16 +722,15 @@ pub async fn lsp_move_to_file_targets(
     Ok(result?.into_iter().map(ide_core::IpcPath::from).collect())
 }
 
-/// Implementations of the symbols at `positions`, one list per position (the
-/// editor's "is implemented / overridden" gutter markers). Cancel with
-/// `cancel_request(request)`.
-#[command(trust = trusted)]
-pub async fn lsp_implementations(
+/// One `kind` of go-to request at each of `positions` (grouped by the document that answers
+/// them), one list per position. Cancel with `cancel_request(request)`.
+async fn goto_each(
     host: &Host,
     window: &str,
     request: RequestId,
     doc: DocId,
-    positions: Vec<Pos>,
+    kind: GotoKind,
+    positions: &[Pos],
 ) -> IdeResult<Vec<Vec<Location>>> {
     let lsp = host.project(window)?.lsp.clone();
     let (_, cancel) =
@@ -747,7 +746,7 @@ pub async fn lsp_implementations(
         let (lsp, cancel) = (lsp.clone(), cancel.clone());
         async move {
             let positions: Vec<_> = entries.iter().map(|(_, p)| *p).collect();
-            (entries, lsp.implementations(target, &positions, cancel).await)
+            (entries, lsp.goto_each(kind, target, &positions, cancel).await)
         }
     }))
     .await;
@@ -775,6 +774,21 @@ pub async fn lsp_implementations(
         Err(error.expect("at least one request"))
     };
     host.end_request(request);
+    result
+}
+
+/// Implementations of the symbols at `positions`, one list per position (the
+/// editor's "is implemented / overridden" gutter markers). Cancel with
+/// `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_implementations(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    positions: Vec<Pos>,
+) -> IdeResult<Vec<Vec<Location>>> {
+    let result = goto_each(host, window, request, doc, GotoKind::Implementation, &positions).await;
     if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Implementation) {
         let count = positions.len();
         let found = plugin_call(move || {
@@ -790,6 +804,21 @@ pub async fn lsp_implementations(
         return Ok(out);
     }
     result
+}
+
+/// Go-to `kind` (declaration, definition) of the symbols at `positions`, one list per position:
+/// the editor's "implements" gutter markers for languages without a type hierarchy (Rust).
+/// Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_gotos(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    kind: GotoKind,
+    positions: Vec<Pos>,
+) -> IdeResult<Vec<Vec<Location>>> {
+    goto_each(host, window, request, doc, kind, &positions).await
 }
 
 /// Refines the implementations `targets` of the method at `pos` to their declarations (Java
@@ -3402,6 +3431,7 @@ ide_command::domain!(
     lsp_source_action_text,
     lsp_goto,
     lsp_goto_implementation,
+    lsp_gotos,
     lsp_hierarchy_members,
     lsp_hierarchy_refactor,
     lsp_hover,

@@ -601,6 +601,11 @@ function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, 
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
 }
 
+/** A character this key would have typed if the shortcut had not consumed it (⌥ on macOS, AltGr). */
+function typedCharacterOf(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey">): string | undefined {
+  return e.key.length === 1 && !e.metaKey && !e.ctrlKey ? e.key : undefined;
+}
+
 function isTextTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -899,7 +904,11 @@ export function installKeyboardDispatcher(
         e.preventDefault();
         e.stopPropagation();
         reset();
-        void executeActionFrom("keyboard", id);
+        // Call Inline Completion is Alt+\: on some layouts (macOS Option) that
+        // same key types a character such as `}`. The action re-inserts it when
+        // no provider supports the feature, so typing is not blocked.
+        const typedKey = id === "editor.inlineCompletion.trigger" ? typedCharacterOf(e) : undefined;
+        void executeActionFrom("keyboard", id, typedKey !== undefined ? { typedKey } : undefined);
         return;
       }
     }

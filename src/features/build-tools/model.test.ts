@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { beforeLaunchBuildConfig } from "./runAnything";
+import { useBuild } from "./store";
 import {
   expandableKeys,
   goalCompletions,
@@ -571,6 +574,35 @@ describe("Gradle tree and runs", () => {
     expect(taskCompletions("clean wr", gradle).map((c) => c.line)).toEqual(["clean wrapper"]);
     expect(taskCompletions("wrapper wr", gradle)).toEqual([]);
     expect(taskCompletions(":app:run ", gradle).map((c) => c.label)).not.toContain(":app:run");
+  });
+
+  it("builds before-launch commands for the exact project directory without falling back", () => {
+    const project = useProject.getState().project;
+    const { model, root } = useBuild.getState();
+    const absoluteModule = { ...maven.projects[2]!, dir: "/p/app", pom: "/p/app/pom.xml" };
+    useProject.setState({ project: { root: "/p", name: "Demo", trusted: true, isGit: false, settings: {} as never } });
+    useBuild.setState({
+      model: { maven: { ...maven, projects: [...maven.projects.slice(0, 2), absoluteModule] }, gradle: [gradle] },
+      root: "/p",
+    });
+    try {
+      expect(beforeLaunchBuildConfig("maven", 'mvn verify -Dname="demo app"', "app")).toMatchObject({
+        cwd: "/p/app",
+        command: "/p/mvnw",
+        args: ["verify", "-Dname=demo app"],
+      });
+      expect(beforeLaunchBuildConfig("gradle", "./gradlew build", "app")).toMatchObject({
+        command: gradle.command,
+        args: [":app:build"],
+      });
+      for (const tool of ["maven", "gradle"] as const) {
+        expect(beforeLaunchBuildConfig(tool, "test", "removed")).toBeNull();
+        expect(beforeLaunchBuildConfig(tool, "  ", ".")).toBeNull();
+      }
+    } finally {
+      useBuild.setState({ model, root });
+      useProject.setState({ project });
+    }
   });
 });
 

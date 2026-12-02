@@ -1,5 +1,5 @@
 /** Lazy variables tree (scopes, locals, watches, evaluation results). */
-import { writeClipboardText } from "@/platform/clipboard";
+import { readClipboardPlainText, writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { call, commands, type DebugSessionId, type Variable } from "@/platform/ipc";
@@ -371,7 +371,8 @@ export function VariablesView({
   const canWatch = (n: VarNode) =>
     session != null && n.kind === "var" && n.container > 0 && sessionSupports("dataBreakpoints");
 
-  const copyValue = async (row: VarNode) => {
+  /** The text Copy Value puts on the clipboard, or `undefined` after reporting why it cannot be read. */
+  const fullValue = async (row: VarNode, failure: string) => {
     const node = await resolve(row);
     let text = node.value;
     const paused = session != null ? useDebug.getState().sessions[session] : undefined;
@@ -389,13 +390,36 @@ export function VariablesView({
           group: "run",
           level: "error",
           key: "debug.copyValue",
-          title: "Cannot copy the value",
+          title: failure,
           body: e instanceof Error ? e.message : String(e),
         });
-        return;
+        return undefined;
       }
     }
-    await writeClipboardText(text);
+    return text;
+  };
+
+  const copyValue = async (row: VarNode) => {
+    const text = await fullValue(row, "Cannot copy the value");
+    if (text !== undefined) await writeClipboardText(text);
+  };
+
+  const compareValueWithClipboard = async (row: VarNode) => {
+    // Read the clipboard on the click: the WebView allows it only right after a user gesture.
+    const read = readClipboardPlainText().catch(() => null);
+    const text = await fullValue(row, "Cannot compare the value");
+    if (text === undefined) return;
+    const clipboard = await read;
+    if (clipboard === null) {
+      notifications().notify({ group: "run", level: "info", title: "The clipboard could not be read" });
+      return;
+    }
+    await executeAction("diff.compareTexts", {
+      path: `debug-value:${row.key}`,
+      title: tx`Clipboard ↔ ${row.name}`,
+      left: { text: clipboard, label: tx("From Clipboard") },
+      right: { text, label: row.name },
+    });
   };
 
   const onContextMenu = (node: VarNode | null, _sel: Set<string>, e: React.MouseEvent) => {
@@ -414,6 +438,7 @@ export function VariablesView({
       items.push({ label: "View as Table", run: () => openTableView(tableExpression, session) });
     items.push(
       { label: "Copy Value", icon: "copy", run: () => void copyValue(node) },
+      { label: "Compare Value with Clipboard", icon: "diff", run: () => void compareValueWithClipboard(node) },
       { label: "Copy Name", run: () => void writeClipboardText(node.name) },
     );
 

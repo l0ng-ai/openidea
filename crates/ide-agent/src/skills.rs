@@ -275,12 +275,27 @@ pub fn discover_skills_in(workspaces: &[PathBuf], home: Option<&Path>) -> Vec<Ag
 }
 
 /// [`discover_skills_in`] plus the `<dir>` skill folders contributed by enabled OpenIDEA
-/// plugins (`[[contributes.skills]]`). Workspace and user skills take precedence on a name
-/// clash; a plugin skill is never silently renamed.
+/// plugins (`[[contributes.skills]]`) and unified agent plugin bundles (`plugins.rs`).
+/// Workspace and user skills take precedence on a name clash; a plugin skill is never silently renamed.
 pub fn discover_skills_with_plugins(
     workspaces: &[PathBuf],
     home: Option<&Path>,
     plugin_skill_dirs: &[PathBuf],
+) -> Vec<AgentSkill> {
+    let default_policy = crate::plugins::PluginsPolicy { workspace_roots: workspaces.to_vec(), ..Default::default() };
+    let states =
+        crate::plugins::resolve_plugins(crate::plugins::discover_plugins(workspaces, home), &default_policy, None);
+    let projected = crate::plugins::projected_skill_roots(&states, None);
+    discover_skills_with_agent_plugins(workspaces, home, plugin_skill_dirs, &projected)
+}
+
+/// Discovers skills across `workspaces`, `home`, OpenIDEA IDE-plugin skill folders (`plugin_skill_dirs`),
+/// and resolved agent plugin bundle roots (`agent_plugin_roots`).
+pub fn discover_skills_with_agent_plugins(
+    workspaces: &[PathBuf],
+    home: Option<&Path>,
+    plugin_skill_dirs: &[PathBuf],
+    agent_plugin_roots: &[crate::plugins::ProjectedSkillRoot],
 ) -> Vec<AgentSkill> {
     let mut out: Vec<AgentSkill> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -338,9 +353,19 @@ pub fn discover_skills_with_plugins(
         let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else { continue };
         push_skill(parse_skill_file(dir, &folder, &text, AgentSkillSource::Plugin));
     }
-    if let Some(home) = home {
-        for (root, source) in copilot_installed_plugin_roots(&home.join(".copilot")) {
-            for skill in skills_of(&root, source) {
+    for proj in agent_plugin_roots {
+        if proj.dir.join("SKILL.md").is_file() && proj.dir.file_name().and_then(|s| s.to_str()) != Some("skills") {
+            let Some(folder) = file_name(&proj.dir) else { continue };
+            if let Ok(text) = std::fs::read_to_string(proj.dir.join("SKILL.md")) {
+                let mut skill = parse_skill_file(&proj.dir, &folder, &text, proj.source);
+                skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
+                push_skill(skill);
+            }
+        } else {
+            for mut skill in skills_of(&proj.dir, proj.source) {
+                skill.plugin_id = Some(proj.plugin_id.clone());
+                skill.plugin_name = Some(proj.plugin_name.clone());
                 push_skill(skill);
             }
         }
@@ -386,83 +411,6 @@ fn monorepo_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// Discovers skill roots inside `~/.copilot/installed-plugins`, supporting both Copilot CLI's
-/// 2-level `<marketplace-or-_direct>/<plugin>` layout (and `config.json` `installedPlugins`
-/// enablement) and flat 1-level `<plugin>` folders.
-fn copilot_installed_plugin_roots(copilot_dir: &Path) -> Vec<(PathBuf, AgentSkillSource)> {
-    let mut disabled_paths: HashSet<PathBuf> = HashSet::new();
-    let mut plugin_dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut push_plugin = |dir: PathBuf, disabled: &HashSet<PathBuf>| {
-        if !dir.is_dir() {
-            return;
-        }
-        let canon = dunce::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if disabled.contains(&canon) || !seen_dirs.insert(canon) {
-            return;
-        }
-        plugin_dirs.push(dir);
-    };
-
-    if let Ok(text) = std::fs::read_to_string(copilot_dir.join("config.json"))
-        && let Ok(root) = serde_json::from_str::<serde_json::Value>(&ide_core::jsonc::strip(&text))
-        && let Some(installed) = root.get("installedPlugins").and_then(serde_json::Value::as_array)
-    {
-        for entry in installed {
-            let Some(raw_cache) = entry.get("cache_path").and_then(serde_json::Value::as_str).map(str::trim) else {
-                continue;
-            };
-            if raw_cache.is_empty() {
-                continue;
-            }
-            let dir =
-                if Path::new(raw_cache).is_relative() { copilot_dir.join(raw_cache) } else { PathBuf::from(raw_cache) };
-            if entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
-                disabled_paths.insert(dunce::canonicalize(&dir).unwrap_or(dir));
-            } else {
-                push_plugin(dir, &disabled_paths);
-            }
-        }
-    }
-
-    let plugins_root = copilot_dir.join("installed-plugins");
-    for entry in sorted(&plugins_root) {
-        if !entry.is_dir() {
-            continue;
-        }
-        if looks_like_plugin_dir(&entry) {
-            push_plugin(entry, &disabled_paths);
-        } else {
-            // 2-level `<marketplace>/<plugin>` or `_direct/<plugin>`.
-            for sub in sorted(&entry) {
-                if sub.is_dir() {
-                    push_plugin(sub, &disabled_paths);
-                }
-            }
-        }
-    }
-
-    let mut roots = Vec::new();
-    for plugin in plugin_dirs {
-        let skills_sub = plugin.join("skills");
-        if skills_sub.is_dir() {
-            roots.push((skills_sub, AgentSkillSource::CopilotUser));
-        } else {
-            roots.push((plugin, AgentSkillSource::CopilotUser));
-        }
-    }
-    roots
-}
-
-fn looks_like_plugin_dir(dir: &Path) -> bool {
-    dir.join("skills").is_dir()
-        || dir.join("plugin.json").is_file()
-        || dir.join(".plugin").is_dir()
-        || dir.join(".claude-plugin").is_dir()
-        || dir.join(".cursor-plugin").is_dir()
-        || dir.join("SKILL.md").is_file()
 }
 
 /// The skills of one root: `<name>/SKILL.md` folders and `<category>/<name>/SKILL.md`
@@ -544,6 +492,8 @@ fn parse_skill_file(dir: &Path, folder: &str, text: &str, source: AgentSkillSour
         paths,
         valid: warnings.is_empty(),
         warnings,
+        plugin_id: None,
+        plugin_name: None,
     }
 }
 
@@ -1070,6 +1020,8 @@ mod tests {
             paths: Vec::new(),
             valid: true,
             warnings: Vec::new(),
+            plugin_id: None,
+            plugin_name: None,
         }
     }
 

@@ -137,9 +137,16 @@ import {
   openDiff,
   openVcsDiff,
   opensDiffOnActivate,
-  workingDiffData,
+  type DiffData,
 } from "./diffInput";
 import { DiffEditor } from "./DiffEditor";
+import {
+  type PreviewTree,
+  previewDiffData,
+  publishPreviewFiles,
+  selectPreviewFile,
+  useChangesPreview,
+} from "./changesPreview";
 import { KIND_COLOR, KIND_LABEL, fileCount, stripSlash } from "./model";
 import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
@@ -715,6 +722,25 @@ export function useIncludedCount(): number {
 }
 
 /**
+ * The embedded preview of `tree`'s selected working file. Past its last (first) difference
+ * F7 (Shift+F7) goes on to the tree's next (previous) file and selects it there.
+ */
+function usePreviewDiff(tree: PreviewTree, path: string | null | undefined) {
+  const files = useChangesPreview((s) => s.files[tree]);
+  const status = useVcs((s) => s.status);
+  const [moved, setMoved] = useState<DiffData | null>(null);
+  const data = useMemo(() => (path ? previewDiffData(path, files, moved, status) : null), [path, files, moved, status]);
+  const onNeighbour = useCallback(
+    (next: DiffData) => {
+      setMoved(next);
+      selectPreviewFile(tree, next.path);
+    },
+    [tree],
+  );
+  return { data, onNeighbour };
+}
+
+/**
  * The Commit tool window's Commit tab: changes with inclusion checkboxes above the
  * message, with an optional embedded preview of the selected file's diff beside them
  * (issue #1599).
@@ -733,7 +759,8 @@ function ChangesPanel() {
     amended && selectionKey?.startsWith("amend:")
       ? changeFileNodes([amended]).find((node) => node.key === selectionKey)?.historicalDiff
       : undefined;
-  const data = historical ?? (path ? workingDiffData(path) : null);
+  const working = usePreviewDiff("commit", historical ? null : path);
+  const data = historical ?? working.data;
   const hasChanges = useVcs((s) => s.status.length > 0) || !!amended?.historicalFileCount;
   return (
     <SplitGroup
@@ -757,7 +784,7 @@ function ChangesPanel() {
           <SplitHandle />
           <SplitPanel id="preview" defaultSize="38%" minSize="120px">
             {data ? (
-              <DiffEditor input={diffInput(data)} />
+              <DiffEditor input={diffInput(data)} onNeighbour={historical ? undefined : working.onNeighbour} />
             ) : (
               <EmptyState>
                 <T>{hasChanges ? "Select a file to preview its changes" : "No changes to preview"}</T>
@@ -777,6 +804,7 @@ function ChangesPanel() {
 export function LocalChangesView() {
   const preview = useCommit((s) => s.diffPreview);
   const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
+  const working = usePreviewDiff("local", path);
   const anchor = useToolWindowLayout((s) => s.placements.git?.anchor ?? "bottom");
   return (
     <SplitGroup
@@ -793,8 +821,8 @@ export function LocalChangesView() {
         <>
           <SplitHandle />
           <SplitPanel id="preview" defaultSize="50%" minSize="120px">
-            {path ? (
-              <DiffEditor input={diffInput(workingDiffData(path))} />
+            {working.data ? (
+              <DiffEditor input={diffInput(working.data)} onNeighbour={working.onNeighbour} />
             ) : (
               <EmptyState>
                 <T>Select a file to preview its changes</T>
@@ -918,6 +946,25 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     },
     [parents],
   );
+
+  // The embedded diff preview walks this tree's files and asks it to select the one it moved to.
+  const previewTree = dialogMode ? null : mode;
+  const previewFiles = useMemo(
+    () => [...new Set(changeFileNodes(roots).flatMap((n) => (n.historicalDiff || !n.path ? [] : [n.path])))],
+    [roots],
+  );
+  useEffect(() => {
+    if (previewTree) publishPreviewFiles(previewTree, previewFiles);
+  }, [previewTree, previewFiles]);
+  useEffect(() => () => void (previewTree && publishPreviewFiles(previewTree, undefined)), [previewTree]);
+  useEffect(() => {
+    if (!previewTree) return;
+    return useChangesPreview.subscribe(({ moved }, prev) => {
+      if (!moved || moved === prev.moved || moved.tree !== previewTree) return;
+      const node = [...byKey.values()].find((n) => n.type === "file" && n.path === moved.path && !n.historicalDiff);
+      if (node) revealNode(node);
+    });
+  }, [previewTree, byKey, revealNode]);
 
   const followedDiff = useRef<string | null>(null);
   useEffect(() => {

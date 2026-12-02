@@ -66,6 +66,9 @@ pub struct Project {
     pub detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
     /// The excluded folders of the workspace's other projects; see [`member_excludes`].
     pub(crate) member_excludes: MemberExcludes,
+    /// Last reported trust state of attached workspace members, so trust changes on an
+    /// attached-only root still emit `ProjectTrustChanged` for the workspace window.
+    pub(crate) member_trust: RwLock<BTreeMap<PathBuf, bool>>,
     /// Per-project cache directory (build tool sync results…).
     pub cache_dir: PathBuf,
     /// Pending launches and retained snapshots, scoped to each workspace project.
@@ -163,6 +166,20 @@ impl Host {
         ide_build::gradle::forget_build_dirs(&root);
         let detected_roots = Arc::new(RwLock::new(ide_workspace::roots::detect(&root)));
         let member_excludes: MemberExcludes = Arc::new(RwLock::new(member_excludes(&settings, &root)));
+        let initial_member_trust: BTreeMap<PathBuf, bool> = ide_workspace::workspace::Workspace::load(&root)
+            .ok()
+            .flatten()
+            .map(|ws| {
+                ws.projects
+                    .into_iter()
+                    .filter(|p| p != &root)
+                    .map(|p| {
+                        let t = self.trust.trusted(&p).unwrap_or(false);
+                        (p, t)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let excludes = exclude_globs(&root, &settings.effective(), &detected_roots.read(), &member_excludes.read());
         let build_cache = self.local_data_dir.join("cache").join(project_key(&root)).join("build");
         let extra_roots = content_roots(&settings.effective(), &root, &build_cache, trusted.load(Ordering::Acquire));
@@ -234,6 +251,7 @@ impl Host {
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
+                crate::ts_code_style::configure_inlay_hints(cfg, &effective);
                 ide_sdk::apply::configure_vue_module_resolution(cfg, &data_dir);
                 ide_sdk::apply::configure_path_aliases(cfg, server_root, &data_dir);
                 let css_modules = ide_tools::managed_npm_plugin(&data_dir, "css-modules-kit");
@@ -821,6 +839,7 @@ impl Host {
             syntax,
             detected_roots,
             member_excludes,
+            member_trust: RwLock::new(initial_member_trust),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),
@@ -937,7 +956,21 @@ impl Host {
             .with_local_external_tunnels(self.local_database_tunnels),
         );
         let http_history = Arc::new(ide_http::History::new(self.data_dir.join("http-history").join(project_key)));
-        let agents = Arc::new(ide_agent::AgentManager::new(
+        let agents = self.automations.take_or_build_project_agents(self, root, project_key, settings, sink);
+        (db, http_history, agents)
+    }
+
+    pub(crate) fn create_agent_manager(
+        &self,
+        root: &Path,
+        project_key: &str,
+        settings: &Arc<SettingsStore>,
+        sink: &SharedSink,
+        force_git_enabled: Option<bool>,
+    ) -> Arc<ide_agent::AgentManager> {
+        let live_external =
+            self.automations.live_external_task_ids_for((project_key != "__chat_automations__").then_some(root));
+        let agents = Arc::new(ide_agent::AgentManager::new_with_live_tasks(
             ide_agent::AgentPaths {
                 project_root: root.to_path_buf(),
                 store_dir: self.data_dir.join("agents").join(project_key),
@@ -960,11 +993,59 @@ impl Host {
                 })),
             },
             self.runtime.clone(),
+            &live_external,
         ));
         let settings = settings.clone();
         {
             let settings = settings.clone();
+            agents.set_security_hook(Arc::new(move || settings.effective().agent_security));
+        }
+        {
+            let settings = settings.clone();
             agents.set_new_task_approvals_hook(Arc::new(move || settings.effective().agents.new_task_approvals));
+        }
+        {
+            let trust = self.trust.clone();
+            agents.set_repo_trust_hook(Arc::new(move |repo_root| {
+                let _ = trust.reload();
+                trust.window_trusted(repo_root).unwrap_or(false)
+            }));
+        }
+        if project_key != "__chat_automations__" {
+            let trust = self.trust.clone();
+            agents.set_dispatch_trust_hook(Arc::new(move |proj_root, isolation| {
+                let _ = trust.reload();
+                if !trust.window_trusted(proj_root).unwrap_or(false) {
+                    return Err(format!("Paused: project {} is not trusted (Restricted Mode).", proj_root.display()));
+                }
+                if isolation == ide_agent::Isolation::Worktree
+                    && let Ok(Some(canon_repo)) = ide_agent::canonical_repo_root(proj_root)
+                    && !trust.window_trusted(&canon_repo).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Paused: Git repository {} is not trusted (trust the repository root before running worktree automations).",
+                        canon_repo.display()
+                    ));
+                }
+                Ok(())
+            }));
+        }
+        {
+            let automations = self.automations.clone();
+            let config_dir = self.config_dir.clone();
+            let data_dir = self.data_dir.clone();
+            let home_dir = self.home_dir();
+            let sink_c = sink.clone();
+            agents.set_scheduled_blocked_hook(Arc::new(move |meta, reason| {
+                automations.pause_blocked_scheduled_turn_raw(
+                    &config_dir,
+                    &data_dir,
+                    home_dir.as_deref(),
+                    Some(&sink_c),
+                    meta,
+                    reason,
+                );
+            }));
         }
         {
             let settings = settings.clone();
@@ -972,6 +1053,12 @@ impl Host {
                 let effective = settings.effective();
                 (effective.agents.network_retry_window, effective.agents.resume_interrupted)
             }));
+        }
+        if let Some(git_on) = force_git_enabled {
+            agents.set_git_enabled_hook(Arc::new(move || git_on));
+        } else {
+            let settings = settings.clone();
+            agents.set_git_enabled_hook(Arc::new(move || settings.effective().vcs.git.enabled));
         }
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
@@ -1010,6 +1097,21 @@ impl Host {
                 workspace_roots: crate::ops::agent::workspace_skill_roots(&mem_root),
             }
         }));
+        let plug_settings = settings.clone();
+        let plug_root = root.clone();
+        let plug_trust = self.trust.clone();
+        let plug_approvals = self.plugin_approvals.clone();
+        agents.set_plugins_policy_hook(Box::new(move || {
+            let layer = |scope| plug_settings.layer(scope).agents.plugins.clone();
+            let workspace_trusted = plug_trust.window_trusted(&plug_root).unwrap_or(false);
+            ide_agent::plugins::PluginsPolicy {
+                user: layer(ide_workspace::settings::SettingsScope::Global),
+                workspace: layer(ide_workspace::settings::SettingsScope::Project),
+                workspace_trusted,
+                workspace_roots: crate::ops::agent::workspace_skill_roots(&plug_root),
+                approved_capabilities: plug_approvals.snapshot(),
+            }
+        }));
         agents.set_mcp_servers_hook(Box::new(move || {
             crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
         }));
@@ -1017,7 +1119,7 @@ impl Host {
             let mcp_executable = self.mcp_executable.clone();
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
         }
-        (db, http_history, agents)
+        agents
     }
 }
 
@@ -1127,6 +1229,7 @@ impl Host {
             syntax,
             detected_roots: Arc::default(),
             member_excludes: Arc::default(),
+            member_trust: RwLock::default(),
             cache_dir: self.local_data_dir.join("cache").join(&project_key),
             java_launches: Default::default(),
             kotlin_debug_notices: Mutex::default(),

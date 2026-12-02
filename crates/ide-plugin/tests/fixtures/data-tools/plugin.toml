@@ -1,12 +1,12 @@
 id = "test.data-tools"
 name = "Data tools fixture"
 version = "0.1.0"
-engines.openidea = "^1.4"
+engines.openidea = "^1.20"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 [capabilities]
 required = ["project.read"]
-optional = ["database.sources"]
+optional = ["database.sources", "database.schema"]
 
 [[contributes.commands]]
 id = "upsert"
@@ -66,3 +66,11 @@ description = "Fixture denied"
 inputSchema = "arguments.json"
 readOnly = true
 destructive = false
+
+[[contributes.commands]]
+id = "table-schema"
+title = "Read table schema"
+
+[[contributes.menus]]
+menu = "database.table.context"
+command = "table-schema"

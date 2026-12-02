@@ -386,6 +386,8 @@
   "Cascade": "Kaskadowo",
   "Case sensitive": "Uwzględniaj wielkość liter",
   "Change Splitter Orientation": "Zmień orientację podziału",
+  "Maximize Editor / Normalize Splits": "Maksymalizuj edytor / wyrównaj podziały",
+  "Normalize Splits": "Wyrównaj podziały",
   "Change Signature…": "Zmień sygnaturę…",
   "Change actions": "Zmień akcje",
   "Change font size with Ctrl/Command+Mouse Wheel": "Zmień rozmiar czcionki za pomocą Ctrl/Command+Kółko myszy",
@@ -2289,6 +2291,9 @@
   "Toggle Offline Mode": "Przełącz tryb offline",
   "Toggle Performance Overlay (Dev)": "Przełącz nakładkę wydajności (Dev)",
   "Toggle Read-only Attribute": "Przełącz atrybut 'Tylko do odczytu'",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix i macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - klasyczny Mac OS (\\r)",
   "Toggle Temporary Line Breakpoint": "Przełącz tymczasowy punkt przerwania wiersza",
   "Tool Settings": "Ustawienia narzędzia",
   "Tool Windows": "Okna narzędziowe",
@@ -6040,5 +6045,8 @@
   "Create Library": "Utwórz bibliotekę",
   "Library name": "Nazwa biblioteki",
   "Library name cannot be empty.": "Nazwa biblioteki nie może być pusta.",
-  "A library with this name already exists.": "Biblioteka o tej nazwie już istnieje."
+  "A library with this name already exists.": "Biblioteka o tej nazwie już istnieje.",
+  "Compare Value with Clipboard": "Porównaj wartość ze schowkiem",
+  "Cannot compare the value": "Nie można porównać wartości",
+  "The clipboard could not be read": "Nie można odczytać schowka"
 }

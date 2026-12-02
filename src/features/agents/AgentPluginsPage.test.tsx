@@ -1,0 +1,315 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type {
+  AgentPluginCatalog,
+  AgentPluginPreview,
+  AgentPluginSource,
+  AgentPluginState,
+  InstallAgentPluginRequest,
+  McpScope,
+  ProjectInfo,
+} from "@/bindings";
+import { closeSettings } from "@/features/settings/model/staging";
+import * as actions from "@/platform/actions";
+import { useProject } from "@/platform/project";
+import { AgentPluginsPage, type PluginsBackend } from "./AgentPluginsPage";
+
+function makePlugin(
+  id: string,
+  source: AgentPluginSource,
+  scope: McpScope,
+  enabled = true,
+  extraPlugin: Partial<AgentPluginState["plugin"]> = {},
+  extraState: Partial<AgentPluginState> = {},
+): AgentPluginState {
+  return {
+    plugin: {
+      id: `${id}-${source}-${scope}`,
+      name: id,
+      displayName: id,
+      version: "1.0.0",
+      description: `${id} bundle`,
+      source,
+      scope,
+      formats: ["claude"],
+      rootPath: `/plugins/${source}/${scope}/${id}`,
+      defaultEnabled: true,
+      approxTokens: 480,
+      capabilities: {
+        skillCount: 2,
+        skillNames: ["deploy", "diag"],
+        mcpCount: 1,
+        mcpNames: ["cloud-mcp"],
+        ruleCount: 1,
+        subagentCount: 0,
+        commandCount: 0,
+        requiresConsent: false,
+      },
+      valid: true,
+      ...extraPlugin,
+    },
+    enabled,
+    origin: "none",
+    consentRequired: false,
+    ...extraState,
+  };
+}
+
+const SAMPLE_CATALOG: AgentPluginCatalog = {
+  projectedSkills: 58,
+  projectedMcpServers: 3,
+  projectedRules: 2,
+  marketplaces: [
+    {
+      id: "github/awesome-copilot",
+      name: "awesome-copilot",
+      source: "github/awesome-copilot",
+      scope: "user",
+      discovered: false,
+    },
+  ],
+  plugins: [
+    makePlugin("azure", "copilotUser", "user", true, {
+      version: "1.2.106",
+      formats: ["copilot", "claude"],
+      capabilities: {
+        skillCount: 28,
+        skillNames: ["azure-ai"],
+        mcpCount: 1,
+        mcpNames: ["azure"],
+        ruleCount: 0,
+        subagentCount: 0,
+        commandCount: 0,
+        stdioCommands: ["azure: npx -y @azure/mcp server start"],
+        requiresConsent: true,
+      },
+    }),
+    makePlugin(
+      "azure",
+      "claudeUser",
+      "workspace",
+      false,
+      {
+        id: "azure-claude-workspace",
+        formats: ["claude"],
+        capabilities: {
+          skillCount: 28,
+          mcpCount: 1,
+          ruleCount: 0,
+          subagentCount: 0,
+          commandCount: 0,
+          hookFiles: ["hooks/hooks.json"],
+          stdioCommands: ["azure: npx -y @azure/mcp server start"],
+          capabilityHash: "abc123",
+          requiresConsent: true,
+        },
+      },
+      { consentRequired: true, origin: "consent" },
+    ),
+  ],
+};
+
+function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
+  let state = structuredClone(initial);
+  const calls = {
+    setEnabled: [] as Array<{ id: string; scope: McpScope; enabled: boolean; approve: boolean }>,
+    install: [] as InstallAgentPluginRequest[],
+  };
+
+  const backend: PluginsBackend = {
+    list: async () => structuredClone(state),
+    setEnabled: async (id, scope, enabled, approveCapabilities = false) => {
+      calls.setEnabled.push({ id, scope, enabled, approve: approveCapabilities });
+      state = {
+        ...state,
+        plugins: state.plugins.map((p) =>
+          p.plugin.id === id
+            ? {
+                ...p,
+                enabled,
+                consentRequired: approveCapabilities ? false : p.consentRequired,
+                origin: approveCapabilities ? "none" : p.origin,
+              }
+            : p,
+        ),
+      };
+      return structuredClone(state);
+    },
+    browseMarketplace: async (source) => ({
+      source,
+      marketplaceName: "acme-mkt",
+      owner: "acme",
+      repo: "plugins",
+      gitRef: "main",
+      treeSha: "1111111111111111111111111111111111111111",
+      candidates: [
+        {
+          name: "k8s-ops",
+          displayName: "k8s-ops",
+          version: "2.1.0",
+          description: "Kubernetes cluster diagnostics",
+          marketplace: "acme-mkt",
+          sourceSpec: "acme/plugins/k8s-ops#main",
+          subpath: "k8s-ops",
+          alreadyInstalledUser: false,
+          alreadyInstalledWorkspace: false,
+        },
+      ],
+    }),
+    preview: async (): Promise<AgentPluginPreview> => ({
+      sourceKind: "github",
+      owner: "acme",
+      repo: "plugins",
+      gitRef: "main",
+      treeSha: "1111111111111111111111111111111111111111",
+      subpath: "k8s-ops",
+      marketplace: "acme-mkt",
+      name: "k8s-ops",
+      displayName: "k8s-ops",
+      version: "2.1.0",
+      description: "Kubernetes cluster diagnostics",
+      formats: ["claude", "copilot", "codex"],
+      capabilities: {
+        skillCount: 3,
+        mcpCount: 1,
+        ruleCount: 0,
+        subagentCount: 0,
+        commandCount: 0,
+        stdioCommands: ["k8s: npx -y k8s-mcp"],
+        hookFiles: ["hooks/hooks.json"],
+        capabilityHash: "hash-k8s",
+        requiresConsent: true,
+      },
+      files: [{ path: "SKILL.md", size: 120, executable: false, symlink: false }],
+      scanWarnings: [{ kind: "executableScript", file: "scripts/run.sh", message: "Contains executable script" }],
+      targets: [
+        {
+          harness: "claude",
+          supported: true,
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+        {
+          harness: "copilot",
+          supported: true,
+          workspaceSupported: true,
+          installedUser: true,
+          installedWorkspace: false,
+          overwriteRequired: true,
+        },
+        {
+          harness: "codex",
+          supported: false,
+          reason: "Codex installs only from marketplaces it knows",
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+        {
+          harness: "gemini",
+          supported: false,
+          reason: "Gemini CLI reads `gemini-extension.json`",
+          workspaceSupported: true,
+          installedUser: false,
+          installedWorkspace: false,
+          overwriteRequired: false,
+        },
+      ],
+    }),
+    install: async (req) => {
+      calls.install.push(req);
+      state = {
+        ...state,
+        plugins: [...state.plugins, makePlugin("k8s-ops", `${req.harness}User` as AgentPluginSource, req.scope)],
+      };
+      return structuredClone(state);
+    },
+  };
+  return { backend, calls };
+}
+
+describe("AgentPluginsPage", () => {
+  afterEach(() => {
+    closeSettings();
+    useProject.setState({ project: null });
+    vi.restoreAllMocks();
+  });
+
+  it("groups by harness and scope, toggles native config, and deep-links projected children", async () => {
+    useProject.setState({
+      project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
+    });
+    const execSpy = vi.spyOn(actions, "executeAction").mockResolvedValue(true);
+    const { backend, calls } = createMockBackend();
+    render(<AgentPluginsPage backend={backend} />);
+
+    expect(await screen.findByRole("region", { name: "GitHub Copilot · User" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Claude Code · Workspace" })).toHaveTextContent(".claude/settings.json");
+    expect(screen.getAllByText("azure", { exact: true })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "58 skills → Skills" }));
+    expect(execSpy).toHaveBeenCalledWith("file.settings", "agents.skills");
+
+    fireEvent.click(screen.getByRole("button", { name: "Review & Enable…" }));
+    const dialog = await screen.findByRole("dialog", { name: /Approve Plugin Capabilities/ });
+    expect(within(dialog).getByText("azure: npx -y @azure/mcp server start")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
+
+    await waitFor(() =>
+      expect(calls.setEnabled).toContainEqual({
+        id: "azure-claude-workspace",
+        scope: "workspace",
+        enabled: true,
+        approve: true,
+      }),
+    );
+  });
+
+  it("targets a supported native harness and keeps capability and scan consent required", async () => {
+    useProject.setState({
+      project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
+    });
+    const { backend, calls } = createMockBackend();
+    render(<AgentPluginsPage backend={backend} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Install Plugin…" }));
+    const installDlg = await screen.findByRole("dialog", { name: "Install Agent Plugin" });
+    fireEvent.click(within(installDlg).getByRole("button", { name: "awesome-copilot" }));
+    const previewButton = await within(installDlg).findByRole("button", { name: "Preview…" });
+    await waitFor(() => expect(previewButton).toBeEnabled());
+    fireEvent.click(previewButton);
+    await within(installDlg).findByLabelText("Target harness");
+
+    expect(within(installDlg).queryByLabelText("Replace the existing plugin directory")).toBeNull();
+    const harness = within(installDlg).getByLabelText("Target harness");
+    fireEvent.click(harness);
+    const harnessList = await screen.findByRole("listbox", { name: "Target harness" });
+    expect(within(harnessList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
+    expect(within(harnessList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
+    fireEvent.click(within(harnessList).getByText("GitHub Copilot"));
+
+    const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });
+    expect(install).toBeDisabled();
+    fireEvent.click(within(installDlg).getByLabelText("Approve bundled MCP server and lifecycle hook execution"));
+    fireEvent.click(within(installDlg).getByLabelText("Confirm static security scan warnings"));
+    expect(install).toBeDisabled();
+    fireEvent.click(within(installDlg).getByLabelText("Replace the existing plugin directory"));
+    fireEvent.click(install);
+
+    await waitFor(() => expect(calls.install).toHaveLength(1));
+    expect(calls.install[0]).toMatchObject({
+      sourceKind: "github",
+      owner: "acme",
+      repo: "plugins",
+      treeSha: "1111111111111111111111111111111111111111",
+      subpath: "k8s-ops",
+      scope: "workspace",
+      harness: "copilot",
+      approveCapabilities: true,
+      confirmWarnings: true,
+    });
+  });
+});

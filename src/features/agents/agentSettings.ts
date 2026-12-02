@@ -37,11 +37,31 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     providers: {},
     entries: {},
   },
+  plugins: {
+    marketplaces: [],
+    entries: {},
+  },
+  automations: {
+    autoStartService: false,
+    keepAliveInBackground: true,
+    keepRemoteDaemonAlive: true,
+    preventSleep: "ac",
+    misfirePolicy: "runOnce",
+    autoCleanWorktrees: true,
+    maxDirtyWorktrees: 5,
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
   const set = Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined && v !== null));
-  return { ...AGENT_SETTINGS_DEFAULTS, ...set };
+  return {
+    ...AGENT_SETTINGS_DEFAULTS,
+    ...set,
+    automations: {
+      ...AGENT_SETTINGS_DEFAULTS.automations,
+      ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+  };
 }
 
 export function useAgentSettings(): ResolvedAgentSettings {

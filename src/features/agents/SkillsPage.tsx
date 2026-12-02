@@ -112,6 +112,12 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
     const map = new Map<SkillSource, AgentSkillState[]>();
     for (const source of order) {
       const items = filtered.filter((s) => s.skill.source === source);
+      if (source === "copilotUser") {
+        items.sort(
+          (a, b) =>
+            (a.skill.pluginId ?? "").localeCompare(b.skill.pluginId ?? "") || a.skill.name.localeCompare(b.skill.name),
+        );
+      }
       if (items.length > 0) map.set(source, items);
     }
     return [...map.entries()];
@@ -263,31 +269,49 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
 
               {!isCollapsed && (
                 <div className={page.sectionBody} role="list">
-                  {items.map((state) => (
-                    <SkillCard
-                      key={`${state.skill.source}:${state.skill.name}`}
-                      state={state}
-                      scope={scopeOf(state)}
-                      hasProject={hasProject}
-                      busy={busyName === state.skill.name}
-                      isExpanded={!!expanded[`${state.skill.source}:${state.skill.name}`]}
-                      onToggleExpand={() =>
-                        setExpanded((prev) => ({
-                          ...prev,
-                          [`${state.skill.source}:${state.skill.name}`]:
-                            !prev[`${state.skill.source}:${state.skill.name}`],
-                        }))
-                      }
-                      onScopeChange={(scope) =>
-                        setScopes((prev) => ({
-                          ...prev,
-                          [state.skill.name]: scope,
-                        }))
-                      }
-                      onModeChange={(mode) => void setMode(state, scopeOf(state), mode)}
-                      onOpenSkillFile={() => openSkillFile(state.skill.path)}
-                    />
-                  ))}
+                  {items.map((state, index) => {
+                    const previous = items[index - 1];
+                    const showPluginHeader =
+                      source === "copilotUser" &&
+                      state.skill.pluginId != null &&
+                      previous?.skill.pluginId !== state.skill.pluginId;
+                    return (
+                      <div key={`${state.skill.source}:${state.skill.name}`}>
+                        {showPluginHeader && (
+                          <div
+                            className={styles.pluginGroupHeader}
+                            aria-label={`Plugin ${state.skill.pluginName ?? state.skill.pluginId}`}
+                          >
+                            {formatMessage(tx("from plugin {id}"), {
+                              id: state.skill.pluginName ?? state.skill.pluginId!,
+                            })}
+                          </div>
+                        )}
+                        <SkillCard
+                          state={state}
+                          scope={scopeOf(state)}
+                          hasProject={hasProject}
+                          busy={busyName === state.skill.name}
+                          isExpanded={!!expanded[`${state.skill.source}:${state.skill.name}`]}
+                          onToggleExpand={() =>
+                            setExpanded((prev) => ({
+                              ...prev,
+                              [`${state.skill.source}:${state.skill.name}`]:
+                                !prev[`${state.skill.source}:${state.skill.name}`],
+                            }))
+                          }
+                          onScopeChange={(scope) =>
+                            setScopes((prev) => ({
+                              ...prev,
+                              [state.skill.name]: scope,
+                            }))
+                          }
+                          onModeChange={(mode) => void setMode(state, scopeOf(state), mode)}
+                          onOpenSkillFile={() => openSkillFile(state.skill.path)}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -346,6 +370,11 @@ function SkillCard({
         <button type="button" className={page.cardExpandBtn} aria-expanded={isExpanded} onClick={onToggleExpand}>
           <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
           <span className={styles.skillName}>{skill.name}</span>
+          {skill.pluginId && (
+            <span className={page.tag}>
+              {formatMessage(tx("from plugin {id}"), { id: skill.pluginName ?? skill.pluginId })}
+            </span>
+          )}
           {skill.description && (
             <span className={styles.subtitle} title={skill.description}>
               {skill.description}

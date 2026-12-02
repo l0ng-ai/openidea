@@ -1506,7 +1506,9 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        let out = cli::run(self.root(), &["log", "--all", "--format=%an <%ae>"], None)?;
+        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
+        // covers all name variants of the same person.
+        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
@@ -1640,6 +1642,12 @@ impl Repo {
     pub fn commit_files(&self, commit: &str) -> IdeResult<Vec<ChangedFile>> {
         let _scope = self.execution_scope();
         history::commit_files(self, commit)
+    }
+    /// What `commit` did to the one file `path`, as `commit_files` lists it; `None` when it left
+    /// the file as it was. Does not read the commit's other changes.
+    pub fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        let _scope = self.execution_scope();
+        history::commit_file_change(self, commit, path)
     }
     /// Combined changes of several commits (oldest first): per file, before the first commit
     /// that touched it ↔ after the last one (IDEA's multi-commit Git Log selection).

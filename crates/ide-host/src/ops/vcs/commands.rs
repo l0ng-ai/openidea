@@ -1129,6 +1129,20 @@ pub async fn vcs_commit_files(
     blocking(move || project.with_log_backend_at(repo.as_deref(), |r| r.commit_files(&commit))).await
 }
 
+/// What `commit` did to one file (`path`, relative to the repository), without listing the
+/// commit's other changes; `None` when it left the file as it was.
+#[command(trust = always)]
+pub async fn vcs_commit_file_change(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    commit: String,
+    path: String,
+) -> IdeResult<Option<ChangedFile>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || project.with_log_backend_at(repo.as_deref(), |r| r.commit_file_change(&commit, &path))).await
+}
+
 #[command(trust = trusted)]
 pub async fn vcs_preview_partial_commit(host: &Host, window: &str, file: PartialCommitFile) -> IdeResult<String> {
     let project = host.project(window)?;
@@ -3623,6 +3637,7 @@ ide_command::domain!(
     vcs_commit,
     vcs_keep_amend_commit,
     vcs_commit_crlf_paths,
+    vcs_commit_file_change,
     vcs_commit_files,
     vcs_commit_large_files,
     vcs_preview_partial_commit,

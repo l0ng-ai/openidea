@@ -1314,7 +1314,11 @@ mod build_tool_settings_tests {
         let configure = config("configure", &["-S", ".", "-B", "release", "-G", "Ninja"]);
         let mut build =
             config("target", &["--build", "release", "--target", "hello", "--config", "Release", "-j", "8"]);
-        build.extras.before_launch.push(ide_run::BeforeLaunchTask { kind: "build".into(), target: "configure".into() });
+        build.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "build".into(),
+            target: "configure".into(),
+            ..Default::default()
+        });
         let configs = [configure, build];
         for kind in [BuildKind::Build, BuildKind::Rebuild] {
             let plan = cmake_plan(root.path(), kind, &configs, "target").unwrap();

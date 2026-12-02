@@ -58,7 +58,9 @@ impl AgentManager {
         if spec.source != AgentSource::Builtin {
             return Ok(AgentCliUpdateResult::Unmanaged);
         }
-        let Ok(npm) = which::which("npm") else { return Ok(AgentCliUpdateResult::Unmanaged) };
+        let Some(npm) = ide_core::process::find_executable("npm", &ide_core::tool_path::search_path()) else {
+            return Ok(AgentCliUpdateResult::Unmanaged);
+        };
         let program = spec.resolve_for_launch(&self.shared.paths.project_root).command;
         match maintain(&npm, Path::new(&program), &builtin.command, pkg, offer, cancel) {
             Err(e) if e.kind == ErrorKind::Unavailable => Ok(AgentCliUpdateResult::Error { code: e.message }),

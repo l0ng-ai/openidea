@@ -132,7 +132,13 @@ export const dotnetProjectType: RunConfigTypeContribution = {
         }
       },
     },
-    { key: "programArgs", label: "Program arguments", mono: true, hint: "Empty uses the launch profile's arguments" },
+    {
+      key: "programArgs",
+      label: "Program arguments",
+      control: "arguments",
+      mono: true,
+      hint: "Empty uses the launch profile's arguments",
+    },
     {
       key: "applicationUrl",
       label: "Application URL",

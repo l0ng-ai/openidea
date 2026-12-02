@@ -15,6 +15,52 @@ pub async fn fs_entry_kind(host: &Host, path: PathBuf) -> IdeResult<ide_vfs::Ent
     .await
 }
 
+/// Rejects relative paths and any `..` parent traversal without touching the filesystem.
+fn reject_parent_traversal(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => return None,
+            Component::Normal(c) => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// Resolves symlinks for a path inside the window's project roots and returns its canonical path.
+/// Rejects relative paths, `..` parent traversal, and paths outside those roots before touching
+/// the filesystem, and rejects symlink targets that canonicalize outside those roots.
+#[command(trust = always)]
+pub async fn fs_canonicalize(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let Some(clean) = reject_parent_traversal(&path) else {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        };
+        let raw_roots: Vec<PathBuf> = std::iter::once(project.root.clone()).chain(project.content_roots()).collect();
+        let canonical_roots: Vec<PathBuf> = raw_roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
+        let mut allowed_lexical: Vec<PathBuf> = raw_roots.iter().filter_map(|r| reject_parent_traversal(r)).collect();
+        allowed_lexical.extend(canonical_roots.iter().cloned());
+        if !inside_any_root(&clean, &allowed_lexical) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        let real = dunce::canonicalize(&clean)
+            .map_err(|_| IdeError::not_found(format!("{}: no such file", path.display())))?;
+        if !inside_any_root(&real, &canonical_roots) {
+            return Err(IdeError::invalid(format!("{}: outside the project", path.display())));
+        }
+        Ok(real.into())
+    })
+    .await
+}
+
 #[command(trust = always)]
 pub async fn fs_compare_directories(
     host: &Host,
@@ -309,11 +355,14 @@ pub async fn fs_undo_delete(host: &Host, window: &str, undo: DeletionUndo) -> Id
         let wanted = undo.paths();
         let skipped = project.history.restore_deletion_undo(undo);
         // The Delete scheduled the files for deletion in a working copy (`files_deleted`): Undo
-        // takes that back, keeping the restored content. Git records deletions at commit time.
+        // takes that back, keeping the restored content. Git records deletions at commit time
+        // (a file it dropped from the index because it was only added comes back unversioned).
         // One call per working copy: its first folder takes the tree below with it anyway.
         let mut by_backend: Vec<(std::sync::Arc<dyn ide_vcs::Backend>, Vec<PathBuf>)> = Vec::new();
         for path in wanted.iter().filter(|p| !skipped.iter().any(|s| s.0 == **p)) {
-            let Some(backend) = project.backend_of(path) else { continue };
+            let Some(backend) = project.backend_of(path).filter(|b| b.kind() != ide_vcs::VcsKind::Git) else {
+                continue;
+            };
             match by_backend.iter_mut().find(|(b, _)| b.root() == backend.root()) {
                 Some((_, paths)) => paths.push(path.clone()),
                 None => by_backend.push((backend, vec![path.clone()])),
@@ -418,7 +467,9 @@ pub(crate) fn inside_any_root(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::inside_any_root;
+    use super::{fs_canonicalize, inside_any_root};
+    use crate::{Host, HostConfig};
+    use ide_core::error::ErrorKind;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -431,10 +482,63 @@ mod tests {
         assert!(!inside_any_root(Path::new("/home/me/.ssh/id_rsa"), &roots));
         assert!(!inside_any_root(Path::new("/work/spec.pdf"), &[]));
     }
+
+    #[tokio::test]
+    async fn fs_canonicalize_enforces_window_project_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let inside = root.join("guide.mdx");
+        std::fs::write(&inside, "# Guide").unwrap();
+        let secret = outside.join("secret.ts");
+        std::fs::write(&secret, "export const secret = 1;").unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("main", &root).unwrap();
+
+        // Valid path inside the window's project root succeeds with its canonical path.
+        let resolved = fs_canonicalize(&host, "main", inside.clone()).await.unwrap();
+        assert_eq!(resolved.0, dunce::canonicalize(&inside).unwrap());
+
+        // Path outside the project (existing or nonexistent) is rejected with InvalidInput before touching disk.
+        let outside_existing = fs_canonicalize(&host, "main", secret.clone()).await.unwrap_err();
+        assert_eq!(outside_existing.kind, ErrorKind::InvalidInput);
+        let outside_missing = fs_canonicalize(&host, "main", outside.join("does-not-exist.ts")).await.unwrap_err();
+        assert_eq!(outside_missing.kind, ErrorKind::InvalidInput);
+
+        // Parent traversal (`..`) is rejected even when lexically inside the project root.
+        let traversal = fs_canonicalize(&host, "main", root.join("../outside/secret.ts")).await.unwrap_err();
+        assert_eq!(traversal.kind, ErrorKind::InvalidInput);
+        let in_root_parent = fs_canonicalize(&host, "main", root.join("sub/../guide.mdx")).await.unwrap_err();
+        assert_eq!(in_root_parent.kind, ErrorKind::InvalidInput);
+
+        // Symlink inside the project pointing outside (directly or via `..`) is rejected.
+        #[cfg(unix)]
+        {
+            let link = root.join("link.ts");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let escaped = fs_canonicalize(&host, "main", link).await.unwrap_err();
+            assert_eq!(escaped.kind, ErrorKind::InvalidInput);
+
+            let dir_link = root.join("dir-link");
+            std::os::unix::fs::symlink(&outside, &dir_link).unwrap();
+            let symlink_parent =
+                fs_canonicalize(&host, "main", dir_link.join("../outside/secret.ts")).await.unwrap_err();
+            assert_eq!(symlink_parent.kind, ErrorKind::InvalidInput);
+        }
+
+        // Unknown window with no open project is rejected.
+        assert!(fs_canonicalize(&host, "other", inside).await.is_err());
+    }
 }
 
 ide_command::domain!(
     fs:
+    fs_canonicalize,
     fs_compare_directories,
     fs_copy,
     fs_copy_merge,

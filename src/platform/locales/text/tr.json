@@ -3183,6 +3183,8 @@
   "Cascade": "Basamaklı",
   "Case sensitive": "Büyük/küçük harfe duyarlı",
   "Change Splitter Orientation": "Bölücünün Yönünü Değiştir",
+  "Maximize Editor / Normalize Splits": "Düzenleyiciyi Büyüt / Bölmeleri Eşitle",
+  "Normalize Splits": "Bölmeleri Eşitle",
   "Change Signature…": "İmzayı Değiştir…",
   "Change actions": "Eylemleri değiştir",
   "Changed files": "Değiştirilen dosyalar",
@@ -5006,6 +5008,9 @@
   "Toggle Offline Mode": "Çevrimdışı Modu Aç/Kapat",
   "Toggle Performance Overlay (Dev)": "Performans Katmanını Aç/Kapat (Geliştirme)",
   "Toggle Read-only Attribute": "Salt Okunur Özniteliğini Aç/Kapat",
+  "CRLF - Windows (\\r\\n)": "CRLF - Windows (\\r\\n)",
+  "LF - Unix and macOS (\\n)": "LF - Unix ve macOS (\\n)",
+  "CR - Classic Mac OS (\\r)": "CR - Klasik Mac OS (\\r)",
   "Toggle Temporary Line Breakpoint": "Geçici Satır Kesme Noktasını Aç/Kapat",
   "Tool Settings": "Araç Ayarları",
   "Tool Windows": "Araç Pencereleri",
@@ -8896,5 +8901,8 @@
   "Create Library": "Kitaplık Oluştur",
   "Library name": "Kitaplık adı",
   "Library name cannot be empty.": "Kitaplık adı boş olamaz.",
-  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var."
+  "A library with this name already exists.": "Bu ada sahip bir kitaplık zaten var.",
+  "Compare Value with Clipboard": "Değeri Panoyla Karşılaştır",
+  "Cannot compare the value": "Değer karşılaştırılamıyor",
+  "The clipboard could not be read": "Pano okunamadı"
 }

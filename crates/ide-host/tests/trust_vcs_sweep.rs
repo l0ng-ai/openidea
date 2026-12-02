@@ -248,6 +248,11 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!("vcs_revision_files", "", vcs::vcs_revision_files(host, w, root(), project.head.clone())),
         call!("vcs_revision_files", "missing tree", vcs::vcs_revision_files(host, w, root(), project.promised.clone())),
         call!("vcs_commit_files", "", vcs::vcs_commit_files(host, w, root(), project.head.clone())),
+        call!(
+            "vcs_commit_file_change",
+            "",
+            vcs::vcs_commit_file_change(host, w, root(), project.head.clone(), "src/a.txt".into())
+        ),
         call!("vcs_commits_changes", "", vcs::vcs_commits_changes(host, w, root(), vec![project.head.clone()])),
         call!("vcs_branches", "", vcs::vcs_branches(host, w, root())),
         call!("vcs_stashes", "", vcs::vcs_stashes(host, w, root())),
@@ -328,6 +333,11 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         ),
         call!("vcs_revision_files", "external", vcs::vcs_revision_files(host, w, log(), external.head.clone())),
         call!("vcs_commit_files", "external", vcs::vcs_commit_files(host, w, log(), external.head.clone())),
+        call!(
+            "vcs_commit_file_change",
+            "external",
+            vcs::vcs_commit_file_change(host, w, log(), external.head.clone(), "src/a.txt".into())
+        ),
         (
             "vcs_review_apply_commit",
             "paused cherry-pick",
