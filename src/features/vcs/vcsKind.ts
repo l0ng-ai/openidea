@@ -165,6 +165,10 @@ export function vcsToolWindowTitle(kind: VcsKind): string {
   return kind === "subversion" ? "SVN" : "Git";
 }
 
+export function showCommitInLogLabel(kind: VcsKind): string {
+  return kind === "subversion" ? "Show Revision in SVN Log" : "Show Commit in Git Log";
+}
+
 /** The tool window's stripe icon: Subversion's for a Subversion root, the VCS icon otherwise. */
 export function vcsToolWindowIcon(kind: VcsKind): string {
   return kind === "subversion" ? "subversion" : "toolwindow-git";

@@ -23,7 +23,7 @@ import type { FileTreeNode } from "./fileTree";
 import { baseName } from "./model";
 import { readWorkingText, runOp, saveAll, writeFileText } from "./ops";
 import { reportApply } from "./shelf";
-import { currentRepoRoot, useVcs } from "./store";
+import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
 import { commitRepo } from "./multiRoot";
 import { repositoryPath } from "./repositoryPaths";
 import { confirmDialog } from "./dialogs";
@@ -93,7 +93,7 @@ export function toLogChanges(
     const r = f as RevisionChange;
     return {
       repo,
-      readOnly,
+      readOnly: readOnly || (r.path.startsWith("/") && vcsKindOf(repo) === "subversion"),
       path: r.path,
       oldPath: r.oldPath,
       kind: r.kind,

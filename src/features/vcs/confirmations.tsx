@@ -1,6 +1,6 @@
 /**
  * Settings › Version Control › Confirmation: files created in the IDE are
- * added to Git (ask / silently / never); tracked files deleted in the IDE have
+ * added to version control (ask / silently / never); tracked files deleted in the IDE have
  * the deletion staged (`git rm`), with the same three choices.
  */
 import { onFileOperation, type FileOperation } from "@/platform/fileOps";
@@ -10,7 +10,7 @@ import { ipcPath, isSameOrInside } from "@/platform/paths";
 import { loadSettings } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { ask } from "@/workbench/messages";
-import { effectiveKind, relTo, stripSlash } from "./model";
+import { effectiveKind, relTo, rootOf, stripSlash } from "./model";
 import { runOp } from "./ops";
 import { refreshNow, useVcs } from "./store";
 import { createUnityMetadataStaging } from "./unityMetadata";
@@ -40,23 +40,31 @@ export async function rememberSetting(key: string, value: unknown) {
   }
 }
 
-async function confirmFiles(op: FileOperation["kind"], files: string[]): Promise<{ ok: boolean; remember: boolean }> {
-  const root = useVcs.getState().root ?? "";
+async function confirmFiles(
+  op: FileOperation["kind"],
+  files: string[],
+  system: string,
+): Promise<{ ok: boolean; remember: boolean }> {
+  const { root, roots } = useVcs.getState();
   const add = op === "created";
   const n = files.length;
   const list = files
     .slice(0, 10)
-    .map((f) => relTo(root, f))
+    .map((f) => relTo(rootOf(f, roots) ?? root ?? "", f))
     .join("\n");
   const question = add
-    ? n === 1
-      ? tx("Do you want to add the following file to Git?")
-      : tx`Do you want to add the following ${n} files to Git?`
+    ? system === "Git"
+      ? n === 1
+        ? tx("Do you want to add the following file to Git?")
+        : tx`Do you want to add the following ${n} files to Git?`
+      : n === 1
+        ? tx`Do you want to add the following file to ${system}?`
+        : tx`Do you want to add the following ${n} files to ${system}?`
     : n === 1
       ? tx("Do you want to remove the following file from Git?")
       : tx`Do you want to remove the following ${n} files from Git?`;
   const r = await ask({
-    title: add ? "Add File to Git" : "Remove File from Git",
+    title: add ? (system === "Git" ? "Add File to Git" : tx`Add File to ${system}`) : "Remove File from Git",
     body: `${question}\n${list}${n > 10 ? "\n…" : ""}`,
     checkbox: "Don't ask again",
     width: 480,
@@ -71,7 +79,9 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   const conf = workflowSettings().vcs.confirmation;
   const mode = op.kind === "created" ? conf.onCreate : conf.onDelete;
   if (mode === "never") return;
-  const paths = op.paths.map((p) => stripSlash(ipcPath(p))).filter((p) => isSameOrInside(p, vcs.root!));
+  const paths = op.paths
+    .map((p) => stripSlash(ipcPath(p)))
+    .filter((p) => rootOf(p, vcs.roots) || isSameOrInside(p, vcs.root!));
   if (!paths.length) return;
   const addition = metadata.begin(op.kind === "created" ? paths : []);
   await refreshNow();
@@ -79,8 +89,11 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   const files = matching(paths, op.kind === "created" ? "untracked" : "deleted");
   if (!files.length) return;
   const confirmed = addition.include(files);
+  const { roots, kinds } = useVcs.getState();
+  const svn = (p: string) => kinds[rootOf(p, roots) ?? ""] === "subversion";
+  const system = confirmed.every(svn) ? "SVN" : confirmed.some(svn) ? tx("Version Control") : "Git";
   if (mode === "ask") {
-    const { ok, remember } = await confirmFiles(op.kind, confirmed);
+    const { ok, remember } = await confirmFiles(op.kind, confirmed, system);
     if (!addition.current()) return;
     if (remember) {
       const key = op.kind === "created" ? "vcs.confirmation.onCreate" : "vcs.confirmation.onDelete";
@@ -93,9 +106,13 @@ async function handle(op: FileOperation, metadata: ReturnType<typeof createUnity
   const n = stageFiles.length;
   const ok = await runOp(
     op.kind === "created"
-      ? n === 1
-        ? tx("Add 1 file to Git")
-        : tx`Add ${n} files to Git`
+      ? system === "Git"
+        ? n === 1
+          ? tx("Add 1 file to Git")
+          : tx`Add ${n} files to Git`
+        : n === 1
+          ? tx`Add 1 file to ${system}`
+          : tx`Add ${n} files to ${system}`
       : n === 1
         ? tx("Remove 1 file from Git")
         : tx`Remove ${n} files from Git`,

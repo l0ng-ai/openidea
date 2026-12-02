@@ -230,6 +230,18 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     .await
 }
 
+fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+    let paths = &[path.to_path_buf()];
+    let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+        // New SVN paths go through the same frontend confirmation as Git's.
+        Some(wc) => wc.restore_recreated_files(paths),
+        None => backend.files_added(paths),
+    });
+    if let Err(e) = result {
+        tracing::debug!("vcs files_added for {}: {e}", path.display());
+    }
+}
+
 /// Creates an empty file; inside a project, honours the EditorConfig
 /// `charset` (writes the BOM for `utf-8-bom` / UTF-16).
 #[command(trust = always)]
@@ -248,10 +260,7 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             if empty && !bom.is_empty() {
                 std::fs::write(&path, bom)?;
             }
-            // A checkout backend opens the file for add; Git's hook is a no-op.
-            if let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path))) {
-                tracing::debug!("vcs files_added for {}: {e}", path.display());
-            }
+            notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
         Err(_) => ide_vfs::create_file(&path),
@@ -263,10 +272,8 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_vfs::create_file_bytes(&path, &data)?;
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", path.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &path);
         }
         Ok(())
     })
@@ -399,11 +406,8 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_workspace::file_ops::copy(&from, &to)?;
-        // A copy is an add at the destination; Git's hook is a no-op.
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&to, |r| r.files_added(std::slice::from_ref(&to)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", to.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &to);
         }
         Ok(())
     })
