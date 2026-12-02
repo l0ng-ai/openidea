@@ -136,6 +136,20 @@ it("offers Run/Debug for an idle selection and Stop for the other process", () =
   expect(useRun.getState().sessions[0]?.stopped).toBe(true);
 });
 
+it("offers Stop while a build runs in the Build window, as CLion", () => {
+  const stopBuild = vi.fn();
+  const unregister = registerAction({ id: "build.stop", title: "Stop Build", run: stopBuild });
+  setContext("build.running", true);
+  try {
+    render(<RunWidget />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop 'Build'" }));
+    expect(stopBuild).toHaveBeenCalled();
+  } finally {
+    setContext("build.running", false);
+    unregister();
+  }
+});
+
 it("offers a stop list when the selection is idle and several other sessions run", () => {
   useRun.setState({ sessions: [run(npm), run(config("other"))] });
   render(<RunWidget />);

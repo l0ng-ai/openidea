@@ -6,7 +6,7 @@ import { branchMenu, inRepo } from "../branchMenu";
 import { canApplyCommits, commitKey, commitRepo, type RepoCommit } from "../multiRoot";
 import { undoCommitProblem } from "../rebasePlan";
 import { browseRepositoryAt } from "../RevisionBrowser";
-import { currentRepoRoot, useVcs } from "../store";
+import { currentRepoRoot, useVcs, vcsKindOf } from "../store";
 import type { FileHistoryCommitArg, FileHistoryCommitsArg } from "../historyActions";
 
 /**
@@ -108,7 +108,10 @@ export function commitMenu(c: Commit, selection: Commit[] = [c], fileHistoryTarg
     },
     { kind: "separator" },
     ...checkout,
-    { label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) },
+    // Browses Git's tree of the commit (`git ls-tree`).
+    ...(vcsKindOf(repo) === "git"
+      ? [{ label: "Show Repository at Revision", disabled: many, run: () => browseRepositoryAt(c) }]
+      : []),
     ...(fileHistoryTarget ? [single("vcs.log.showFileAtRevision", { arg: actionCommit })] : []),
     ...(selection.length === 2 && many
       ? [{ kind: "action" as const, action: "vcs.log.compareVersions", arg: compareArg, icon: null }]

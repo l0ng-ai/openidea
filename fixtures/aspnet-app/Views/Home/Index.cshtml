@@ -1,0 +1,20 @@
+@model IReadOnlyList<Show>
+@{
+    ViewData["Title"] = "Tonight and soon";
+}
+
+<section class="hero">
+    <h1>Corner Stage</h1>
+    <p>Live music, comedy and theatre at small venues around town.</p>
+    <a asp-controller="Shows" asp-action="Index" class="button">All shows</a>
+</section>
+
+<h2>Coming up</h2>
+<div class="grid">
+    @foreach (var show in Model)
+    {
+        <partial name="_ShowCard" model="show" />
+    }
+</div>
+
+@* TODO: a "selling fast" banner when a show has fewer than ten seats left. *@

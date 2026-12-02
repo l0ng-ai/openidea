@@ -71,7 +71,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     intentionsExtension(),
     inlayExtension(),
     inlineCompletionExtension(),
-    semanticExtension(),
+    semanticExtension(ctx),
     usagesLensExtension(),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
@@ -109,7 +109,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
  * (revisions) get nothing from the semantic extension (`docOf` is null).
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
-  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension()];
+  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
 export function activate(): () => void {

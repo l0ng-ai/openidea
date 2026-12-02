@@ -79,6 +79,8 @@ pub struct JavaBuild<'a> {
     /// Changes when the jar does, so models recorded by an older extension are prepared again.
     pub jar_version: &'a str,
     pub local_repo: Option<PathBuf>,
+    /// Explicit Maven goals the project's settings allow the IDE to skip in compile phases.
+    pub ignored_maven_compile_goals: &'a [String],
     pub service: &'a JavaBuildService,
     /// The JDK home that compiles for a release, when Maven's environment names none.
     pub jdk: &'a (dyn Fn(Option<u32>) -> Option<PathBuf> + Sync),
@@ -558,7 +560,7 @@ impl JavaBuild<'_> {
                 }
             };
             for (project, test) in &projects {
-                if let Some(reason) = project.unsupported(*test) {
+                if let Some(reason) = project.unsupported(*test, self.ignored_maven_compile_goals) {
                     return Ok(Built::Unsupported(reason));
                 }
                 // A launch of a Java module runs it from the module path, which the language server reports.

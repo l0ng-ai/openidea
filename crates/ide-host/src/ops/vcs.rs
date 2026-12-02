@@ -33,14 +33,20 @@ pub async fn vcs_status_paths(host: &Host, window: &str, paths: Vec<std::path::P
     host.blocking(move || merged_status(&project, Some(&paths))).await
 }
 
-/// The Git repositories' changes and those of the non-Git working copies, each file reported
-/// by the backend [`crate::Project::backend_of`] routes it to. `paths` narrows them (empty:
-/// everything). A working copy that cannot answer (an unreachable server) is logged and
-/// skipped while another backend answered, so it never hides the Git changes.
 /// The last status failure said for each working copy root (see [`merged_status`]).
 static STATUS_FAILURES: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>> =
     parking_lot::Mutex::new(std::collections::BTreeMap::new());
 
+/// The last rows each working copy root reported in a full status: what is shown for it while it
+/// cannot answer, instead of nothing (the Changes view replaces every row with a full status).
+static LAST_ROWS: parking_lot::Mutex<std::collections::BTreeMap<std::path::PathBuf, Vec<FileStatus>>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+/// The Git repositories' changes and those of the non-Git working copies, each file reported
+/// by the backend [`crate::Project::backend_of`] routes it to. `paths` narrows them (empty:
+/// everything). A working copy that cannot answer (an unreachable server) is logged and
+/// skipped while another backend answered, so it never hides the Git changes; its last rows
+/// stay.
 fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>) -> IdeResult<Vec<FileStatus>> {
     let settings = project.settings.effective();
     let repos = project.repos();
@@ -68,14 +74,34 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
     status.retain(|f| owner(f).is_none());
     let mut answered = !repos.is_empty();
     let mut failure = None;
+    // A refresh of some paths replaces those rows: a working copy that could not report on its
+    // own paths fails it, so the rows already shown stay instead of vanishing.
+    let mut paths_failed = false;
     for backend in &backends {
+        let mut asked: Vec<std::path::PathBuf> = Vec::new();
         let changes = match paths.filter(|p| !p.is_empty()) {
             Some(paths) => {
-                let mine: Vec<_> = paths.iter().filter(|p| p.starts_with(backend.root())).cloned().collect();
+                // The paths it owns: not those of a Git repository nested in it.
+                let mine: Vec<_> = paths
+                    .iter()
+                    .filter(|p| {
+                        crate::project::backend_for(&backends, &repos, p).map(|b| b.root()) == Some(backend.root())
+                    })
+                    .cloned()
+                    // A folder refreshed with a working copy of its own below it (a nested
+                    // checkout, an external): that one's rows are refreshed too.
+                    .chain(
+                        paths
+                            .iter()
+                            .any(|p| backend.root().starts_with(p) && backend.root() != p.as_path())
+                            .then(|| backend.root().to_path_buf()),
+                    )
+                    .collect();
                 if mine.is_empty() {
                     answered = true;
                     continue;
                 }
+                asked = mine.clone();
                 backend.status_paths(&mine)
             }
             None => backend.status(),
@@ -83,7 +109,18 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
         match changes {
             Ok(changes) => {
                 answered = true;
-                status.extend(changes.into_iter().filter(|f| owner(f) == Some(backend.root())));
+                let rows: Vec<FileStatus> = changes.into_iter().filter(|f| owner(f) == Some(backend.root())).collect();
+                let mut last = LAST_ROWS.lock();
+                if asked.is_empty() {
+                    last.insert(backend.root().to_path_buf(), rows.clone());
+                } else if let Some(kept) = last.get_mut(backend.root()) {
+                    // A refresh of some paths replaces what is kept of them: a row it no longer
+                    // lists (the file is clean now) must not come back with a failed full status.
+                    kept.retain(|f| !asked.iter().any(|p| f.path.0.starts_with(p)));
+                    kept.extend(rows.iter().cloned());
+                }
+                drop(last);
+                status.extend(rows);
                 STATUS_FAILURES.lock().remove(backend.root());
             }
             Err(e) => {
@@ -98,12 +135,16 @@ fn merged_status(project: &crate::Project, paths: Option<&[std::path::PathBuf]>)
                         body: Some(e.message.clone()),
                     });
                 }
+                paths_failed |= paths.is_some_and(|p| !p.is_empty());
+                if !paths_failed && let Some(rows) = LAST_ROWS.lock().get(backend.root()) {
+                    status.extend(rows.iter().cloned());
+                }
                 failure = Some(e);
             }
         }
     }
     match failure {
-        Some(e) if !answered => Err(e),
+        Some(e) if !answered || paths_failed => Err(e),
         _ => Ok(status),
     }
 }

@@ -53,6 +53,7 @@ import {
   type FileRef,
   type IdeContext,
 } from "./composerModel";
+import { highestImageNumber, prependImagePrompt, retainedImages } from "./composerImages";
 import { withQuote } from "./conversation";
 import {
   EMPTY_ORGANIZE,
@@ -76,6 +77,7 @@ import {
   SESSION_KIND,
   TOOL_WINDOW,
   appendEntry,
+  changesKey,
   entriesKey,
   isBusy,
   isInterrupted,
@@ -354,6 +356,14 @@ export const composerDraft = (key: string) =>
   taskWindowDraft(key) ?? useAgents.getState().composers.get(key) ?? emptyDraft();
 
 export function updateComposer(key: string, patch: Partial<ComposerDraft>) {
+  if (patch.text !== undefined || patch.images !== undefined) {
+    const draft = composerDraft(key);
+    const images = retainedImages(patch.text ?? draft.text, patch.images ?? draft.images);
+    const imageSequence = highestImageNumber(images, draft.imageSequence);
+    if (images !== draft.images || imageSequence) {
+      patch = { ...patch, images, ...(imageSequence && { imageSequence }) };
+    }
+  }
   if (updateTaskWindowDraft(key, patch)) {
     useAgents.setState({ lastComposer: key });
     return;
@@ -635,8 +645,6 @@ type EntryEvent = Extract<AgentEvent, { type: "entry" | "append" | "toolOutput" 
 
 /** Entry events that arrived while their conversation loaded, applied on top of the copy it loads. */
 const arrivedWhileLoading = new Map<string, EntryEvent[]>();
-/** Whether the message each task streams now is the agent's reply, known without its conversation. */
-const streamingReply = new Map<string, { index: number; reply: boolean }>();
 
 /** `entries` with the event applied; `null` when the copy can't take it. */
 function applyEntryEvent(entries: AgentEntry[], e: EntryEvent): AgentEntry[] | null {
@@ -681,7 +689,7 @@ function forgetClosed(taskId: string) {
   if (idx >= 0) closedTaskMru.splice(idx, 1);
 }
 
-function clearTaskMaps(taskId: string, clearStreaming = false) {
+function clearTaskMaps(taskId: string) {
   forgetClosed(taskId);
   for (const key of [...arrivedWhileLoading.keys()]) {
     if (isTaskKey(key, taskId)) arrivedWhileLoading.delete(key);
@@ -691,7 +699,6 @@ function clearTaskMaps(taskId: string, clearStreaming = false) {
   for (const key of [...positions.keys()]) {
     if (isTaskKey(key, taskId)) positions.delete(key);
   }
-  if (clearStreaming) streamingReply.delete(taskId);
   cancelScheduledChanges(taskId);
   const last = changeRefreshes.get(taskId);
   if (last) last.cache.dropped = true;
@@ -736,6 +743,15 @@ function dropTaskCache(taskId: string) {
   useAgents.setState((s) => withoutTaskCache(s, taskId) ?? s);
 }
 
+function closeTaskTabs(taskId: string) {
+  const editors = editorService();
+  const close = editors.closeInput;
+  if (!close) return;
+  const closeChanges = editors.openTabs?.().some((t) => t.input.key === changesKey(taskId));
+  const first = close(sessionKey(taskId));
+  if (closeChanges) void Promise.resolve(first).then(() => close(changesKey(taskId)));
+}
+
 function isTaskOpenInUi(taskId: string): boolean {
   if (useAgents.getState().docked === taskId) return true;
   return (editorService().openTabs?.() ?? []).some(
@@ -774,7 +790,6 @@ export function releaseClosedTaskCache(taskId: string) {
 export function disconnect() {
   generation++;
   arrivedWhileLoading.clear();
-  streamingReply.clear();
   modelFlights.clear();
   closedTaskMru.length = 0;
   clearChangeRefreshes();
@@ -823,6 +838,14 @@ function onEvent(e: AgentEvent) {
       else if (prev?.unread && !e.task.unread && isBusy(e.task.status)) setUnread(e.task.id, false, false);
       if (e.task.status === "archived") {
         setUnread(e.task.id, false, false);
+        if (prev && prev.status !== "archived") {
+          const patch: Partial<AgentsState> = {};
+          if (s.docked === e.task.id) patch.docked = null;
+          if (s.lastTask === e.task.id) patch.lastTask = null;
+          if (s.lastComposer === e.task.id) patch.lastComposer = HOME;
+          if (Object.keys(patch).length) useAgents.setState(patch);
+          closeTaskTabs(e.task.id);
+        }
         if (prev?.status !== "archived" && !isTaskOpenInUi(e.task.id)) dropTaskCache(e.task.id);
       }
       if (prev?.status !== e.task.status && !isBusy(e.task.status) && e.task.status !== "archived") {
@@ -837,7 +860,7 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "removed": {
-      clearTaskMaps(e.id, true);
+      clearTaskMaps(e.id);
       const tasks = new Map(s.tasks);
       tasks.delete(e.id);
       const composers = new Map(s.composers);
@@ -855,10 +878,12 @@ function onEvent(e: AgentEvent) {
         ...withoutTaskCache(s, e.id),
         organize,
         ...(s.docked === e.id ? { docked: null } : {}),
+        ...(s.lastTask === e.id ? { lastTask: null } : {}),
+        ...(s.lastComposer === e.id ? { lastComposer: HOME } : {}),
       });
       clearAgentTaskFontZoom(sessionKey(e.id));
       clearDismissedAssets(e.id);
-      void editorService().closeInput?.(sessionKey(e.id));
+      closeTaskTabs(e.id);
       break;
     }
     case "truncated": {
@@ -885,30 +910,13 @@ function onEvent(e: AgentEvent) {
       break;
     }
     case "entry": {
-      if (
-        !e.subagent &&
-        ((e.entry.type === "agent" && e.entry.text.trim()) ||
-          e.entry.type === "error" ||
-          (e.entry.type === "permission" && e.entry.chosen === null))
-      ) {
-        markUnread(e.task);
-      }
-      if (!e.subagent) streamingReply.set(e.task, { index: e.index, reply: e.entry.type === "agent" });
       onEntryEvent(s, e);
       if (e.entry.type === "tool" && e.entry.status === "completed" && e.entry.diffs.length) {
         scheduleChanges(e.task);
       }
       break;
     }
-    case "append": {
-      if (!e.subagent && e.text.trim()) {
-        const shown = s.entries.get(entriesKey(e.task, null))?.[e.index];
-        const streaming = streamingReply.get(e.task);
-        if (shown ? shown.type === "agent" : streaming?.index === e.index && streaming.reply) markUnread(e.task);
-      }
-      onEntryEvent(s, e);
-      break;
-    }
+    case "append":
     case "toolOutput": {
       onEntryEvent(s, e);
       break;
@@ -1233,10 +1241,11 @@ export function setSessionLocation(location: SessionLocation) {
   const active = editorService().activeInput?.();
   const activeTask = active?.kind === SESSION_KIND ? (active.data as { task: string }).task : null;
   const home = s.homeOpen || active?.kind === HOME_KIND;
+  const lastTask = s.lastTask ? s.tasks.get(s.lastTask) : undefined;
   const task =
     s.docked ??
     activeTask ??
-    (s.lastTask && s.tasks.has(s.lastTask) ? s.lastTask : null) ??
+    (lastTask && lastTask.status !== "archived" ? lastTask.id : null) ??
     [...s.tasks.values()]
       .filter((t) => t.status !== "archived")
       .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0))[0]?.id;
@@ -1787,10 +1796,7 @@ export async function forkTask(task: string, turns: number | null): Promise<stri
 /** Puts a message back in the task's composer, above anything typed meanwhile. */
 function restoreComposer(task: string, text: string, images: AgentImage[]) {
   const current = composerDraft(task);
-  updateComposer(task, {
-    text: current.text ? `${text}\n${current.text}` : text,
-    images: [...images, ...current.images],
-  });
+  updateComposer(task, prependImagePrompt(current, { text, images }));
   focusComposer(task);
 }
 
@@ -1896,9 +1902,8 @@ export async function editQueued(task: string, queued: string): Promise<void> {
     return isMentioned(item.prompt.text, rel) ? { path, rel } : { path, rel: basename(path), attached: true };
   });
   updateComposer(task, {
-    text: current.text ? `${item.prompt.text}\n${current.text}` : item.prompt.text,
+    ...prependImagePrompt(current, item.prompt),
     files: [...files, ...current.files],
-    images: [...item.prompt.images, ...current.images],
   });
 }
 
@@ -1963,26 +1968,31 @@ export async function setTaskMemoryOverrides(task: string, overrides: AgentMemor
 /** The composer the user is looking at: the Agents surface on show, else the one typed in last. */
 function activeComposerKey(): string {
   const s = useAgents.getState();
+  const editableTask = (id: unknown): id is string => {
+    if (typeof id !== "string") return false;
+    const task = s.tasks.get(id);
+    return !!task && task.status !== "archived";
+  };
   // The tool window shows one conversation at a time; its inline New Task page wins.
   if (s.sessionLocation === "toolWindow") {
     if (s.homeOpen) return HOME;
-    if (s.docked && s.tasks.has(s.docked)) return s.docked;
+    if (editableTask(s.docked)) return s.docked;
   }
   const active = editorService().activeInput?.();
   if (active?.kind === HOME_KIND) return HOME;
   if (active?.kind === SESSION_KIND) {
     const task = (active.data as { task?: unknown } | undefined)?.task;
-    if (typeof task === "string" && s.tasks.has(task)) return task;
+    if (editableTask(task)) return task;
   }
   // No agent tab has focus (the Project view has it): the one used last wins.
   for (const tab of editorService().openTabs?.() ?? []) {
     if (tab.input.kind === HOME_KIND) return HOME;
     if (tab.input.kind === SESSION_KIND) {
       const task = (tab.input.data as { task?: unknown } | undefined)?.task;
-      if (typeof task === "string" && s.tasks.has(task)) return task;
+      if (editableTask(task)) return task;
     }
   }
-  return s.lastComposer !== HOME && s.tasks.has(s.lastComposer) ? s.lastComposer : HOME;
+  return s.lastComposer !== HOME && editableTask(s.lastComposer) ? s.lastComposer : HOME;
 }
 
 /** The project a New Task started now would run in (the New Task page's project picker). */

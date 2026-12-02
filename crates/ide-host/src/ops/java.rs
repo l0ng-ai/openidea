@@ -335,6 +335,7 @@ impl ServiceBuild<'_> {
             jar: &jar,
             jar_version: &version,
             local_repo: ide_sdk::apply::maven_local_repository(root, settings),
+            ignored_maven_compile_goals: &settings.languages.java.maven.ignored_compile_goals,
             service: self.service,
             jdk: &jdk,
         };

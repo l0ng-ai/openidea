@@ -513,6 +513,10 @@ const richCopy = (byDefault: boolean) =>
 const richCopyByDefault = richCopy(true);
 const plainCopyByDefault = richCopy(false);
 
+export function richTextCopyExtension(byDefault: boolean): Extension {
+  return byDefault ? richCopyByDefault : plainCopyByDefault;
+}
+
 // --- caret / scrolling / mouse ----------------------------------------------
 
 /**
@@ -690,6 +694,7 @@ const LINKED_TAG_LANGUAGES = new Set([
   "django-html",
   "jinja-html",
   "astro",
+  "razor",
   "typescriptreact",
   "javascriptreact",
 ]);
@@ -915,7 +920,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (g.caretScroll === "center") out.push(centerCaret);
   // Before rich-text copy: record selections, but own no-selection line copies and cuts.
   out.push(clipboardHistoryExtension(k));
-  out.push(g.richTextCopy ? richCopyByDefault : plainCopyByDefault);
+  out.push(richTextCopyExtension(g.richTextCopy));
   if (!g.highlightModifiedLines || !g.highlightModifiedLinesInScrollbar)
     out.push(
       changeMarkerDisplay.of({
@@ -943,7 +948,7 @@ export function prefsExtension(o: PrefsOptions): Extension {
   if (!o.readOnly && k.semicolonAtStatementEnd) out.push(semicolonAtStatementEnd(o.language));
   // Simultaneous `<tag></tag>` editing, from the syntax tree: every mode whose outer
   // parser is `@lezer/html` — plain HTML plus the HTML-based modes (Vue SFCs, Angular
-  // templates, JSP, Django and Astro; Angular templates carry the `html` backend id),
+  // templates, JSP, Django, Razor and Astro; Angular templates carry the `html` backend id),
   // and JSX / TSX. ERB is token-based (no syntax tree), so it stays out.
   if (!o.readOnly && k.simultaneousTagEditing && LINKED_TAG_LANGUAGES.has(o.language ?? "")) out.push(linkedTags);
   if (o.commentStyle) out.push(lineCommentStyle.of(o.commentStyle));
