@@ -326,13 +326,11 @@ pub async fn run_start(
     let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
         let _ = on_output.send(chunk);
     });
-    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let operation = config.extras.params.get("plugin.operation").cloned();
     let mut config = config;
-    let agent = match host.project(window) {
-        Ok(project) => host.mcp_agent_runs.launch(&project.root, window, &mut config),
-        Err(_) => None,
-    };
+    let project = host.project(window)?;
+    let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,

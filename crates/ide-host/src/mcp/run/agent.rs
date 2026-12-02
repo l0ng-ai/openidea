@@ -9,7 +9,8 @@
 
 use super::output::{TRUNCATED_MARKER, temp_output_file};
 use crate::ops::Emit;
-use ide_core::{IdeEvent, IdeResult, RunId, SharedSink};
+use ide_core::event::McpAgentRunTarget;
+use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use ide_run::{OutputChunk, RunConfig, RunInfo};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
@@ -20,6 +21,8 @@ use std::time::SystemTime;
 
 /// Run configuration parameter naming the agent tab a start belongs to.
 pub const AGENT_PARAM: &str = "mcp.agentRun";
+/// Run configuration parameter containing the serialized execution target.
+pub const TARGET_PARAM: &str = "mcp.agentTarget";
 /// Run configuration parameter with Settings › Tools › Terminal › Shell path (may be empty).
 pub const SHELL_PARAM: &str = "mcp.agentShell";
 /// What every agent tab's name starts with.
@@ -27,6 +30,21 @@ pub const NAME_PREFIX: &str = "_agent_";
 const MAX_NAME_LENGTH: usize = 64;
 /// How much of the log a wait for a pattern reads at a time.
 const SCAN_CHUNK: usize = 4 << 20;
+
+#[derive(Clone)]
+pub(crate) enum Execution {
+    Host,
+    Container { id: String, config: PathBuf, argv: Vec<String> },
+}
+
+impl Execution {
+    pub(crate) fn target(&self) -> McpAgentRunTarget {
+        match self {
+            Self::Host => McpAgentRunTarget::Host,
+            Self::Container { id, .. } => McpAgentRunTarget::Container { id: id.clone() },
+        }
+    }
+}
 
 /// The tab name for what an agent asked for: trimmed, with [`NAME_PREFIX`] once.
 pub fn tab_name(raw: &str) -> IdeResult<String> {
@@ -58,10 +76,7 @@ impl AgentRuns {
     }
 
     /// The tab for the agent's next start of `name`: refused while its process runs, since
-    /// only an explicit `stop_run` may end it. `argv` is the program and arguments to start
-    /// instead of `command` in the shell (`command` is then only what the tab shows); it is
-    /// replaced at every start, so a later shell command of the tab runs in the shell again.
-    /// It applies to the start of exactly this `command`: see [`AgentRuns::launch`].
+    /// only an explicit `stop_run` may end it. The execution applies to exactly this command.
     pub(crate) fn prepare(
         &self,
         root: &Path,
@@ -69,7 +84,7 @@ impl AgentRuns {
         name: &str,
         command: &str,
         cwd: &str,
-        argv: Option<Vec<String>>,
+        execution: Execution,
     ) -> Result<Arc<AgentRun>, Arc<AgentRun>> {
         let mut runs = self.0.lock();
         let run = match runs.iter().find(|r| r.root == root && r.name == name) {
@@ -82,15 +97,15 @@ impl AgentRuns {
         };
         drop(runs);
         let mut s = run.state.lock();
-        if s.running() {
+        if s.running() || s.agent_start {
             drop(s);
             return Err(run);
         }
         *run.window.lock() = window.to_owned();
-        s.previous = Some(Previous { command: s.command.clone(), cwd: s.cwd.clone(), argv: s.argv.clone() });
+        s.previous = Some(Previous { command: s.command.clone(), cwd: s.cwd.clone(), execution: s.execution.clone() });
         s.command = command.to_owned();
         s.cwd = cwd.to_owned();
-        s.argv = argv.filter(|a| !a.is_empty()).map(|a| (command.to_owned(), a));
+        s.execution = execution;
         s.agent_start = true;
         s.start_error = None;
         s.closed_at = None;
@@ -101,14 +116,14 @@ impl AgentRuns {
     }
 
     /// The agent's start did not reach the Run tool window: a tab that never ran is dropped, and
-    /// one that did keeps the command (and argv) its window still has the configuration of.
+    /// one that did keeps the command and execution its window still has the configuration of.
     pub(crate) fn abandon(&self, run: &Arc<AgentRun>) {
         let never_ran = {
             let mut s = run.state.lock();
             if std::mem::take(&mut s.agent_start)
-                && let Some(Previous { command, cwd, argv }) = s.previous.take()
+                && let Some(Previous { command, cwd, execution }) = s.previous.take()
             {
-                (s.command, s.cwd, s.argv) = (command, cwd, argv);
+                (s.command, s.cwd, s.execution) = (command, cwd, execution);
             }
             s.process.is_none()
         };
@@ -120,36 +135,59 @@ impl AgentRuns {
 
     /// Called for every run start: for a start of an agent tab, turns its command line into
     /// the shell's invocation and opens a new process record.
-    pub(crate) fn launch(&self, root: &Path, window: &str, config: &mut RunConfig) -> Option<Launch> {
-        let name = config.extras.params.get(AGENT_PARAM).cloned()?;
+    pub(crate) fn launch(&self, root: &Path, window: &str, config: &mut RunConfig) -> IdeResult<Option<Launch>> {
+        let unavailable = || IdeError::invalid("the approved agent run target is unavailable; start a new MCP run");
+        let Some(name) = config.extras.params.get(AGENT_PARAM) else {
+            if config.id.starts_with("mcp-agent:") || config.extras.params.contains_key(TARGET_PARAM) {
+                return Err(unavailable());
+            }
+            return Ok(None);
+        };
+        let target: McpAgentRunTarget = config
+            .extras
+            .params
+            .get(TARGET_PARAM)
+            .and_then(|target| serde_json::from_str(target).ok())
+            .ok_or_else(unavailable)?;
         let line = config.command.clone();
         let cwd = config.cwd.as_deref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let run = {
             let mut runs = self.0.lock();
-            match runs.iter().find(|r| r.root == root && r.name == name) {
+            match runs.iter().find(|r| r.root == root && r.name == *name) {
                 Some(run) => run.clone(),
-                None => {
-                    let run = Arc::new(AgentRun::new(root, &name, &line, &cwd));
+                None if target == McpAgentRunTarget::Host => {
+                    let run = Arc::new(AgentRun::new(root, name, &line, &cwd));
                     runs.push(run.clone());
                     run
                 }
+                None => return Err(unavailable()),
             }
         };
-        *run.window.lock() = window.to_owned();
-        // The argv belongs to the command line it was prepared with; a start of another line (a
-        // rerun of the window's older configuration) runs that line in the shell.
-        let argv = run.state.lock().argv.clone().filter(|(shown, _)| *shown == line).map(|(_, argv)| argv);
-        let (program, args) = match argv.as_deref() {
-            Some([program, args @ ..]) => (program.clone(), args.to_vec()),
-            _ => shell_invocation(config.extras.params.get(SHELL_PARAM).map(String::as_str), &line),
+        let mut state = run.state.lock();
+        if state.execution.target() != target || state.running() {
+            return Err(unavailable());
+        }
+        let (program, args) = match &state.execution {
+            Execution::Host => shell_invocation(config.extras.params.get(SHELL_PARAM).map(String::as_str), &line),
+            Execution::Container { config, argv, .. } => {
+                if state.command != line {
+                    return Err(unavailable());
+                }
+                crate::mcp::tool::ensure_inside(root, config)?;
+                let (program, args) = argv.split_first().ok_or_else(unavailable)?;
+                (program.clone(), args.to_vec())
+            }
         };
         config.command = program;
         config.args = args;
         config.extras.target = Some(String::new());
         // Pipes: the Run tool window's console shows the output and sends the user's input lines.
         config.extras.emulate_terminal = false;
-        let generation = run.begin(&line);
-        Some(Launch { run, generation })
+        *run.window.lock() = window.to_owned();
+        let generation = state.begin(&line);
+        drop(state);
+        run.changed.notify_waiters();
+        Ok(Some(Launch { run, generation }))
     }
 
     fn by_process(&self, id: RunId) -> Option<Arc<AgentRun>> {
@@ -274,15 +312,13 @@ struct Process {
 struct Previous {
     command: String,
     cwd: String,
-    argv: Option<(String, Vec<String>)>,
+    execution: Execution,
 }
 
 struct State {
     command: String,
     cwd: String,
-    /// The program and arguments the tab starts instead of the shell line, with the `command`
-    /// they were prepared for.
-    argv: Option<(String, Vec<String>)>,
+    execution: Execution,
     /// What the tab was before the agent's pending start, for [`AgentRuns::abandon`].
     previous: Option<Previous>,
     log: Option<(PathBuf, std::fs::File)>,
@@ -306,6 +342,32 @@ struct State {
 impl State {
     fn running(&self) -> bool {
         self.process.as_ref().is_some_and(|p| p.ended.is_none())
+    }
+
+    fn begin(&mut self, line: &str) -> u64 {
+        self.generation += 1;
+        let by = if std::mem::take(&mut self.agent_start) { Actor::Agent } else { Actor::User };
+        let now = SystemTime::now();
+        if by == Actor::User {
+            self.interventions.push((now, Intervention::Rerun));
+        }
+        self.command = line.to_owned();
+        self.previous = None;
+        self.agent_stop = false;
+        self.start_error = None;
+        self.closed_at = None;
+        self.typed.clear();
+        self.escape = Escape::None;
+        self.process = Some(Process {
+            generation: self.generation,
+            run: None,
+            by,
+            started_at: now,
+            offset: self.log_len,
+            ended: None,
+            stopped_by: None,
+        });
+        self.generation
     }
 }
 
@@ -353,7 +415,7 @@ impl AgentRun {
             state: Mutex::new(State {
                 command: command.to_owned(),
                 cwd: cwd.to_owned(),
-                argv: None,
+                execution: Execution::Host,
                 previous: None,
                 log: None,
                 log_len: 0,
@@ -375,28 +437,6 @@ impl AgentRun {
 
     pub fn window(&self) -> String {
         self.window.lock().clone()
-    }
-
-    fn begin(&self, line: &str) -> u64 {
-        let mut s = self.state.lock();
-        s.generation += 1;
-        let generation = s.generation;
-        let by = if std::mem::take(&mut s.agent_start) { Actor::Agent } else { Actor::User };
-        let now = SystemTime::now();
-        if by == Actor::User {
-            s.interventions.push((now, Intervention::Rerun));
-        }
-        s.command = line.to_owned();
-        s.agent_stop = false;
-        s.start_error = None;
-        s.closed_at = None;
-        s.typed.clear();
-        s.escape = Escape::None;
-        let offset = s.log_len;
-        s.process = Some(Process { generation, run: None, by, started_at: now, offset, ended: None, stopped_by: None });
-        drop(s);
-        self.changed.notify_waiters();
-        generation
     }
 
     fn output(&self, text: &str) {
@@ -903,7 +943,7 @@ mod tests {
         run.take_interventions().iter().map(|v| v["message"].as_str().unwrap().to_owned()).collect()
     }
 
-    fn agent_config(line: &str) -> RunConfig {
+    fn agent_config(line: &str, target: McpAgentRunTarget) -> RunConfig {
         let mut config = RunConfig {
             id: "mcp-agent:x".into(),
             name: "x".into(),
@@ -920,66 +960,90 @@ mod tests {
         };
         config.extras.params.insert(AGENT_PARAM.into(), "_agent_x".into());
         config.extras.params.insert(SHELL_PARAM.into(), "/bin/sh".into());
+        config.extras.params.insert(TARGET_PARAM.into(), serde_json::to_string(&target).unwrap());
         config
     }
 
+    fn container_execution(root: &Path, id: &str) -> Execution {
+        Execution::Container {
+            id: id.to_owned(),
+            config: root.join(".devcontainer.json"),
+            argv: ["devcontainer", "exec", "--container-id", id, "sh", "-c", "echo 'a b'"].map(str::to_owned).to_vec(),
+        }
+    }
+
     #[test]
-    fn a_tab_starts_its_argv_until_the_next_command_replaces_it() {
+    fn reruns_keep_the_approved_container_and_refuse_missing_or_changed_targets() {
         let runs = AgentRuns::default();
-        let root = Path::new("/p");
-        let argv = ["devcontainer", "exec", "sh", "-c", "echo 'a b'"].map(str::to_owned).to_vec();
-        let run = runs.prepare(root, "main", "_agent_x", "in the container: echo", "", Some(argv)).ok().unwrap();
-        let mut config = agent_config("in the container: echo");
-        runs.launch(root, "main", &mut config).unwrap();
-        assert_eq!(
-            (config.command.as_str(), config.args.as_slice()),
-            ("devcontainer", &["exec", "sh", "-c", "echo 'a b'"].map(String::from)[..])
-        );
-        // The user's rerun starts the same.
-        let mut again = agent_config("in the container: echo");
-        runs.launch(root, "main", &mut again).unwrap();
-        assert_eq!(again.command, "devcontainer");
-        let generation = run.state.lock().generation;
-        run.exited(generation, Some(0));
-        runs.prepare(root, "main", "_agent_x", "ls", "", None).ok().unwrap();
-        let mut shell = agent_config("ls");
-        runs.launch(root, "main", &mut shell).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = "a".repeat(64);
+        let execution = container_execution(root, &id);
+        let line = "in the container: echo";
+        let saved = agent_config(line, execution.target());
+        let approve = |execution| runs.prepare(root, "main", "_agent_x", line, "", execution).ok().unwrap();
+        let run = approve(execution);
+        for _ in 0..2 {
+            let mut config = saved.clone();
+            let launch = runs.launch(root, "main", &mut config).unwrap().unwrap();
+            assert_eq!(config.command, "devcontainer");
+            assert_eq!(config.args, ["exec", "--container-id", &id, "sh", "-c", "echo 'a b'"]);
+            run.exited(launch.generation, Some(0));
+        }
+        let mut missing = saved.clone();
+        missing.extras.params.remove(TARGET_PARAM);
+        assert!(runs.launch(root, "main", &mut missing).is_err());
+        missing.extras.params.remove(AGENT_PARAM);
+        assert!(runs.launch(root, "main", &mut missing).is_err());
+        let mut other_line = saved.clone();
+        other_line.command = "something else".into();
+        assert!(runs.launch(root, "main", &mut other_line).is_err());
+        let mut wrong_kind = agent_config(line, McpAgentRunTarget::Host);
+        assert!(runs.launch(root, "main", &mut wrong_kind).is_err());
+        approve(container_execution(root, &"b".repeat(64)));
+        assert!(runs.launch(root, "main", &mut saved.clone()).is_err());
+        runs.abandon(&run);
+        runs.forget_window("main");
+        assert!(runs.launch(root, "main", &mut saved.clone()).is_err());
+
+        runs.prepare(root, "main", "_agent_x", "ls", "", Execution::Host).ok().unwrap();
+        assert!(runs.launch(root, "main", &mut saved.clone()).is_err());
+        let mut shell = agent_config("ls", McpAgentRunTarget::Host);
+        runs.launch(root, "main", &mut shell).unwrap().unwrap();
         assert_eq!((shell.command.as_str(), shell.args.last().map(String::as_str)), ("/bin/sh", Some("ls")));
     }
 
     #[test]
     fn an_abandoned_start_leaves_the_tab_as_its_window_knows_it() {
         let runs = AgentRuns::default();
-        let root = Path::new("/p");
-        let argv = ["devcontainer", "exec", "sh", "-c", "ls"].map(str::to_owned).to_vec();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let execution = container_execution(root, &"a".repeat(64));
+        let target = execution.target();
         let finish = |run: &AgentRun| {
             let generation = run.state.lock().generation;
             run.exited(generation, Some(0));
         };
         // A shell command, then a dev container one whose start never reaches the window: a
         // rerun of the shell configuration still runs in the shell.
-        let run = runs.prepare(root, "main", "_agent_x", "ls", "", None).ok().unwrap();
-        runs.launch(root, "main", &mut agent_config("ls")).unwrap();
+        let run = runs.prepare(root, "main", "_agent_x", "ls", "", Execution::Host).ok().unwrap();
+        runs.launch(root, "main", &mut agent_config("ls", McpAgentRunTarget::Host)).unwrap().unwrap();
         finish(&run);
-        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", Some(argv.clone())).ok().unwrap();
+        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", execution.clone()).ok().unwrap();
         runs.abandon(&run);
-        let mut rerun = agent_config("ls");
-        runs.launch(root, "main", &mut rerun).unwrap();
+        let mut rerun = agent_config("ls", McpAgentRunTarget::Host);
+        runs.launch(root, "main", &mut rerun).unwrap().unwrap();
         assert_eq!(rerun.command, "/bin/sh");
         finish(&run);
         // And the other way round: the dev container configuration keeps its argv.
-        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", Some(argv)).ok().unwrap();
-        runs.launch(root, "main", &mut agent_config("in the container: ls")).unwrap();
+        runs.prepare(root, "main", "_agent_x", "in the container: ls", "", execution).ok().unwrap();
+        runs.launch(root, "main", &mut agent_config("in the container: ls", target.clone())).unwrap().unwrap();
         finish(&run);
-        runs.prepare(root, "main", "_agent_x", "pwd", "", None).ok().unwrap();
+        runs.prepare(root, "main", "_agent_x", "pwd", "", Execution::Host).ok().unwrap();
         runs.abandon(&run);
-        let mut rerun = agent_config("in the container: ls");
-        runs.launch(root, "main", &mut rerun).unwrap();
-        assert_eq!((rerun.command.as_str(), rerun.args.len()), ("devcontainer", 4));
-        // A line that is not the one the argv was prepared for never starts it.
-        let mut other = agent_config("something else");
-        runs.launch(root, "main", &mut other).unwrap();
-        assert_eq!(other.command, "/bin/sh");
+        let mut rerun = agent_config("in the container: ls", target);
+        runs.launch(root, "main", &mut rerun).unwrap().unwrap();
+        assert_eq!(rerun.command, "devcontainer");
     }
 
     #[test]
@@ -1006,11 +1070,11 @@ mod tests {
     fn starts_that_the_agent_did_not_ask_for_are_reruns() {
         let run = run();
         run.state.lock().agent_start = true;
-        let first = run.begin("echo");
+        let first = run.state.lock().begin("echo");
         assert!(messages(&run).is_empty());
         run.exited(first, Some(0));
         assert_eq!(run.status()["state"], "succeeded");
-        run.begin("echo");
+        run.state.lock().begin("echo");
         let told = messages(&run);
         assert_eq!(told.len(), 1);
         assert!(told[0].starts_with("The user reran this command at "), "{told:?}");
@@ -1021,7 +1085,7 @@ mod tests {
     fn stops_are_the_agents_only_when_it_asked() {
         let run = run();
         run.state.lock().agent_start = true;
-        let generation = run.begin("sleep 9");
+        let generation = run.state.lock().begin("sleep 9");
         run.state.lock().process.as_mut().unwrap().run = Some(RunId(7));
         run.stopping(RunId(7));
         run.stopping(RunId(7));
@@ -1030,7 +1094,7 @@ mod tests {
         assert_eq!(run.status()["state"], "stoppedByUser");
 
         run.state.lock().agent_start = true;
-        let generation = run.begin("sleep 9");
+        let generation = run.state.lock().begin("sleep 9");
         run.state.lock().process.as_mut().unwrap().run = Some(RunId(8));
         run.agent_stopping();
         run.stopping(RunId(8));
@@ -1042,12 +1106,12 @@ mod tests {
     fn faults_are_crashes_and_other_codes_failures() {
         let run = run();
         for (code, state) in [(1, "failed"), (130, "failed")] {
-            let generation = run.begin("x");
+            let generation = run.state.lock().begin("x");
             run.exited(generation, Some(code));
             assert_eq!(run.status()["state"], state, "{code}");
         }
         if cfg!(unix) {
-            let generation = run.begin("x");
+            let generation = run.state.lock().begin("x");
             run.exited(generation, Some(139));
             let status = run.status();
             assert_eq!(status["state"], "crashed");
@@ -1058,7 +1122,7 @@ mod tests {
     #[test]
     fn reads_whole_characters_and_tails_lines() {
         let run = run();
-        run.begin("x");
+        run.state.lock().begin("x");
         run.output("one\n");
         run.output("twö\nthree\n");
         // `ö` is bytes 6..8: a cut inside it moves to the character's end or start.

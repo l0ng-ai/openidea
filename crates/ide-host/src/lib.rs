@@ -92,6 +92,7 @@ impl HostConfig {
 }
 
 pub struct Host {
+    pub(crate) local_desktop: bool,
     local_database_tunnels: bool,
     /// Finders of non-Git working copies ([`Host::with_vcs_provider`]); Git is built in.
     pub(crate) vcs_providers: Vec<Arc<dyn ide_vcs::BackendProvider>>,
@@ -215,6 +216,12 @@ impl Host {
         windows
     }
 
+    /// Enables tools that control services on the local desktop.
+    pub fn with_local_desktop(mut self) -> Self {
+        self.local_desktop = true;
+        self
+    }
+
     /// Enables user-approved database helper processes on the local desktop.
     pub fn with_local_database_tunnels(mut self) -> Self {
         self.local_database_tunnels = true;
@@ -265,6 +272,7 @@ impl Host {
         let automations = automations::AutomationService::new(&data_dir, boot_override);
         let host = Self {
             plugin_host: RwLock::default(),
+            local_desktop: false,
             local_database_tunnels: false,
             vcs_providers: Vec::new(),
             subversion: None,

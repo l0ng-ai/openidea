@@ -137,7 +137,7 @@ Plugins can add more tools; they appear in the same list. A plugin tool marked a
 
 ## Dev containers
 
-Five tools work on the project's [dev container](/en/guide/remote/containers) from the desktop. `devcontainer_status` and `devcontainer_logs` only read Docker's state and are available in every project. `devcontainer_up`, `devcontainer_exec` and `devcontainer_stop` need a trusted project and ask first, unless brave mode is on.
+Five tools work on the project's [dev container](/en/guide/remote/containers) from the local desktop. `devcontainer_status` and `devcontainer_logs` only read Docker's state and are available for any local project. `devcontainer_up`, `devcontainer_exec` and `devcontainer_stop` need a trusted project and ask first, unless brave mode is on.
 
 - `devcontainer_status` lists the project's `devcontainer.json` files and its containers with their state, image and ports, and says whether Docker and the Dev Containers CLI are ready.
 - `devcontainer_logs` returns the last lines of a container's log (200 by default, at most 5000).
@@ -150,6 +150,7 @@ Five tools work on the project's [dev container](/en/guide/remote/containers) fr
 **Requirements.** The tools need Docker with a daemon on this computer and the Dev Containers CLI, which you install in **Settings › Languages & Frameworks › Language Servers**. Without them, `devcontainer_status` still answers and says what is missing; the other tools fail with that reason.
 
 - `devcontainer_up` with `rebuild` and `devcontainer_stop` refuse a container that a window is opened in.
+- A Run tab rerun uses the original `devcontainer_exec` container ID. To run the command in a replacement container, call `devcontainer_exec` again.
 - Stopping the `devcontainer_exec` tab ends the CLI. A process it started in the container may keep running there, because Docker does not stop it when the client goes away.
 - Background projects can use every dev container tool except `devcontainer_exec`.
 

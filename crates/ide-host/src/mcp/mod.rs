@@ -28,7 +28,7 @@ use ide_mcp::{ToolCallError, ToolRegistry};
 pub use reports::{
     FileProblems, FocusedEditor, Reports, mcp_report_problems, mcp_set_focused_editor, mcp_set_open_editors,
 };
-pub use run::agent::{AGENT_PARAM, AgentRun, AgentRuns, NAME_PREFIX, SHELL_PARAM};
+pub use run::agent::{AGENT_PARAM, AgentRun, AgentRuns, NAME_PREFIX, SHELL_PARAM, TARGET_PARAM};
 use serde_json::json;
 pub use service::{McpServerStatus, McpService};
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ impl Registry {
     }
 }
 
-fn tools() -> Vec<tool::Tool> {
+fn tools(local_desktop: bool) -> Vec<tool::Tool> {
     let mut tools = files::tools();
     tools.extend(search::tools());
     tools.extend(editors::tools());
@@ -54,7 +54,9 @@ fn tools() -> Vec<tool::Tool> {
     tools.extend(run::tools());
     tools.extend(vcs::tools());
     tools.extend(http::tools());
-    tools.extend(devcontainer::tools());
+    if local_desktop {
+        tools.extend(devcontainer::tools());
+    }
     tools
 }
 
@@ -65,7 +67,7 @@ fn allowed(tool: &ide_mcp::Tool, trusted: bool) -> bool {
 }
 
 fn tools_for(host: &Host, root: &Path, trusted: bool) -> Vec<ide_mcp::Tool> {
-    let mut all: Vec<_> = tools().into_iter().map(|t| t.metadata).collect();
+    let mut all: Vec<_> = tools(host.local_desktop).into_iter().map(|t| t.metadata).collect();
     if let Some(plugins) = host.plugin_host() {
         all.extend(plugins.mcp_tools(root).into_iter().map(|(_, _, tool)| with_project_path(tool)));
     }
@@ -146,7 +148,7 @@ impl Registry {
         {
             return Some(Found::Plugin { plugins, plugin, tool, metadata });
         }
-        tools().into_iter().find(|t| t.metadata.name == name).map(Found::Builtin)
+        tools(self.0.local_desktop).into_iter().find(|t| t.metadata.name == name).map(Found::Builtin)
     }
 
     /// Whether the tools listed for `root` include those that write and run. Opens nothing:
@@ -309,7 +311,7 @@ impl Registry {
 mod tests {
     #[test]
     fn restricted_mode_excludes_execution_tools() {
-        let mut tool = super::tools().remove(0).metadata;
+        let mut tool = super::tools(false).remove(0).metadata;
         assert!(super::allowed(&tool, false));
         tool.read_only = false;
         assert!(!super::allowed(&tool, false));

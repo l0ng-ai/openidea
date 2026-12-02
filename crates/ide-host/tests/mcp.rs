@@ -19,6 +19,10 @@ struct Harness {
 }
 impl Harness {
     fn new() -> Self {
+        Self::for_host(true)
+    }
+
+    fn for_host(local_desktop: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -29,14 +33,15 @@ impl Harness {
         std::fs::write(root.join(".gitignore"), "ignored/\n").unwrap();
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = events.clone();
-        let host = Arc::new(Host::new(HostConfig {
+        let host = Host::new(HostConfig {
             sink_for: Box::new(move |window| {
                 let (window, events) = (window.to_owned(), sink.clone());
                 Arc::new(move |e| events.lock().unwrap().push((window.clone(), e)))
             }),
             local_data_dir: tmp.path().join("local"),
             ..common::host_config(tmp.path())
-        }));
+        });
+        let host = Arc::new(if local_desktop { host.with_local_desktop() } else { host });
         host.open_project("main", &root).unwrap();
         Self { host, root, tmp, events }
     }
@@ -1120,11 +1125,13 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
             let request = events.lock().unwrap().iter().find_map(|(_, e)| match e {
                 IdeEvent::McpRequest {
                     id,
-                    request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env },
-                } if !handled.contains(id) => Some((*id, name.clone(), command.clone(), cwd.clone(), env.clone())),
+                    request: ide_core::event::McpUiRequest::AgentRun { name, command, cwd, env, target },
+                } if !handled.contains(id) => {
+                    Some((*id, name.clone(), command.clone(), cwd.clone(), env.clone(), target.clone()))
+                }
                 _ => None,
             });
-            let Some((id, name, command, cwd, env)) = request else {
+            let Some((id, name, command, cwd, env, target)) = request else {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                 continue;
             };
@@ -1144,6 +1151,7 @@ fn run_tool_window(h: &Harness) -> Arc<std::sync::Mutex<Vec<ide_run::RunConfig>>
                 extras: Default::default(),
             };
             config.extras.params.insert(ide_host::mcp::AGENT_PARAM.into(), name);
+            config.extras.params.insert(ide_host::mcp::TARGET_PARAM.into(), serde_json::to_string(&target).unwrap());
             config.extras.target = Some(String::new());
             out.lock().unwrap().push(config.clone());
             let result =
@@ -2527,6 +2535,20 @@ fn dev_container_tools(tools: Vec<ide_mcp::Tool>) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn server_hosts_neither_list_nor_dispatch_dev_container_tools() {
+    let h = Harness::for_host(false);
+    h.trust().await;
+    let registry = Registry::new(h.host.clone());
+    let tools = registry.tools(&h.root).unwrap();
+    assert!(tools.iter().any(|t| t.name == "run_command"));
+    assert!(dev_container_tools(tools).is_empty());
+    assert!(dev_container_tools(registry.tools_without_project()).is_empty());
+    for name in DEV_CONTAINER_TOOLS {
+        assert_eq!(h.error(name, json!({})).await, format!("unknown tool: {name}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_untrusted_project_lists_only_the_read_only_dev_container_tools() {
     let h = Harness::new();
     let registry = Registry::new(h.host.clone());
@@ -2597,6 +2619,30 @@ async fn dev_container_arguments_are_checked_before_docker_is_asked() {
     h.host.trust.decide(&inventory, true, false).unwrap();
     let e = h.call_at(&inventory, "devcontainer_exec", json!({"name": "t", "command": "true"})).await.unwrap_err();
     assert!(e.starts_with("devcontainer_exec needs the project open in a window"), "{e}");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn dev_container_configs_cannot_escape_the_project_through_symlinks() {
+    let h = Harness::new();
+    h.trust().await;
+    let outside = h.tmp.path().join("devcontainer.json");
+    std::fs::write(&outside, "{}").unwrap();
+    std::fs::create_dir(h.root.join(".devcontainer")).unwrap();
+    for name in [".devcontainer/devcontainer.json", ".devcontainer.json"] {
+        let link = h.root.join(name);
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        for (tool, args) in [
+            ("devcontainer_status", json!({})),
+            ("devcontainer_status", json!({"config": name})),
+            ("devcontainer_up", json!({})),
+            ("devcontainer_exec", json!({"name": "t", "command": "true"})),
+        ] {
+            let error = h.error(tool, args).await;
+            assert!(error.contains("path is outside the project"), "{tool} ({name}): {error}");
+        }
+        std::fs::remove_file(link).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2676,7 +2722,7 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
         docker_output(&docker, &args).unwrap_or_else(|| panic!("cannot start {name}"))
     };
     let id_a = run(&a, &[&folder_label, &config_label]);
-    let id_b = run(&b, &[]);
+    let id_b = run(&b, &[&folder_label]);
 
     let status = h.json("devcontainer_status", json!({})).await;
     assert_eq!(status["docker"], "ready", "{status}");
