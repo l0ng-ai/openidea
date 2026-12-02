@@ -511,6 +511,10 @@ export const EditorShownProvider = EditorShown.Provider;
 /** Whether this editor tab is the one its pane shows (a `keepAlive` tab stays mounted when it isn't). */
 export const useEditorShown = () => useContext(EditorShown);
 
+const EditorDropHighlight = createContext<EditorDropEdge | "center" | null>(null);
+export const EditorDropHighlightProvider = EditorDropHighlight.Provider;
+export const useEditorDropHighlight = () => useContext(EditorDropHighlight);
+
 const EditorTabId = createContext<string | null>(null);
 export const EditorTabIdProvider = EditorTabId.Provider;
 /** Unique `Tab.id` of the enclosing custom editor tab, or `null` outside an editor pane. */

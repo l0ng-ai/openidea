@@ -1,6 +1,7 @@
 import { ChangeSet, Text } from "@codemirror/state";
 import { Suspense } from "react";
 import { createRoot } from "react-dom/client";
+import editorStyles from "@/editor/core/view/EditorArea.module.css";
 import { useProject } from "@/platform/project";
 import { finishSplash } from "@/platform/splash";
 import { MarkdownPreview } from "./MarkdownEditor";
@@ -10,11 +11,15 @@ import styles from "./Markdown.module.css";
 
 export function bootMarkdownPreview(): void {
   const root = createRoot(document.getElementById("root")!);
+  document.body.dataset.markdownPreview = "";
   let path: string | undefined;
   let text = Text.empty;
   let revision = 0;
   let sync = false;
   let needsContent = true;
+  const dropHighlight = document.createElement("div");
+  dropHighlight.className = editorStyles.dropZone ?? "";
+  dropHighlight.setAttribute("aria-hidden", "true");
 
   const onContentReady = (rendered: Text) => {
     if (!needsContent || rendered !== text) return;
@@ -36,6 +41,21 @@ export function bootMarkdownPreview(): void {
   };
 
   globalThis.openideaReceiveMarkdownPreview = (update: PreviewUpdate) => {
+    if (update.type === "dropHighlight") {
+      if (!update.rect) {
+        dropHighlight.remove();
+        return;
+      }
+      const { top, left, width, height } = update.rect;
+      Object.assign(dropHighlight.style, {
+        position: "fixed",
+        inset: `${top}px auto auto ${left}px`,
+        width: `${width}px`,
+        height: `${height}px`,
+      });
+      if (!dropHighlight.isConnected) document.body.append(dropHighlight);
+      return;
+    }
     if (update.type === "image") {
       finishPreviewImage(update.request, update.data);
       return;

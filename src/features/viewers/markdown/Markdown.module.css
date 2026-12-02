@@ -48,6 +48,7 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  background: var(--bg-editor, var(--bg-app));
 }
 .preview {
   contain: strict;
@@ -702,6 +703,10 @@
   position: fixed;
   inset: 0;
   display: flex;
+}
+
+:root > body[data-markdown-preview] {
+  background: var(--bg-editor, var(--bg-app));
 }
 
 .preview :global([data-equations-pending] [data-math]) {

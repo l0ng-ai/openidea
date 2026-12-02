@@ -7,6 +7,7 @@ import { isSameOrInside } from "@/platform/paths";
 import { imageUrl } from "../previewImages";
 import { subscribeTheme } from "@/platform/themeWatch";
 import { setShownLine } from "@/editor/api";
+import { useEditorDropHighlight } from "@/workbench/contributions";
 import { Spinner } from "@/ui";
 import { navigatePreviewLink } from "./MarkdownEditor";
 import { publishPreviewTop, stepMarkdownPreviewFontZoom, useLiveMarkdown } from "./live";
@@ -23,46 +24,61 @@ import type { PreviewReport } from "./isolatedPreview";
 import styles from "./Markdown.module.css";
 
 const MERMAID_DELAY = 500;
+const LOADING_INDICATOR_DELAY = 750;
 const mermaidFence = /^ {0,3}(?:`{3,}|~{3,})[ \t]*mermaid(?=[ \t\n]|$)/im;
 
 export function IsolatedMarkdownPreview({
   tabId,
   path,
+  filePath = path,
   sync,
   shown,
   onFailure,
 }: {
   tabId: string;
   path: string;
+  filePath?: string;
   sync: boolean;
   shown: boolean;
   onFailure: () => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const dropHighlight = useEditorDropHighlight();
+  const highlighted = useRef(dropHighlight);
   const visibleTab = useRef(shown);
   const syncScroll = useRef(sync);
   const updateVisibility = useRef<(() => void) | null>(null);
-  const previewKey = JSON.stringify([tabId, path]);
+  const previewKey = JSON.stringify([tabId, filePath]);
   const [started, setStarted] = useState(() => shown || hasPreview(previewKey));
   const [displayed, setDisplayed] = useState<string>();
+  const [loading, setLoading] = useState<string>();
   // A background tab opens its WebView on its first visit and then keeps it until closed.
   if (shown && !started) setStarted(true);
   useLayoutEffect(() => {
     visibleTab.current = shown;
     syncScroll.current = sync;
+    highlighted.current = dropHighlight;
     updateVisibility.current?.();
-  }, [shown, sync]);
+  }, [shown, sync, dropHighlight]);
+
+  useEffect(() => {
+    if (!shown || displayed === previewKey) return;
+    const timer = setTimeout(() => setLoading(previewKey), LOADING_INDICATOR_DELAY);
+    return () => clearTimeout(timer);
+  }, [displayed, previewKey, shown]);
 
   useEffect(() => {
     const element = host.current;
     if (!started || !element) return;
-    const surface = openPreview(previewKey);
+    const surface = openPreview(previewKey, element.getBoundingClientRect());
     const { id } = surface;
     let live = true;
+    let nativeReady = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let frame = 0;
     let placeTimer: ReturnType<typeof setTimeout> | undefined;
     let previousBox = "";
+    let previousHighlight = "null";
     const fail = () => {
       if (live) onFailure();
     };
@@ -74,10 +90,32 @@ export function IsolatedMarkdownPreview({
       cancelAnimationFrame(frame);
       clearTimeout(placeTimer);
       frame = 0;
-      if (!live || !surface.ready || !surface.presented) return;
+      if (!live || !nativeReady || !surface.ready || !surface.presented) return;
       const rect = element.getBoundingClientRect();
       const obscured = !visibleTab.current || useContextKeys.getState().popupOpen;
       const visible = !obscured && rect.width > 0 && rect.height > 0;
+      const overlay =
+        visible && highlighted.current
+          ? element.closest('[role="tabpanel"]')?.querySelector("[data-editor-drop-highlight]")?.getBoundingClientRect()
+          : null;
+      const highlight =
+        overlay &&
+        overlay.right > rect.left &&
+        overlay.left < rect.right &&
+        overlay.bottom > rect.top &&
+        overlay.top < rect.bottom
+          ? {
+              top: overlay.top - rect.top,
+              left: overlay.left - rect.left,
+              width: overlay.width,
+              height: overlay.height,
+            }
+          : null;
+      const highlightKey = JSON.stringify(highlight);
+      if (previousHighlight !== highlightKey) {
+        previousHighlight = highlightKey;
+        post({ type: "dropHighlight", rect: highlight });
+      }
       const request = visible
         ? ({
             type: "place",
@@ -149,7 +187,7 @@ export function IsolatedMarkdownPreview({
       post({
         type: "document",
         revision,
-        path,
+        path: filePath,
         sync,
         position,
         ...(changes ? { changes: changes.toJSON() } : { text: text.toString() }),
@@ -186,6 +224,7 @@ export function IsolatedMarkdownPreview({
           surface.waiting = false;
           surface.fences = [];
           previousBox = "";
+          previousHighlight = "null";
           surface.previousPosition = "";
           if (surface.latest) surface.latest = { text: surface.latest.text, changes: null };
           theme();
@@ -221,7 +260,7 @@ export function IsolatedMarkdownPreview({
           void savePreviewDiagram(report.png);
           break;
         case "image": {
-          const root = useProject.getState().project?.root ?? dirname(path);
+          const root = useProject.getState().project?.root ?? dirname(filePath);
           const load = isSameOrInside(report.path, root)
             ? imageUrl(report.path).catch(() => null)
             : Promise.resolve(null);
@@ -253,7 +292,11 @@ export function IsolatedMarkdownPreview({
     resize.observe(element);
     window.addEventListener("resize", schedulePlace);
     window.addEventListener("scroll", schedulePlace, true);
-    void surface.opened.catch(fail);
+    void surface.opened.then(() => {
+      if (!live) return;
+      nativeReady = true;
+      schedulePlace();
+    }, fail);
     const startup = setTimeout(fail, 8000);
     if (surface.ready) {
       clearTimeout(startup);
@@ -276,12 +319,13 @@ export function IsolatedMarkdownPreview({
       clearTimeout(timer);
       cancelAnimationFrame(frame);
       clearTimeout(placeTimer);
+      if (previousHighlight !== "null") post({ type: "dropHighlight", rect: null });
       releasePreview(previewKey, surface);
     };
-  }, [started, path, previewKey, onFailure]);
+  }, [started, path, filePath, previewKey, onFailure]);
   return (
     <div ref={host} className={styles.previewPane}>
-      {displayed !== previewKey && (
+      {shown && loading === previewKey && displayed !== previewKey && (
         <div className={styles.preview}>
           <Spinner label={tx("Loading")} />
         </div>

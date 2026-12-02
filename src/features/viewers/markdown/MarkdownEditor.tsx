@@ -286,7 +286,8 @@ export function MarkdownEditor({
               ) : separate ? (
                 <IsolatedMarkdownPreview
                   tabId={tabId}
-                  path={path}
+                  path={sourcePath}
+                  filePath={path}
                   sync={mode === "split"}
                   shown={shown}
                   onFailure={fallback}

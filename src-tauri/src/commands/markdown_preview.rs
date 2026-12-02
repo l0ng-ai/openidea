@@ -28,7 +28,7 @@ pub fn is_preview(label: &str) -> bool {
 #[serde(tag = "type", rename_all = "camelCase")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "IPC schema is exported on every platform"))]
 pub enum MarkdownPreviewRequest {
-    Open,
+    Open { width: f64, height: f64, background: Option<String> },
     Place { x: f64, y: f64, width: f64, height: f64 },
     Hide,
     Update { payload: String },
@@ -107,15 +107,24 @@ pub async fn markdown_preview(caller: WebviewWindow, id: String, request: Markdo
         }
         let existing = caller.app_handle().get_webview_window(&label);
         match request {
-            MarkdownPreviewRequest::Open => {
+            MarkdownPreviewRequest::Open { width, height, background } => {
                 if existing.is_some() {
                     return Ok(());
                 }
-                preview_builder(&caller, label, format!("globalThis.openideaMarkdownPreviewId = '{id}'"))?
-                    .accept_first_mouse(true)
-                    .build()
-                    .map_err(native_error)?;
-                Ok(())
+                if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+                    return Err(IdeError::invalid("invalid Markdown preview size"));
+                }
+                let mut builder =
+                    preview_builder(&caller, label, format!("globalThis.openideaMarkdownPreviewId = '{id}'"))?
+                        .inner_size(width, height)
+                        .accept_first_mouse(true);
+                if let Some(background) = background {
+                    let color = serde_json::from_value(Value::String(background))
+                        .map_err(|_| IdeError::invalid("invalid Markdown preview background"))?;
+                    builder = builder.background_color(color);
+                }
+                let preview = builder.build().map_err(native_error)?;
+                set_preview_content_alpha(&preview, 0.01).map_err(native_error)
             }
             MarkdownPreviewRequest::Close => {
                 if let Some(renderer) = app.get_webview_window(&renderer_label) {
@@ -148,9 +157,13 @@ pub async fn markdown_preview(caller: WebviewWindow, id: String, request: Markdo
                             NSSize::new(width, height),
                         );
                         window.setFrame_display(frame, false);
-                        if window.parentWindow().is_none() {
+                        let attaching = window.parentWindow().is_none();
+                        if attaching {
                             // Attaching shows the child immediately, so set its frame first.
                             unsafe { parent.addChildWindow_ordered(window, NSWindowOrderingMode::Above) };
+                            if window.contentView().is_some_and(|content| content.alphaValue() < 1.) {
+                                reveal_after_first_paint(&child);
+                            }
                         }
                         // Tauri's show makes the preview the key window and takes focus from the editor.
                         if !window.isVisible() {
@@ -178,6 +191,59 @@ pub async fn markdown_preview(caller: WebviewWindow, id: String, request: Markdo
         let _ = (caller, id, request);
         Err(IdeError::unavailable("isolated Markdown preview is unavailable on this platform"))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn set_preview_content_alpha(preview: &WebviewWindow, alpha: f64) -> tauri::Result<()> {
+    use objc2_app_kit::NSWindow;
+
+    let window = preview.clone();
+    preview.run_on_main_thread(move || {
+        let Ok(ptr) = window.ns_window() else { return };
+        let native = unsafe { &*ptr.cast::<NSWindow>() };
+        // Keep the native background visible while the WebView paints underneath.
+        if let Some(content) = native.contentView() {
+            content.setAlphaValue(alpha);
+        }
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_after_first_paint(preview: &WebviewWindow) {
+    use objc2::{MainThreadMarker, msg_send, sel};
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSError, NSObjectProtocol, NSPoint, NSRect, NSSize};
+    use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
+
+    let window = preview.clone();
+    let _ = crate::macos::with_web_view(preview, move |view| {
+        let Some(main) = MainThreadMarker::new() else { return };
+        let webview = unsafe { &*view.cast::<WKWebView>() };
+        if webview.respondsToSelector(sel!(_doAfterNextPresentationUpdate:)) {
+            let presented = block2::RcBlock::new(move || {
+                let _ = set_preview_content_alpha(&window, 1.);
+            });
+            // A macOS snapshot paints in software and does not wait for the live layer transaction.
+            unsafe {
+                let _: () = msg_send![webview, _doAfterNextPresentationUpdate: &*presented];
+            }
+            return;
+        }
+        let painted = block2::RcBlock::new(move |_: *mut NSImage, _: *mut NSError| {
+            let window = window.clone();
+            // Snapshot completion precedes the window server presenting the updated layer.
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                let _ = set_preview_content_alpha(&window, 1.);
+            });
+        });
+        // A one-point software snapshot is enough to finish layout for the fallback
+        unsafe {
+            let config = WKSnapshotConfiguration::new(main);
+            config.setRect(NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)));
+            webview.takeSnapshotWithConfiguration_completionHandler(Some(&config), &painted);
+        }
+    });
 }
 
 #[cfg(target_os = "macos")]

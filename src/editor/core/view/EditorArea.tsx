@@ -32,6 +32,7 @@ import {
   getFileDecoration,
   prepareMenuGroups,
   textEditorWrapperFor,
+  EditorDropHighlightProvider,
   EditorShownProvider,
   EditorTabIdProvider,
   useContributions,
@@ -485,21 +486,29 @@ function PaneView({ paneId }: { paneId: string }) {
           aria-labelledby={active ? `editor-${paneId}-tab-${active.id}` : undefined}
           ref={contentRef}
         >
-          {kept.map((tab) => (
-            <EditorSurface key={tab.id} tab={tab} shown={tab === active} kept>
-              {isTextInput(tab.input) ? (
-                <PaneContent paneId={paneId} tab={tab} tabsVisible={!hidden} />
-              ) : (
-                <KindEditor tab={tab} />
-              )}
-            </EditorSurface>
-          ))}
-          {!active ? (
-            <EmptyEditor />
-          ) : (
-            !kept.includes(active) && <PaneContent paneId={paneId} tab={active} tabsVisible={!hidden} />
+          <EditorDropHighlightProvider value={dropZone}>
+            {kept.map((tab) => (
+              <EditorSurface key={tab.id} tab={tab} shown={tab === active} kept>
+                {isTextInput(tab.input) ? (
+                  <PaneContent paneId={paneId} tab={tab} tabsVisible={!hidden} />
+                ) : (
+                  <KindEditor tab={tab} />
+                )}
+              </EditorSurface>
+            ))}
+            {!active ? (
+              <EmptyEditor />
+            ) : (
+              !kept.includes(active) && <PaneContent paneId={paneId} tab={active} tabsVisible={!hidden} />
+            )}
+          </EditorDropHighlightProvider>
+          {dropZone && (
+            <div
+              className={clsx(styles.dropZone, styles[`drop-${dropZone}`])}
+              data-editor-drop-highlight
+              aria-hidden="true"
+            />
           )}
-          {dropZone && <div className={clsx(styles.dropZone, styles[`drop-${dropZone}`])} aria-hidden="true" />}
         </div>
         <GroupPanels paneId={paneId} tabId={active && isTextInput(active.input) ? active.id : null} />
       </div>

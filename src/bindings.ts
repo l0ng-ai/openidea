@@ -12764,7 +12764,7 @@ export type MarkdownCommandDirectory =
 
 export type MarkdownPreviewLayout = "sideBySide" | "stacked";
 
-export type MarkdownPreviewRequest = { type: "open" } | { type: "place"; x: number | null; y: number | null; width: number | null; height: number | null } | { type: "hide" } | { type: "update"; payload: string } | { type: "close" } | { type: "report"; payload: string } | { type: "draw"; payload: string } | { type: "drawing"; payload: string };
+export type MarkdownPreviewRequest = { type: "open"; width: number | null; height: number | null; background: string | null } | { type: "place"; x: number | null; y: number | null; width: number | null; height: number | null } | { type: "hide" } | { type: "update"; payload: string } | { type: "close" } | { type: "report"; payload: string } | { type: "draw"; payload: string } | { type: "drawing"; payload: string };
 
 /**  Languages & Frameworks › Markdown. Like IDEA's, it is application-level only. */
 export type MarkdownSettings = {

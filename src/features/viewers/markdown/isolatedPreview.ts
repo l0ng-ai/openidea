@@ -1,4 +1,5 @@
 import type { ChangeSet, Text } from "@codemirror/state";
+import { resolveTokenColor, toHex } from "@/platform/cssColor";
 import { isTauri } from "@/platform/ipc";
 import { guessOs } from "@/platform/platformInfo";
 import { invokeLocal } from "@/platform/tauriCore";
@@ -31,6 +32,7 @@ export type PreviewUpdate =
       changes?: ReturnType<ChangeSet["toJSON"]>;
     }
   | { type: "position"; sync: boolean; position: PreviewPosition }
+  | { type: "dropHighlight"; rect: { top: number; left: number; width: number; height: number } | null }
   | { type: "image"; request: number; data: string | null }
   | { type: "theme"; dataset: Record<string, string | undefined>; style: string; settings: Settings | null };
 
@@ -93,7 +95,7 @@ export function hasPreview(key: string): boolean {
   return surfaces.has(key);
 }
 
-export function openPreview(key: string): PreviewSurface {
+export function openPreview(key: string, { width, height }: DOMRect): PreviewSurface {
   const retained = surfaces.get(key);
   if (retained) {
     clearTimeout(retained.release);
@@ -107,11 +109,17 @@ export function openPreview(key: string): PreviewSurface {
     surface.receive?.(message);
   };
   const id = crypto.randomUUID().replaceAll("-", "");
+  const color = resolveTokenColor("--bg-editor") ?? resolveTokenColor("--bg-app");
   const surface: PreviewSurface = {
     id,
     nextRevision: 0,
     ready: false,
-    opened: previewRequest(id, { type: "open" }),
+    opened: previewRequest(id, {
+      type: "open",
+      width: Math.max(1, width),
+      height: Math.max(1, height),
+      background: color ? toHex(color) : null,
+    }),
     presented: false,
     waiting: false,
     fences: [],
