@@ -205,6 +205,7 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 test_runner: non_empty(c.test_runner),
                 watch: c.watch,
                 executor: None,
+                display: None,
             },
         });
     }
