@@ -155,10 +155,10 @@ function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
   if (isLibraryPath(info.path)) return "library";
-  if (!info.readOnly) return info.large ? "codeInsightDisabled" : null;
-  if (!info.text.length) return "binary";
-  if (info.large) return "tooLarge";
-  return "readOnly";
+  if (info.readOnly && !info.text.length) return "binary";
+  if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
+  if (info.large) return "codeInsightDisabled";
+  return info.readOnly ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */

@@ -174,6 +174,27 @@ describe("DocumentManager + slots", () => {
     expect(heavyExtension(HEAVY_LIMIT + 1)).toEqual([]);
   });
 
+  it.each([
+    [false, "codeInsightDisabled"],
+    [true, "tooLarge"],
+  ] as const)("distinguishes the editing limit from the insight limit (tooLarge=%s)", async (tooLarge, banner) => {
+    const path = "/p/generated.go";
+    const { backend, manager } = setup({ [path]: "package p" });
+    const open = backend.open.bind(backend);
+    vi.spyOn(backend, "open").mockImplementation(async (file) => ({
+      ...(await open(file)),
+      readOnly: true,
+      large: true,
+      tooLarge,
+    }));
+    try {
+      const model = await manager.acquire(path);
+      expect(model.getMeta().banner).toBe(banner);
+    } finally {
+      manager.stop();
+    }
+  });
+
   it.each([false, true])("honours the backend size flag in a read-only virtual document (large=%s)", async (large) => {
     const uri = "git:/project/logic.pb.go";
     const { backend, manager } = setup({ [uri]: "package p" });

@@ -33,6 +33,10 @@ pub struct DocumentInfo {
     /// features such as disabling language servers and folding.
     #[specta(optional)]
     pub large: bool,
+    /// File exceeds the hard editing limit independently of the code insight preference.
+    #[serde(default)]
+    #[specta(optional)]
+    pub too_large: bool,
     /// Effective `.editorconfig` properties, when any section applies.
     #[specta(optional)]
     pub editorconfig: Option<EditorConfigProps>,
@@ -159,9 +163,9 @@ struct DocState {
     has_bom: bool,
     native_to_ascii: bool,
     read_only: bool,
+    /// Analysis observers register when the document opens, so this stays fixed until close.
     large: bool,
-    /// Code insight limits apply when the document is opened, including across encoding reloads.
-    max_code_insight_bytes: u64,
+    too_large: bool,
     editorconfig: Option<EditorConfigProps>,
     /// Observers were told about this document (not binary / too large).
     observed: bool,
@@ -229,8 +233,10 @@ impl DocState {
     }
 }
 
+const CLEAN_SNAPSHOT_LIMIT: u64 = 5 * 1024 * 1024;
+
 fn clean_snapshot(doc: &Document, source_bytes: u64) -> Option<Document> {
-    (source_bytes <= ide_vfs::LARGE_FILE_THRESHOLD).then(|| doc.clone())
+    (source_bytes <= CLEAN_SNAPSHOT_LIMIT).then(|| doc.clone())
 }
 
 fn keys_for(path: &Path) -> Vec<PathBuf> {
@@ -348,8 +354,7 @@ impl Documents {
                 if st.dirty || st.uri.is_some() || st.binary || enabled == st.native_to_ascii {
                     return Ok(());
                 }
-                let loaded = Self::load_as(&st.path, &st.encoding, enabled, st.max_code_insight_bytes)?;
-                st.large = loaded.large;
+                let loaded = Self::load_as(&st.path, &st.encoding, enabled)?;
                 self.replace_locked(id, st, &loaded.text)?;
                 st.native_to_ascii = enabled;
                 st.synced(loaded.mtime_ms, loaded.source_bytes);
@@ -370,12 +375,7 @@ impl Documents {
         self.file_defaults().native_to_ascii_for(path)
     }
 
-    fn load_as(
-        path: &Path,
-        encoding: &str,
-        native_to_ascii: bool,
-        max_code_insight_bytes: u64,
-    ) -> IdeResult<ide_vfs::LoadedText> {
+    fn load_as(path: &Path, encoding: &str, native_to_ascii: bool) -> IdeResult<ide_vfs::LoadedText> {
         let mut loaded = if native_to_ascii {
             let detected = ide_vfs::load_text(path)?;
             // Converted files are ASCII even when the selected source charset is UTF-16.
@@ -390,7 +390,7 @@ impl Documents {
         if native_to_ascii {
             loaded.text = ide_vfs::decode_properties_escapes(&loaded.text);
         }
-        Ok(loaded.with_code_insight_limit(max_code_insight_bytes))
+        Ok(loaded)
     }
 
     /// Closed-file readers use the same decoding as document opening.
@@ -444,7 +444,9 @@ impl Documents {
     }
 
     pub fn load_file_as(&self, path: &Path, encoding: &str) -> IdeResult<ide_vfs::LoadedText> {
-        Self::load_as(path, encoding, self.native_to_ascii_for(path), self.max_code_insight_bytes())
+        let defaults = self.file_defaults();
+        Self::load_as(path, encoding, defaults.native_to_ascii_for(path))
+            .map(|loaded| loaded.with_code_insight_limit(defaults.max_code_insight_bytes))
     }
 
     /// Loads `path` as the settings say. `true`: decoded in the encoding chosen for this
@@ -457,12 +459,8 @@ impl Documents {
         let path_abs = absolute(path);
         let configured = defaults.configured_encoding_for(&path_abs);
         if configured.source == EncodingSource::File {
-            let loaded = Self::load_as(
-                path,
-                configured.label,
-                defaults.native_to_ascii_for(path),
-                defaults.max_code_insight_bytes,
-            )?;
+            let loaded = Self::load_as(path, configured.label, defaults.native_to_ascii_for(path))?
+                .with_code_insight_limit(defaults.max_code_insight_bytes);
             // The bytes are not text in that encoding (the file changed outside the IDE):
             // open it as if nothing was chosen, rather than show and save broken characters.
             // A single-byte encoding decodes any bytes, so this only catches the others.
@@ -480,10 +478,6 @@ impl Documents {
 
     pub fn file_defaults(&self) -> FileDefaults {
         self.defaults.read().clone()
-    }
-
-    fn reload_defaults(&self, st: &DocState) -> FileDefaults {
-        FileDefaults { max_code_insight_bytes: st.max_code_insight_bytes, ..self.file_defaults() }
     }
 
     /// Maximum source bytes for analysis of a disk file or an in-memory snapshot.
@@ -542,6 +536,7 @@ impl Documents {
             dirty: st.dirty,
             can_reload_encoding: st.can_reload_encoding,
             large: st.large,
+            too_large: st.too_large,
             editorconfig: st.editorconfig.clone(),
             uri: st.uri.clone(),
             ui_mode: st.ui_mode.clone(),
@@ -616,7 +611,7 @@ impl Documents {
             native_to_ascii: !loaded.binary && defaults.native_to_ascii_for(path),
             read_only: !observed || !writable,
             large: loaded.large,
-            max_code_insight_bytes: defaults.max_code_insight_bytes,
+            too_large: loaded.too_large,
             editorconfig,
             observed,
             binary: loaded.binary,
@@ -693,7 +688,7 @@ impl Documents {
             native_to_ascii: false,
             read_only: true,
             large: text.len() as u64 > max_code_insight_bytes,
-            max_code_insight_bytes,
+            too_large: false,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -756,7 +751,7 @@ impl Documents {
             native_to_ascii: false,
             read_only: false,
             large: false,
-            max_code_insight_bytes: defaults.max_code_insight_bytes,
+            too_large: false,
             editorconfig: None,
             observed: true,
             binary: false,
@@ -1390,8 +1385,7 @@ impl Documents {
                 }
                 let defaults = self.file_defaults();
                 let enabled = defaults.native_to_ascii_for(&st.path);
-                let loaded = Self::load_as(&st.path, encoding, enabled, st.max_code_insight_bytes)?;
-                st.large = loaded.large;
+                let loaded = Self::load_as(&st.path, encoding, enabled)?;
                 st.native_to_ascii = enabled;
                 st.encoding = loaded.encoding.clone();
                 st.encoding_chosen = true;
@@ -1470,10 +1464,9 @@ impl Documents {
                 return Err(IdeError::invalid("only a file's text can be reloaded from disk"));
             }
             let before = Self::encoding_state(st);
-            let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii, st.max_code_insight_bytes)?;
+            let loaded = Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?;
             st.has_bom = loaded.has_bom;
             st.encoding_unsaved = false;
-            st.large = loaded.large;
             self.replace_locked(doc, st, &loaded.text)?;
             st.synced(loaded.mtime_ms, loaded.source_bytes);
             self.set_dirty(doc, st, false);
@@ -1543,7 +1536,6 @@ impl Documents {
             self.replace_locked(doc, st, text)?;
             st.encoding = encoding.to_owned();
             st.has_bom = has_bom;
-            st.large = text.len() as u64 > st.max_code_insight_bytes;
             // Reloading is not an edit: the buffer matches its source again.
             self.set_dirty(doc, st, false);
             Ok(DocumentEncoding { encoding: st.encoding.clone(), has_bom: st.has_bom })
@@ -1638,13 +1630,13 @@ impl Documents {
                     self.disk_conflict(id, st, Some(&meta));
                     return Ok(());
                 }
-                let defaults = self.reload_defaults(st);
+                let defaults = self.file_defaults();
                 let loaded = if force_clean {
-                    Self::load_as(&st.path, &st.encoding, st.native_to_ascii, defaults.max_code_insight_bytes)?
+                    Self::load_as(&st.path, &st.encoding, st.native_to_ascii)?
                 } else {
                     let native_to_ascii = defaults.native_to_ascii_for(&st.path);
                     let loaded = if st.encoding_chosen {
-                        Self::load_as(&st.path, &st.encoding, native_to_ascii, defaults.max_code_insight_bytes)?
+                        Self::load_as(&st.path, &st.encoding, native_to_ascii)?
                     } else {
                         Self::load_with_defaults(&st.path, &defaults, st.editorconfig.as_ref())?.0
                     };
@@ -1665,7 +1657,6 @@ impl Documents {
                 let before = Self::encoding_state(st);
                 st.encoding = loaded.encoding;
                 st.has_bom = loaded.has_bom;
-                st.large = loaded.large;
                 let ec_eol = st.editorconfig.as_ref().and_then(|ec| ec.end_of_line);
                 st.doc.set_line_ending(ec_eol.unwrap_or_else(|| LineEnding::detect(&loaded.text)));
                 self.replace_locked(id, st, &loaded.text)?;

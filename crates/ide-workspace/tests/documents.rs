@@ -966,7 +966,7 @@ fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
     let decoded = "x".repeat(512 * 1024);
     fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
     let doc = f.docs.open(&path).unwrap();
-    assert!(doc.large && !doc.read_only);
+    assert!(doc.large && !doc.too_large && !doc.read_only);
     assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
     f.docs.close(doc.id);
     set_limit(2);
@@ -983,7 +983,10 @@ fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
     assert!(reopened.large, "reopening applies the new limit");
     fs::write(&path, ide_vfs::encode("small", "utf-16le", true).unwrap()).unwrap();
     f.docs.sync_after_disk_change();
-    assert!(!f.docs.snapshot(reopened.id).unwrap().large);
+    assert!(f.docs.snapshot(reopened.id).unwrap().large, "observers still use the decision made on open");
+    f.docs.close(reopened.id);
+    let small = f.docs.open(&path).unwrap();
+    assert!(!small.large);
     set_limit(2);
     let mut text = "x".repeat(2 * 1024 * 1024);
     let doc = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
@@ -993,7 +996,7 @@ fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
     assert!(!f.docs.snapshot(doc.id).unwrap().large);
     text.push('x');
     f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
-    assert!(f.docs.snapshot(doc.id).unwrap().large);
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
     f.docs.close(doc.id);
     text.pop();
     let reopened = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
