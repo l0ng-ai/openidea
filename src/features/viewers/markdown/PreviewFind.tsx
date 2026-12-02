@@ -33,6 +33,7 @@ export function PreviewFind({
   previewOnly: boolean;
   request?: number;
 }) {
+  const available = shown && (native || previewOnly);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [matchCase, setMatchCase] = useState(false);
@@ -74,24 +75,24 @@ export function PreviewFind({
   }, []);
 
   useEffect(() => {
-    if (shown && open) {
+    if (available && open) {
       field.current?.focus();
       field.current?.select();
     }
-  }, [shown, open, request]);
+  }, [available, open, request]);
 
   useEffect(() => {
-    if (!shown || request === received.current) return;
+    if (!available || request === received.current) return;
     const frame = requestAnimationFrame(() => {
       received.current = request;
       setOpen(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [request, shown]);
+  }, [request, available]);
 
   useEffect(() => {
     const pane = root.current;
-    if (!shown || !pane) return;
+    if (!available || !pane) return;
     const actionFor = (event: KeyboardEvent, stroke: string | null) => {
       if (!stroke || pane.closest("[inert]") || useContextKeys.getState().popupOpen) return;
       const target = event.target;
@@ -102,10 +103,7 @@ export function PreviewFind({
         if (matchesFindBinding("find.next", stroke)) return "next";
         if (matchesFindBinding("find.previous", stroke)) return "previous";
       }
-      if (
-        matchesFindBinding("find.inFile", stroke) &&
-        (native || inPreview || (previewOnly && ownsPreviewPane(pane, target)))
-      )
+      if (matchesFindBinding("find.inFile", stroke) && (native || inPreview || ownsPreviewPane(pane, target)))
         return "open";
     };
     const off = native ? undefined : registerKeyClaim((event, stroke) => !!actionFor(event, stroke));
@@ -130,11 +128,11 @@ export function PreviewFind({
       off?.();
       document.removeEventListener("keydown", keydown, true);
     };
-  }, [close, native, open, previewOnly, root, shown, step]);
+  }, [available, close, native, open, root, step]);
 
   useEffect(() => {
     const pane = root.current;
-    if (!shown || !open || !pane) return;
+    if (!available || !open || !pane) return;
     index.current = 0;
     ranges.current = [];
     let frame = 0;
@@ -158,9 +156,9 @@ export function PreviewFind({
       setPreviewHighlight(PREVIEW_FIND_HIGHLIGHT, pane, []);
       setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, []);
     };
-  }, [highlight, matchCase, open, root, search, shown]);
+  }, [available, highlight, matchCase, open, root, search]);
 
-  if (!shown || !open) return null;
+  if (!available || !open) return null;
   return (
     <div ref={bar} className={styles.previewFind} role="search" aria-label={tx("Find in Preview")}>
       <SearchField
