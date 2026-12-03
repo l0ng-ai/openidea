@@ -418,8 +418,17 @@ export async function runRemoteRound<Op extends RemoteOp>(
                           ? "lfs pull"
                           : op.op;
       const description = target.detail ?? name ?? detail;
-      logConsole("cmd", `git ${command}${description ? ` (${description})` : ""}`);
-      if ((op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) && targets.length > 1) {
+      // Update Project on a working copy of another system is its own update (`svn update`).
+      const kind = vcsKindOf(root);
+      const ownUpdate = kind !== "git" && (op.op === "updateProjectBranch" || op.op === "pull");
+      const line = !ownUpdate ? `git ${command}` : kind === "subversion" ? "svn update" : "p4 sync";
+      logConsole("cmd", `${line}${description ? ` (${description})` : ""}`);
+      // A working copy has no branch or upstream to check.
+      if (
+        !ownUpdate &&
+        (op.op === "updateProjectBranch" || (op.op === "pull" && !op.expectedBranch)) &&
+        targets.length > 1
+      ) {
         // oxlint-disable-next-line no-await-in-loop -- this check decides whether this target is skipped before the next command
         const info = await call(commands.vcsBranchInfo(repo)).catch(() => null);
         if (info && (!info.head || !info.upstream)) {

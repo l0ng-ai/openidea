@@ -56,7 +56,7 @@ export function startPluginNavigation(): () => void {
     notifications().notify({
       group: "plugins",
       level: "warning",
-      title: "Plugin navigation indexing incomplete",
+      title: "Plugin navigation indexing truncated",
       body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
     });
   }
