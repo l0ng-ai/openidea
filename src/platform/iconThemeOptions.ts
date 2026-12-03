@@ -40,6 +40,7 @@ export function validateIconThemeOptions(raw: unknown): FileIconThemeOptions {
     hollowFolders: o.hollowFolders === true,
     hideUiIcons: o.hideUiIcons === true,
     hidePsiIcons: o.hidePsiIcons === true,
+    fileIconsForCode: o.fileIconsForCode === true,
     monochrome: color(o.monochrome),
     saturation: limited(o.saturation, "saturation"),
     opacity: limited(o.opacity, "opacity"),

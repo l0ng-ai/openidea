@@ -17,6 +17,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { registerRunConfigType } from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { EditConfigsOverlay } from "./EditConfigsDialog";
 import { ConfigChooserOverlay } from "./ConfigChooser";
@@ -252,4 +253,23 @@ it("saves an edited configuration next to one that was already invalid", async (
   fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "app [test]" } });
   expect(screen.getByText("Fix the highlighted fields")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+});
+
+it("blocks saving on a form's own errors only while that unedited configuration is shown", () => {
+  const unregister = registerRunConfigType({
+    id: "stub",
+    label: "Stub",
+    icon: "terminal",
+    fields: [],
+    commandLine: () => null,
+    customForm: ({ onFormErrors }) => <button onClick={() => onFormErrors?.({ port: "In use" })}>report</button>,
+  });
+  const server: RunConfig = { ...config("stub"), id: "user:server", name: "Server", detected: false };
+  useRun.setState({ configs: [...backend, server], editTarget: server.id });
+  render(<EditConfigsOverlay />);
+  fireEvent.click(screen.getByRole("button", { name: "report" }));
+  expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("treeitem", { name: "Detected app" }));
+  expect(screen.getByRole("button", { name: "OK" })).toBeEnabled();
+  unregister();
 });

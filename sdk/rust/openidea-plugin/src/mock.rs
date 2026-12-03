@@ -215,6 +215,9 @@ struct State {
     run_remote_targets: BTreeSet<String>,
     configuration_runs: Vec<(String, String, Vec<String>, bool)>,
     configuration_run_options: Vec<(String, String, Vec<String>, crate::RunStartOptions, crate::OutputMode)>,
+    stopped_runs: Vec<String>,
+    saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
+    opened_edit_configs: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
     log_tabs: Vec<MockLogTab>,
@@ -779,6 +782,18 @@ impl MockHost {
         &self,
     ) -> Vec<(String, String, Vec<String>, crate::RunStartOptions, crate::OutputMode)> {
         self.state.borrow().configuration_run_options.clone()
+    }
+    /// Run ids stopped via `host::stop_run` (API 1.21).
+    pub fn stopped_runs(&self) -> Vec<String> {
+        self.state.borrow().stopped_runs.clone()
+    }
+    /// Saved configurations created/updated via `host::upsert_run_configuration` (API 1.21).
+    pub fn saved_run_configs(&self) -> BTreeMap<String, crate::RunConfigDraft> {
+        self.state.borrow().saved_run_configs.clone()
+    }
+    /// Calls recorded to `host::open_edit_configurations` (API 1.21).
+    pub fn opened_edit_configurations(&self) -> Vec<Option<String>> {
+        self.state.borrow().opened_edit_configs.clone()
     }
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
@@ -2374,6 +2389,7 @@ pub mod current {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
                 EventKind::Scheduled
+                | EventKind::RunStarted
                 | EventKind::RunExited
                 | EventKind::TerminalExited
                 | EventKind::ContentTabAction => None,
@@ -2991,6 +3007,34 @@ pub mod current {
             s.configuration_runs.push((id.clone(), config.into(), args.to_vec(), debug));
             s.configuration_run_options.push((id.clone(), config.into(), args.to_vec(), *options, effective_mode));
             Ok(id)
+        })
+    }
+    pub fn stop_run(id: &str) -> Result<(), Error> {
+        with(|s| {
+            if !s.configuration_runs.iter().any(|(run_id, ..)| run_id == id) {
+                return Err(Error::NotFound(format!("no active run `{id}`")));
+            }
+            s.stopped_runs.push(id.to_owned());
+            Ok(())
+        })
+    }
+    pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+        with(|s| {
+            if draft.name.trim().is_empty() || draft.type_id.trim().is_empty() {
+                return Err(Error::Invalid("configuration name and type_id are required".into()));
+            }
+            let id = draft
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("plugin:mock:{}:{}", draft.type_id, s.saved_run_configs.len() + 1));
+            s.saved_run_configs.insert(id.clone(), draft.clone());
+            Ok(id)
+        })
+    }
+    pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            s.opened_edit_configs.push(config_id.map(str::to_owned));
+            Ok(())
         })
     }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &crate::host::Command) -> Result<String, Error> {

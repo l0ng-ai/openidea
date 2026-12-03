@@ -70,6 +70,7 @@ function show(view: EditorView): string {
 }
 
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
+const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 
@@ -131,6 +132,28 @@ describe("Move Statement", () => {
     const v = make("|a();\nfunction f() {\n  b();\n}", javascript);
     moveStatementDown(v);
     expect(v.state.doc.toString()).toBe("function f() {\n  b();\n}\na();");
+    moveStatementUp(v);
+    expect(show(v)).toBe("|a();\nfunction f() {\n  b();\n}");
+  });
+
+  it("moves a method up past the previous one, over a blank line first", () => {
+    const v = make(
+      "class E {\n  // a\n  a() {\n    x();\n  }\n\n  // b\n  public |b() {\n    y();\n  }\n}",
+      typescript,
+    );
+    moveStatementUp(v);
+    expect(show(v)).toBe("class E {\n  // a\n  a() {\n    x();\n  }\n  // b\n  public |b() {\n    y();\n  }\n\n}");
+    moveStatementUp(v);
+    const first = "class E {\n  // b\n  public |b() {\n    y();\n  }\n  // a\n  a() {\n    x();\n  }\n\n}";
+    expect(show(v)).toBe(first);
+    moveStatementUp(v);
+    expect(show(v)).toBe(first);
+  });
+
+  it("still moves up into an `if` whose condition holds a function", () => {
+    const v = make("if (xs.some((x) => x)) {\n  a();\n}\n|b();", javascript);
+    moveStatementUp(v);
+    expect(show(v)).toBe("if (xs.some((x) => x)) {\n  a();\n  |b();\n}");
   });
 });
 

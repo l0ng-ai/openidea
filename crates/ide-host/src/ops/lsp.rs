@@ -675,6 +675,25 @@ pub async fn lsp_switch_source_header(
     Ok(result?.map(|path| path.to_string_lossy().into_owned()))
 }
 
+/// The document's Spring bean markers (injection points and bean declarations with their
+/// targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn lsp_spring_bean_markers(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+) -> IdeResult<Option<Vec<SpringBeanMarker>>> {
+    let lsp = host.project(window)?.lsp.clone();
+    let cancel = host.begin_request(request);
+    let result = tokio::select! {
+        result = lsp.spring_bean_markers(doc, cancel.clone()) => result,
+        _ = cancel.cancelled() => Err(ide_core::IdeError::cancelled()),
+    };
+    host.end_request(request);
+    result
+}
+
 /// Go to Source Definition (vtsls): the JavaScript implementation of the symbol at `pos`
 /// instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 #[command(trust = trusted)]
@@ -1590,8 +1609,13 @@ pub async fn lsp_signature_info(
 ) -> IdeResult<MethodSignature> {
     // The signature of the method at `pos`, for Change Signature.
     let project = host.project(window)?;
+    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
     let cancel = host.begin_request(request);
-    let result = project.lsp.change_signature_info(doc, pos, cancel).await;
+    let result = if python {
+        crate::python_signature::signature_info(host, window, doc, pos, cancel).await
+    } else {
+        project.lsp.change_signature_info(doc, pos, cancel).await
+    };
     host.end_request(request);
     result
 }
@@ -1612,8 +1636,13 @@ pub async fn lsp_change_signature(
     let project = host.project(window)?;
     let documents = project.documents.clone();
     let version = blocking(move || documents.version(doc)).await?;
+    let python = project.documents.snapshot(doc)?.language.as_str() == "python";
     let cancel = host.begin_request(request);
-    let result = project.lsp.change_signature(doc, pos, signature, delegate, confirmation, cancel).await;
+    let result = if python {
+        crate::python_signature::change_signature(host, window, doc, pos, signature, confirmation, cancel).await
+    } else {
+        project.lsp.change_signature(doc, pos, signature, delegate, confirmation, cancel).await
+    };
     host.end_request(request);
     let mut changed = result?;
     blocking(move || {
@@ -1650,9 +1679,15 @@ pub async fn lsp_java_move_destinations(
 ) -> IdeResult<Vec<String>> {
     // Where a Java Move code action of `kind` can go; `args` (JSON) carries the code action's own
     // arguments back unchanged, and each destination comes back as JSON.
+    // For Python (`python_move`), the movable names of the module.
     let args = json_argument(&args)?;
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
+    if project.documents.snapshot(doc)?.language.as_str() == "python" {
+        let found = crate::python_move::symbols(host, window, doc, args, cancel).await;
+        host.end_request(request);
+        return found.map(json_strings);
+    }
     let result = project.lsp.java_move_destinations(doc, kind, args, cancel).await;
     host.end_request(request);
     result.map(json_strings)
@@ -1689,7 +1724,11 @@ pub async fn lsp_java_move(
     let args = json_argument(&args)?;
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
-    let result = project.lsp.java_move(doc, kind, args, confirmation, cancel).await;
+    let result = if project.documents.snapshot(doc)?.language.as_str() == "python" {
+        crate::python_move::move_symbols(host, window, doc, args, confirmation, cancel).await
+    } else {
+        project.lsp.java_move(doc, kind, args, confirmation, cancel).await
+    };
     host.end_request(request);
     let mut moved = result?;
     blocking(move || {
@@ -3442,6 +3481,7 @@ ide_command::domain!(
     lsp_hover,
     lsp_implementation_locations,
     lsp_file_references,
+    lsp_spring_bean_markers,
     lsp_switch_source_header,
     lsp_source_definition,
     lsp_open_typescript_file,

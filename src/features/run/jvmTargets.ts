@@ -19,6 +19,8 @@ export interface JvmTarget {
   spring?: boolean;
   /** Java 25 instance `main` (JEP 512): a subclass cannot inherit it on older JDKs. */
   instance?: boolean;
+  /** Java 25 compact source file: a top-level `main` of the file's implicit class (JEP 512). */
+  compact?: boolean;
 }
 
 const BOOT_ANNOTATIONS = ["SpringBootApplication", "SpringCloudApplication"];
@@ -310,6 +312,16 @@ function scan(src: string, relPath: string, kotlin: boolean) {
             instance: !isStatic || undefined,
           });
         }
+      } else if (!kotlin && !owner && prev === "void" && stringArgs) {
+        // Compact source file: the implicit class is named after the file, in the unnamed package.
+        const stem = (relPath.split("/").pop() ?? relPath).replace(/\.java$/, "");
+        out.push({
+          line: tokens[i]!.line,
+          kind: "main",
+          className: stem,
+          instance: !modifiers.includes("static") || undefined,
+          compact: true,
+        });
       }
     }
     annotations = [];

@@ -618,6 +618,8 @@ fn name_text(n: &Node, text: &str) -> String {
     } else {
         t
     };
+    // F# quoted identifiers: ``has spaces`` -> `has spaces`.
+    let t = t.strip_prefix("``").and_then(|t| t.strip_suffix("``")).unwrap_or(t);
     clean(t, 120)
 }
 

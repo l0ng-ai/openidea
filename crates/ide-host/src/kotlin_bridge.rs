@@ -2,7 +2,9 @@
 
 use ide_build::kotlin_bridge::{self, Outcome, ProjectLibraries};
 use ide_core::event::NotifyLevel;
-use ide_core::{CancellationToken, Diagnostic, IdeEvent, Pos, Range, Severity, SharedSink, TaskId};
+use ide_core::{
+    CancellationToken, Diagnostic, IdeError, IdeEvent, IdeResult, Pos, Range, Severity, SharedSink, TaskId,
+};
 use ide_lsp::LspManager;
 use ide_workspace::SettingsStore;
 use ide_workspace::documents::DocumentObserver;
@@ -20,6 +22,10 @@ use tokio::sync::Notify;
 const DELAY: Duration = Duration::from_millis(750);
 const SOURCE: &str = "kotlin-bridge";
 const COMMAND: &str = "openidea.kotlin.replace";
+/// How long a snapshot waits for jdtls to import the project, before it is sent regardless.
+const IMPORT_WAIT: Duration = Duration::from_secs(30 * 60);
+/// The pauses before a snapshot jdtls did not take is sent again.
+const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(45)];
 
 #[derive(Default)]
 struct Revision {
@@ -133,13 +139,50 @@ impl KotlinBridge {
         self.revision.lock().cancel.cancel();
     }
 
-    async fn replace(&self, projects: &[ProjectLibraries], cancel: &CancellationToken) -> ide_core::IdeResult<()> {
-        let snapshot = serde_json::to_value(projects).map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
+    /// Hands `projects` to jdtls once it imported the project, again after a pause when it
+    /// timed out, refused or went away. A jdtls that was stopped is not started again.
+    async fn replace(&self, projects: &[ProjectLibraries], cancel: &CancellationToken) -> IdeResult<()> {
+        let deadline = tokio::time::Instant::now() + IMPORT_WAIT;
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            let Err(error) = self.try_replace(projects, deadline, cancel).await else { return Ok(()) };
+            let Some(delay) = delays.next() else { return Err(error) };
+            if cancel.is_cancelled() || self.lsp.jdtls_stopped(&self.root) {
+                return Err(error);
+            }
+            tracing::info!("Kotlin libraries: {error}; trying again in {} s", delay.as_secs());
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(IdeError::cancelled()),
+                _ = tokio::time::sleep(*delay) => {}
+            }
+            if self.lsp.jdtls_stopped(&self.root) {
+                return Err(error);
+            }
+        }
+    }
+
+    /// [`replace`](Self::replace), with a background task while it waits for the import.
+    async fn publish(&self, projects: &[ProjectLibraries], cancel: &CancellationToken) -> IdeResult<()> {
+        let _waiting = (!self.lsp.jdtls_imported(&self.root)).then(|| {
+            let task = BuildTask::start(self.sink.clone(), cancel);
+            task.emit(Some("Waiting for jdtls to import the project".into()), None, false);
+            task
+        });
+        self.replace(projects, cancel).await
+    }
+
+    async fn try_replace(
+        &self,
+        projects: &[ProjectLibraries],
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        let snapshot = serde_json::to_value(projects).map_err(|e| IdeError::internal(e.to_string()))?;
+        self.lsp.wait_jdtls_imported(&self.root, deadline, cancel).await?;
         let response = self.lsp.jdtls_command_cancellable(&self.root, COMMAND, vec![snapshot], cancel).await?;
         if response.as_u64().is_none() {
-            return Err(ide_core::IdeError::unavailable(
-                "Kotlin bridge command did not acknowledge its library snapshot",
-            ));
+            return Err(IdeError::unavailable("Kotlin bridge command did not acknowledge its library snapshot"));
         }
         Ok(())
     }
@@ -211,7 +254,7 @@ impl KotlinBridge {
             };
             // Clear entries persisted by an earlier incarnation only before our first build.
             if !initialized {
-                if let Err(error) = self.replace(&[], &cancel).await {
+                if let Err(error) = self.publish(&[], &cancel).await {
                     if !cancel.is_cancelled() {
                         self.failure(error.message, &mut diagnostics, &mut last_failure);
                     }
@@ -238,7 +281,7 @@ impl KotlinBridge {
             }
             match result {
                 Ok(Ok(Outcome { success: true, projects, .. })) => {
-                    match self.replace(&projects, &cancel).await {
+                    match self.publish(&projects, &cancel).await {
                         Ok(()) => {
                             for old in published.drain(..) {
                                 remove_directory(old).await;
@@ -422,6 +465,9 @@ impl DocumentObserver for KotlinBridge {
         self.files_changed(std::iter::once(&path.to_path_buf()));
     }
 }
+
+#[cfg(all(test, unix))]
+mod replace_tests;
 
 #[cfg(test)]
 mod tests {

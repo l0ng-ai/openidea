@@ -59,6 +59,14 @@ url = "https://swc.rs/schema.json"
 fileMatch = ["composer.json"]
 url = "https://getcomposer.org/schema.json"
 
+[[language-servers.settings.json.schemas]]
+fileMatch = ["global.json"]
+url = "https://json.schemastore.org/global.json"
+
+[[language-servers.settings.json.schemas]]
+fileMatch = ["launchSettings.json"]
+url = "https://json.schemastore.org/launchsettings.json"
+
 # Biome: lint diagnostics, quick fixes and fix-all below a Biome configuration or installation,
 # from the project's own biome. Formatting is Reformat Code's (Settings › Biome).
 [[language-servers]]

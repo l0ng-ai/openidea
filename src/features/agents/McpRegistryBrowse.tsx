@@ -16,7 +16,8 @@ import { formatMessage, useTx } from "@/platform/i18n";
 import { nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
-import { Button, Dialog, Icon, IconButton, Input, Select, Spinner, T } from "@/ui";
+import { Button, Dialog, Icon, IconButton, Input, SearchField, Select, Spinner, T } from "@/ui";
+import { AgentRemoteIcon } from "./AgentRemoteIcon";
 import {
   MCP_REGISTRY_PRESETS,
   canOneClickInstall,
@@ -52,8 +53,12 @@ function findScrollParent(el: HTMLElement): HTMLElement | null {
 interface Props {
   backend: McpBackend;
   query: string;
+  onQueryChange?: (q: string) => void;
   servers: readonly McpServer[];
   hasProject: boolean;
+  /** When controlled by SettingsDialog's header ScopeSwitch, hides the duplicate scope dropdown. */
+  scope?: McpScope;
+  defaultScope?: McpScope;
   agentOptions: ReadonlyArray<{ id: string; name: string }>;
   onInstalled: (next: McpServer[], serverName: string, scope: McpScope) => void;
   onUninstalled: (next: McpServer[], serverName: string) => void;
@@ -62,8 +67,11 @@ interface Props {
 export function McpRegistryBrowse({
   backend,
   query,
+  onQueryChange,
   servers,
   hasProject,
+  scope: controlledScope,
+  defaultScope = "user",
   agentOptions,
   onInstalled,
   onUninstalled,
@@ -76,8 +84,8 @@ export function McpRegistryBrowse({
   const [selectedSource, setSelectedSource] = useState<string>(initialPreset ? initialPreset.url : CUSTOM_REGISTRY_ID);
   const [customUrlDraft, setCustomUrlDraft] = useState<string>(initialPreset ? "" : initialRegistryUrl);
   const [activeRegistryUrl, setActiveRegistryUrl] = useState<string>(initialRegistryUrl);
-  const [installScope, setInstallScope] = useState<McpScope>("user");
-  const effectiveScope: McpScope = hasProject ? installScope : "user";
+  const [installScope, setInstallScope] = useState<McpScope>(defaultScope);
+  const effectiveScope: McpScope = controlledScope ?? (hasProject ? installScope : "user");
   const [items, setItems] = useState<McpRegistryServer[]>([]);
   const [resolvedUrl, setResolvedUrl] = useState<string>(initialRegistryUrl);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -291,300 +299,318 @@ export function McpRegistryBrowse({
   }
 
   return (
-    <div className={page.sections}>
-      <div className={styles.importToolbar}>
-        <div className={styles.importControls}>
-          <Select
-            aria-label={tx("MCP registry source")}
-            value={selectedSource}
-            options={registrySelectOptions}
-            onChange={selectRegistrySource}
+    <div className={styles.registryTabPage}>
+      <div className={styles.registryToolbar}>
+        {onQueryChange && (
+          <SearchField
+            className={styles.registrySearch}
+            value={query}
+            onChange={onQueryChange}
+            placeholder={tx("Search MCP registry...")}
+            aria-label={tx("Search MCP registry")}
           />
+        )}
+        <Select
+          aria-label={tx("MCP registry source")}
+          value={selectedSource}
+          options={registrySelectOptions}
+          onChange={selectRegistrySource}
+        />
+        {!controlledScope && (
           <Select
             aria-label={tx("Install target scope")}
             value={effectiveScope}
             options={scopeOptions}
             onChange={(v) => setInstallScope(v as McpScope)}
           />
-        </div>
-        <div className={styles.importControls}>
-          {total !== null && !loading && (
-            <span className={styles.registryCount}>{formatMessage(tx("{count} servers"), { count: total })}</span>
-          )}
-          <IconButton
-            icon="refresh"
-            size="small"
-            disabled={loading}
-            title={tx("Refresh registry")}
-            aria-label={tx("Refresh registry")}
-            onClick={() => void fetchPage(activeRegistryUrl, query, null, false)}
-          />
-        </div>
+        )}
+        {total !== null && !loading && (
+          <span className={styles.registryCount}>{formatMessage(tx("{count} servers"), { count: total })}</span>
+        )}
+        <IconButton
+          icon="refresh"
+          size="small"
+          disabled={loading}
+          title={tx("Refresh registry")}
+          aria-label={tx("Refresh registry")}
+          onClick={() => void fetchPage(activeRegistryUrl, query, null, false)}
+        />
       </div>
 
-      {selectedSource === CUSTOM_REGISTRY_ID && (
-        <div className={styles.customRegistryBar}>
-          <Input
-            className={page.search}
-            aria-label={tx("Custom MCP registry URL")}
-            placeholder="https://registry.example.com"
-            value={customUrlDraft}
-            onChange={(e) => setCustomUrlDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                void applyCustomRegistry();
-              }
-            }}
-          />
-          <Button
-            size="small"
-            variant="primary"
-            disabled={savingRegistry || !customUrlDraft.trim()}
-            onClick={() => void applyCustomRegistry()}
-          >
-            <T>Use Registry</T>
-          </Button>
-        </div>
-      )}
-
-      {error && (
-        <div className={page.error} role="alert">
-          <Icon name="error" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {loading && items.length === 0 ? (
-        <div className={styles.loadingRow}>
-          <Spinner size={14} />
-          <span>
-            <T>Loading MCP registry…</T>
-          </span>
-        </div>
-      ) : items.length === 0 && !error ? (
-        <div className={page.emptyBox}>
-          {query.trim() ? (
-            formatMessage(tx("No MCP servers matching “{query}”."), { query: query.trim() })
-          ) : (
-            <T>No MCP servers found in this registry.</T>
-          )}
-        </div>
-      ) : (
-        <div className={page.sectionBody} role="list" aria-label={tx("MCP Registry servers")}>
-          {items.map((entry) => {
-            const installed = findInstalledRegistryServer(servers, entry, effectiveScope);
-            const primaryOption = pickDefaultInstallOption(entry);
-            const oneClick = canOneClickInstall(entry);
-            const isBusy = busyKey === entry.name;
-            const isExpanded = !!expanded[entry.name];
-            const previewText = primaryOption ? formatOptionPreview(primaryOption) : null;
-
-            return (
-              <div key={entry.name} role="listitem" className={page.card}>
-                <div className={page.cardHeader}>
-                  <button
-                    type="button"
-                    className={clsx(page.cardExpandBtn, styles.registryExpandBtn)}
-                    aria-expanded={isExpanded}
-                    onClick={() => setExpanded((prev) => ({ ...prev, [entry.name]: !prev[entry.name] }))}
-                  >
-                    <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-                    <McpRegistryIcon iconUrl={entry.iconUrl} iconDarkUrl={entry.iconDarkUrl} />
-                    <div className={page.cardMain}>
-                      <div className={page.cardTitleRow}>
-                        <span className={styles.serverName}>{entry.displayName}</span>
-                        {primaryOption && <span className={page.tag}>{primaryOption.transport.toUpperCase()}</span>}
-                        {entry.version && <span className={page.tag}>v{entry.version}</span>}
-                        {entry.stars != null && entry.stars > 0 && (
-                          <span
-                            className={page.tag}
-                            title={formatMessage(tx("{count} GitHub stars"), { count: entry.stars })}
-                          >
-                            <Icon name="star" size={11} />
-                            {formatStarCount(entry.stars)}
-                          </span>
-                        )}
-                        {installed && (
-                          <span className={clsx(page.tag, styles.tagSuccess)}>
-                            {installed.scope === "workspace" ? tx("Installed (Project)") : tx("Installed")}
-                          </span>
-                        )}
-                        {primaryOption && !primaryOption.runtimeAvailable && primaryOption.command && (
-                          <span className={clsx(page.tag, page.tagWarning)}>
-                            {formatMessage(tx("Needs {cmd}"), { cmd: primaryOption.command })}
-                          </span>
-                        )}
-                      </div>
-                      {entry.description && (
-                        <span className={styles.registryDesc} title={entry.description}>
-                          {entry.description}
-                        </span>
-                      )}
-                      {previewText && (
-                        <span className={styles.subtitle} title={previewText}>
-                          {previewText}
-                        </span>
-                      )}
-                    </div>
-                  </button>
-
-                  <div className={page.rowActions}>
-                    {installed ? (
-                      <Button size="small" disabled={isBusy} onClick={() => void runUninstall(entry, installed)}>
-                        <T>Uninstall</T>
-                      </Button>
-                    ) : primaryOption ? (
-                      oneClick ? (
-                        <Button
-                          size="small"
-                          variant="primary"
-                          disabled={isBusy}
-                          onClick={() => void runDirectInstall(entry, primaryOption)}
-                        >
-                          <T>Install</T>
-                        </Button>
-                      ) : (
-                        <Button
-                          size="small"
-                          variant="primary"
-                          disabled={isBusy}
-                          onClick={() => setConfiguring({ entry, optionId: primaryOption.id })}
-                        >
-                          <T>Install…</T>
-                        </Button>
-                      )
-                    ) : (
-                      <span className={page.tag}>
-                        <T>Manual setup</T>
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {isExpanded && (
-                  <div className={page.cardDrawer}>
-                    <div className={page.metaGrid}>
-                      <span className={page.metaLabel}>
-                        <T>Registry ID</T>
-                      </span>
-                      <span className={page.metaValue}>{entry.name}</span>
-                      {entry.publisher && (
-                        <>
-                          <span className={page.metaLabel}>
-                            <T>Publisher</T>
-                          </span>
-                          <span className={page.metaValue}>{entry.publisher}</span>
-                        </>
-                      )}
-                      {entry.license && (
-                        <>
-                          <span className={page.metaLabel}>
-                            <T>License</T>
-                          </span>
-                          <span className={page.metaValue}>{entry.license}</span>
-                        </>
-                      )}
-                    </div>
-
-                    {entry.installOptions.length > 0 && (
-                      <div className={styles.registryOptions}>
-                        {entry.installOptions.map((opt) => (
-                          <div key={opt.id} className={styles.registryOptionRow}>
-                            <div className={styles.registryOptionInfo}>
-                              <div className={page.cardTitleRow}>
-                                <span className={styles.optionLabel}>{opt.label}</span>
-                                {!opt.runtimeAvailable && opt.command && (
-                                  <span className={clsx(page.tag, page.tagWarning)}>
-                                    {formatMessage(tx("Missing {cmd} on PATH"), { cmd: opt.command })}
-                                  </span>
-                                )}
-                                {opt.inputs.length > 0 && (
-                                  <span className={page.tag}>
-                                    {formatMessage(tx("{count} inputs"), { count: opt.inputs.length })}
-                                  </span>
-                                )}
-                              </div>
-                              <span className={styles.subtitle}>{formatOptionPreview(opt)}</span>
-                            </div>
-                            {!installed && (
-                              <Button
-                                size="small"
-                                disabled={isBusy}
-                                onClick={() => {
-                                  if (opt.runtimeAvailable && opt.inputs.every((f) => !f.required)) {
-                                    void runDirectInstall(entry, opt);
-                                  } else {
-                                    setConfiguring({ entry, optionId: opt.id });
-                                  }
-                                }}
-                              >
-                                {opt.inputs.some((f) => f.required) ? (
-                                  <T>Configure &amp; Install…</T>
-                                ) : opt.runtimeAvailable ? (
-                                  <T>Install</T>
-                                ) : (
-                                  <T>Install…</T>
-                                )}
-                              </Button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className={page.drawerFooter}>
-                      <div className={page.drawerButtons}>
-                        {entry.repositoryUrl && (
-                          <Button size="small" onClick={() => void openExternalUrl(entry.repositoryUrl!)}>
-                            <Icon name="external-link" size={12} /> <T>Repository</T>
-                          </Button>
-                        )}
-                        {entry.websiteUrl && (
-                          <Button size="small" onClick={() => void openExternalUrl(entry.websiteUrl!)}>
-                            <Icon name="external-link" size={12} /> <T>Website</T>
-                          </Button>
-                        )}
-                        {!installed && primaryOption && (
-                          <Button
-                            size="small"
-                            disabled={isBusy}
-                            onClick={() => setConfiguring({ entry, optionId: primaryOption.id })}
-                          >
-                            <T>Customize Install…</T>
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {nextCursor && (
-        <div ref={sentinelRef} className={styles.scrollSentinel} data-testid="mcp-registry-sentinel">
-          {loadingMore && (
-            <div className={styles.loadingMoreRow} role="status">
-              <Spinner size={12} />
-              <span>
-                <T>Loading more servers…</T>
-              </span>
-            </div>
-          )}
-          {loadMoreError && !loadingMore && (
-            <div className={clsx(page.error, styles.loadMoreError)} role="alert">
-              <Icon name="error" size={14} />
-              <span className={styles.loadMoreErrorText}>{loadMoreError}</span>
-              <Button size="small" onClick={() => void fetchPage(activeRegistryUrl, query, nextCursor, true)}>
-                <T>Retry</T>
+      <div className={styles.registryScroll}>
+        <div className={page.sections}>
+          {selectedSource === CUSTOM_REGISTRY_ID && (
+            <div className={styles.customRegistryBar}>
+              <Input
+                className={page.search}
+                aria-label={tx("Custom MCP registry URL")}
+                placeholder="https://registry.example.com"
+                value={customUrlDraft}
+                onChange={(e) => setCustomUrlDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyCustomRegistry();
+                  }
+                }}
+              />
+              <Button
+                size="small"
+                variant="primary"
+                disabled={savingRegistry || !customUrlDraft.trim()}
+                onClick={() => void applyCustomRegistry()}
+              >
+                <T>Use Registry</T>
               </Button>
             </div>
           )}
+
+          {error && (
+            <div className={page.error} role="alert">
+              <Icon name="error" size={14} />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {loading && items.length === 0 ? (
+            <div className={styles.loadingRow}>
+              <Spinner size={14} />
+              <span>
+                <T>Loading MCP registry…</T>
+              </span>
+            </div>
+          ) : items.length === 0 && !error ? (
+            <div className={page.emptyBox}>
+              {query.trim() ? (
+                formatMessage(tx("No MCP servers matching “{query}”."), { query: query.trim() })
+              ) : (
+                <T>No MCP servers found in this registry.</T>
+              )}
+            </div>
+          ) : (
+            <div className={page.sectionBody} role="list" aria-label={tx("MCP Registry servers")}>
+              {items.map((entry) => {
+                const installed = findInstalledRegistryServer(servers, entry, effectiveScope);
+                const primaryOption = pickDefaultInstallOption(entry);
+                const oneClick = canOneClickInstall(entry);
+                const isBusy = busyKey === entry.name;
+                const isExpanded = !!expanded[entry.name];
+                const previewText = primaryOption ? formatOptionPreview(primaryOption) : null;
+
+                return (
+                  <div key={entry.name} role="listitem" className={page.card}>
+                    <div className={clsx(page.cardHeader, styles.registryRowHeader)}>
+                      <button
+                        type="button"
+                        className={clsx(page.cardExpandBtn, styles.registryExpandBtn)}
+                        aria-expanded={isExpanded}
+                        onClick={() => setExpanded((prev) => ({ ...prev, [entry.name]: !prev[entry.name] }))}
+                      >
+                        <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
+                        <AgentRemoteIcon iconUrl={entry.iconUrl} iconDarkUrl={entry.iconDarkUrl} />
+                        <div className={page.cardMain}>
+                          <div className={page.cardTitleRow}>
+                            <span className={styles.serverName}>{entry.displayName}</span>
+                            {primaryOption && <span className={page.tag}>{primaryOption.transport.toUpperCase()}</span>}
+                            {entry.version && <span className={page.tag}>v{entry.version}</span>}
+                            {entry.stars != null && entry.stars > 0 && (
+                              <span
+                                className={page.tag}
+                                title={formatMessage(tx("{count} GitHub stars"), { count: entry.stars })}
+                              >
+                                <Icon name="star" size={11} />
+                                {formatStarCount(entry.stars)}
+                              </span>
+                            )}
+                            {installed && (
+                              <span className={clsx(page.tag, styles.tagSuccess)}>
+                                {installed.scope === "workspace" ? tx("Installed (Project)") : tx("Installed")}
+                              </span>
+                            )}
+                            {primaryOption && !primaryOption.runtimeAvailable && primaryOption.command && (
+                              <span className={clsx(page.tag, page.tagWarning)}>
+                                {formatMessage(tx("Needs {cmd}"), { cmd: primaryOption.command })}
+                              </span>
+                            )}
+                          </div>
+                          {entry.description && (
+                            <span className={styles.registryDesc} title={entry.description}>
+                              {entry.description}
+                            </span>
+                          )}
+                          {previewText && (
+                            <span className={styles.subtitle} title={previewText}>
+                              {previewText}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      <div className={page.rowActions}>
+                        {installed ? (
+                          <Button
+                            size="small"
+                            className={styles.registryActionBtn}
+                            disabled={isBusy}
+                            onClick={() => void runUninstall(entry, installed)}
+                          >
+                            <T>Uninstall</T>
+                          </Button>
+                        ) : primaryOption ? (
+                          oneClick ? (
+                            <Button
+                              size="small"
+                              variant="primary"
+                              className={styles.registryActionBtn}
+                              disabled={isBusy}
+                              onClick={() => void runDirectInstall(entry, primaryOption)}
+                            >
+                              <T>Install</T>
+                            </Button>
+                          ) : (
+                            <Button
+                              size="small"
+                              variant="primary"
+                              className={styles.registryActionBtn}
+                              disabled={isBusy}
+                              onClick={() => setConfiguring({ entry, optionId: primaryOption.id })}
+                            >
+                              <T>Install…</T>
+                            </Button>
+                          )
+                        ) : (
+                          <span className={page.tag}>
+                            <T>Manual setup</T>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className={page.cardDrawer}>
+                        <div className={page.metaGrid}>
+                          <span className={page.metaLabel}>
+                            <T>Registry ID</T>
+                          </span>
+                          <span className={page.metaValue}>{entry.name}</span>
+                          {entry.publisher && (
+                            <>
+                              <span className={page.metaLabel}>
+                                <T>Publisher</T>
+                              </span>
+                              <span className={page.metaValue}>{entry.publisher}</span>
+                            </>
+                          )}
+                          {entry.license && (
+                            <>
+                              <span className={page.metaLabel}>
+                                <T>License</T>
+                              </span>
+                              <span className={page.metaValue}>{entry.license}</span>
+                            </>
+                          )}
+                        </div>
+
+                        {entry.installOptions.length > 0 && (
+                          <div className={styles.registryOptions}>
+                            {entry.installOptions.map((opt) => (
+                              <div key={opt.id} className={styles.registryOptionRow}>
+                                <div className={styles.registryOptionInfo}>
+                                  <div className={page.cardTitleRow}>
+                                    <span className={styles.optionLabel}>{opt.label}</span>
+                                    {!opt.runtimeAvailable && opt.command && (
+                                      <span className={clsx(page.tag, page.tagWarning)}>
+                                        {formatMessage(tx("Missing {cmd} on PATH"), { cmd: opt.command })}
+                                      </span>
+                                    )}
+                                    {opt.inputs.length > 0 && (
+                                      <span className={page.tag}>
+                                        {formatMessage(tx("{count} inputs"), { count: opt.inputs.length })}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className={styles.subtitle}>{formatOptionPreview(opt)}</span>
+                                </div>
+                                {!installed && (
+                                  <Button
+                                    size="small"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      if (opt.runtimeAvailable && opt.inputs.every((f) => !f.required)) {
+                                        void runDirectInstall(entry, opt);
+                                      } else {
+                                        setConfiguring({ entry, optionId: opt.id });
+                                      }
+                                    }}
+                                  >
+                                    {opt.inputs.some((f) => f.required) ? (
+                                      <T>Configure &amp; Install…</T>
+                                    ) : opt.runtimeAvailable ? (
+                                      <T>Install</T>
+                                    ) : (
+                                      <T>Install…</T>
+                                    )}
+                                  </Button>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className={page.drawerFooter}>
+                          <div className={page.drawerButtons}>
+                            {entry.repositoryUrl && (
+                              <Button size="small" onClick={() => void openExternalUrl(entry.repositoryUrl!)}>
+                                <Icon name="external-link" size={12} /> <T>Repository</T>
+                              </Button>
+                            )}
+                            {entry.websiteUrl && (
+                              <Button size="small" onClick={() => void openExternalUrl(entry.websiteUrl!)}>
+                                <Icon name="external-link" size={12} /> <T>Website</T>
+                              </Button>
+                            )}
+                            {!installed && primaryOption && (
+                              <Button
+                                size="small"
+                                disabled={isBusy}
+                                onClick={() => setConfiguring({ entry, optionId: primaryOption.id })}
+                              >
+                                <T>Customize Install…</T>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {nextCursor && (
+            <div ref={sentinelRef} className={styles.scrollSentinel} data-testid="mcp-registry-sentinel">
+              {loadingMore && (
+                <div className={styles.loadingMoreRow} role="status">
+                  <Spinner size={12} />
+                  <span>
+                    <T>Loading more servers…</T>
+                  </span>
+                </div>
+              )}
+              {loadMoreError && !loadingMore && (
+                <div className={clsx(page.error, styles.loadMoreError)} role="alert">
+                  <Icon name="error" size={14} />
+                  <span className={styles.loadMoreErrorText}>{loadMoreError}</span>
+                  <Button size="small" onClick={() => void fetchPage(activeRegistryUrl, query, nextCursor, true)}>
+                    <T>Retry</T>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      )}
+      </div>
 
       {configuring && (
         <McpRegistryInstallDialog
@@ -603,72 +629,6 @@ export function McpRegistryBrowse({
         />
       )}
     </div>
-  );
-}
-
-function McpRegistryIcon({ iconUrl, iconDarkUrl }: { iconUrl?: string | null; iconDarkUrl?: string | null }) {
-  const [failedLightUrl, setFailedLightUrl] = useState<string | null>(null);
-  const [failedDarkUrl, setFailedDarkUrl] = useState<string | null>(null);
-
-  const light = iconUrl && failedLightUrl !== iconUrl ? iconUrl : null;
-  const dark = iconDarkUrl && failedDarkUrl !== iconDarkUrl ? iconDarkUrl : null;
-  const effLight = light ?? dark;
-  const effDark = dark ?? light;
-
-  if (!effLight) {
-    return (
-      <span className={styles.registryIconBox} aria-hidden="true">
-        <Icon name="plugin" size={16} className={styles.registryIconFallback} />
-      </span>
-    );
-  }
-
-  if (effDark && effDark !== effLight) {
-    return (
-      <span className={styles.registryIconBox} aria-hidden="true">
-        <img
-          src={effLight}
-          alt=""
-          width={28}
-          height={28}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={clsx(styles.registryIconImg, styles.registryIconLight)}
-          onError={() => setFailedLightUrl(effLight)}
-        />
-        <img
-          src={effDark}
-          alt=""
-          width={28}
-          height={28}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={clsx(styles.registryIconImg, styles.registryIconDark)}
-          onError={() => setFailedDarkUrl(effDark)}
-        />
-      </span>
-    );
-  }
-
-  return (
-    <span className={styles.registryIconBox} aria-hidden="true">
-      <img
-        src={effLight}
-        alt=""
-        width={28}
-        height={28}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        className={styles.registryIconImg}
-        onError={() => {
-          if (effLight === iconUrl) setFailedLightUrl(effLight);
-          else setFailedDarkUrl(effLight);
-        }}
-      />
-    </span>
   );
 }
 

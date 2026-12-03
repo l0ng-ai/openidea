@@ -1689,6 +1689,12 @@ pub struct AgentMarketplaceCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub marketplace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
     /// Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path).
     pub source_spec: String,
     pub subpath: String,
@@ -1777,6 +1783,12 @@ pub struct AgentPluginPreview {
     #[specta(optional)]
     pub version: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
     pub formats: Vec<AgentPluginFormat>,
     pub capabilities: AgentPluginCapabilities,
     pub files: Vec<crate::skill_installer::RemoteSkillFile>,

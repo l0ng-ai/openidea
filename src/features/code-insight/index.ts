@@ -135,7 +135,8 @@ export function activate(): () => void {
     registerStatusItem({
       id: "code-insight.servers",
       align: "right",
-      priority: 5,
+      // IDEA: after Position, before LineSeparator.
+      priority: 25,
       component: ServerStatus,
       title: "Language Services",
     }),

@@ -77,7 +77,7 @@ describe("snapshot update runs", () => {
     const [c, ...rest] = snapshotTestConfigs(cfg("npm", ["run", "test", "--", "-t", "old"]), paths, "file snap");
     expect(rest).toEqual([]);
     expect(c!.name).toBe("file snap");
-    expect(c!.args).toEqual(["run", "test", "--", "src/a.test.ts", "-t", "^(?:cart file snap)$"]);
+    expect(c!.args).toEqual(["run", "test", "--", "src/a.test.ts", "-t", "^(?:cart (?:[>\\u203a] )?file snap)$"]);
     const [file] = snapshotTestConfigs(cfg("npx", ["vitest", "run"]), [["src/a.test.ts"]], "a.test.ts");
     expect(file!.args).toEqual(["vitest", "run", "src/a.test.ts"]);
     const watched: RunConfig & { watch?: boolean } = { ...cfg("npm", ["run", "test"]), watch: true };
