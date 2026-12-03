@@ -5,7 +5,7 @@ import { useContributedIconThemes } from "@/platform/themes";
 import { fileIconName, iconMarkup, themedFolderIconName, useFileIconRevision } from "@/ui";
 import { useIconRowHeight } from "@/ui/iconAppearance";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
-import { addIconTheme, selectIconTheme, trackIconTheme, useIconThemes } from "../iconThemes";
+import { addIconTheme, selectedIconTheme, selectIconTheme, trackIconTheme, useIconThemes } from "../iconThemes";
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16z"/></svg>';
 const MAP = {
@@ -101,5 +101,37 @@ describe("plugin icon themes", () => {
     expect(requested).toEqual(["iconTheme/t/settings", "iconTheme/t/settings"]);
     remove();
     expect(useContributedIconThemes.getState().themes.some((t) => t.id === "acme.icons/t")).toBe(false);
+  });
+
+  it("loads just the icons a settings page shows, without selecting the theme", async () => {
+    const requested: string[] = [];
+    const svg = (id: string) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h${id}"/></svg>`;
+    const all: [string, string][] = ["yaml", "yaml-alt", "yaml_dark", "go"].map((i) => [
+      `iconTheme/t/svg/${i}`,
+      svg(i),
+    ]);
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      assets: async (_plugin, prefix) => {
+        requested.push(prefix);
+        return all.filter(([id]) => id.startsWith(prefix));
+      },
+    });
+    addIconTheme({ pluginId: "p", id: "t", label: "T" });
+    const theme = useContributedIconThemes.getState().themes[0]!;
+
+    const previews = await theme.previews!(["yaml", "missing"]);
+    expect(requested).toEqual(["iconTheme/t/svg/yaml", "iconTheme/t/svg/missing"]);
+    expect(previews.name("yaml")).toBe("ext:preview/p/t/yaml");
+    expect(previews.name("missing")).toBeUndefined();
+    expect(previews.name("go")).toBeUndefined();
+    expect(iconMarkup("ext:preview/p/t/yaml")).toContain("M0 0hyaml");
+    expect(iconMarkup("ext:preview/p/t/yaml-alt")).toBeNull();
+    expect(selectedIconTheme()).toBeNull();
+    expect(fileIconName("a.rs")).not.toMatch(/^ext:/);
+
+    previews.release();
+    expect(iconMarkup("ext:preview/p/t/yaml")).toBeNull();
   });
 });

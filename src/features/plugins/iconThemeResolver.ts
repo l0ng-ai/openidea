@@ -16,11 +16,15 @@ export interface IconThemeGroup {
   id: string;
   name: string;
   enabled: boolean;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
 }
 
 export interface IconThemeChoiceOption {
   id: string;
   name: string;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
   overrides: Record<string, string>;
 }
 
