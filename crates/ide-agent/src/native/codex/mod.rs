@@ -1415,6 +1415,19 @@ impl CodexShim {
                 t.turn = None;
             }
             t.completed = Some(id.to_owned());
+            // A command still open when its turn completed goes on in the background (a
+            // background terminal): its call returned, so it didn't fail with the turn. Its
+            // own completion reports how it ended. Sent before the prompt's answer settles the
+            // turn.
+            if completed {
+                let commands = t.items.values().filter(|i| i["type"] == "commandExecution");
+                for id in commands.filter_map(|i| i["id"].as_str()) {
+                    self.emit(
+                        thread,
+                        json!({ "sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed" }),
+                    );
+                }
+            }
             t.items.clear();
             t.last_chunk = None;
             let error = t.error.take();
