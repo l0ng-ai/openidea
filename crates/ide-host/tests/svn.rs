@@ -1172,9 +1172,14 @@ async fn update_selected_paths_of_two_working_copies() {
         let op = vcs::RemoteOp::UpdateFiles { paths };
         vcs::vcs_remote(&host, "main", Some(repo.to_path_buf()), ide_core::RequestId::next(), op, channel, None)
     };
+    let updated_files = |report: Option<vcs::RemoteOpReport>| match report {
+        Some(vcs::RemoteOpReport::Update(report)) => report.updated_files,
+        _ => panic!("no update report"),
+    };
     // A file and a folder of one working copy, one file of the other.
-    update(&boot, vec![boot.join("a.txt"), boot.join("dir")]).await.unwrap();
-    update(&antd, vec![antd.join("c.txt")]).await.unwrap();
+    assert_eq!(updated_files(update(&boot, vec![boot.join("a.txt"), boot.join("dir")]).await.unwrap()), 2);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 1);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 0, "already up to date");
     let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
     assert_eq!(
         [read(boot.join("a.txt")), read(boot.join("dir/b.txt")), read(boot.join("c.txt"))],

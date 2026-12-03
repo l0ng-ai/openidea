@@ -350,6 +350,15 @@ pub enum RemoteOp {
 pub enum RemoteOpReport {
     Push(PushReport),
     Fetch(FetchReport),
+    Update(UpdateReport),
+}
+
+/// What an update of a non-Git working copy (`svn update`) changed.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReport {
+    /// Files and folders added, deleted, changed or merged.
+    pub updated_files: u32,
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -1991,7 +2000,11 @@ pub async fn vcs_remote(
         {
             let result = with_shelf_batch(&project, shelf_batch, || {
                 project.with_backend_recorded(repo.as_deref(), Some("Update"), |b| {
-                    b.update(paths, &cancel, &out).map(|()| None)
+                    b.update(paths, &cancel, &out).map(|changed| {
+                        Some(RemoteOpReport::Update(UpdateReport {
+                            updated_files: u32::try_from(changed).unwrap_or(u32::MAX),
+                        }))
+                    })
                 })
             });
             // An update brings or takes away externals (working copies of their own): the roots

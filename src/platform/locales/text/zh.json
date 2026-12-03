@@ -5731,6 +5731,7 @@
   "Label '{value}' added to Local History": "已将标签 '{value}' 添加到本地历史记录",
   "{doneTitle} successful": "{doneTitle}成功",
   "{file} updated in {commit}": "已在 {commit}中更新 {file}",
+  "{file} updated": "已更新 {file}",
   "Shelved {length} file": "已搁置 {length} 个文件",
   "Shelved {length} files": "已搁置 {length} 个文件",
   "{what}: {length} file with conflicts": "{what}：{length} 个文件存在冲突",
