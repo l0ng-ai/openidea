@@ -358,8 +358,13 @@ describe("creating scratch files", () => {
     const label = () => useProjectViewRoots.getState().roots.get("scratches")?.label;
     try {
       await vi.waitFor(() => expect(label()).toBe("Scratches"));
+      // Relabelled in place: the root never leaves the tree (that would collapse it).
+      const labels: (string | undefined)[] = [];
+      const unsubscribe = useProjectViewRoots.subscribe(() => labels.push(label()));
       await setLocale("zh");
-      await vi.waitFor(() => expect(label()).toBe("临时文件"));
+      unsubscribe();
+      expect(label()).toBe("临时文件");
+      expect(labels).not.toContain(undefined);
     } finally {
       await setLocale("en");
       dispose();

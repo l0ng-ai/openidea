@@ -56,9 +56,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  padding-right: 8px;
+  /* The cell renderer's ipad (SimpleColoredComponent 1,2): text runs to 2px from the selection's end. */
+  padding-right: 2px;
   /* Tree.Selection.arc 8 (a diameter). */
-  border-radius: var(--radius-row);
+  border-radius: var(--radius-selection);
   color: var(--fg-strong);
   white-space: nowrap;
 }

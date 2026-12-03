@@ -39,7 +39,7 @@ test("line bookmarks keep their code or description readable in the dock", async
   await page.getByRole("button", { name: "Expand All", exact: true }).click();
   await expect(tree.getByText(name, { exact: true })).toBeVisible();
   const snippet = tree.getByText(code, { exact: true });
-  await expect.poll(() => snippet.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(100);
+  await expect.poll(() => snippet.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(105);
   await expect(tree.getByText("28:", { exact: true })).toBeVisible();
   await expect(tree.getByText("29:", { exact: true })).toBeVisible();
   await expect(tree.getByText(description, { exact: true })).toBeVisible();

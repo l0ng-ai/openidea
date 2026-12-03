@@ -55,6 +55,18 @@ export function activate(): () => void {
   let unregisterRoot = () => {};
   let dir: string | null = null;
   let generation = 0;
+  // Registering the same id replaces the root in place, so the old disposer is a no-op.
+  const showRoot = (path: string) => {
+    unregisterRoot = registerProjectViewRoot({
+      id: "scratches",
+      // IDEA names the folder that holds scratch files "Scratches"; database consoles are a root of their own.
+      label: tx("Scratches"),
+      icon: "scratches",
+      path,
+      order: 10,
+      scope: "scratches",
+    });
+  };
   const registerRoot = () => {
     const current = ++generation;
     unregisterRoot();
@@ -64,15 +76,7 @@ export function activate(): () => void {
       .then((path) => {
         if (disposed || current !== generation) return;
         dir = path;
-        unregisterRoot = registerProjectViewRoot({
-          id: "scratches",
-          // IDEA names the folder that holds scratch files "Scratches"; database consoles are a root of their own.
-          label: tx("Scratches"),
-          icon: "scratches",
-          path,
-          order: 10,
-          scope: "scratches",
-        });
+        showRoot(path);
       })
       .catch((e: unknown) => console.warn("scratch files: no scratches folder", e));
   };
@@ -82,9 +86,9 @@ export function activate(): () => void {
       id: "scratch.fromSelection",
       extensions: () => intentionProviders.of(scratchFromSelectionIntentions),
     }),
-    // The root's label is read once per registration: register again in the new language.
+    // The root's label is read once per registration: relabel it in the new language.
     useI18n.subscribe((state, previous) => {
-      if (state.texts !== previous.texts && scratchesAvailable()) registerRoot();
+      if (state.texts !== previous.texts && dir) showRoot(dir);
     }),
     // Attaching to (or leaving) a remote server moves the scratches to that host.
     useRemote.subscribe((state, previous) => {

@@ -365,7 +365,8 @@ html[data-os="windows"] {
   --radius-dialog: 10px;
   --radius-small: 4px;
   --radius-row: 4px;
-  --radius-selection: 5px;
+  /* Tree / Popup / Menu / PopupMenu .Selection.arc 8 (JBUI.java; a diameter). */
+  --radius-selection: 4px;
   --radius-control: 4px;
   /* Combo boxes follow Component.arc 8 (radius 4); ComboBox.padding 1,9,1,6 (left 9, right 6). */
   --radius-combo: 4px;
