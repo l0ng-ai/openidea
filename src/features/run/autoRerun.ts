@@ -3,7 +3,7 @@
  * project file, every tab with the toggle on runs again. Jest / Vitest use their own watch mode.
  */
 import { onEditorEvent } from "@/editor/api";
-import { structure } from "@/editor/structure";
+import { call, commands } from "@/platform/ipc";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { useDebugRunSessions } from "@/workbench/contributions";
@@ -131,7 +131,7 @@ export function watchSavesForAutoRerun(): () => void {
     // As in IDEA, nothing runs while a changed file doesn't parse; the save that fixes it runs.
     const broken = await Promise.all(
       [...saved.values()].map((doc) =>
-        structure.syntaxErrors(doc).then(
+        call(commands.syntaxErrors(doc, null)).then(
           (r) => r.errors.length > 0,
           () => false, // no parser for the language, or the file was closed
         ),

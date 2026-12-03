@@ -6,10 +6,10 @@ const ipc = vi.hoisted(() => ({
   runStop: vi.fn(async () => ({ status: "ok", data: null })),
 }));
 const syntax = vi.hoisted(() => ({ errors: vi.fn(async (_doc: number) => ({ errors: [] as unknown[] })) }));
-vi.mock("@/editor/structure", () => ({ structure: { syntaxErrors: syntax.errors } }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc } };
+  const syntaxErrors = async (doc: number) => ({ status: "ok", data: await syntax.errors(doc) });
+  return { ...real, isTauri: () => true, commands: { ...real.commands, ...ipc, syntaxErrors } };
 });
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
