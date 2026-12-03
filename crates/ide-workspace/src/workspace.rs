@@ -53,14 +53,25 @@ impl Workspace {
             return Err(IdeError::invalid("Unsupported workspace version"));
         }
         workspace.name = valid_name(&workspace.name)?;
-        // The file can arrive broken: cloned with its repository or written by an
-        // older release that accepted states no current write path produces. Failing
-        // here would leave its folder impossible to open at all, so the stored
-        // projects are kept as they are; writing still validates them, and Manage
-        // Workspace lets the user repair the file.
-        if let Ok(projects) = normalize_projects(root, workspace.projects.clone()) {
-            workspace.projects = projects;
-        }
+        workspace.projects = match normalize_projects(root, workspace.projects.clone()) {
+            Ok(projects) => projects,
+            // A file written elsewhere (an older release, another machine) must not make its
+            // folder impossible to open: keep the projects that are valid together and leave
+            // the file as it is until the workspace is saved again.
+            Err(error) => {
+                let mut kept = Vec::new();
+                for project in workspace.projects {
+                    let mut candidate = kept.clone();
+                    candidate.push(project.clone());
+                    match normalize_projects(root, candidate) {
+                        Ok(projects) => kept = projects,
+                        Err(e) => tracing::warn!("workspace {}: skipping {}: {e}", root.display(), project.display()),
+                    }
+                }
+                tracing::warn!("workspace {}: {error}", root.display());
+                kept
+            }
+        };
         Ok(Some(workspace))
     }
 
@@ -239,19 +250,18 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = dunce::canonicalize(tmp.path()).unwrap();
         let project = base.join("openidea");
+        let sibling = base.join("sibling");
         std::fs::create_dir_all(project.join(".openidea")).unwrap();
-        // A manifest no current write path accepts (issue #7728): the workspace lives
-        // inside its linked project. Opening the folder must still work, and the stored
-        // projects survive so Manage Workspace can repair the file.
-        std::fs::write(
-            project.join(FILE),
-            format!(r#"{{"version":1,"name":"openidea","projects":["{}"]}}"#, base.display()),
-        )
-        .unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        // A manifest no current write path accepts: it links the folder that contains it.
+        let stored = serde_json::json!({"version": 1, "name": "openidea", "projects": [&project, &base, &sibling]});
+        std::fs::write(project.join(FILE), stored.to_string()).unwrap();
         let loaded = Workspace::load(&project).unwrap().unwrap();
-        assert_eq!(loaded.projects, vec![base.clone()]);
+        // Opening keeps the projects that are valid together; the file is left as it was.
+        assert_eq!(loaded.projects, vec![project.clone(), sibling.clone()]);
+        assert_eq!(std::fs::read_to_string(project.join(FILE)).unwrap(), stored.to_string());
         // Writing the same shape is still rejected.
-        assert!(Workspace::save(&project, "openidea", vec![base], true).is_err());
+        assert!(Workspace::save(&project, "openidea", vec![project.clone(), base], false).is_err());
     }
 
     #[test]
