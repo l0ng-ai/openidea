@@ -58,10 +58,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 运行
 
-对找到的每个 `.csproj`（包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
+对找到的每个 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
 
 - **&lt;项目&gt; (.NET Project)**：`dotnet run --project <路径> --no-launch-profile`。
-- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json` 中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
+- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json`（Visual Basic 为 `My Project/launchSettings.json`，与 `dotnet run` 读取的位置一致）中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
@@ -88,7 +88,7 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 已知限制
 
-- 只有 C# 项目（`.csproj`）会自动生成运行配置。F# 和 VB 项目可以在项目视图中构建，并通过项目文件的右键菜单运行或调试，但保存的运行配置需要自己创建。
+- Visual Basic 没有语言支持：VB 项目有运行、调试和测试配置，但在 `.vb` 文件里打行断点需要开启 **Allow placing breakpoints in any file**。单个测试的行号栏图标只支持 C#。
 - 构建始终使用 `Debug` 配置，项目视图中无法选择构建 `Release`。
 - 测试配置不带调试器运行，.NET 测试没有调试入口。
 - 没有 Visual Basic 语言服务器。
