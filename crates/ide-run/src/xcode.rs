@@ -1,6 +1,6 @@
 //! Xcode schemes read straight from the `.xcscheme` files of the `.xcodeproj` / `.xcworkspace`
-//! bundles at a project root. `xcodebuild -list` would also know the schemes Xcode autocreates for
-//! projects without any, but it takes a second or two, too slow for detection.
+//! bundles at a project root. A project without any (a new or XcodeGen project whose schemes
+//! Xcode autocreates) asks `xcodebuild -list` instead, once while the project is unchanged.
 //!
 //! A scheme's run configuration builds it for the iOS Simulator and launches the app there with
 //! `simctl`, for a connected iPhone or iPad and launches it there with `devicectl`, or, for a
@@ -21,7 +21,8 @@ pub struct XcodeScheme {
     pub name: String,
     /// The `.xcodeproj` or `.xcworkspace` the scheme belongs to.
     pub container: PathBuf,
-    /// False for a scheme only found under `xcuserdata/` (not shared with the team).
+    /// False for a scheme only found under `xcuserdata/` (not shared with the team), or one Xcode
+    /// autocreates.
     pub shared: bool,
     pub launch_configuration: Option<String>,
     pub test_configuration: Option<String>,
@@ -116,7 +117,51 @@ fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    if out.is_empty() && container.join("project.pbxproj").is_file() {
+        out = autocreated_schemes(container);
+    }
     out
+}
+
+/// The schemes Xcode autocreates for a project without `.xcscheme` files, one per target, as
+/// `xcodebuild -list -json` names them (a second or two, read once per [`project_stamp`]).
+/// They have no settings of their own: Xcode builds them with its defaults.
+fn autocreated_schemes(project: &Path) -> Vec<XcodeScheme> {
+    let dir = project.parent().unwrap_or(project);
+    let args = ["-list".to_owned(), "-json".to_owned(), "-project".to_owned(), project.to_string_lossy().into_owned()];
+    let Ok(list) = cached_settings((project.to_path_buf(), args.to_vec()), project_stamp(project), || {
+        output(dir, "xcodebuild", &args, None)
+    }) else {
+        return Vec::new();
+    };
+    listed_schemes(&list)
+        .into_iter()
+        .map(|name| XcodeScheme { name, container: project.to_owned(), ..Default::default() })
+        .collect()
+}
+
+/// Stands in for `xcodebuild -list -json` of `project` while its files are unchanged.
+#[cfg(test)]
+pub(crate) fn fake_list(project: &Path, list: &str) {
+    let args = ["-list", "-json", "-project", &project.to_string_lossy()].map(str::to_owned).to_vec();
+    SETTINGS.lock().unwrap().insert((project.to_path_buf(), args), (project_stamp(project), list.to_owned()));
+}
+
+/// The scheme names in `xcodebuild -list -json` output.
+fn listed_schemes(list: &str) -> Vec<String> {
+    let Some(json) = list.find('{').and_then(|start| serde_json::from_str::<serde_json::Value>(&list[start..]).ok())
+    else {
+        return Vec::new();
+    };
+    let schemes = json.get("project").or_else(|| json.get("workspace")).and_then(|p| p.get("schemes"));
+    let mut names: Vec<String> = schemes
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect();
+    names.sort();
+    names
 }
 
 /// Parses one `.xcscheme` file. `name` and `shared` are left for the caller, which knows the file.
