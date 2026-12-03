@@ -52,7 +52,7 @@ export function signatureText(
   language = "java",
 ): string {
   if (language === "python") {
-    // 与实际写入一致：保留注解；有注解时默认值的等号两侧带空格
+    // As written: annotations stay, and an annotated default gets spaces around `=`.
     const params = sig.parameters.map((p) => {
       const value = p.defaultValue.trim();
       const name = p.type ? `${p.name}: ${p.type}` : p.name;
