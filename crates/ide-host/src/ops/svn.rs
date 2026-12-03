@@ -411,7 +411,7 @@ pub async fn svn_checkout(
 }
 
 /// Lists direct child entries of a remote repository URL (`svn list --xml`).
-#[command(trust = always)]
+#[command(trust = outside_restricted)]
 pub async fn svn_list_url(
     host: &Host,
     window: &str,
@@ -430,7 +430,7 @@ pub async fn svn_list_url(
 }
 
 /// Fetches recent commits for a remote Subversion URL (`svn log --xml`).
-#[command(trust = always)]
+#[command(trust = outside_restricted)]
 pub async fn svn_remote_log(
     host: &Host,
     window: &str,
@@ -448,7 +448,7 @@ pub async fn svn_remote_log(
 }
 
 /// Reads the text contents of a remote file URL (`svn cat`, max 4 MiB).
-#[command(trust = always)]
+#[command(trust = outside_restricted)]
 pub async fn svn_cat_url(
     host: &Host,
     window: &str,
@@ -464,7 +464,7 @@ pub async fn svn_cat_url(
 }
 
 /// Exports an unversioned tree from a repository URL or working copy path into `dest`.
-#[command(trust = always)]
+#[command(trust = outside_restricted)]
 #[allow(clippy::too_many_arguments)]
 pub async fn svn_export(
     host: &Host,
