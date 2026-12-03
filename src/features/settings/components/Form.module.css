@@ -44,8 +44,10 @@
   grid-column: 1 / -1;
   min-width: 0;
 }
+/* An indented block lays out its own label column, like IDEA's `indent { }` rows: on Appearance
+   the Theme combo box follows "Theme:" and the color scheme one follows its own label. */
 .formGroup > .row,
-.formGroup > .formGroup,
+.formGroup > .formGroup:not(.indented),
 .formGroup > .section,
 .formGroup > .section > .sectionBody {
   grid-template-columns: subgrid;
