@@ -357,14 +357,16 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
+type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+
 /** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
-export function canForkTask(task: AgentTask): boolean {
+export function canForkTask(task: ForkTask): boolean {
   const { fork = false, rollback = false } = task.capabilities ?? {};
   return task.status !== "archived" && fork && (!isBusy(task.status) || rollback);
 }
 
 /** Whether the task can be copied up to and including `turn` of its `turnCount` turns. */
-export function canForkAt(task: AgentTask, turn: number, turnCount: number): boolean {
+export function canForkAt(task: ForkTask, turn: number, turnCount: number): boolean {
   if (!canForkTask(task)) return false;
   const latest = turn === turnCount - 1;
   // A running turn is the latest one: only the finished ones before it can be copied.
@@ -372,7 +374,7 @@ export function canForkAt(task: AgentTask, turn: number, turnCount: number): boo
   return !!task.capabilities?.rollback || latest;
 }
 
-export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, turnCount: number) {
+export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, turnCount: number) {
   const idle = task.status !== "archived" && !isBusy(task.status) && !!reply;
   const latest = reply?.turn === turnCount - 1;
   const { rollback = false } = task.capabilities ?? {};

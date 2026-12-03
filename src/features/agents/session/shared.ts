@@ -1,5 +1,5 @@
-import type { AgentEntry, AgentTask } from "@/bindings";
-import { useEffect, useState } from "react";
+import type { AgentCapabilities, AgentEntry, AgentTask } from "@/bindings";
+import { useEffect, useMemo, useState } from "react";
 import { splitLeadingCd } from "../shellCommand";
 import { useAgents } from "../store";
 
@@ -18,6 +18,23 @@ export function useNow(interval: number): number {
 }
 
 export type UserEntry = Extract<AgentEntry, { type: "user" }>;
+
+/** The fields conversation rows read: usage, queue and settings updates must not render every row again. */
+export type RowTask = Pick<
+  AgentTask,
+  "id" | "provider" | "cwd" | "status" | "error" | "isolation" | "branch" | "base"
+> & {
+  capabilities?: Pick<AgentCapabilities, "fork" | "rollback">;
+};
+
+export function useRowTask(task: AgentTask): RowTask {
+  const { id, provider, cwd, status, error, isolation, branch, base } = task;
+  const { fork, rollback } = task.capabilities ?? {};
+  return useMemo(
+    () => ({ id, provider, cwd, status, error, isolation, branch, base, capabilities: { fork, rollback } }),
+    [id, provider, cwd, status, error, isolation, branch, base, fork, rollback],
+  );
+}
 
 /** A Windows path (`C:\\…`, `\\\\server\\…`): separators and letter case don't tell paths apart. */
 const windowsPath = (path: string) => /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
@@ -40,7 +57,7 @@ function sameFolder(a: string, b: string): boolean {
 }
 
 /** Agent-written titles with the task's own folder dropped from paths. */
-export function shortTitle(task: AgentTask, title: string): string {
+export function shortTitle(task: Pick<AgentTask, "cwd">, title: string): string {
   const prefix = task.cwd ? folderPrefix(task.cwd) : null;
   return prefix ? title.replace(prefix, "") : title;
 }
@@ -49,7 +66,7 @@ export function shortTitle(task: AgentTask, title: string): string {
  * A command's title without the `cd <dir> &&` agents put before every call, and the folder it
  * moved to when that is not the task's own: the command is what tells calls apart.
  */
-export function commandTitle(task: AgentTask, title: string): { title: string; dir: string | null } {
+export function commandTitle(task: Pick<AgentTask, "cwd">, title: string): { title: string; dir: string | null } {
   const { command, dir } = splitLeadingCd(title);
   return {
     title: shortTitle(task, command),

@@ -269,7 +269,7 @@
 }
 .itemIcon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .iconSpacer {
   width: 14px;
