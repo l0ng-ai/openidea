@@ -5130,6 +5130,7 @@
   "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.": "Imported {imported} recent projects and {groups} project groups, skipped {missing} whose folder is missing.",
   "{imported} new, {groups} new project groups, {missing} skipped (folder missing)": "{imported} new, {groups} new project groups, {missing} skipped (folder missing)",
   "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it",
+  "Plugin navigation indexing truncated": "Plugin navigation indexing truncated",
   "Add as Library…": "Add as Library…",
   "Open Library Settings": "Open Library Settings",
   "Create Library": "Create Library",

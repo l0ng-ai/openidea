@@ -6,7 +6,7 @@ import { usePlugins } from "./store";
 import { useEditorRegistry } from "@/editor/api";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { notifications, provideNotificationService, synchronizeDocumentIndexes } from "@/workbench/contributions";
-import { setLocale, txTemplate, useI18n } from "@/platform/i18n";
+import { setLocale, tx, txTemplate, useI18n } from "@/platform/i18n";
 
 const mocks = vi.hoisted(() => ({
   files: vi.fn(),
@@ -233,7 +233,8 @@ it("indexes the first files of a large project and says how many it covers, in o
     await vi.advanceTimersByTimeAsync(250);
     expect(mocks.index.mock.calls[0]?.[0]).toEqual(["/project/A.java"]);
     expect(notify).toHaveBeenCalledTimes(1);
-    const body = notify.mock.calls[0]![0].body;
+    const { title, body } = notify.mock.calls[0]![0];
+    expect(tx(title)).toBe("插件导航索引已截断");
     expect(body).toBe("插件导航仅覆盖 big-demo 中 28,684 个文件里的 1 个；可排除文件夹以缩小范围");
     // The balloon and the OS toast look the text up again: it stays whole.
     expect(txTemplate(body)).toBe(body);

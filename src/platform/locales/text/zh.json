@@ -11862,6 +11862,7 @@
   "Empty: the project's path under /mnt, such as /mnt/c/work/app.": "留空：使用项目在 /mnt 下的路径，例如 /mnt/c/work/app。",
   "WSL targets run in the chosen distribution through wsl.exe, with the project read through /mnt. Debugging, coverage and profiling stay on this machine.": "WSL 目标通过 wsl.exe 在所选发行版中运行，项目通过 /mnt 读取。调试、覆盖率和性能分析仍在本机进行。",
   "Plugin navigation covers {count} of {total} files in {project}; exclude folders to narrow it": "插件导航仅覆盖 {project} 中 {total} 个文件里的 {count} 个；可排除文件夹以缩小范围",
+  "Plugin navigation indexing truncated": "插件导航索引已截断",
   "Source Definition": "源定义",
   "Go to Source Definition": "转到源定义",
   "Go to Project Configuration": "转到项目配置",

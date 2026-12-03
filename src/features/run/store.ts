@@ -71,7 +71,7 @@ import {
 } from "./testing/snapshots";
 import type { StateQuery } from "./testing/states";
 import { buildCMake, isCMakeBuild } from "./cmake";
-import { compoundChildren } from "./configs";
+import { compoundChildren, uniqueName } from "./configs";
 import { remoteLabel, startWithRemedies } from "./remote";
 import { TerminalOutput } from "./terminalOutput";
 import { typeFor, typeForConfig } from "./types";
@@ -569,6 +569,11 @@ export function adoptTemporary(config: RunConfig): RunConfig {
     selectConfig(existing.id);
     return existing;
   }
+  // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
+  // only in options (`clean install` / `clean install -U`) are named alike.
+  const others = state.configs.filter((c) => c.id !== config.id);
+  if (others.some((c) => c.name.trim() === config.name.trim()))
+    config = { ...config, name: uniqueName(config.name, others) };
   let temporary = [...state.temporary.filter((id) => id !== config.id), config.id];
   const busy = new Set(state.sessions.filter(isLive).map((x) => x.config.id));
   for (const session of useDebugRunSessions.getState().sessions) if (session.configId) busy.add(session.configId);
