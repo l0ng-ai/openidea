@@ -64,7 +64,7 @@ Breakpoints can be placed on the C# of views and pages: the views are compiled i
 
 - With a manifest entry, `dotnet csharpier` runs the project's version. Run `dotnet tool restore` after cloning; until then formatting reports that error.
 - Without one, an installed global tool runs: install it from **Settings › Languages & Frameworks › Language Servers**, or with `dotnet tool install --global csharpier`. If there is none, the language server keeps formatting.
-- Files in `.csharpierignore` and generated files are left unchanged. CSharpier formats whole files, so reformatting a selection formats the file. A file with syntax errors is not changed.
+- Files in `.csharpierignore` and generated files are left unchanged. CSharpier formats whole files only, so reformatting a selection uses the language server. A file with syntax errors is not changed.
 - In Restricted Mode CSharpier does not run.
 
 To format or check a whole solution or C# / VB project with `dotnet format`, right-click it in the Project view and choose **Run dotnet format** or **Verify dotnet format (No Changes)**, or run either from Find Action. The output and the reported places are in the **Build** window.

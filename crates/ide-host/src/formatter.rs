@@ -818,9 +818,11 @@ async fn provider_edits(
         }
         return Ok(Some(edits));
     }
-    // CSharpier takes over Reformat Code for C# in projects that use it. It runs the project's
-    // tool, so Restricted Mode keeps the language server.
+    // CSharpier takes over Reformat Code for C# in projects that use it. It formats whole files
+    // only, so ranges (a selection, generated code) stay with the language server, as in Rider.
+    // It runs the project's tool, so Restricted Mode keeps the server too.
     if options.tool.is_none()
+        && range.is_none()
         && project.require_trust().is_ok()
         && let Some(command) = csharpier_for(&Tools::new(&host.local_data_dir), &snap.path, &project.root)
     {
@@ -840,16 +842,11 @@ async fn provider_edits(
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
-        let body = if excluded {
-            (!options.on_save).then_some("CSharpier left the file unchanged: its configuration excludes it")
-        } else {
-            range.is_some().then_some("CSharpier does not support selection formatting; formatted the whole file")
-        };
-        if let Some(body) = body {
+        if excluded && !options.on_save {
             project.sink.emit(IdeEvent::Notify {
                 level: NotifyLevel::Info,
                 title: "CSharpier".into(),
-                body: Some(body.into()),
+                body: Some("CSharpier left the file unchanged: its configuration excludes it".into()),
             });
         }
         return Ok(Some(edits));

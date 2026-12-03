@@ -9757,7 +9757,6 @@
   "Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.": "在含 [tool.black] 的 pyproject.toml 所在目錄及其子目錄中，Black 取代 Ruff 格式化 Python。選擇 Black 後，沒有 [tool.black] 時也由它格式化，並優先於已選擇的 Ruff。",
   "CSharpier formatting failed": "CSharpier 格式化失敗",
   "CSharpier formatting timed out": "CSharpier 格式化逾時",
-  "CSharpier does not support selection formatting; formatted the whole file": "CSharpier 不支援格式化選取範圍；已格式化整個檔案",
   "Run dotnet format": "執行 dotnet format",
   "Verify dotnet format (No Changes)": "驗證 dotnet format（不變更）",
   "dotnet format completed": "dotnet format 已完成",

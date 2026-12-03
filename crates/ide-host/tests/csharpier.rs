@@ -132,10 +132,12 @@ async fn a_local_csharpier_formats_the_unsaved_document() {
     let formatted = f.format("Unicode.cs", crlf, None, false).await.unwrap();
     assert!(formatted.contains("class 中\n{") && formatted.contains("var s = \"日本語 é 😀\";"), "{formatted:?}");
 
-    // A selection formats the whole file and says so.
+    // A selection is the language server's (none runs here), never a whole-file rewrite.
     let selection = Some(Range::new(Pos::new(0, 0), Pos::new(0, 7)));
-    assert_eq!(f.format("Selected.cs", MESSY, selection, false).await.unwrap(), TIDY);
-    assert_eq!(f.notices(), ["CSharpier does not support selection formatting; formatted the whole file"]);
+    if let Ok(text) = f.format("Selected.cs", MESSY, selection, false).await {
+        assert_eq!(text, MESSY);
+    }
+    assert!(f.notices().is_empty());
 
     // Saving formats only with format on save.
     let on_save = |enabled: bool| {

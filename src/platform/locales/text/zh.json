@@ -10759,7 +10759,6 @@
   "Run Biome on save for enabled languages when it is the selected formatting provider.": "对已启用的语言，在选择 Biome 作为格式化工具时于保存时运行。",
   "CSharpier formatting failed": "CSharpier 格式化失败",
   "CSharpier formatting timed out": "CSharpier 格式化超时",
-  "CSharpier does not support selection formatting; formatted the whole file": "CSharpier 不支持格式化选区；已格式化整个文件",
   "Biome formatting failed": "Biome 格式化失败",
   "Biome formatting timed out": "Biome 格式化超时",
   "Reformat with dprint": "使用 dprint 重新格式化",
