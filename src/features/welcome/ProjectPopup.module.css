@@ -47,7 +47,7 @@
 }
 .actionIcon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .label {
   flex: 1;

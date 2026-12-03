@@ -572,7 +572,7 @@ export function schemaTreeRows(
       value: schemaTreeValue(database),
       label: database,
       verbatim: true,
-      icon: "database",
+      icon: "toolwindow-database",
       tree: { depth: 0, expanded: open },
     });
     if (!open) continue;

@@ -69,7 +69,7 @@ export function activate(): () => void {
     registerToolWindow({
       id: VARIABLES,
       title: "Jupyter Variables",
-      icon: "file-jupyter",
+      icon: "toolwindow-jupyter-variables",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects have no notebooks.
       stripe: "onUse",
