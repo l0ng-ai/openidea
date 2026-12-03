@@ -49,7 +49,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName } from "./shared";
+import { providerName, useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -544,8 +544,8 @@ export function Stream({
     shownRow.current = null;
     holdShownRow();
   }, [holdShownRow]);
-  /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
-  const onDiagramDrawn = useCallback(() => {
+  /** Content that grew outside a render (a diagram drawn, a row laid out late): keep following. */
+  const followEnd = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
@@ -617,10 +617,14 @@ export function Stream({
   });
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
-    // revealed at a pace, an image loading): before it paints.
+    // revealed at a pace, an image loading, a just-sent message laid out after its render):
+    // before it paints. Following the end, the end stays in view.
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(() => holdShownRow());
+    const resize = new ResizeObserver(() => {
+      holdShownRow();
+      if (position.current.stick) followEnd();
+    });
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
     };
@@ -631,7 +635,7 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [holdShownRow]);
+  }, [followEnd, holdShownRow]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -730,6 +734,7 @@ export function Stream({
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
   const thinking = useMemo(() => (entries ? thoughtDurations(entries) : null), [entries]);
   const busy = subagent ? subagentWorking(subagent.status) : isBusy(task.status);
+  const rowTask = useRowTask(task);
   const lastIndex = entries ? entries.length - 1 : -1;
   // Keep the row stable when earlier history is prepended; its author can move with the work.
   const rows = useMemo(() => {
@@ -753,7 +758,7 @@ export function Stream({
     (row: EntryRow) => (
       <Entry
         key={row.index}
-        task={task}
+        task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
         turnCount={turns?.size ?? 0}
@@ -763,26 +768,26 @@ export function Stream({
         working={row.index === lastIndex && busy}
         drafts={drafts}
         onOpenSubagent={onOpenSubagent}
-        onDiagramDrawn={onDiagramDrawn}
+        onDiagramDrawn={followEnd}
       />
     ),
-    [task, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, followEnd],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
         <ProcessRun
           row={row}
-          task={task}
+          task={rowTask}
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
-          onDiagramDrawn={onDiagramDrawn}
+          onDiagramDrawn={followEnd}
         />
       ) : (
         renderRow(row)
       ),
-    [task, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, followEnd, renderRow],
   );
   const agentName = providerName(task.provider);
   // Switching tabs changes visibility without changing the conversation rows.

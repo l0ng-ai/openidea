@@ -97,7 +97,7 @@ function Chooser({ root }: { root: string }) {
         <span className={styles.widgetName} data-toolbar-label="">
           {label}
         </span>
-        <Icon name="chevron-down" size={14} className={styles.widgetChevron} />
+        <Icon name="chevron-down" size={16} className={styles.widgetChevron} />
       </BarButton>
       <Menu
         open={chooserOpen}

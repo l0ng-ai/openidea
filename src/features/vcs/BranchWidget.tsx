@@ -181,7 +181,7 @@ export function BranchWidget({ place = "toolbar" }: { place?: BranchWidgetPlace 
         )}
         {/* Like IDEA's widget: icons only; counts are in the tooltip. */}
         <BranchSync behind={branch.behind} ahead={ahead} unfetched={!!pending} showCounts={false} onSelect={openSync} />
-        {toolbar && <Icon name="chevron-down" size={14} className={styles.chevron} />}
+        {toolbar && <Icon name="chevron-down" size={16} className={styles.widgetChevron} />}
       </BarButton>
     </>
   );

@@ -6,7 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { Icon, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
+import { Icon, IconButton, Select, T, tooltipAttrs, type SelectOption } from "@/ui";
 import { defaultTaskProject } from "./project";
 import { maybeEditorService, useEditorShown, type EditorInput } from "@/workbench/contributions";
 import { Composer } from "./Composer";
@@ -38,6 +38,7 @@ import {
 } from "./store";
 import { useGitEnabled } from "@/platform/gitEnabled";
 import { useAgentSettings } from "./agentSettings";
+import { openAutomationDialog } from "./automationsModel";
 import styles from "./Home.module.css";
 
 export function HomeEditor({ docked = false, input }: { docked?: boolean; input?: EditorInput }) {
@@ -297,12 +298,36 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
             </>
           }
           actions={
-            <SubmitButton
-              label={starting ? "Starting…" : "Start"}
-              pending={starting}
-              disabled={!canStart}
-              onClick={start}
-            />
+            <>
+              <IconButton
+                icon="clock"
+                size="small"
+                title="New Agent Automation…"
+                onClick={() =>
+                  openAutomationDialog({
+                    prefillPrompt: composer.text.trim(),
+                    prefillSettings: {
+                      projectRoot: root || null,
+                      isolation,
+                      base: isolation === "worktree" ? draft.base : null,
+                      provider: provider?.id ?? draft.provider,
+                      config: config.filter(
+                        (o) => o.category !== "permissions" && o.category !== "approval" && o.category !== "mode",
+                      ),
+                      mcpOverrides: draft.mcpOverrides,
+                      skillOverrides: draft.skillOverrides,
+                      memoryOverrides: draft.memoryOverrides,
+                    },
+                  })
+                }
+              />
+              <SubmitButton
+                label={starting ? "Starting…" : "Start"}
+                pending={starting}
+                disabled={!canStart}
+                onClick={start}
+              />
+            </>
           }
         />
         {/* Under the box: where the agent works. Project and checkout on the left, the branch on the right. */}

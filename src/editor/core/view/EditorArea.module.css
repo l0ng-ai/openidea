@@ -399,6 +399,9 @@
   min-width: 0;
   overflow: hidden;
 }
+.statusCrumbs {
+  margin-block-end: var(--statusbar-crumbs-lift);
+}
 .crumbStrip {
   display: flex;
   align-items: center;
