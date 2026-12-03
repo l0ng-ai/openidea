@@ -295,7 +295,7 @@ export const taskActions: Action[] = [
     title: "Chat in Agents",
     category: "Agents",
     icon: "open-in-tool-window",
-    hidden: true,
+    enabled: () => !auxiliaryWindow(),
     run: async ({ arg }) => {
       setSessionLocation("toolWindow", typeof arg === "string" ? arg : undefined);
       const state = useAgents.getState();

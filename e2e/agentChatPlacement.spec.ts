@@ -22,6 +22,26 @@ const first: AgentTask = {
   queue: [],
 };
 const second = { ...first, id: "placement-two", title: "Second conversation" };
+
+test("Find Action moves the conversation into Agents and back", async ({ workbench: page }) => {
+  await seed(page);
+  const choose = async (title: string) => {
+    await page.keyboard.press("Meta+Shift+A");
+    const search = page.getByRole("dialog", { name: "Search Everywhere", exact: true });
+    const query = search.getByRole("combobox");
+    await query.fill(title);
+    await expect(search.getByRole("option", { name: new RegExp(title) })).toBeVisible({ timeout: 4000 });
+    await query.press("Enter");
+    await expect(search).toBeHidden();
+  };
+  await choose("Chat in Agents");
+  const agents = page.locator('[data-toolwindow="agents"]');
+  await expect(agents.getByRole("textbox", { name: "Message", exact: true })).toHaveText("Unsent first draft");
+  await choose("Chat in Main Area");
+  const conversation = page.getByRole("tabpanel", { name: first.title, exact: true });
+  await expect(conversation.getByRole("textbox", { name: "Message", exact: true })).toHaveText("Unsent first draft");
+});
+
 async function seed(page: Page) {
   await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
   await page.evaluate(
