@@ -1,7 +1,8 @@
 /**
  * What only Subversion has (VCS › Subversion): Update File / Update Directory, Cleanup,
- * Lock / Unlock, Relocate, Properties and Create Branch or Tag. Everything else a Subversion working copy does goes through the
- * Git feature's own actions and `vcs_*` commands, routed by the root's `vcsKind`.
+ * Lock / Unlock, Relocate, Properties and Create Branch or Tag. Everything else a Subversion
+ * working copy does goes through the Git feature's own actions and `vcs_*` commands, routed
+ * by the root's `vcsKind`.
  */
 import { useEffect, useRef, useState } from "react";
 import type { SvnProperty } from "@/bindings";
