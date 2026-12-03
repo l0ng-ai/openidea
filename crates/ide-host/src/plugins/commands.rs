@@ -451,6 +451,14 @@ pub async fn plugin_run_log_tail(
         let mut buf = vec![0u8; cap];
         let n = file.read(&mut buf)?;
         buf.truncate(n);
+        // Leave a character cut by the chunk size for the next read.
+        if let Err(e) = std::str::from_utf8(&buf)
+            && e.error_len().is_none()
+            && e.valid_up_to() > 0
+        {
+            buf.truncate(e.valid_up_to());
+        }
+        let n = buf.len();
         let content = String::from_utf8_lossy(&buf).into_owned();
         Ok(PluginLogTailChunk { content, offset: start + n as u64, truncated, exists: true })
     })

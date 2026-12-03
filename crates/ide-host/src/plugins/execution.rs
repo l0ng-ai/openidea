@@ -1208,7 +1208,14 @@ impl PluginHost {
                     Some(a) => (a.config, a.killed),
                     None => (config_id.clone(), false),
                 };
-                if let Some(plugin) = plugins.plugins.read().get(&plugin_id).cloned() {
+                // Plugins built for an older API only see `run-exited` for runs they started.
+                if let Some(plugin) = plugins
+                    .plugins
+                    .read()
+                    .get(&plugin_id)
+                    .filter(|p| p.manifest().needs_api("user-launched `run-exited`", 21).is_ok())
+                    .cloned()
+                {
                     let wanted = {
                         let subs = plugins.shared.subscriptions.lock();
                         Self::wants(&plugin, super::EventKind::RunExited, subs.kinds.get(&plugin_id))

@@ -116,7 +116,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
   const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const [selectedTest, setSelectedTest] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
-  const [logTabBySession, setLogTabBySession] = useState<{ sessionId: number; tab: string }>({
+  const [logTabBySession, setLogTabBySession] = useState<{ sessionId: RunSession["id"]; tab: string }>({
     sessionId: session.id,
     tab: "console",
   });
@@ -252,6 +252,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
           key={`${session.id}:${activeLogFile.id}:${activeLogFile.path}`}
           pluginId={logOwner}
           path={activeLogFile.path}
+          title={activeLogFile.title}
           running={running}
           softWrap={softWrap}
           follow={follow}
@@ -701,6 +702,7 @@ export function RunView() {
 function PluginLogTailPane({
   pluginId,
   path,
+  title,
   running,
   softWrap,
   follow,
@@ -713,6 +715,7 @@ function PluginLogTailPane({
 }: {
   pluginId: string;
   path: string;
+  title: string;
   running: boolean;
   softWrap: boolean;
   follow: boolean;
