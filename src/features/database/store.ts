@@ -1755,7 +1755,8 @@ export function watchConsoleSessions(): () => void {
         cancelConsole(path);
       }
       const current = databaseRequest(id);
-      const pending = consoleHasPending(useDatabase.getState(), id, path);
+      // A manual transaction of the whole data source outlives this console.
+      const pending = useDatabase.getState().consolePendingTx.has(key);
       const closing = scope.modeRequest
         .then(() => {
           if (current()) return call(commands.dbReleaseConsole(path, id));
@@ -1816,7 +1817,7 @@ function withConsoleConnection<T>(
   const current = databaseRequest(id);
   return withConnection(id, async () => {
     const driver = sourceById(id)?.driver;
-    if (!path || (driver !== "clickhouse" && driver !== "postgres" && driver !== "jdbc")) return op(null, null);
+    if (!path || !driver || driver === "snowflake") return op(null, null);
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);

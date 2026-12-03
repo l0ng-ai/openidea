@@ -2074,6 +2074,16 @@ pub fn apply_to_run_configs(configs: &mut [RunConfig], root: &Path, s: &Settings
     apply_to_run_configs_in(configs, root, None, s)
 }
 
+/// Replaces the leading package manager token in a detected npm config's display name
+/// (`"bun run dev"` or `"packages/web: bun run dev"`).
+fn rewrite_package_manager_name(name: &mut String, old: &str, new: &str) {
+    if let Some(rest) = name.strip_prefix(old).and_then(|s| s.strip_prefix(' ')) {
+        *name = format!("{new} {rest}");
+    } else if let Some((prefix, rest)) = name.rsplit_once(&format!(": {old} ")) {
+        *name = format!("{prefix}: {new} {rest}");
+    }
+}
+
 /// [`apply_to_run_configs`] with an inherited fallback project: a workspace member
 /// (`root`) with no Python of its own (no interpreter setting, virtualenv or pin)
 /// runs on the primary project's (`fallback`) — the module SDK a member without its
@@ -2124,7 +2134,9 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
             && c.kind == "npm"
             && c.detected
             && matches!(c.command.as_str(), "npm" | "pnpm" | "yarn" | "bun")
+            && c.command != pm
         {
+            rewrite_package_manager_name(&mut c.name, &c.command, pm);
             c.command = pm.to_owned();
         }
         if c.extras.target.is_none() {
