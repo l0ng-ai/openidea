@@ -737,6 +737,8 @@ sdk_container_php                            trusted            project_host bin
 sdk_container_python                         trusted            project_host bindings async
 sdk_container_python_refresh                 trusted            project_host bindings async
 sdk_detect                                   outside_restricted project_host bindings async
+sdk_dotnet_pin                               outside_restricted project_host bindings async
+sdk_dotnet_status                            outside_restricted project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async

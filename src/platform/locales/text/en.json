@@ -5416,5 +5416,20 @@
   "GitHub MCP Registry": "GitHub MCP Registry",
   "Official MCP Registry": "Official MCP Registry",
   "Official GitHub Copilot plugins marketplace": "Official GitHub Copilot plugins marketplace",
-  "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace"
+  "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace",
+  "SDK in use": "SDK in use",
+  "SDK version": "SDK version",
+  "Installed SDKs": "Installed SDKs",
+  "Not pinned": "Not pinned",
+  "{pinned} (not installed)": "{pinned} (not installed)",
+  "From a parent folder. Choosing a version creates global.json in the project folder, which replaces it.": "From a parent folder. Choosing a version creates global.json in the project folder, which replaces it.",
+  "Written to sdk.version in the project's global.json; other settings are kept. dotnet applies the file's rollForward to it.": "Written to sdk.version in the project's global.json; other settings are kept. dotnet applies the file's rollForward to it.",
+  "Open a project to see its .NET SDK.": "Open a project to see its .NET SDK.",
+  "dotnet was not found on PATH.": "dotnet was not found on PATH.",
+  "dotnet lists no SDK. Install the .NET SDK.": "dotnet lists no SDK. Install the .NET SDK.",
+  "No installed SDK satisfies global.json.": "No installed SDK satisfies global.json.",
+  "global.json is not valid JSON, so dotnet ignores it: {error}": "global.json is not valid JSON, so dotnet ignores it: {error}",
+  "global.json asks for {pinned}, which is not installed.": "global.json asks for {pinned}, which is not installed.",
+  "dotnet rolls forward to {effective}.": "dotnet rolls forward to {effective}.",
+  "global.json file": "global.json file"
 }

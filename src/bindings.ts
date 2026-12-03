@@ -2150,6 +2150,13 @@ export const commands = {
 } | null, IdeError>(__TAURI_INVOKE("sdk_container_python_refresh")),
 	/**  Installed interpreters / toolchains of `kind`; project-local ones first. */
 	sdkDetect: (kind: SdkKind) => typedError<Sdk[], IdeError>(__TAURI_INVOKE("sdk_detect", { kind })),
+	/**  Writes `sdk.version` to the project's `global.json`, creating the file if needed. */
+	sdkDotnetPin: (version: string) => typedError<null, IdeError>(__TAURI_INVOKE("sdk_dotnet_pin", { version })),
+	/**
+	 *  The .NET SDK `dotnet` resolves in the project, the installed ones and the `global.json` that
+	 *  applies. Runs `dotnet` in the project folder, where `global.json` may name SDK folders inside it.
+	 */
+	sdkDotnetStatus: () => typedError<DotnetStatus, IdeError>(__TAURI_INVOKE("sdk_dotnet_status")),
 	/**
 	 *  `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
 	 *  search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
@@ -8912,6 +8919,16 @@ export type DocumentTextChange = {
 	insert: string,
 };
 
+export type DotnetStatus = {
+	/**  `dotnet` is on the project's search path. */
+	found: boolean,
+	/**  `dotnet --list-sdks` in the project folder, newest first. */
+	sdks: Sdk[],
+	/**  `dotnet --version` in the project folder; `None` when no installed SDK satisfies it. */
+	effective: string | null,
+	globalJson: GlobalJson | null,
+};
+
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
 export type DownloadProgress = {
 	path: string,
@@ -10252,6 +10269,19 @@ export type GithubSettings = {
 	 *  Empty means automatic (`gh`'s own active account, with no `GH_TOKEN` injected).
 	 */
 	account?: string,
+};
+
+/**  The `global.json` `dotnet` reads for the project: the nearest one at or above its folder. */
+export type GlobalJson = {
+	path: IpcPath,
+	/**  In the project folder itself, which is the file pinning writes. */
+	inProject: boolean,
+	/**  Why it doesn't parse; `dotnet` then ignores it without a word. */
+	error: string | null,
+	/**  `sdk.version`. */
+	version: string | null,
+	/**  `sdk.rollForward`. */
+	rollForward: string | null,
 };
 
 export type GoBuildTags = {

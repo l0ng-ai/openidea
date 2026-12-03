@@ -39,6 +39,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
 
+### SDK 与 global.json
+
+**设置 › 语言和框架 › .NET** 显示 `dotnet` 在项目目录中使用的 SDK（即 `dotnet --version`，`global.json` 及其 `rollForward` 都会生效）、已安装的 SDK，以及它读取的 `global.json`（包括上级目录中的）。选择 **SDK 版本** 会把 `sdk.version` 写入项目目录的 `global.json`，文件不存在时创建，其他内容保持不变。固定的版本未安装，或 `global.json` 不是有效 JSON（`dotnet` 会不作提示地忽略它）时，页面会指出。
+
 ## 解决方案和项目
 
 **项目**工具窗口会列出找到的 .NET 解决方案和项目，无需手动重新加载。每个解决方案是一个 `Solution '<名称>'` 节点，其下是它的项目；不属于任何解决方案的项目单独成一个节点，位于项目文件夹之上。只有直接位于内容根目录的解决方案和项目文件会这样显示，子文件夹中的 .NET 代码仍留在各自的文件夹里。工作区正在扫描或扫描失败时，项目文件夹之上的 **.NET** 节点会用灰色文字显示状态。
