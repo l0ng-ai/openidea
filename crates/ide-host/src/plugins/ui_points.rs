@@ -19,7 +19,8 @@
 //!
 //! [[contributes.statusBar]]
 //! id = "branch"
-//! text = "…"                       # code replaces it with `set-status-item("branch", …)`
+//! icon = "icons/branch.svg"        # API 1.21: built-in name or package SVG (`iconDark` for dark themes); optional if `text` is given
+//! text = "…"                       # optional when `icon` is given (API 1.21); code replaces it with `set-status-item("branch", …)`
 //! command = "show"
 //!
 //! [contributes.settings]
@@ -345,10 +346,15 @@ pub(super) fn keymap(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatusDecl {
     id: String,
+    #[serde(default)]
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_dark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tooltip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,11 +369,22 @@ fn right() -> String {
     "right".into()
 }
 
+/// Asset id of a status bar item's SVG (`dark`: its dark-theme variant).
+pub fn status_bar_icon_asset(id: &str, dark: bool) -> String {
+    format!("statusBarIcon/{id}/{}", if dark { "dark" } else { "light" })
+}
+
 pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: StatusDecl = decode(STATUS_BAR, decl)?;
     validate_item_id(&d.id, "status bar item id")?;
-    if d.text.is_empty() || d.text.len() > 128 || d.tooltip.as_ref().is_some_and(|t| t.len() > 1024) {
-        return Err(format!("status bar item {:?}: `text` 1–128 bytes, `tooltip` up to 1 KiB", d.id));
+    if d.icon.is_some() || d.icon_dark.is_some() || d.text.is_empty() {
+        pkg.manifest.needs_api(&format!("status bar item {:?}: `icon` / empty `text`", d.id), 21)?;
+    }
+    if d.text.len() > 128 || d.tooltip.as_ref().is_some_and(|t| t.len() > 1024) {
+        return Err(format!("status bar item {:?}: `text` up to 128 bytes, `tooltip` up to 1 KiB", d.id));
+    }
+    if d.text.is_empty() && d.icon.is_none() {
+        return Err(format!("status bar item {:?}: `text` (1–128 bytes) or `icon` is required", d.id));
     }
     if d.align != "left" && d.align != "right" {
         return Err(format!("status bar item {:?}: `align` is left or right", d.id));
@@ -378,7 +395,32 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     if let Some(c) = &d.command {
         declared_command(pkg, STATUS_BAR, c)?;
     }
-    Ok(UiDecl::new(d.id.clone(), d.text.clone(), json(&d)?))
+    let mut files = Vec::new();
+    let mut assets = Vec::new();
+    if let Some(icon) = &d.icon {
+        if icon.ends_with(".svg") {
+            let path = PathBuf::from(icon);
+            let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+            files.push(path);
+            assets.push((status_bar_icon_asset(&d.id, false), svg));
+        } else if icon.trim().is_empty() || icon.len() > 128 || icon.chars().any(char::is_control) {
+            return Err(format!("status bar item {:?}: `icon` is 1–128 bytes without controls", d.id));
+        }
+    }
+    if let Some(dark) = &d.icon_dark {
+        if !d.icon.as_deref().is_some_and(|i| i.ends_with(".svg")) || !dark.ends_with(".svg") {
+            return Err(format!("status bar item {:?}: `iconDark` requires an .svg `icon` and an .svg path", d.id));
+        }
+        let path = PathBuf::from(dark);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        files.push(path);
+        assets.push((status_bar_icon_asset(&d.id, true), svg));
+    }
+    let label = if d.text.is_empty() { d.tooltip.clone().unwrap_or_else(|| d.id.clone()) } else { d.text.clone() };
+    let mut out = UiDecl::new(d.id.clone(), label, json(&d)?);
+    out.files = files;
+    out.assets = assets;
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -2729,6 +2771,59 @@ title = \"Prepare\"\n"
         let decl = locales(&pkg, toml::Value::Table(Default::default())).unwrap();
         assert_eq!(decl.json["tags"], serde_json::json!(["fr", "zh-CN"]));
         assert_eq!(decl.assets.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["locale/fr", "locale/zh-CN"]);
+    }
+
+    #[test]
+    fn status_bar_validates_icon_and_empty_text() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("icons")).unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        std::fs::write(dir.path().join("icons/status.svg"), svg).unwrap();
+        std::fs::write(dir.path().join("icons/status_dark.svg"), svg).unwrap();
+
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(STATUS_BAR).into_iter().next().unwrap();
+            status_item(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+
+        let legacy = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.0\"\n\n[[contributes.statusBar]]\nid = \"s\"\ntext = \"Hello\"\n";
+        let legacy_out = check(legacy).unwrap();
+        assert_eq!(legacy_out.label, "Hello");
+        assert!(legacy_out.assets.is_empty());
+
+        let svg_only = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"icons/status.svg\"\niconDark = \"icons/status_dark.svg\"\ntooltip = \"My Status\"\n";
+        let svg_out = check(svg_only).unwrap();
+        assert_eq!(svg_out.label, "My Status");
+        assert_eq!(svg_out.files, [PathBuf::from("icons/status.svg"), PathBuf::from("icons/status_dark.svg")]);
+        assert_eq!(
+            svg_out.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["statusBarIcon/s/light", "statusBarIcon/s/dark"]
+        );
+
+        let builtin = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\n";
+        let builtin_out = check(builtin).unwrap();
+        assert_eq!(builtin_out.label, "s");
+        assert!(builtin_out.assets.is_empty());
+
+        for (bad, error) in [
+            (svg_only.replace("^1.21", "^1.20"), "1.21"),
+            (legacy.replace("text = \"Hello\"", "text = \"\"").replace("^1.0", "^1.20"), "1.21"),
+            (
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\n"
+                    .to_owned(),
+                "`text`",
+            ),
+            (
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\niconDark = \"icons/status_dark.svg\"\n"
+                    .to_owned(),
+                "`iconDark`",
+            ),
+            (svg_only.replace("icons/status.svg", "icons/missing.svg"), "no such file"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
     }
 
     #[test]
