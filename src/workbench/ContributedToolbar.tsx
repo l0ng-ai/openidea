@@ -19,6 +19,7 @@ export function ContributedToolbar({ slot }: { slot: string }) {
             actionArg={i.arg}
             title={i.label}
             size="small"
+            onMouseDown={(e) => e.preventDefault()}
           />
         ))}
     </>
