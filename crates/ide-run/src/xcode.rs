@@ -1,6 +1,6 @@
 //! Xcode schemes read straight from the `.xcscheme` files of the `.xcodeproj` / `.xcworkspace`
 //! bundles at a project root. A project without any (a new or XcodeGen project whose schemes
-//! Xcode autocreates) asks `xcodebuild -list` instead, once while the project is unchanged.
+//! Xcode autocreates) gets one per target, read from its `project.pbxproj`.
 //!
 //! A scheme's run configuration builds it for the iOS Simulator and launches the app there with
 //! `simctl`, for a connected iPhone or iPad and launches it there with `devicectl`, or, for a
@@ -123,44 +123,52 @@ fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
     out
 }
 
-/// The schemes Xcode autocreates for a project without `.xcscheme` files, one per target, as
-/// `xcodebuild -list -json` names them (a second or two, read once per [`project_stamp`]).
+/// The schemes Xcode autocreates for a project without `.xcscheme` files: one per target other
+/// than a test bundle (which the app's scheme tests), named after it, as `xcodebuild -list` names
+/// them. Read from `project.pbxproj` rather than asked of `xcodebuild -list`, which resolves the
+/// project's Swift packages first: seconds online, and a hang behind an unreachable network.
 /// They have no settings of their own: Xcode builds them with its defaults.
 fn autocreated_schemes(project: &Path) -> Vec<XcodeScheme> {
-    let dir = project.parent().unwrap_or(project);
-    let args = ["-list".to_owned(), "-json".to_owned(), "-project".to_owned(), project.to_string_lossy().into_owned()];
-    let Ok(list) = cached_settings((project.to_path_buf(), args.to_vec()), project_stamp(project), || {
-        output(dir, "xcodebuild", &args, None)
-    }) else {
-        return Vec::new();
-    };
-    listed_schemes(&list)
+    let Ok(pbxproj) = fs::read_to_string(project.join("project.pbxproj")) else { return Vec::new() };
+    target_schemes(&pbxproj)
         .into_iter()
         .map(|name| XcodeScheme { name, container: project.to_owned(), ..Default::default() })
         .collect()
 }
 
-/// Stands in for `xcodebuild -list -json` of `project` while its files are unchanged.
-#[cfg(test)]
-pub(crate) fn fake_list(project: &Path, list: &str) {
-    let args = ["-list", "-json", "-project", &project.to_string_lossy()].map(str::to_owned).to_vec();
-    SETTINGS.lock().unwrap().insert((project.to_path_buf(), args), (project_stamp(project), list.to_owned()));
-}
-
-/// The scheme names in `xcodebuild -list -json` output.
-fn listed_schemes(list: &str) -> Vec<String> {
-    let Some(json) = list.find('{').and_then(|start| serde_json::from_str::<serde_json::Value>(&list[start..]).ok())
-    else {
-        return Vec::new();
+/// The names of the non-test targets in a `project.pbxproj` as Xcode, XcodeGen, Tuist and
+/// CocoaPods write it: an object per target in the `PBX…Target` sections, one key per line.
+/// Sorted, as `xcodebuild -list` sorts schemes.
+fn target_schemes(pbxproj: &str) -> Vec<String> {
+    let unquote = |v: &str| {
+        let v = v.trim().trim_end_matches(';').trim();
+        v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map_or_else(|| v.to_owned(), |v| v.replace("\\\"", "\""))
     };
-    let schemes = json.get("project").or_else(|| json.get("workspace")).and_then(|p| p.get("schemes"));
-    let mut names: Vec<String> = schemes
-        .and_then(|s| s.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|s| s.as_str().map(str::to_owned))
-        .collect();
+    let mut names = Vec::new();
+    let (mut in_section, mut in_list) = (false, false);
+    let (mut name, mut is_test) = (None, false);
+    for line in pbxproj.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix("/* Begin ") {
+            in_section =
+                ["PBXNativeTarget ", "PBXAggregateTarget ", "PBXLegacyTarget "].iter().any(|t| section.starts_with(t));
+        } else if line.starts_with("/* End ") {
+            in_section = false;
+        } else if !in_section {
+        } else if in_list {
+            in_list = line != ");";
+        } else if line.ends_with("= (") {
+            in_list = true;
+        } else if line == "};" {
+            names.extend(name.take().filter(|_| !is_test));
+            is_test = false;
+        } else if let Some(value) = line.strip_prefix("name = ") {
+            name = Some(unquote(value));
+        } else if let Some(value) = line.strip_prefix("productType = ") {
+            is_test = [".unit-test", ".ui-testing"].iter().any(|t| unquote(value).ends_with(t));
+        }
+    }
     names.sort();
+    names.dedup();
     names
 }
 
