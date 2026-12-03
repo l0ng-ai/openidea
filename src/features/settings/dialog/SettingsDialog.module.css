@@ -43,7 +43,8 @@
   border-radius: 0;
 }
 .tree [data-tree-toggle] {
-  margin-inline-start: var(--space-2);
+  /* The tree's row padding is 0 (Tree.border sits in the inset, which this list drops). */
+  margin-inline-start: var(--space-3);
   width: var(--space-3);
 }
 .tree [data-tree-toggle] svg {

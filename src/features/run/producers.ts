@@ -747,11 +747,11 @@ function javaFile(input: ContextInput, env: ToolEnv, s: FileSite, mainClass?: st
     config: fileConfig(s, "java-file", java.command, [s.arg], "java-debug"),
   };
   if (input.content === undefined) return source;
-  const first = firstTopLevelType(input.content);
-  const mains = scanJvmTargets(input.content, s.idPath, false)
-    .filter((t) => t.kind === "main")
-    .map((t) => t.className);
+  const targets = scanJvmTargets(input.content, s.idPath, false).filter((t) => t.kind === "main");
+  const mains = targets.map((t) => t.className);
   const stem = stemOf(s.file);
+  // A compact source file's implicit class is the one the source launcher runs.
+  const first = targets.some((t) => t.compact) ? stem : firstTopLevelType(input.content);
   const fileMain =
     mains.find((c) => c === first) ?? mains.find((c) => c.slice(c.lastIndexOf(".") + 1) === stem) ?? mains[0];
   const launch = mainClass ?? fileMain;
