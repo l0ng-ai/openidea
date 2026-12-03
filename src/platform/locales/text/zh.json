@@ -12397,7 +12397,6 @@
   "Switch to URL…": "切换到 URL…",
   "Configure Branches…": "配置分支…",
   "Incoming": "传入",
-  "Working Copies": "工作副本",
   "trunk ({trunkUrl})": "主干（{trunkUrl}）",
   "No Subversion working copies detected in the project": "项目中未检测到 Subversion 工作副本",
   "Working copy": "工作副本",
