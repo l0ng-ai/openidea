@@ -197,7 +197,7 @@ pub async fn svn_repository_info(host: &Host, window: &str, repo: Option<PathBuf
 }
 
 /// Reads a changed path at a fixed revision without requiring a checkout of that path.
-#[command(trust = always)]
+#[command(trust = trusted)]
 pub async fn svn_repository_file_at(
     host: &Host,
     window: &str,
