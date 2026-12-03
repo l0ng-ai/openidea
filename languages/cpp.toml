@@ -1,6 +1,7 @@
 id = "cpp"
 name = "C++"
 extensions = ["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", "inl", "ixx", "cppm"]
+first-line = "^\\s*(?:(?://|/\\*).*-\\*-\\s*(?:[Mm][Oo][Dd][Ee]\\s*:\\s*)?[Cc]\\+\\+\\s*(?:;.*)?-\\*-|//\\s*\\w+\\s+standard\\s+header(?:\\s*\\(core\\))?\\s*$)"
 line-comment = "//"
 block-comment = ["/*", "*/"]
 indent = { tab-size = 4, insert-spaces = true }

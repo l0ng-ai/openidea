@@ -417,6 +417,7 @@ describe("the ACP Registry in the agent list", () => {
 });
 
 class FakeCommands implements CommandsBackend {
+  installCli = vi.fn<CommandsBackend["installCli"]>();
   checkCli = vi.fn<CommandsBackend["checkCli"]>();
   updateCli = vi.fn<CommandsBackend["updateCli"]>();
   cancel = vi.fn<CommandsBackend["cancel"]>();
@@ -492,10 +493,60 @@ describe("Built-in executable overrides", () => {
       component: () => <RegistryPage backend={backend} commandBackend={commands} onChanged={onChanged} />,
     });
     render(<SettingsDialog />);
+    if (!screen.queryByRole("region", { name })) {
+      fireEvent.mouseDown(await screen.findByRole("option", { name: (label) => label.startsWith(name) }));
+    }
     return screen.findByRole("region", { name });
   };
   const apply = () => screen.getByRole("button", { name: "Apply" });
   const field = () => screen.getByRole("textbox", { name: "Executable" });
+
+  it("shows the remote command before installing and enables sign-in once the CLI is found", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/home/alice/repo",
+      host: "devbox",
+      os: "linux",
+      commands: ["agent_cli_install"],
+    });
+    try {
+      const commands = new FakeCommands();
+      const provider = claudeProvider("claude");
+      const command = "npm install -g --prefix /home/alice/.openidea/data/agents/cli/claude @anthropic-ai/claude-code";
+      commands.list = [{ ...provider, installed: false, cliInstallCommand: command }];
+      commands.installCli.mockResolvedValueOnce({ status: "nodeRequired" });
+      let finish!: () => void;
+      commands.installCli.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => {
+              commands.list = [{ ...provider, canSignIn: true }];
+              resolve({ status: "installed" });
+            };
+          }),
+      );
+      const panel = within(await openCommands(commands));
+      expect(panel.getByText("Claude Code is not installed on devbox.")).toBeInTheDocument();
+      expect(panel.getByText(command)).toBeInTheDocument();
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeDisabled();
+      expect(commands.installCli).not.toHaveBeenCalled();
+
+      fireEvent.click(panel.getByRole("button", { name: "Install CLI" }));
+      expect(await panel.findByRole("alert")).toHaveTextContent("Install Node.js with npm on the project host");
+      const install = panel.getByRole("button", { name: "Install CLI" });
+      install.focus();
+      fireEvent.click(install);
+      install.blur();
+      expect(panel.getByRole("progressbar")).toBeInTheDocument();
+      expect(commands.installCli).toHaveBeenLastCalledWith(provider.id, command, expect.any(Number));
+      act(finish);
+      await waitFor(() => expect(panel.getByRole("button", { name: "Sign In…" })).toHaveFocus());
+      expect(panel.getByRole("button", { name: "Sign In…" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Check for updates" })).toBeEnabled();
+    } finally {
+      disableRemote();
+    }
+  });
 
   it("checks only on click and updates only after the user chooses the offered version", async () => {
     const commands = new FakeCommands();

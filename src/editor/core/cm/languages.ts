@@ -258,6 +258,18 @@ const OWN_MODES = [
     load: () => import("./erb").then((m) => m.erb()),
   }),
   LanguageDescription.of({
+    name: "Blade",
+    alias: ["blade"],
+    extensions: ["blade.php"],
+    load: () => import("./blade").then((m) => m.blade()),
+  }),
+  LanguageDescription.of({
+    name: "Twig",
+    alias: ["twig"],
+    extensions: ["twig"],
+    load: () => import("./twig").then((m) => m.twig()),
+  }),
+  LanguageDescription.of({
     name: "FreeMarker",
     alias: ["freemarker", "ftl"],
     extensions: ["ftl", "ftlh", "ftlx"],
@@ -301,11 +313,11 @@ const OWN_MODES = [
     alias: ["xhtml"],
     extensions: ["html", "htm", "handlebars", "hbs"],
     load: async () => {
-      const [{ html }, { VERSIONED_SCRIPT_TYPES }] = await Promise.all([
+      const [{ html }, { HTML_SCRIPT_TYPES }] = await Promise.all([
         import("@codemirror/lang-html"),
         import("./htmlScripts"),
       ]);
-      return html({ nestedLanguages: VERSIONED_SCRIPT_TYPES });
+      return html({ nestedLanguages: HTML_SCRIPT_TYPES });
     },
   }),
   // Overrides the language-data Vue mode so `<style lang="scss">` highlights.

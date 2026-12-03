@@ -34,7 +34,7 @@ mod worktree;
 
 pub use automation::*;
 pub use catalogs::AgentCatalogs;
-pub use cli_update::{AgentCliOffer, AgentCliUpdateResult};
+pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
 pub use external::ExternalSession;
 pub use model::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
@@ -81,6 +81,10 @@ pub async fn copilot_auth_status_with(
     cwd: &Path,
 ) -> CopilotAuthStatus {
     let copilot_spec = provider::load(custom_agents_dir, secrets).into_iter().find(|p| p.id == "copilot");
+    copilot_auth_status_for(copilot_spec, cwd).await
+}
+
+async fn copilot_auth_status_for(copilot_spec: Option<provider::ProviderSpec>, cwd: &Path) -> CopilotAuthStatus {
     let cwd_buf = cwd.to_path_buf();
     let cli_fut = async move {
         let spec = copilot_spec?;
@@ -204,6 +208,8 @@ pub struct AgentPaths {
     pub worktrees_dir: PathBuf,
     /// Settings each agent offered last time (shared by all projects), and its commands per project.
     pub models_file: PathBuf,
+    /// Host-local npm prefixes for the IDE's built-in agent CLI installs.
+    pub cli_dir: PathBuf,
     /// Shared by every project/window on this backend.
     pub catalogs: Arc<AgentCatalogs>,
     /// User-defined agents, one `<id>.toml` each (`name`, `command`, `args`, `env`).
@@ -212,6 +218,24 @@ pub struct AgentPaths {
     pub home_dir: Option<PathBuf>,
     /// Where the values of the agent files' environment variables are kept; without it they stay in the files.
     pub env_secrets: Option<Arc<dyn EnvSecrets>>,
+}
+
+impl AgentPaths {
+    fn provider_specs(&self) -> Vec<provider::ProviderSpec> {
+        let mut specs = provider::load(self.custom_agents_dir.as_deref(), self.env_secrets.as_deref());
+        for spec in &mut specs {
+            if spec.source == AgentSource::Builtin
+                && let Some(pkg) = cli_update::package(&spec.id)
+                && let Some(builtin) = provider::builtin_spec(&spec.id)
+                && spec.command == builtin.command
+                && let Some(link) = cli_update::managed_cli(&self.cli_dir.join(&spec.id), pkg, &spec.command)
+                && !provider::installed_with_env(&spec.command, &spec.env)
+            {
+                spec.managed_cli = link.to_str().map(str::to_owned);
+            }
+        }
+        specs
+    }
 }
 
 /// Keeps the values of agent files' environment variables (`agent/<id>/env/<name>`) out of
@@ -291,6 +315,9 @@ struct Shared {
     dispatch_trust: RwLock<Option<DispatchTrustHook>>,
     scheduled_blocked: RwLock<Option<ScheduledBlockedHook>>,
     externally_live_tasks: Mutex<HashSet<String>>,
+    /// Per-session capability nonces (`nonce -> task_id`) minted for built-in MCP stdio entries;
+    /// each entry is automatically dropped when its owning [`Live`] session closes.
+    mcp_session_nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
     recovery_settings: RwLock<Option<RecoverySettingsHook>>,
     network_probe_hook: RwLock<Option<Arc<NetworkProbeFn>>>,
     network_probe_initial_ms: AtomicU64,
@@ -430,13 +457,14 @@ impl Shared {
         provider: &str,
         init: &acp::Negotiated,
         overrides: &BTreeMap<String, bool>,
+        session_nonce: Option<&str>,
     ) -> McpForSession {
         let builtin_off = overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false);
         let mut servers = if builtin_off {
             Vec::new()
         } else {
             let exe = self.mcp_executable_hook.read().as_ref().and_then(|hook| hook());
-            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root)
+            stdio_mcp_servers(exe.as_deref(), init.mcp_stdio(), &self.paths.project_root, session_nonce)
         };
         let configured = self.effective_mcp_servers();
         servers.extend(mcp::acp_mcp_servers(&configured, provider, init, overrides));
@@ -922,6 +950,34 @@ impl Drop for DiscoveringModel<'_> {
     }
 }
 
+/// Verified caller identity resolved from a live per-session MCP capability nonce.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpCallerSession {
+    pub is_automation_session: bool,
+    /// `true` while the task is actively executing an unattended scheduled turn
+    /// (`AgentAutomation`, `Send Later`, or `/loop`).
+    pub in_scheduled_turn: bool,
+    /// Set ONLY while the task is actively executing a scheduled turn of an [`AgentAutomation`].
+    /// `None` during interactive user turns, idle sessions, forks, or `Send Later` / `/loop` turns.
+    pub active_automation_id: Option<String>,
+}
+
+struct McpNonceOwner {
+    task_id: String,
+    peer: Peer,
+}
+
+struct McpSessionNonceGuard {
+    nonces: Arc<Mutex<HashMap<String, McpNonceOwner>>>,
+    nonce: String,
+}
+
+impl Drop for McpSessionNonceGuard {
+    fn drop(&mut self) {
+        self.nonces.lock().remove(&self.nonce);
+    }
+}
+
 /// A running agent and its session.
 #[derive(Clone)]
 struct Live {
@@ -936,6 +992,7 @@ struct Live {
     /// `session/load`: the process can be stopped between turns and the session reloaded.
     resumable: bool,
     init: acp::Negotiated,
+    mcp_nonce: Option<Arc<McpSessionNonceGuard>>,
 }
 
 struct Task {
@@ -1044,7 +1101,7 @@ impl AgentManager {
     ) -> Self {
         let connector: Connector = Arc::new(|spec, cwd, client, on_stderr| match spec.driver {
             provider::Driver::Acp => {
-                Peer::spawn_framed(&spec.command, &spec.args, cwd, &spec.env, client, on_stderr, Framing::Lines)
+                Peer::spawn_framed(spec.executable(), &spec.args, cwd, &spec.env, client, on_stderr, Framing::Lines)
             }
             provider::Driver::Codex => native::codex::connect(spec, cwd, client, on_stderr),
             provider::Driver::Claude => native::claude::connect(spec, cwd, client, on_stderr),
@@ -1065,7 +1122,7 @@ impl AgentManager {
         externally_live: &HashSet<String>,
     ) -> Self {
         let known = paths.catalogs.store(&paths.models_file);
-        let providers = RwLock::new(provider::load(paths.custom_agents_dir.as_deref(), paths.env_secrets.as_deref()));
+        let providers = RwLock::new(paths.provider_specs());
         let shared = Arc::new(Shared {
             paths,
             runtime,
@@ -1077,6 +1134,7 @@ impl AgentManager {
             dispatch_trust: RwLock::new(None),
             scheduled_blocked: RwLock::new(None),
             externally_live_tasks: Mutex::new(externally_live.clone()),
+            mcp_session_nonces: Arc::new(Mutex::new(HashMap::new())),
             recovery_settings: RwLock::new(None),
             network_probe_hook: RwLock::new(None),
             network_probe_initial_ms: AtomicU64::new(NETWORK_PROBE_INITIAL_MS),
@@ -1231,7 +1289,7 @@ impl AgentManager {
 
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
     pub fn providers(&self) -> Vec<AgentProvider> {
-        let specs = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        let specs = self.shared.paths.provider_specs();
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let terminal_auth = self.shared.terminal_auth_args.read();
@@ -1240,6 +1298,13 @@ impl AgentManager {
             .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
             .map(|p| {
                 let mut info = provider::describe(p);
+                if !info.installed
+                    && !info.command_overridden
+                    && info.can_check_cli_update
+                    && let Some(pkg) = cli_update::package(&p.id)
+                {
+                    info.cli_install_command = cli_update::install_command(&self.shared.paths.cli_dir.join(&p.id), pkg);
+                }
                 info.can_sign_in =
                     p.can_sign_in(&self.shared.paths.project_root, terminal_auth.get(&p.id).map(Vec::as_slice));
                 let catalog = self.shared.paths.catalogs.cached(&self.shared, &p.id);
@@ -1255,7 +1320,7 @@ impl AgentManager {
         probes.retain(|id, _| {
             let old = prev.iter().find(|p| &p.id == id);
             let new = specs.iter().find(|p| &p.id == id);
-            matches!((old, new), (Some(a), Some(b)) if a.command == b.command && a.args == b.args && a.env == b.env)
+            matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
         });
         *prev = specs.clone();
         drop(probes);
@@ -1265,7 +1330,7 @@ impl AgentManager {
 
     /// Resolves the interactive sign-in command for agent `id`.
     pub fn login_launch(&self, id: &str) -> IdeResult<LoginLaunch> {
-        let specs = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        let specs = self.shared.paths.provider_specs();
         let spec = specs
             .into_iter()
             .find(|p| p.id == id)
@@ -1280,12 +1345,8 @@ impl AgentManager {
 
     /// Queries Copilot's default CLI sign-in status alongside authenticated `gh` accounts.
     pub async fn copilot_auth_status(&self) -> CopilotAuthStatus {
-        let status = copilot_auth_status_with(
-            self.shared.paths.custom_agents_dir.as_deref(),
-            self.shared.env_secrets(),
-            &self.shared.paths.project_root,
-        )
-        .await;
+        let spec = self.shared.paths.provider_specs().into_iter().find(|p| p.id == "copilot");
+        let status = copilot_auth_status_for(spec, &self.shared.paths.project_root).await;
         if status.authenticated || !status.gh_accounts.is_empty() {
             self.shared.paths.catalogs.clear_failed_cooldown(&self.shared, "copilot");
         }
@@ -1345,7 +1406,7 @@ impl AgentManager {
 
     /// Re-reads configured/installed agents, drops cached probes, and notifies subscribers.
     pub fn reload_providers(&self) {
-        let specs = provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets());
+        let specs = self.shared.paths.provider_specs();
         *self.shared.providers.write() = specs;
         self.shared.probes.lock().clear();
         self.shared.copilot_acp_fallback.lock().clear();
@@ -1401,10 +1462,7 @@ impl AgentManager {
         // merged without duplicating what `availableCommands` or the disk offer.
         let mut offered = offered;
         if task.is_none()
-            && let Some(spec) =
-                provider::load(self.shared.paths.custom_agents_dir.as_deref(), self.shared.env_secrets())
-                    .into_iter()
-                    .find(|spec| spec.id == provider)
+            && let Some(spec) = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == provider)
         {
             let (_, flight) = self.shared.paths.catalogs.request(&self.shared, spec, false, None);
             if let Some(mut ready) = flight {
@@ -2264,7 +2322,7 @@ impl AgentManager {
                 let t = &s.task;
                 (t.cwd.0.clone(), t.provider.clone(), t.mcp_overrides.clone(), t.project_root.clone().map(|p| p.0))
             };
-            let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides);
+            let mcp_servers = source.shared.mcp_servers_for_session(&provider_id, &live.init, &mcp_overrides, None);
             let roots = source.shared.additional_directories(&live.init, &cwd, project_root.as_deref());
             let skills_delivery = source.stage_skills(stage_key(live.driver), &cwd).await;
             let memory_delivery = source.stage_memory(&provider_id, &cwd).await;
@@ -2319,6 +2377,7 @@ impl AgentManager {
                 stats: Box::default(),
                 interrupted: None,
                 unread: false,
+                automation: None,
                 ..s.task.clone()
             };
             TaskFile {
@@ -3005,6 +3064,45 @@ impl AgentManager {
         self.tasks.read().contains_key(id)
     }
 
+    /// Listed agent provider IDs configured on this host (no subprocess probing).
+    pub fn known_provider_ids(&self) -> Vec<String> {
+        self.shared.providers.read().iter().filter(|p| !provider::is_unlisted(p)).map(|p| p.id.clone()).collect()
+    }
+
+    /// Returns `true` if `id` matches a built-in or custom agent provider (reloading custom agent
+    /// definitions on miss so newly added custom agents are recognized).
+    pub fn has_provider(&self, id: &str) -> bool {
+        if self.shared.providers.read().iter().any(|p| p.id == id) {
+            return true;
+        }
+        self.reload_providers();
+        self.shared.providers.read().iter().any(|p| p.id == id)
+    }
+
+    /// Resolves a live per-session MCP capability nonce in memory without touching disk.
+    /// Returns `None` if the nonce is unknown, spoofed, or its owning [`Live`] session has closed.
+    pub fn resolve_mcp_session_nonce(&self, nonce: &str) -> Option<McpCallerSession> {
+        let task_id = {
+            let nonces = self.shared.mcp_session_nonces.lock();
+            let owner = nonces.get(nonce)?;
+            if owner.peer.is_closed() {
+                return None;
+            }
+            owner.task_id.clone()
+        };
+        let task = self.tasks.read().get(&task_id).cloned()?;
+        let live = task.live.lock();
+        let ready = live
+            .as_ref()
+            .is_some_and(|l| !l.peer.is_closed() && l.mcp_nonce.as_ref().is_some_and(|guard| guard.nonce == nonce));
+        let s = task.state.lock();
+        let is_automation_session = s.task.automation.is_some();
+        let in_scheduled_turn = s.active_scheduled_turn.is_some();
+        let active_automation_id =
+            if ready { s.active_scheduled_turn.as_ref().and_then(|m| m.automation_id.clone()) } else { None };
+        Some(McpCallerSession { is_automation_session, in_scheduled_turn, active_automation_id })
+    }
+
     /// Returns `true` if task `id` has an active in-memory turn, live session peer, or pending
     /// permission channel in THIS `AgentManager` process (as opposed to a mirrored external task).
     pub fn has_live_session_or_permission(&self, id: &str) -> bool {
@@ -3621,6 +3719,7 @@ impl AgentManager {
             self.shared.shutdown_epoch.fetch_add(1, Ordering::AcqRel);
             tasks.values().cloned().collect()
         };
+        self.shared.mcp_session_nonces.lock().clear();
         self.detach_sinks();
         for task in tasks {
             task.network_poke.notify_waiters();
@@ -5036,6 +5135,7 @@ impl Task {
             dirty.push((None, i));
             s.task.background.clear();
             s.busy = false;
+            s.active_scheduled_turn = None;
             match failure.limit {
                 Some(resets) => {
                     s.task.resets_ms = resets;
@@ -5442,7 +5542,7 @@ impl Task {
             message: "The agent manager shut down.".into(),
             allow_acp_fallback: false,
         })?;
-        let peer = acp::Conn::new(raw_peer, handler);
+        let peer = acp::Conn::new(raw_peer.clone(), handler);
 
         let init = peer.initialize(&client_info()).await.map_err(|e| {
             let is_auth = matches!(&e, RpcError::Server { code, message, .. } if acp::auth_required(*code, message));
@@ -5463,7 +5563,23 @@ impl Task {
             let s = self.state.lock();
             (s.task.mcp_overrides.clone(), s.task.project_root.clone().map(|p| p.0))
         };
-        let mcp_servers = self.shared.mcp_servers_for_session(provider_id, &init, &mcp_overrides);
+        let mcp_nonce = if mcp_overrides.get(mcp::BUILTIN_MCP_NAME) == Some(&false) {
+            None
+        } else {
+            ide_mcp::mint_session_nonce().ok().map(|nonce| {
+                self.shared
+                    .mcp_session_nonces
+                    .lock()
+                    .insert(nonce.clone(), McpNonceOwner { task_id: self.id.clone(), peer: raw_peer });
+                Arc::new(McpSessionNonceGuard { nonces: self.shared.mcp_session_nonces.clone(), nonce })
+            })
+        };
+        let mcp_servers = self.shared.mcp_servers_for_session(
+            provider_id,
+            &init,
+            &mcp_overrides,
+            mcp_nonce.as_ref().map(|g| g.nonce.as_str()),
+        );
         let roots = self.shared.additional_directories(&init, cwd, project_root.as_deref());
         let skills_delivery = self.stage_skills(stage_key(spec.driver), cwd).await;
         // Agents that compare canonical paths fail in a symlinked directory (macOS `/tmp`).
@@ -5845,6 +5961,7 @@ impl Task {
             embedded,
             resumable: can_load,
             init,
+            mcp_nonce,
         })
     }
 
@@ -7172,13 +7289,21 @@ mod tests;
 /// The name agents know the built-in server by (its tools are `mcp__OpenIDEA__…` in Claude Code).
 const BUILTIN_SERVER: &str = "OpenIDEA";
 
-fn stdio_mcp_servers(executable: Option<&std::path::Path>, supported: bool, root: &std::path::Path) -> Vec<Value> {
+fn stdio_mcp_servers(
+    executable: Option<&std::path::Path>,
+    supported: bool,
+    root: &std::path::Path,
+    session_nonce: Option<&str>,
+) -> Vec<Value> {
     let Some(executable) = executable.filter(|_| supported) else { return Vec::new() };
     let command = ide_mcp::stdio_command(executable, root);
-    let env: Vec<Value> = ["OPENIDEA_SERVER_HOME", "OPENIDEA_DATA_DIR"]
+    let mut env: Vec<Value> = ["OPENIDEA_SERVER_HOME", "OPENIDEA_DATA_DIR"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok().map(|value| json!({ "name": name, "value": value })))
         .collect();
+    if let Some(nonce) = session_nonce.filter(|s| !s.is_empty()) {
+        env.push(json!({ "name": ide_mcp::SESSION_NONCE_ENV, "value": nonce }));
+    }
     vec![json!({ "name": BUILTIN_SERVER, "command": command[0], "args": command[1..], "env": env })]
 }
 

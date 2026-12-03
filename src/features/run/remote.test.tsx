@@ -89,6 +89,7 @@ const box: RunTargetValid = {
   python: "",
   node: "",
   java: "",
+  php: "",
 };
 
 const ok = { status: "ok" as const, data: { id: 3, configId: "app", name: "app", pid: 1, running: true, pty: false } };

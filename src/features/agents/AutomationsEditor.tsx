@@ -30,6 +30,7 @@ import {
   defaultAutomationsBackend,
   describeTrigger,
   formatShortTimestamp,
+  isAutomationActivelyScheduled,
   loadMoreRuns,
   openAutomationDialog,
   refreshAutomations,
@@ -168,6 +169,7 @@ export function AutomationsEditor({
         skillOverrides: auto.skillOverrides,
         memoryOverrides: auto.memoryOverrides ?? null,
         trigger: auto.trigger,
+        allowAgentSchedule: auto.allowAgentSchedule ?? false,
         misfirePolicy: auto.misfirePolicy ?? null,
         disableAfterMs: auto.disableAfterMs ?? null,
         maxRuns: auto.maxRuns ?? null,
@@ -295,7 +297,7 @@ export function AutomationsEditor({
 
   const { host } = snapshot;
   const projectActiveSchedules = useMemo(
-    () => snapshot.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length,
+    () => snapshot.automations.filter(isAutomationActivelyScheduled).length,
     [snapshot.automations],
   );
 
@@ -551,15 +553,22 @@ export function AutomationsEditor({
                   >
                     <div className={styles.rowLeft}>
                       <span
-                        className={clsx(styles.statusDot, auto.enabled && styles.statusDotOn)}
+                        className={clsx(styles.statusDot, isAutomationActivelyScheduled(auto) && styles.statusDotOn)}
                         style={{ marginTop: 6 }}
-                        title={auto.enabled ? tx("Active") : tx("Paused")}
+                        title={
+                          isAutomationActivelyScheduled(auto) ? tx("Active") : auto.enabled ? tx("Idle") : tx("Paused")
+                        }
                       />
                       <Icon name={providerIcon(auto.provider)} size={16} label={providerName(auto.provider)} />
                       <div className={styles.rowContent}>
                         <div className={styles.rowTitleLine}>
                           <span className={styles.rowTitle}>{auto.name}</span>
                           <span className={styles.rowSchedule}>{describeTrigger(auto.trigger, tx)}</span>
+                          {auto.allowAgentSchedule && (
+                            <span className={styles.tag}>
+                              <T>Self-scheduling</T>
+                            </span>
+                          )}
                           {!auto.enabled && (
                             <span className={styles.tag}>
                               <T>Paused</T>
@@ -572,6 +581,15 @@ export function AutomationsEditor({
                           )}
                         </div>
                         <div className={styles.rowPrompt}>{auto.prompt.text}</div>
+                        {auto.nextRunOverrideMs != null && (
+                          <div className={styles.overrideInline} data-testid={`automation-override-${auto.id}`}>
+                            <strong>
+                              <T>Next run override:</T>
+                            </strong>{" "}
+                            {formatShortTimestamp(auto.nextRunOverrideMs)}
+                            {auto.nextPromptOverride ? ` — “${auto.nextPromptOverride}”` : ""}
+                          </div>
+                        )}
                         {auto.pausedReason && (
                           <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
                             {auto.pausedReason}
@@ -593,7 +611,8 @@ export function AutomationsEditor({
                             <>
                               <span>·</span>
                               <span>
-                                <T>Next:</T> {formatShortTimestamp(auto.nextRunMs)}
+                                {auto.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+                                {formatShortTimestamp(auto.nextRunMs)}
                               </span>
                             </>
                           ) : null}

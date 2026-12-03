@@ -961,6 +961,8 @@ export interface NotificationService {
     actions?: Array<{ label: string; run: () => void }>;
     /** Keep the balloon until dismissed (errors are sticky by default). */
     sticky?: boolean;
+    /** Set to false when the notification provides its own dismissal preference. */
+    suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
@@ -1782,6 +1784,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     // What only Subversion has.
     ...(svn
       ? [
+          action("svn.merge", "Merge From…"),
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
@@ -1981,6 +1984,15 @@ export interface RunConfigTypeField {
   browse?: "file" | "directory" | ((params: Readonly<Record<string, string>>) => "file" | "directory");
 }
 
+export interface RunConfigFormProps {
+  config: RunConfig;
+  all: readonly RunConfig[];
+  errors: Partial<Record<string, string>>;
+  template?: boolean;
+  onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: Record<string, string>) => void;
+}
+
 export interface RunConfigTypeContribution {
   /** Stored as `RunConfig.kind`. */
   id: string;
@@ -1992,6 +2004,10 @@ export interface RunConfigTypeContribution {
   /** Params of a new configuration (before templates apply). */
   defaults?: Readonly<Record<string, string>>;
   fields: readonly RunConfigTypeField[];
+  /** Custom form component replacing the declarative `fields` (or the entire form when `customFormLayout === "full"`). */
+  customForm?: ComponentType<RunConfigFormProps>;
+  /** `"embedded"` keeps the Run on / Modify options / common fields; `"full"` replaces everything below Name. */
+  customFormLayout?: "embedded" | "full";
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
@@ -2008,6 +2024,12 @@ export interface RunConfigTypeContribution {
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
   ownsWorkingDirectory?: boolean;
+  /** The type's fields set environment variables (no separate field). */
+  ownsEnvironment?: boolean;
+  /** Custom form may defer computing `command` until launch (`prepareLaunch`). */
+  commandOptional?: boolean;
+  /** Matches dynamic `kind: "plugin"` configurations owned by this type. */
+  matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */

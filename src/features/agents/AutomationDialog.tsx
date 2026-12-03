@@ -17,7 +17,7 @@ import type {
 import { useTx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
-import { Checkbox, Dialog, Icon, Input, Select, T, type SelectOption } from "@/ui";
+import { Button, Checkbox, Dialog, Icon, Input, Select, T, type SelectOption } from "@/ui";
 import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
@@ -27,6 +27,7 @@ import {
   defaultAutomationsBackend,
   formatShortTimestamp,
   refreshAutomations,
+  triggersEqual,
   useAutomations,
   type AutomationsBackend,
 } from "./automationsModel";
@@ -180,12 +181,19 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     if (t && "timeZone" in t && t.timeZone) return t.timeZone;
     return "local";
   });
-  const [oneShotValue, setOneShotValue] = useState(() =>
-    editing?.trigger.kind === "oneShot" && editing.trigger.runAtMs
-      ? toDatetimeLocalValue(editing.trigger.runAtMs)
-      : toDatetimeLocalValue(Date.now() + 3_600_000),
+  const initialOneShotValue = useMemo(
+    () =>
+      editing?.trigger.kind === "oneShot" && editing.trigger.runAtMs
+        ? toDatetimeLocalValue(editing.trigger.runAtMs)
+        : null,
+    [editing],
+  );
+  const [oneShotValue, setOneShotValue] = useState(
+    () => initialOneShotValue ?? toDatetimeLocalValue(Date.now() + 3_600_000),
   );
   const [misfirePolicy, setMisfirePolicy] = useState<string>(() => editing?.misfirePolicy ?? "default");
+  const [allowAgentSchedule, setAllowAgentSchedule] = useState(() => editing?.allowAgentSchedule ?? false);
+  const [clearOverride, setClearOverride] = useState(false);
   const [maxRunsStr, setMaxRunsStr] = useState(() => (editing?.maxRuns != null ? String(editing.maxRuns) : ""));
   const [disableAfterStr, setDisableAfterStr] = useState(() =>
     editing?.disableAfterMs ? toDatetimeLocalValue(editing.disableAfterMs).slice(0, 10) : "",
@@ -194,7 +202,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const [advancedOpen, setAdvancedOpen] = useState(() =>
     Boolean(
       editing &&
-      (editing.permissions !== "assisted" ||
+      (editing.allowAgentSchedule ||
+        editing.permissions !== "assisted" ||
         editing.continuity !== "newTask" ||
         editing.misfirePolicy != null ||
         editing.maxRuns != null ||
@@ -245,11 +254,46 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
       case "cron":
         return { kind: "cron", expression: cronExpr.trim(), timeZone: tz };
       case "oneShot": {
+        if (editing?.trigger.kind === "oneShot" && initialOneShotValue && oneShotValue === initialOneShotValue) {
+          return editing.trigger;
+        }
         const parsed = Date.parse(oneShotValue);
         return { kind: "oneShot", runAtMs: Number.isFinite(parsed) ? parsed : null };
       }
     }
-  }, [triggerKind, timeStr, hourlyMinute, weeklyDays, cronExpr, timeZone, oneShotValue]);
+  }, [triggerKind, timeStr, hourlyMinute, weeklyDays, cronExpr, timeZone, oneShotValue, editing, initialOneShotValue]);
+
+  const pendingOverrideMs = editing?.nextRunOverrideMs ?? null;
+  const pendingPromptOverride = editing?.nextPromptOverride ?? null;
+  const triggerChanged = Boolean(editing && !triggersEqual(editing.trigger, currentTrigger));
+  const parsedMaxRuns = maxRunsStr.trim() ? Number(maxRunsStr.trim()) : null;
+  const maxRunsBlocksOverride = Boolean(
+    editing && parsedMaxRuns && parsedMaxRuns > 0 && editing.runCount >= Math.round(parsedMaxRuns),
+  );
+  const parsedDisableAfterMs = disableAfterStr.trim() ? Date.parse(`${disableAfterStr.trim()}T23:59:59`) : null;
+  const disableAfterBlocksOverride = Boolean(
+    pendingOverrideMs != null &&
+    parsedDisableAfterMs &&
+    Number.isFinite(parsedDisableAfterMs) &&
+    pendingOverrideMs >= parsedDisableAfterMs,
+  );
+  const willPreserveOverride = Boolean(
+    pendingOverrideMs != null &&
+    !clearOverride &&
+    enabled &&
+    allowAgentSchedule &&
+    !triggerChanged &&
+    !maxRunsBlocksOverride &&
+    !disableAfterBlocksOverride,
+  );
+  const canToggleKeepOverride = Boolean(
+    pendingOverrideMs != null &&
+    enabled &&
+    allowAgentSchedule &&
+    !triggerChanged &&
+    !maxRunsBlocksOverride &&
+    !disableAfterBlocksOverride,
+  );
 
   useEffect(() => {
     if (currentTrigger.kind === "manual") return;
@@ -355,6 +399,8 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
         skillOverrides,
         memoryOverrides,
         trigger: currentTrigger,
+        allowAgentSchedule,
+        clearOverride,
         misfirePolicy: misfirePolicy === "default" ? null : (misfirePolicy as AutomationMisfirePolicy),
         maxRuns: maxRunsNum && maxRunsNum > 0 ? Math.round(maxRunsNum) : null,
         disableAfterMs: disableAfterMs && Number.isFinite(disableAfterMs) ? disableAfterMs : null,
@@ -551,6 +597,41 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
           </div>
         )}
 
+        {pendingOverrideMs != null && (
+          <div
+            className={clsx(styles.overrideCard, !willPreserveOverride && styles.overrideCardClearing)}
+            data-testid="automation-dialog-override"
+          >
+            <div className={styles.overrideHeader}>
+              <span className={styles.overrideTitle}>
+                <Icon name="clock" size={13} />
+                <strong>
+                  <T>Next run (scheduled by agent):</T>
+                </strong>
+                <span>{formatShortTimestamp(pendingOverrideMs)}</span>
+              </span>
+              {willPreserveOverride ? (
+                <Button size="small" onClick={() => setClearOverride(true)}>
+                  <T>Clear override</T>
+                </Button>
+              ) : canToggleKeepOverride ? (
+                <Button size="small" onClick={() => setClearOverride(false)}>
+                  <T>Keep override</T>
+                </Button>
+              ) : null}
+            </div>
+            {willPreserveOverride ? (
+              pendingPromptOverride ? (
+                <div className={styles.overridePrompt}>“{pendingPromptOverride}”</div>
+              ) : null
+            ) : (
+              <div className={styles.fieldHint}>
+                <T>Will be cleared when you save.</T>
+              </div>
+            )}
+          </div>
+        )}
+
         {triggerKind !== "manual" && (
           <div className={styles.previewLine} data-testid="automation-schedule-preview">
             {previewError ? (
@@ -558,10 +639,14 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             ) : previewRuns.length > 0 ? (
               <>
                 <span className={styles.previewLabel}>
-                  <T>Upcoming runs:</T>
+                  {willPreserveOverride ? <T>Fallback schedule:</T> : <T>Upcoming runs:</T>}
                 </span>
                 <span>{previewRuns.map((ms) => formatShortTimestamp(ms)).join(" · ")}</span>
               </>
+            ) : willPreserveOverride && triggerKind === "oneShot" ? (
+              <span>
+                <T>Seed run already completed; next run is scheduled by the agent above.</T>
+              </span>
             ) : (
               <span>
                 <T>No future runs match this schedule.</T>
@@ -646,55 +731,85 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             {!advancedOpen && (
               <span className={styles.advancedSummary}>
                 {permissionSummary} · {continuitySummary}
+                {allowAgentSchedule ? ` · ${tx("Self-scheduling")}` : ""}
               </span>
             )}
           </button>
 
           {advancedOpen && (
             <div className={styles.advancedBody}>
-              <div className={styles.fieldRow}>
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Unattended Permissions</T>
-                  </span>
-                  <Select
-                    aria-label={tx("Unattended Permissions")}
-                    value={permissions}
-                    options={PERMISSION_OPTIONS}
-                    onChange={(v) => setPermissions(v)}
-                  />
-                </div>
+              <div className={styles.fieldGroup}>
+                <Checkbox
+                  checked={allowAgentSchedule}
+                  onChange={setAllowAgentSchedule}
+                  label="Allow agent to schedule its next run (unattended)"
+                />
 
-                <div className={styles.fieldGroup}>
-                  <span className={styles.fieldLabel}>
-                    <T>Session Continuity</T>
-                  </span>
-                  <Select
-                    aria-label={tx("Session Continuity")}
-                    value={continuity}
-                    options={CONTINUITY_OPTIONS}
-                    onChange={(v) => setContinuity(v)}
-                  />
-                </div>
+                {allowAgentSchedule && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Active runs of this automation can call schedule_next_run over MCP to set a one-time next-run
+                      override (keeping the base schedule and prompt intact; 60s minimum delay, respects Stop After Runs
+                      and Disable After Date).
+                    </T>
+                    {triggerKind === "oneShot" && (
+                      <>
+                        {" "}
+                        <T>
+                          With One-shot, the schedule stays active while a run executes and disables automatically once
+                          a run finishes without scheduling another.
+                        </T>
+                      </>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
-                <div className={styles.fieldHint}>
-                  <T>
-                    Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask
-                    before edits and commands.
-                  </T>
-                </div>
-              )}
+              <div className={styles.fieldGroup}>
+                <div className={styles.fieldRow}>
+                  <div className={styles.fieldGroup}>
+                    <span className={styles.fieldLabel}>
+                      <T>Unattended Permissions</T>
+                    </span>
+                    <Select
+                      aria-label={tx("Unattended Permissions")}
+                      value={permissions}
+                      options={PERMISSION_OPTIONS}
+                      onChange={(v) => setPermissions(v)}
+                    />
+                  </div>
 
-              {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
-                <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
-                  <T>
-                    Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an
-                    isolated Git worktree.
-                  </T>
+                  <div className={styles.fieldGroup}>
+                    <span className={styles.fieldLabel}>
+                      <T>Session Continuity</T>
+                    </span>
+                    <Select
+                      aria-label={tx("Session Continuity")}
+                      value={continuity}
+                      options={CONTINUITY_OPTIONS}
+                      onChange={(v) => setContinuity(v)}
+                    />
+                  </div>
                 </div>
-              )}
+
+                {agentSettings.newTaskApprovals === "ask" && permissions !== "default" && (
+                  <div className={styles.fieldHint}>
+                    <T>
+                      Your interactive New Tasks setting is Asking for approval, so scheduled turns are capped to ask
+                      before edits and commands.
+                    </T>
+                  </div>
+                )}
+
+                {permissions === "allowAll" && workspaceMode === "project" && isolation === "local" && (
+                  <div className={styles.fieldHint} style={{ color: "var(--warning)" }}>
+                    <T>
+                      Warning: Autonomous mode on a local checkout can modify your working files directly. Prefer an
+                      isolated Git worktree.
+                    </T>
+                  </div>
+                )}
+              </div>
 
               {workspaceMode === "project" && isolation === "worktree" && continuity === "newTask" && (
                 <Checkbox

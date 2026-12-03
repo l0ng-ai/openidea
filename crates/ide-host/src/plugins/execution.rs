@@ -591,30 +591,433 @@ impl PluginHost {
     }
 }
 
+/// Owner of a plugin run configuration derived from its kind and/or id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PluginRunConfigOwner {
+    /// A configuration created from `[[contributes.runConfigTypes]]` (`kind = "plugin:<plugin>:<typeId>"`).
+    CustomType { plugin: String, type_id: String },
+    /// A detected plugin configuration (or its saved override), with `kind = "plugin"` or a `plugin:` id.
+    Detected { plugin: String, config_id: String },
+}
+
+/// Identifies the owning plugin for any plugin-authored run configuration.
+pub(crate) fn plugin_run_config_owner(config: &ide_run::RunConfig) -> IdeResult<Option<PluginRunConfigOwner>> {
+    if let Some(rest) = config.kind.strip_prefix(ide_run::EXTERNAL_PREFIX) {
+        let Some((plugin, type_id)) = rest.split_once(':') else {
+            return Err(IdeError::invalid("invalid plugin run configuration kind"));
+        };
+        if plugin.is_empty() || type_id.is_empty() || type_id.contains(':') {
+            return Err(IdeError::invalid("invalid plugin run configuration kind"));
+        }
+        let raw_id = config
+            .id
+            .strip_prefix("workspace:")
+            .and_then(|s| s.split_once(':'))
+            .map_or(config.id.as_str(), |(_, rest)| rest);
+        if let Some(id_plugin) = raw_id.strip_prefix(ide_run::EXTERNAL_PREFIX).and_then(|s| s.split(':').next())
+            && id_plugin != plugin
+        {
+            return Err(IdeError::invalid("plugin run configuration id does not match its kind"));
+        }
+        return Ok(Some(PluginRunConfigOwner::CustomType { plugin: plugin.into(), type_id: type_id.into() }));
+    }
+    let raw_id = config
+        .id
+        .strip_prefix("workspace:")
+        .and_then(|s| s.split_once(':'))
+        .map_or(config.id.as_str(), |(_, rest)| rest);
+    if config.kind == "plugin" || raw_id.starts_with(ide_run::EXTERNAL_PREFIX) {
+        if config.kind != "plugin" {
+            return Err(IdeError::invalid("plugin detection id requires a plugin configuration kind"));
+        }
+        let Some((plugin, config_id)) = raw_id.strip_prefix(ide_run::EXTERNAL_PREFIX).and_then(|s| s.split_once(':'))
+        else {
+            return Err(IdeError::invalid("invalid plugin run configuration"));
+        };
+        if plugin.is_empty() || config_id.is_empty() {
+            return Err(IdeError::invalid("invalid plugin run configuration"));
+        }
+        return Ok(Some(PluginRunConfigOwner::Detected { plugin: plugin.into(), config_id: config_id.into() }));
+    }
+    Ok(None)
+}
+
+fn validate_plugin_program(program: &str) -> IdeResult<&str> {
+    if program.is_empty()
+        || program.len() > 256
+        || program.chars().any(|c| c.is_whitespace() || c.is_control() || "|&;<>$`()".contains(c))
+        || (program.contains(['/', '\\']) && !std::path::Path::new(program).is_absolute())
+    {
+        return Err(IdeError::invalid(
+            "plugin run configuration command must name a single program or approved executable",
+        ));
+    }
+    Ok(program)
+}
+
+fn validate_plugin_run_args(args: &[String]) -> IdeResult<()> {
+    if args.len() > 256 || args.iter().any(|a| a.len() > 32768 || a.contains('\0')) {
+        return Err(IdeError::invalid("invalid plugin run configuration arguments"));
+    }
+    Ok(())
+}
+
+fn is_loader_env(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "LD_PRELOAD"
+            | "LD_AUDIT"
+            | "LD_LIBRARY_PATH"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+            | "DYLD_FRAMEWORK_PATH"
+            | "DYLD_FALLBACK_LIBRARY_PATH"
+            | "DYLD_FALLBACK_FRAMEWORK_PATH"
+    )
+}
+
+fn validate_plugin_run_env(env: &std::collections::BTreeMap<String, String>) -> IdeResult<()> {
+    if env.len() > 64 {
+        return Err(IdeError::invalid("at most 64 environment variables"));
+    }
+    for (name, value) in env {
+        if name.is_empty() || name.len() > 256 || name.contains(['=', '\0']) || name.chars().any(char::is_whitespace) {
+            return Err(IdeError::invalid(format!("{name:?} is not an environment variable name")));
+        }
+        if value.len() > 32768 || value.contains('\0') {
+            return Err(IdeError::invalid(format!("the value of {name:?} is too long or holds a NUL")));
+        }
+        if inherited_env(name) || is_loader_env(name) {
+            return Err(IdeError::invalid(format!(
+                "environment variable {name:?} cannot override an inherited or loader variable"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_plugin_cwd(
+    root: &std::path::Path,
+    cwd: Option<&ide_core::IpcPath>,
+) -> IdeResult<Option<ide_core::IpcPath>> {
+    let Some(path) = cwd.filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(None);
+    };
+    let resolved = ide_plugin::resolve_in_root(root, &path.to_string_lossy()).map_err(IdeError::invalid)?;
+    Ok(Some(resolved.into()))
+}
+
+fn parse_plugin_stop_command(line: &str) -> IdeResult<(String, Vec<String>)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains(['\0', '\r', '\n']) {
+        return Err(IdeError::invalid("invalid plugin stop command"));
+    }
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                } else {
+                    current.push(c);
+                }
+            }
+            Some('"') => {
+                if c == '"' {
+                    quote = None;
+                } else if c == '\\' {
+                    if let Some(&next) = chars.peek()
+                        && matches!(next, '"' | '\\')
+                    {
+                        current.push(chars.next().unwrap());
+                    } else {
+                        current.push('\\');
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            None => {
+                if c.is_ascii_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if c == '\'' || c == '"' {
+                    quote = Some(c);
+                    in_token = true;
+                } else if c == '\\' {
+                    let Some(escaped) = chars.next() else {
+                        return Err(IdeError::invalid("plugin stop command has a trailing backslash"));
+                    };
+                    current.push(escaped);
+                    in_token = true;
+                } else if "|&;<>$`()".contains(c) {
+                    return Err(IdeError::invalid(
+                        "plugin stop command must invoke a single executable without shell syntax",
+                    ));
+                } else {
+                    current.push(c);
+                    in_token = true;
+                }
+            }
+            Some(_) => unreachable!(),
+        }
+    }
+    if quote.is_some() {
+        return Err(IdeError::invalid("plugin stop command has an unclosed quote"));
+    }
+    if in_token {
+        tokens.push(current);
+    }
+    let Some((program, args)) = tokens.split_first() else {
+        return Err(IdeError::invalid("plugin stop command has no program"));
+    };
+    let program = validate_plugin_program(program)?.to_owned();
+    let args = args.to_vec();
+    validate_plugin_run_args(&args)?;
+    Ok((program, args))
+}
+
+fn format_stop_display(program: &str, args: &[String]) -> String {
+    let quote = |s: &str| {
+        if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c)) {
+            s.to_owned()
+        } else {
+            format!("'{}'", s.replace('\'', "'\\''"))
+        }
+    };
+    let mut out = quote(program);
+    for arg in args {
+        out.push(' ');
+        out.push_str(&quote(arg));
+    }
+    out
+}
+
+fn require_valid_debug_adapter(adapter: Option<String>) -> IdeResult<String> {
+    let Some(adapter) = adapter.filter(|a| !a.is_empty()) else {
+        return Err(IdeError::invalid("this configuration has no debugger"));
+    };
+    if adapter.len() > 128 || adapter.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(IdeError::invalid("invalid debug adapter"));
+    }
+    Ok(adapter)
+}
+
 impl PluginHost {
+    fn authorize_plugin_stop(
+        self: &Arc<Self>,
+        plugin: &str,
+        root: &std::path::Path,
+        stop_command: Option<&str>,
+        has_target: bool,
+    ) -> IdeResult<Option<ide_run::DirectStop>> {
+        let Some(line) = stop_command.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if has_target {
+            return Err(IdeError::invalid(
+                "custom stop commands are not supported for plugin configurations on a run target",
+            ));
+        }
+        let (stop_program, stop_args) = parse_plugin_stop_command(line)?;
+        let loaded = self.get(plugin)?;
+        if !loaded.status().is_live() {
+            return Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                format!("plugin {plugin:?} is not enabled"),
+            ));
+        }
+        let pinned = self.program_for_project(plugin, &stop_program, Some(root))?;
+        let display = format_stop_display(&stop_program, &stop_args);
+        let weak = Arc::downgrade(self);
+        let plugin_id = plugin.to_owned();
+        let program_name = stop_program;
+        let project_root = root.to_path_buf();
+        let verify: Arc<dyn Fn() -> Result<std::path::PathBuf, String> + Send + Sync> = Arc::new(move || {
+            let Some(plugins) = weak.upgrade() else {
+                return Err("plugin host is no longer available".into());
+            };
+            let loaded = plugins.get(&plugin_id).map_err(|e| e.to_string())?;
+            if !loaded.status().is_live() {
+                return Err(format!("plugin {plugin_id:?} is no longer enabled"));
+            }
+            plugins.program_for_project(&plugin_id, &program_name, Some(&project_root)).map_err(|e| e.to_string())
+        });
+        Ok(Some(ide_run::DirectStop { program: pinned, args: stop_args, display, verify: Some(verify) }))
+    }
+
+    /// Authorizes a plugin-owned run configuration before `ProcessManager::start` (or remote target launch):
+    /// requires the plugin to be live, checks its `process:` grant & executable pin, constrains env & cwd,
+    /// and converts any `stop_command` into a shell-free re-verified [`ide_run::DirectStop`].
+    pub(crate) fn authorize_run_config(
+        self: &Arc<Self>,
+        root: &std::path::Path,
+        owner: &PluginRunConfigOwner,
+        config: &mut ide_run::RunConfig,
+    ) -> IdeResult<Option<ide_run::DirectStop>> {
+        if config.is_test && config.extras.emulate_terminal {
+            return Err(IdeError::invalid("test configurations cannot emulate a terminal"));
+        }
+        let has_target = config.extras.target.as_deref().is_some_and(|t| !t.is_empty());
+        let plugin = match owner {
+            PluginRunConfigOwner::CustomType { plugin, type_id } => {
+                let loaded = self.get(plugin)?;
+                if !loaded.status().is_live() {
+                    return Err(IdeError::new(
+                        ide_core::error::ErrorKind::PermissionDenied,
+                        format!("plugin {plugin:?} is not enabled"),
+                    ));
+                }
+                if !self.ui.items(super::ui_points::RUN_CONFIG_TYPES, Some(plugin)).iter().any(|i| i.key == *type_id) {
+                    return Err(IdeError::not_found(format!(
+                        "plugin {plugin:?} does not declare run configuration type {type_id:?}"
+                    )));
+                }
+                let program = validate_plugin_program(&config.command)?.to_owned();
+                validate_plugin_run_args(&config.args)?;
+                validate_plugin_run_env(&config.env)?;
+                if !has_target {
+                    config.cwd = validate_plugin_cwd(root, config.cwd.as_ref())?;
+                }
+                let binary = self.program_for_project(plugin, &program, Some(root))?;
+                config.command = if has_target { program } else { binary.to_string_lossy().into_owned() };
+                config.detected = false;
+                plugin.as_str()
+            }
+            PluginRunConfigOwner::Detected { plugin, .. } => {
+                if config.detected && config.id.starts_with(ide_run::EXTERNAL_PREFIX) {
+                    let provider = self.run_detection();
+                    let binary = provider
+                        .launch(config)
+                        .map_err(|e| IdeError::new(ide_core::error::ErrorKind::PermissionDenied, e))?;
+                    config.command = if has_target {
+                        provider
+                            .detect(root)
+                            .into_iter()
+                            .find(|c| c.id == config.id)
+                            .ok_or_else(|| IdeError::not_found("plugin configuration no longer available"))?
+                            .command
+                    } else {
+                        binary.to_string_lossy().into_owned()
+                    };
+                    config.detected = false;
+                } else {
+                    let loaded = self.get(plugin)?;
+                    if !loaded.status().is_live() {
+                        return Err(IdeError::new(
+                            ide_core::error::ErrorKind::PermissionDenied,
+                            format!("plugin {plugin:?} is not enabled"),
+                        ));
+                    }
+                    let program = validate_plugin_program(&config.command)?.to_owned();
+                    validate_plugin_run_args(&config.args)?;
+                    validate_plugin_run_env(&config.env)?;
+                    if !has_target {
+                        config.cwd = validate_plugin_cwd(root, config.cwd.as_ref())?;
+                    }
+                    let binary = self.program_for_project(plugin, &program, Some(root))?;
+                    config.command = if has_target { program } else { binary.to_string_lossy().into_owned() };
+                    config.detected = false;
+                }
+                plugin.as_str()
+            }
+        };
+        let stop = self.authorize_plugin_stop(plugin, root, config.extras.stop_command.as_deref(), has_target)?;
+        config.extras.stop_command = None;
+        Ok(stop)
+    }
+
     /// Rechecks the owned configuration's program before Debug and every IDE rerun.
     pub fn prepare_debug_run(&self, client: &str, mut config: ide_run::RunConfig) -> IdeResult<ide_run::RunConfig> {
-        let Some((plugin, id)) = config.id.strip_prefix(ide_run::EXTERNAL_PREFIX).and_then(|s| s.split_once(':'))
-        else {
+        let Some(owner) = plugin_run_config_owner(&config)? else {
             return Err(IdeError::invalid("not a plugin configuration"));
         };
         let workspace = self.shared.workspace().ok_or_else(IdeError::cancelled)?;
-        let owned = workspace.run_configuration(client, plugin, id).map_err(|e| IdeError::invalid(e.to_string()))?;
-        if owned.debug_adapter.is_none() {
-            return Err(IdeError::invalid("this configuration has no debugger"));
+        let project_root = self.shared.project_of(client);
+        match owner {
+            PluginRunConfigOwner::Detected { plugin, config_id } => {
+                let owned = workspace
+                    .run_configuration(client, &plugin, &config_id)
+                    .map_err(|e| IdeError::invalid(e.to_string()))?;
+                let loaded = self.get(&plugin)?;
+                if !loaded.status().is_live() {
+                    return Err(IdeError::new(
+                        ide_core::error::ErrorKind::PermissionDenied,
+                        format!("plugin {plugin:?} is not enabled"),
+                    ));
+                }
+                if config.extras.target.is_none() {
+                    config.extras.target = owned.extras.target.clone();
+                }
+                if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
+                    return Err(IdeError::invalid("debugging this target is not supported"));
+                }
+                let adapter = require_valid_debug_adapter(config.debug_adapter.take().or(owned.debug_adapter))?;
+                let pinned_owned = self.program_for_project(&plugin, &owned.command, project_root.as_deref());
+                let program = if config.command.is_empty()
+                    || config.command == owned.command
+                    || pinned_owned.as_ref().is_ok_and(|p| std::path::Path::new(&config.command) == p.as_path())
+                {
+                    owned.command
+                } else {
+                    validate_plugin_program(&config.command)?.to_owned()
+                };
+                validate_plugin_run_args(&config.args)?;
+                validate_plugin_run_env(&config.env)?;
+                if let Some(root) = project_root.as_deref() {
+                    config.cwd = validate_plugin_cwd(root, config.cwd.as_ref())?;
+                }
+                config.command = self
+                    .program_for_project(&plugin, &program, project_root.as_deref())?
+                    .to_string_lossy()
+                    .into_owned();
+                config.debug_adapter = Some(adapter);
+            }
+            PluginRunConfigOwner::CustomType { plugin, type_id } => {
+                let root = project_root.ok_or_else(|| IdeError::invalid("no project in this window"))?;
+                if !workspace.trusted(&root) {
+                    return Err(IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "project is not trusted"));
+                }
+                let loaded = self.get(&plugin)?;
+                if !loaded.status().is_live() {
+                    return Err(IdeError::new(
+                        ide_core::error::ErrorKind::PermissionDenied,
+                        format!("plugin {plugin:?} is not enabled"),
+                    ));
+                }
+                let decl = self
+                    .ui
+                    .items(super::ui_points::RUN_CONFIG_TYPES, Some(&plugin))
+                    .into_iter()
+                    .find(|i| i.key == type_id)
+                    .ok_or_else(|| {
+                        IdeError::not_found(format!(
+                            "plugin {plugin:?} does not declare run configuration type {type_id:?}"
+                        ))
+                    })?;
+                if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
+                    return Err(IdeError::invalid("debugging this target is not supported"));
+                }
+                let fallback_adapter = decl.decl.get("debugAdapter").and_then(|v| v.as_str()).map(str::to_owned);
+                let adapter = require_valid_debug_adapter(config.debug_adapter.take().or(fallback_adapter))?;
+                let program = validate_plugin_program(&config.command)?.to_owned();
+                validate_plugin_run_args(&config.args)?;
+                validate_plugin_run_env(&config.env)?;
+                config.cwd = validate_plugin_cwd(&root, config.cwd.as_ref())?;
+                config.command =
+                    self.program_for_project(&plugin, &program, Some(&root))?.to_string_lossy().into_owned();
+                config.debug_adapter = Some(adapter);
+            }
         }
-        if config.extras.target.is_none() {
-            config.extras.target = owned.extras.target.clone();
-        }
-        if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
-            return Err(IdeError::invalid("debugging this target is not supported"));
-        }
-        config.command = self
-            .program_for_project(plugin, &owned.command, self.shared.project_of(client).as_deref())?
-            .to_string_lossy()
-            .into_owned();
-        config.debug_adapter = owned.debug_adapter;
+        config.extras.stop_command = None;
         config.extras.emulate_terminal = false;
+        config.detected = false;
         Ok(config)
     }
 }
@@ -671,10 +1074,13 @@ impl PluginHost {
     pub(crate) fn run_operation_sink(
         self: &Arc<Self>,
         client: &str,
+        project_root: &std::path::Path,
         config: &mut ide_run::RunConfig,
         previous: Arc<dyn ide_core::EventSink>,
-    ) -> IdeResult<Arc<dyn ide_core::EventSink>> {
-        let Some(id) = config.extras.params.get(RUN_OPERATION).cloned() else { return Ok(previous) };
+    ) -> IdeResult<(Arc<dyn ide_core::EventSink>, bool, Option<ide_run::DirectStop>)> {
+        let Some(id) = config.extras.params.get(RUN_OPERATION).cloned() else {
+            return Ok((previous, false, None));
+        };
         let origin = self.shared.operations.lock().get(&id).and_then(|op| {
             if op.client != client {
                 return None;
@@ -682,16 +1088,39 @@ impl PluginHost {
             let OperationKind::Run { configuration, program, .. } = &op.kind else { return None };
             (configuration == &config.id).then(|| (op.plugin.clone(), op.root.clone(), program.clone()))
         });
-        let Some((plugin, root, program)) = origin else { return Ok(previous) };
-        let binary = self.program_for_project(&plugin, &program, root.as_deref())?;
-        config.command = if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
-            program
-        } else {
-            binary.to_string_lossy().into_owned()
+        let Some((plugin, root, program)) = origin else {
+            return Ok((previous, false, None));
         };
+        if !matches!(plugin_run_config_owner(config)?, Some(PluginRunConfigOwner::Detected { plugin: owner, .. }) if owner == plugin)
+            || root.as_deref().is_some_and(|root| root != project_root)
+        {
+            return Err(IdeError::invalid("plugin operation does not match its run configuration"));
+        }
+        let loaded = self.get(&plugin)?;
+        if !loaded.status().is_live() {
+            return Err(IdeError::new(
+                ide_core::error::ErrorKind::PermissionDenied,
+                format!("plugin {plugin:?} is not enabled"),
+            ));
+        }
+        let has_target = config.extras.target.as_deref().is_some_and(|t| !t.is_empty());
+        validate_plugin_run_args(&config.args)?;
+        validate_plugin_run_env(&config.env)?;
+        if !has_target {
+            config.cwd = validate_plugin_cwd(project_root, config.cwd.as_ref())?;
+        }
+        let binary = self.program_for_project(&plugin, &program, root.as_deref())?;
+        config.command = if has_target { program } else { binary.to_string_lossy().into_owned() };
         config.detected = false;
+        let stop = self.authorize_plugin_stop(
+            &plugin,
+            root.as_deref().unwrap_or(project_root),
+            config.extras.stop_command.as_deref(),
+            has_target,
+        )?;
+        config.extras.stop_command = None;
         let (weak, client) = (Arc::downgrade(self), client.to_owned());
-        Ok(Arc::new(move |event: ide_core::IdeEvent| {
+        let wrapped = Arc::new(move |event: ide_core::IdeEvent| {
             if let ide_core::IdeEvent::RunExited { code, .. } = &event
                 && let Some(plugins) = weak.upgrade()
             {
@@ -699,7 +1128,8 @@ impl PluginHost {
                 plugins.finish_operation(&client, &id, *code, stopped);
             }
             previous.emit(event);
-        }))
+        });
+        Ok((wrapped, true, stop))
     }
     pub(crate) fn run_operation_started(&self, client: &str, operation: &str, run: ide_core::RunId) {
         if let Some(op) = self
@@ -820,5 +1250,41 @@ mod tests {
         assert!(validate_configurations(&root, std::slice::from_ref(&c)).is_err());
         c.output_mode = ide_plugin::PluginOutputMode::Pipes;
         assert!(validate_configurations(&root, &[c]).is_ok());
+    }
+
+    #[test]
+    fn plugin_stop_command_parser_rejects_shell_syntax() {
+        assert_eq!(parse_plugin_stop_command("catalina stop").unwrap(), ("catalina".into(), vec!["stop".into()]));
+        let program = if cfg!(windows) { r"C:\tomcat\bin\catalina.bat" } else { "/opt/tomcat/bin/catalina" };
+        assert_eq!(
+            parse_plugin_stop_command(&format!(r#""{program}" stop --force 'now'"#)).unwrap(),
+            (program.into(), vec!["stop".into(), "--force".into(), "now".into()])
+        );
+        for bad in [
+            "",
+            "   ",
+            "tool; touch /tmp/x",
+            "tool | cat",
+            "tool && id",
+            "tool $(id)",
+            "tool `id`",
+            "tool > out.txt",
+            "tool\nrm -rf /",
+            "./bin/tool stop",
+            "\"unclosed stop",
+        ] {
+            assert!(parse_plugin_stop_command(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_run_env_rejects_inherited_and_loader_vars() {
+        use std::collections::BTreeMap;
+        assert!(validate_plugin_run_env(&BTreeMap::from([("APP_PORT".into(), "8080".into())])).is_ok());
+        for bad in ["LD_PRELOAD", "ld_library_path", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH"] {
+            assert!(validate_plugin_run_env(&BTreeMap::from([(bad.into(), "/tmp/evil.so".into())])).is_err(), "{bad}");
+        }
+        let (inherited, _) = std::env::vars().next().expect("inherited env");
+        assert!(validate_plugin_run_env(&BTreeMap::from([(inherited, "x".into())])).is_err());
     }
 }

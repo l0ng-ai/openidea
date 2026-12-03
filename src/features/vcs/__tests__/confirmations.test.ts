@@ -63,6 +63,7 @@ beforeEach(() => {
     root: "/p",
     roots: ["/p"],
     repo: "/p",
+    kinds: {},
     statusLoaded: true,
     loading: false,
     error: null,
@@ -71,6 +72,28 @@ beforeEach(() => {
   dispose = installFileConfirmations();
 });
 afterEach(() => dispose());
+
+describe("SVN new-file confirmation in an attached working copy", () => {
+  it.each([
+    { mode: "ask", button: "ok", prompts: 1, adds: 1 },
+    { mode: "ask", button: "cancel", prompts: 1, adds: 0 },
+    { mode: "silently", button: "cancel", prompts: 0, adds: 1 },
+    { mode: "never", button: "ok", prompts: 0, adds: 0 },
+  ])("$mode with $button", async ({ mode, button, prompts, adds }) => {
+    const root = "/attached/projB";
+    const path = `${root}/MainB.java`;
+    useVcs.setState({ roots: ["/p", root], kinds: { [root]: "subversion" } });
+    publish(file(path));
+    mocks.mode = mode;
+    mocks.ask.mockResolvedValue({ button, checked: false });
+    createFile(path);
+    await settle();
+    expect(mocks.ask).toHaveBeenCalledTimes(prompts);
+    if (prompts) expect(mocks.ask).toHaveBeenCalledWith(expect.objectContaining({ title: "Add File to SVN" }));
+    expect(mocks.stage).toHaveBeenCalledTimes(adds);
+    if (adds) expect(mocks.stage).toHaveBeenCalledWith([path]);
+  });
+});
 
 describe("Unity new-file Git confirmations", () => {
   it("includes existing metadata in the confirmation and stages both files", async () => {

@@ -97,12 +97,12 @@ export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | nul
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
 
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "archived";
+  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
   label: string;
   tasks: AgentTask[];
 }
 
-/** Groups in attention order: what waits for the user comes first. */
+/** Groups in attention order: what waits for the user comes first; non-urgent automated runs sit in their own group. */
 const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["needsInput", "Needs Input", ["needsInput"]],
   ["failed", "Failed", ["failed"]],
@@ -110,21 +110,51 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["running", "Running", ["running", "starting"]],
   ["interrupted", "Interrupted", []],
   ["ready", "Ready to Review", ["ready"]],
+  ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
 ];
 
-const GROUP_RANK = new Map<TaskGroup["status"], number>(GROUPS.map(([status], rank) => [status, rank]));
+const STATUS_RANK: Record<AgentStatus, number> = {
+  needsInput: 0,
+  failed: 1,
+  limited: 2,
+  running: 3,
+  starting: 3,
+  ready: 5,
+  archived: 6,
+};
 
 /** The group a status is shown in (`starting` runs). */
 const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
   GROUPS.find(([, , members]) => members.includes(status))?.[0] ?? "ready";
 
-/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`). */
-export const taskGroupStatus = (task: Pick<AgentTask, "status" | "interrupted">): TaskGroup["status"] =>
-  isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+/** Whether an automated task needs immediate attention and should escalate out of `Automations`. */
+export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
+  task.status === "needsInput" || task.status === "failed" || task.status === "limited";
+
+/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
+export const taskGroupStatus = (
+  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+): TaskGroup["status"] => {
+  if (task.status === "archived") return "archived";
+  if (task.automation && !isUrgentTask(task)) return "automated";
+  return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+};
 
 export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
-  GROUP_RANK.get(taskGroupStatus(task)) ?? GROUPS.length;
+  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+
+/** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
+export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {
+  const auto = task.automation;
+  if (!auto) return task.title;
+  const prefix = `${auto.automationName} (#`;
+  if (task.title.startsWith(prefix) && task.title.endsWith(")")) {
+    const num = task.title.slice(prefix.length, -1);
+    if (num.length > 0 && /^\d+$/.test(num)) return auto.automationName;
+  }
+  return task.title;
+}
 
 /** Active sections sort by creation time (newest first) so turns don't reshuffle rows. */
 export const compareTaskCreated = (a: AgentTask, b: AgentTask): number =>
@@ -141,7 +171,13 @@ export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
     label,
     tasks: list
       .filter((t) => taskGroupStatus(t) === status)
-      .sort(status === "archived" ? compareTaskUpdated : compareTaskCreated),
+      .sort(
+        status === "archived"
+          ? compareTaskUpdated
+          : status === "automated"
+            ? (a, b) => taskAttentionRank(a) - taskAttentionRank(b) || compareTaskUpdated(a, b)
+            : compareTaskCreated,
+      ),
   })).filter((g) => g.tasks.length > 0);
 }
 

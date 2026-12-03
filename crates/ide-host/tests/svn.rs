@@ -5,7 +5,7 @@ mod common;
 
 use ide_core::CancellationToken;
 use ide_host::Host;
-use ide_host::ops::{svn, vcs};
+use ide_host::ops::{fs, svn, vcs};
 use ide_vcs::{ChangeKind, CommitOptions, FileStatus, LogQuery, VcsKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -139,6 +139,34 @@ fn commit_options(paths: &[PathBuf]) -> CommitOptions {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_and_copying_files_waits_for_version_control_confirmation() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let original = root.join("tracked.txt");
+    std::fs::write(&original, "before").unwrap();
+    fx.svn(&root, &["add", "-q", "tracked.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "tracked"]);
+    let (host, _) = open(&fx.base, &root).await;
+    let empty = root.join("empty.txt");
+    let content = root.join("content.txt");
+    let copy = root.join("copy.txt");
+    fs::fs_create_file(&host, "main", empty.clone()).unwrap();
+    fs::fs_create_file_bytes(&host, "main", content.clone(), b"text".to_vec().into()).await.unwrap();
+    fs::fs_copy(&host, "main", original.clone(), copy.clone()).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Untracked)),);
+    vcs::vcs_stage(&host, "main", vec![empty, content, copy]).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Added)));
+
+    fx.svn(&root, &["delete", "-q", "tracked.txt"]);
+    fs::fs_create_file_bytes(&host, "main", original, b"after".to_vec().into()).await.unwrap();
+    assert!(
+        kinds(&vcs::vcs_status(&host, "main").await.unwrap()).contains(&("tracked.txt".into(), ChangeKind::Modified))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_working_copy_through_the_shared_commands() {
     let Some(fx) = fixture() else { return };
     let root = fx.checkout("wc");
@@ -244,6 +272,68 @@ async fn an_image_at_a_revision() {
     std::fs::write(&png, b"\x89PNG second").unwrap();
     let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
     assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_merge_eligible_revisions_and_revert_revision() {
+    let Some(fx) = fixture() else { return };
+    let trunk_url = format!("{}/trunk", fx.url);
+    let branch_url = format!("{}/branches/feat", fx.url);
+    fx.svn(&fx.base, &["copy", "-q", "-m", "branch feat", &trunk_url, &branch_url]);
+
+    let branch_wc = fx.base.join("branch-wc");
+    fx.svn(&fx.base, &["checkout", "-q", &branch_url, branch_wc.to_str().unwrap()]);
+    std::fs::write(branch_wc.join("feat.txt"), "feature line\n").unwrap();
+    fx.svn(&branch_wc, &["add", "-q", "feat.txt"]);
+    fx.svn(&branch_wc, &["commit", "-q", "-m", "feat commit"]);
+
+    let root = fx.checkout("wc");
+    let (host, _project) = open(&fx.base, &root).await;
+
+    let sources = svn::svn_merge_sources(&host, "main", None).await.unwrap();
+    assert!(sources.iter().any(|s| s.name == "branches/feat" && s.url == branch_url));
+
+    let eligible =
+        svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), None, None, ide_core::RequestId::next())
+            .await
+            .unwrap();
+    assert_eq!(eligible.items.len(), 1);
+    assert!(!eligible.has_more);
+    assert_eq!(eligible.total, 1);
+    assert_eq!(eligible.items[0].message, "feat commit");
+    let rev = eligible.items[0].revision;
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let merged = svn::svn_merge(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        svn::SvnMergeOptions {
+            source_url: branch_url,
+            revisions: Some(rev.to_string()),
+            reintegrate: false,
+            dry_run: false,
+            record_only: false,
+            ignore_ancestry: false,
+            force: false,
+            ignore_whitespace: Some("all".into()),
+            depth: None,
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(merged.added, 1);
+    assert!(root.join("feat.txt").exists());
+
+    fx.svn(&root, &["commit", "-q", "-m", "merge feat"]);
+    fx.svn(&root, &["update", "-q"]);
+    let channel2 = ide_host::ops::Channel::new(|_: String| {});
+    let reverted =
+        svn::svn_revert_revision(&host, "main", None, ide_core::RequestId::next(), rev + 1, channel2).await.unwrap();
+    assert_eq!(reverted.deleted, 1);
+    assert!(!root.join("feat.txt").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

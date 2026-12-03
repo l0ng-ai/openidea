@@ -33,10 +33,10 @@ plugins/
    ├─ regex-tester/           # html view talking to its code, settings, the editor's selection
    └─ license-header/         # file-opened events, quick fix, project scan in a task
 sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
-crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations
+crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.19.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.20.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -160,6 +160,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
+| `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -1312,6 +1313,13 @@ cancellable, bounded by the I/O timeout and limited to 4096 entries per collecti
 See the [database guide](../docs/en/plugins/guides/database.mdx) for a complete manifest
 and Rust example; generating files additionally requires `project.write`.
 
+### Syntax decorations (API 1.20)
+
+With `engines.openidea = "^1.20"`, a plugin can paint foreground marks from the
+editor's own syntax tree. Declare `syntax-decorations` and register
+`register_plugin!(MyPlugin, syntax_decorations)`. The host asks; the plugin does
+not parse. See [Syntax decorations](#syntax-decorations).
+
 ### Database sources (API 1.4)
 
 Declare `database.sources` (medium risk). All five calls require it and a
@@ -1917,6 +1925,117 @@ hint's kind (`type`, `parameter` or `other`) decides which Inlay Hints setting
 shows it. The host asks the language server and the plugins together, under
 the edit-path budget, and shows both; the editor asks again after edits and
 scrolling. Labels are cut at 256 bytes and tooltips at 1 KiB.
+
+#### Syntax decorations
+
+The `syntax-decorations` kind (API 1.20) paints a foreground colour on ranges of
+an open editor. It is how a plugin can colour syntax — for example keys at
+different depths — using the colours of the active theme. Register with
+`register_plugin!(MyPlugin, syntax_decorations)` and implement
+`openidea_plugin::syntax_decorations::SyntaxDecorations`:
+
+```rust
+impl SyntaxDecorations for MyPlugin {
+    fn syntax_decorations(&mut self, request: &SyntaxDecorationRequest) -> Vec<SyntaxMark> {
+        let Some(node) = request.nodes.iter().find(|n| n.parent.is_some()) else {
+            return vec![];
+        };
+        vec![SyntaxMark::new(node.range, "rainbow-1")]
+    }
+}
+```
+
+```toml
+[capabilities]
+required = ["editor.read"]
+
+[[contributes.providers]]
+kinds = ["syntax-decorations"]
+languages = ["yaml"]
+```
+
+The [syntax decorations test plugin](../crates/ide-plugin/tests/fixtures/syntax-decorations)
+demonstrates the provider on JavaScript.
+
+The host sends one `SyntaxDecorationRequest` for the ranges it is painting
+and a bounded syntax snapshot of at most 8192 nodes. Visible ranges are added
+first. Sticky header lines, which can sit outside the viewport, are added
+after them and only while the request still has room. A request holds at most
+32 ranges. When the visible ranges already fill that budget, a sticky header
+is left out and keeps the syntax highlighter's colour.
+
+Each node has the parser's `name`, a UTF-16 `range`, and `parent` as an index
+into that same list, or none. Index 0 is a real node. The list is ordered by
+position, so a parent index may be greater than the child's index. The
+snapshot contains the nodes that overlap the requested ranges and the
+ancestors needed to reach them, until the node budget runs out. It can be a
+partial tree: the editor does not parse the rest of the file for the plugin,
+and the host does not run a second parser. `parent` is none when that ancestor
+was not included. None does not mean the node is the root of the real tree;
+truncation can drop an ancestor and keep the child. Node names belong to the
+editor's parser. They are not a vocabulary shared by every language, and a
+plugin must not treat a name as stable across parsers.
+
+`document.version` is the host buffer version when the call starts. A result
+whose document changed before the call finished is discarded. The editor also
+discards a result when the viewport, the syntax tree or the document moved
+while the plugin was running, and it does not ask again for a selection change
+alone. Edits, scrolling, folding, syntax updates, enabling the plugin and
+plugin setting changes ask again. A theme change does not. Rainbow tokens
+are theme variables, and a mark's own colours already cover both kinds of theme.
+
+A mark is either a token or its own colours. The tokens `rainbow-1`,
+`rainbow-2`, `rainbow-3`, `rainbow-4` and `rainbow-5` map onto the existing
+`--syn-rainbow-1` … `--syn-rainbow-5` colours of the light and dark themes. For
+colours outside that palette, set `foreground` (`SyntaxMark::colored` in the
+Rust SDK): `#rrggbb` or `#rrggbbaa` for dark themes and for light themes, the
+same colour format as `decorations.set-styled`. The host drops a mark with an
+unknown token or an invalid colour; a plugin cannot send CSS, HTML, a script, a
+class name or a theme variable. The mark changes the foreground only; font weight
+and style stay as they are. The editor stylesheet, not the plugin, picks the dark
+or light colour when the theme changes. The mark is drawn inside the syntax highlighter's span, so it overrides that
+span's foreground colour. Existing
+`decorations.set` and `decorations.set-styled` sets are unchanged and stay on
+their own layer. Where a syntax-decoration mark covers the same characters,
+its foreground is the inner one, so it wins over a `set-styled` colour; a
+background or underline from `set-styled` still shows.
+
+The host sends a snapshot only to plugins with an `editor.read` grant that
+declared the document's language. The document must be open in the calling window. A
+project plugin still only receives documents inside the project where it was
+granted. The plugin cannot ask for a different document. Ranges outside the
+document or outside the requested ranges, a parent index that does not point
+at a node in the list, and more than 10,000 marks are dropped. One plugin's
+marks never replace another's. When several plugins mark the same range, declaration
+order is kept and the earlier plugin's mark is the inner span, so its colour
+is the one that shows. Ranges that only partly overlap are split where they
+meet. Each plugin keeps the characters only it covers, and the shared
+characters are nested. Plugin id does not decide that case.
+
+The editor waits 50 ms and syncs pending edits before sending one request
+for the latest snapshot. A new refresh or a closed editor cancels a pending
+or in-flight request. Calls use the editor-provider deadline (normally 50 ms
+soft / 500 ms hard) and the same fuel and memory limits as other providers.
+The editor discards answers superseded by a document, viewport, syntax tree
+or provider change. Disabling or uninstalling a plugin
+stops its actor, which drops a call that actor was still running; other
+plugins' answers in the same request are kept. A timeout, a trap or an invalid
+answer contributes no marks. Disabling, uninstalling or unloading the plugin
+removes its marks. An answer already in flight is not applied after the plugin
+set changes. Closing the editor drops the marks with the editor, and a
+response that arrives after the editor is gone is ignored. An idle reclaimed
+instance is asked again on the next refresh; its previous marks stay until
+that answer arrives. A document the editor opened as past the code insight
+file size limit is not sent. That limit is the user's Editor setting (1–50
+MiB, 5 MiB by default), decided when the document was opened. There is no
+separate fixed character ceiling.
+
+The provider runs in the text editor. The diff viewer and notebook cells do
+not ask it.
+
+Plugins built for an older API keep working. `set`, `set-markdown` and
+`set-styled` are unchanged. A component that does not export
+`syntax-decorations-provider` is not called.
 
 #### Additional language features (API 1.4)
 
@@ -2624,6 +2743,50 @@ The page talks to the plugin's code as any web view does (`openidea.postMessage`
 IDE, so a dialog needs no capability. Only a dialog's page has `openidea.dialog`.
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
+
+#### Custom run configuration forms
+
+With API 1.20 (`engines.openidea = "^1.20"`), `[[contributes.runConfigTypes]]`
+contributes a run configuration type whose settings form in **Run | Edit
+Configurations…** is rendered by a package web page (`?openidea=run-config`):
+
+```toml
+[[contributes.runConfigTypes]]
+id = "smart-tomcat"
+label = "SmartTomcat"
+group = "Servers"
+icon = "icons/tomcat.svg"
+iconDark = "icons/tomcat_dark.svg"
+web = "web/run-config.html"
+layout = "embedded"           # "embedded" (default) or "full" (replaces everything below Name)
+height = 360                  # embedded height in pixels, 120–1200
+ownsWorkingDirectory = false
+ownsEnvironment = false
+prepareCommand = "prepare"    # optional command invoked before Run/Debug; returns a JSON patch
+matchConfigPrefix = ""        # optional id prefix for matching plugin:<id>:<config> entries
+```
+
+Inside the page, `openidea.runConfig` provides `get()`, `patch(patch)`,
+`setErrors(errors)`, `setHeight(height)`, and `onChange(fn)` to read and update
+the staged `RunConfig` draft (including `params`, `command`, `args`, `cwd`, `env`,
+`debugAdapter`, and `name`), surface validation errors that block OK/Apply/Run,
+and resize embedded forms.
+
+**Process grants and host launch checks.** Every launch (Run, Debug, and any
+`stopCommand`) goes through host-owned plugin authorization:
+
+- Declare and obtain `process:<program>` for both the executable launched on
+  Run/Debug (`command`, whether set in the manifest, form `patch()`, or
+  `prepareCommand`) and any program named by `stopCommand`. The host resolves
+  the exact pinned binary via the grant ledger before starting or debugging.
+- `stopCommand` is parsed as `<program> [args...]` without a shell, invokes the
+  approved binary directly, and re-verifies its `process:` grant and file pin
+  at Stop time (rejected if revoked or changed, though process termination still
+  proceeds).
+- `env` may only add non-inherited variables (replacing inherited variables such
+  as `PATH` or loader variables such as `LD_PRELOAD` / `DYLD_INSERT_LIBRARIES`
+  is refused, capped at 64 entries), and `cwd` must stay inside the trusted
+  project root.
 
 ### Web frame PTYs (API 1.3)
 

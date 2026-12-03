@@ -386,9 +386,12 @@ export function registerMarkdownLiveSource(): () => void {
     if (event.type !== "docClosed") return;
     const { path } = event;
     useLiveMarkdown.setState((state) => {
-      if (!state[path]) return state;
+      const prev = state[path];
+      if (!prev) return state;
       const next = { ...state };
-      delete next[path];
+      // Keep the preview's position (and font zoom) so a file that lost its
+      // tab can come back where it was; only the rendered text is dropped.
+      next[path] = { ...prev, text: Text.empty, edit: null, find: null };
       return next;
     }, true);
   });

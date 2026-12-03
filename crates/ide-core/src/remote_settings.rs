@@ -227,6 +227,7 @@ pub struct RunTarget {
     pub python: String,
     pub node: String,
     pub java: String,
+    pub php: String,
     /// Id of a Docker connection of the Services tool window (Docker, Compose);
     /// empty = the CLI's own daemon.
     pub docker_connection: String,

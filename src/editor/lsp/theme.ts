@@ -669,6 +669,9 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-builtin:where(:not(.cm-sem-function))": semanticStyle("builtin", "variable"),
   ".cm-sem-builtin:where(.cm-sem-type)": inheritedStyle("builtin-type", "builtin"),
   ".cm-sem-builtin.cm-sem-python-builtin": semanticStyle("python-builtin", "builtin"),
+  ".cm-sem-go-package": semanticStyle("go-package", "namespace"),
+  ".cm-sem-go-type": semanticStyle("go-type", "type"),
+  ".cm-sem-go-call": semanticStyle("go-call", "function-call"),
   ".cm-sem-static": { fontStyle: "var(--syn-static-italic, italic)" },
   ".cm-sem-property.cm-sem-static, .cm-sem-property.cm-sem-static *": {
     color: "var(--syn-static-property, var(--syn-property))",
@@ -693,6 +696,12 @@ export const lspTheme = EditorView.theme({
   ".cm-sem-python-type-parameter": semanticStyle("python-type-parameter", "type"),
   // Deprecation wins over role effects, including static fields.
   ".cm-content .cm-sem-deprecated, .cm-content .cm-sem-deprecated *": { textDecoration: "line-through" },
+  // CLion's inactive preprocessor branches (clangd): the unused-code grey, over the syntax colours inside.
+  ".cm-content .cm-sem-inactive, .cm-content .cm-sem-inactive *": {
+    color: "var(--syn-inactive-code, var(--fg-unused, var(--fg-faint)))",
+    fontWeight: "normal",
+    fontStyle: "normal",
+  },
   // Semantic highlighting: after the base classes so a parameter's colour gives way, and over the
   // syntax highlighter's span inside.
   ...Object.fromEntries(

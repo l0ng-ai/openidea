@@ -29,6 +29,7 @@ const STATUS_SECTIONS = new Set<string>([
   "g:running",
   "g:interrupted",
   "g:ready",
+  "g:automated",
   "g:archived",
 ]);
 

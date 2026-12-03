@@ -23,6 +23,7 @@ import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
 import { quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
+import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
@@ -161,7 +162,7 @@ const optimizeImports = async (v: EditorView) => {
   });
 };
 
-/** Rearrange Code: class members in arrangement order (Python), as one undo step. */
+/** Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one undo step. */
 async function rearrange(view: EditorView) {
   const doc = docOf(view);
   if (!doc || doc.readOnly) return;
@@ -403,7 +404,7 @@ export function registerLspActions(): () => void {
       keywords: ["stylelint", "lint", "css", "fix all"],
     }),
     editorAction("code.rearrange", "Rearrange Code", "Code", rearrange, {
-      when: `${EDITOR_WHEN} && editorLangId == python`,
+      when: `${EDITOR_WHEN} && (editorLangId == python || editorLangId == typescript || editorLangId == typescriptreact || editorLangId == javascript || editorLangId == javascriptreact)`,
       keywords: ["arrange", "sort", "members", "methods", "order"],
     }),
     editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
@@ -582,6 +583,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.expressionTypeInfo", "Expression Type Info", "View", expressionTypeInfo, {
       keywords: ["type of expression", "show type"],
+    }),
+    editorAction("code.showMacroExpansion", "Show Macro Expansion", "View", showMacroExpansion, {
+      keywords: ["macro", "preprocessor", "#define", "expand"],
     }),
     {
       id: "editor.showHint",

@@ -691,3 +691,66 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     invoke(&peer, "close_project", json!({})).await.unwrap();
     peer.kill();
 }
+
+/// A remote window adds, imports and removes custom agents on the host that runs them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_agents_are_saved_on_the_project_host() {
+    use ide_ssh::secrets::testing::{files_containing, use_memory_store};
+
+    use_memory_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("demo");
+    std::fs::create_dir_all(&project).unwrap();
+    let slot = Arc::new(OnceLock::new());
+    let sink_slot = slot.clone();
+    let config = HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_slot.clone(), Some(w.to_owned()))),
+        ..common::host_config(tmp.path())
+    };
+    let agents_dir = config.config_dir.join("agents");
+    let host = Arc::new(Host::new(config));
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host.clone(), Dispatcher::standard(), slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+    invoke(&peer, "open_project", json!({ "path": project })).await.unwrap();
+
+    let secret = "test-custom-agent-value";
+    let save = json!({ "input": { "id": "mine", "name": "Mine", "command": "/opt/mine", "env": { "TOKEN": secret } } });
+    let import = json!({
+        "text": json!({ "agent_servers": { "Other": { "command": "/opt/other", "env": { "TOKEN": secret } } } }).to_string()
+    });
+    for (cmd, args) in [
+        ("agent_custom_save", save.clone()),
+        ("agent_custom_import", import.clone()),
+        ("agent_custom_remove", json!({ "id": "mine" })),
+    ] {
+        let error = invoke(&peer, cmd, args).await.unwrap_err();
+        assert!(error.message.contains("Restricted Mode"), "{cmd}: {error:?}");
+    }
+
+    invoke(&peer, "project_trust_set", json!({ "path": project, "trusted": true, "folder": false })).await.unwrap();
+    let (first, second) =
+        tokio::join!(invoke(&peer, "agent_custom_save", save.clone()), invoke(&peer, "agent_custom_save", save));
+    let duplicate = match (first, second) {
+        (Ok(_), Err(error)) | (Err(error), Ok(_)) => error,
+        (first, second) => panic!("expected one save and one duplicate error: {first:?}, {second:?}"),
+    };
+    assert!(duplicate.message.contains("already a custom agent"));
+    let outcomes = invoke(&peer, "agent_custom_import", import).await.unwrap();
+    assert_eq!(outcomes[0]["saved"], true);
+    let providers = invoke(&peer, "agent_providers", json!({})).await.unwrap();
+    for command in ["/opt/mine", "/opt/other"] {
+        assert!(providers.as_array().unwrap().iter().any(|p| p["program"] == command && p["env"]["TOKEN"] == secret));
+    }
+    assert!(files_containing(tmp.path(), secret).is_empty());
+
+    assert!(agents_dir.join("mine.toml").is_file());
+    invoke(&peer, "agent_custom_remove", json!({ "id": "mine" })).await.unwrap();
+    assert!(!agents_dir.join("mine.toml").exists());
+    invoke(&peer, "agent_custom_remove", json!({ "id": "other" })).await.unwrap();
+    assert!(host.agent_secrets.keys("agent/").is_empty());
+    invoke(&peer, "close_project", json!({})).await.unwrap();
+    peer.kill();
+}
