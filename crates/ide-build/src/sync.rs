@@ -10,7 +10,7 @@ use crate::process::{self, Output};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use specta::Type;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -32,6 +32,8 @@ pub struct SyncOptions {
     pub profiles: Vec<String>,
     /// Extra environment (`JAVA_HOME`).
     pub env: BTreeMap<String, String>,
+    /// Major version of the JDK Maven runs on, the same as the model is loaded with.
+    pub jdk_version: Option<u32>,
     /// Maven launcher replacing the project's `mvnw` / `mvn` (Settings › Maven home).
     pub maven_command: Option<String>,
     /// Resolved Gradle launcher from Settings.
@@ -62,6 +64,9 @@ struct MavenCache {
     /// The trees list omitted occurrences (`-Dverbose`); older caches are reloaded.
     #[serde(default)]
     verbose: bool,
+    /// [`MavenModel::jdk_activations`] of the sync; `None` in caches from before they were recorded.
+    #[serde(default)]
+    jdk_activations: Option<BTreeSet<String>>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -233,7 +238,9 @@ pub fn apply_maven_cache(root: &Path, cache_dir: &Path, model: &mut MavenModel) 
     }
     model.synced_at = Some(cache.at_ms);
     model.sync_error = cache.error;
-    let changed = cache.hash != hash_files(&maven::build_files(root, model));
+    // Another JDK can switch profiles of the same build files.
+    let changed = cache.hash != hash_files(&maven::build_files(root, model))
+        || cache.jdk_activations.is_some_and(|jdks| jdks != model.jdk_activations);
     model.stale = !cache.verbose || changed;
     // A cache older than the current build files: its effective-POM plugins and
     // resolved dependencies would hide what the POMs declare now (a just added
@@ -368,10 +375,11 @@ pub fn sync_maven(
     cancel: &CancellationToken,
     progress: &dyn Fn(SyncProgress),
 ) -> IdeResult<()> {
-    let mut model = maven::load_with_linked(
+    let mut model = maven::load_with_linked_jdk(
         root,
         maven::default_local_repo(),
         &options.maven_settings.profiles(&options.profiles),
+        options.jdk_version,
         &options.maven_settings.linked_projects,
     );
     maven::UnlinkedProjects::from_model(&model, &options.maven_settings).filter(&mut model);
@@ -380,6 +388,7 @@ pub fn sync_maven(
         version: MAVEN_CACHE_VERSION,
         hash: hash_files(&maven::build_files(root, &model)),
         verbose: true,
+        jdk_activations: Some(model.jdk_activations.clone()),
         ..MavenCache::default()
     };
     // Where the build resolves its jars, and therefore where the plugin goals are read from.
@@ -683,6 +692,7 @@ mod tests {
             at_ms: 5.0,
             error: None,
             verbose: true,
+            jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -733,6 +743,7 @@ mod tests {
             at_ms: 5.0,
             error: None,
             verbose: true,
+            jdk_activations: None,
             projects: vec![CachedMavenProject {
                 key: "g:a".into(),
                 plugins: vec![maven::plugin(
@@ -1053,6 +1064,95 @@ mod tests {
         let maven = loaded.maven.unwrap();
         assert!(maven.synced_at.is_some() && maven.sync_error.is_none(), "{:?}", maven.sync_error);
         assert_eq!(std::fs::metadata(&mvnw).unwrap().permissions().mode() & 0o777, 0o644);
+    }
+
+    /// `root` with module `core`, and what `profile` adds when the JDK activates it: the module
+    /// `modern` or only a property. Synced with `jdk` by a launcher printing `core`'s tree.
+    #[cfg(unix)]
+    fn synced_with_a_jdk_profile(base: &Path, profile: &str, jdk: Option<u32>) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, cache) = (base.join("p"), base.join("cache"));
+        let project = "<project><groupId>g</groupId><version>1</version>";
+        for module in ["core", "modern"] {
+            std::fs::create_dir_all(root.join(module)).unwrap();
+            let pom = format!("{project}<artifactId>{module}</artifactId></project>");
+            std::fs::write(root.join(module).join("pom.xml"), pom).unwrap();
+        }
+        let pom = format!(
+            "{project}<artifactId>root</artifactId><packaging>pom</packaging><modules><module>core</module></modules>\
+             <profiles><profile><id>modern</id><activation><jdk>[11,)</jdk></activation>{profile}</profile></profiles>\
+             </project>"
+        );
+        std::fs::write(root.join("pom.xml"), pom).unwrap();
+        let launcher = base.join("mvn");
+        let tree = "[INFO] --- dependency:3.8.1:tree (default-cli) @ core ---\\n[INFO] g:core:jar:1\\n\
+                    [INFO] \\\\- g:lib:jar:1:compile\\n[INFO]    \\\\- g:transitive:jar:1:compile\\n";
+        std::fs::write(&launcher, format!("#!/bin/sh\nprintf '{tree}'\n")).unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let options = SyncOptions {
+            maven_command: Some(launcher.to_string_lossy().into_owned()),
+            jdk_version: jdk,
+            ..Default::default()
+        };
+        sync_maven(&root, &cache, &options, &CancellationToken::new(), &|_| {}).unwrap();
+        (root, cache)
+    }
+
+    #[cfg(unix)]
+    fn loaded_with_jdk((root, cache): &(PathBuf, PathBuf), jdk: Option<u32>) -> MavenModel {
+        crate::load_linked_with_jdk(root, cache, None, &Default::default(), &Default::default(), jdk).maven.unwrap()
+    }
+
+    #[cfg(unix)]
+    const MODULE: &str = "<modules><module>modern</module></modules>";
+    #[cfg(unix)]
+    const PROPERTY: &str = "<properties><x>1</x></properties>";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_synced_model_with_a_jdk_profile_is_current() {
+        for (profile, jdk, modules) in
+            [(MODULE, Some(17), 3), (MODULE, Some(8), 2), (MODULE, None, 2), (PROPERTY, Some(17), 2)]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let model = loaded_with_jdk(&synced_with_a_jdk_profile(tmp.path(), profile, jdk), jdk);
+            assert_eq!(model.projects.len(), modules, "{profile} {jdk:?}");
+            assert!(!model.stale, "{profile} {jdk:?}");
+            let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+            assert_eq!(core.dependencies[0].children[0].artifact_id, "transitive", "{profile} {jdk:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_jdk_change_is_stale_when_it_switches_a_profile() {
+        for profile in [MODULE, PROPERTY] {
+            for (synced, loaded, stale) in [
+                (Some(17), Some(21), false),
+                (Some(17), Some(8), true),
+                (Some(8), Some(17), true),
+                (Some(17), None, true),
+                (None, Some(17), true),
+                (None, Some(8), false),
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let model = loaded_with_jdk(&synced_with_a_jdk_profile(tmp.path(), profile, synced), loaded);
+                assert_eq!(model.stale, stale, "{profile} {synced:?} {loaded:?}");
+                let core = model.projects.iter().find(|p| p.artifact_id == "core").unwrap();
+                assert_eq!(core.dependencies.is_empty(), stale, "{profile} {synced:?} {loaded:?}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sync_from_before_jdk_profiles_were_recorded_stays_current() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = synced_with_a_jdk_profile(tmp.path(), PROPERTY, Some(17));
+        let mut json: serde_json::Value = read_cache(&project.1, MAVEN_CACHE).unwrap();
+        assert!(json.as_object_mut().unwrap().remove("jdk_activations").is_some());
+        write_cache(&project.1, MAVEN_CACHE, &json).unwrap();
+        assert!(!loaded_with_jdk(&project, Some(17)).stale);
     }
 
     #[cfg(unix)]
