@@ -69,7 +69,7 @@ function dataSourceItems(): MenuItem[] {
   return [
     {
       label: "Data Source",
-      icon: "database",
+      icon: "toolwindow-database",
       submenu: [
         ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent.map(vendorItem), sep] : []),
         ...VENDORS.filter((v) => !recentIds.has(v.id)).map(vendorItem),

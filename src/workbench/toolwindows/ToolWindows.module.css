@@ -44,6 +44,9 @@
   /* Undocked tool windows are positioned against the grid. */
   position: relative;
   flex: 1;
+  /* IDEA paints each island inside its bounds (Island.borderWidth / 2), so the editor and tool
+     windows keep that gap below the main toolbar and above the status bar. */
+  margin-block: var(--island-edge);
   display: grid;
   min-width: 0;
   min-height: 0;
@@ -247,16 +250,17 @@
   --stripe-button: var(--stripe-drag, var(--stripe-icon-button));
   /* Outer padding: narrower than the island gap so the side frame stays close to the status bar's height, as in IDEA. */
   --stripe-pad: var(--stripe-outer-padding);
-  width: calc(var(--stripe-button) + var(--stripe-pad) + var(--island-gap));
+  width: calc(var(--stripe-button) + var(--stripe-pad) + var(--stripe-inner-padding));
   container-type: inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
   align-items: center;
-  /* Icon buttons repeat at the title bar's height, so the title bar's Settings button reads as the right stripe's first one, as in IDEA. */
+  /* Icon buttons repeat at the title bar's height, so the title bar's Settings button reads as the right stripe's first one, as in IDEA.
+     The first button sits one pitch below the toolbar buttons, which keep --titlebar-pad-top above the bar's centre line. */
   --stripe-gap: calc(var(--h-titlebar) - var(--stripe-icon-button));
   gap: var(--stripe-gap);
-  padding: calc(var(--stripe-gap) / 2) 0 6px;
+  padding: calc((var(--stripe-gap) + var(--titlebar-pad-top)) / 2) 0 calc(var(--stripe-gap) / 2);
   /* Transparent: stripes sit on the window frame so the project-colour wash flows from the title bar. */
   background: transparent;
   /* Short windows: scroll the buttons instead of clipping the last ones. */
@@ -274,10 +278,10 @@
 }
 .stripeSideLeft {
   padding-left: var(--stripe-pad);
-  padding-right: var(--island-gap);
+  padding-right: var(--stripe-inner-padding);
 }
 .stripeSideRight {
-  padding-left: var(--island-gap);
+  padding-left: var(--stripe-inner-padding);
   padding-right: var(--stripe-pad);
 }
 /* Drag the stripe's inner edge: wider shows names, narrow shows icons only. Hit area covers the stripe's gap. */
@@ -444,7 +448,7 @@
   display: none;
 }
 .header {
-  height: var(--h-header);
+  height: var(--h-toolwindow-header);
   flex: none;
   display: flex;
   align-items: center;

@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import {
   cursorCharLeft,
   cursorCharRight,
+  cursorDocEnd,
+  cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineBoundaryForward,
   cursorLineStart,
@@ -13,6 +15,8 @@ import {
   moveLineUp,
   selectCharLeft,
   selectCharRight,
+  selectDocEnd,
+  selectDocStart,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
@@ -159,6 +163,8 @@ import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
+import { showContextMenu } from "@/ui";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -995,6 +1001,31 @@ export function registerEditorActions(): () => void {
     localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
     localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
     {
+      // IDEA's PopupHector: the highlighting level of the current file's editor.
+      id: "editor.highlightingLevel",
+      title: "Configure Current File Analysis…",
+      description:
+        "Choose what the active editor highlights: None, Syntax (colouring without problems) or All Problems.",
+      category: "View",
+      keywords: ["highlighting level", "inspections", "syntax", "none", "problems", "hector"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      run: () => {
+        const slot = activeSlot();
+        if (!slot) return;
+        const current = slot.highlightingLevel();
+        showContextMenu(
+          "center",
+          HIGHLIGHTING_LEVEL_ITEMS.map((item) => ({
+            label: item.label,
+            checked: item.id === current,
+            run: () => slot.setHighlightingLevel(item.id),
+          })),
+          { title: "Highlighting Level" },
+        );
+      },
+    },
+    {
       id: "editor.toggleBreadcrumbs",
       title: "Show Breadcrumbs",
       description: "Toggle display of the Breadcrumbs bar in the current editor.",
@@ -1277,6 +1308,22 @@ export function registerEditorActions(): () => void {
     caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
       category: "Editor Actions",
       keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
+    caret("editor.textStart", "Move Caret to Text Start", (v) => cursorDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start", "home", "cursorHome"],
+    }),
+    caret("editor.textEnd", "Move Caret to Text End", (v) => cursorDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end", "end", "cursorEnd"],
+    }),
+    caret("editor.textStartWithSelection", "Move Caret to Text Start with Selection", (v) => selectDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => selectDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end with selection", "end", "cursorEndSelect"],
     }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),

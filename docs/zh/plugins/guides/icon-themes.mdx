@@ -63,10 +63,10 @@ path = "icons/theme.json"
 匹配规则：
 
 - 文件先按完整文件名匹配，再按最长扩展名（`a.test.ts` 先试 `test.ts`，再试 `ts`），最后用 `file`。
-- 文件夹先按名称匹配，再用 `folder` / `folderExpanded`。有特殊角色的文件夹（源码根目录、已排除、模块）保留内置图标。
+- 文件夹先按名称匹配，再用 `folder` / `folderExpanded`。有特殊角色的文件夹（源码根目录、包、已排除、模块）保留角色图标，除非主题在 `roleFolderNames`（见下文）中列出该角色，列出后这些文件夹也按名称匹配。
 - 名称不区分大小写。
 
-限制：最多 5000 个图标，每个最大 64 KiB，映射总数最多 20,000 条。每个 SVG 在安装时都会被净化：只允许白名单内的元素和属性，
+限制：最多 5000 个图标，每个最大 64 KiB，映射总数最多 20,000 条（包括模式、`overrides`，以及 `choices` 选项里的 `overrides` 和 `groups` 条目）。每个 SVG 在安装时都会被净化：只允许白名单内的元素和属性，
 不允许脚本、事件处理器、外部引用、`url()` 或实体。
 
 ## 可选字段
@@ -81,14 +81,15 @@ path = "icons/theme.json"
     { "pattern": "^src$", "icon": "folder-src", "target": "folder", "openIcon": "folder-src-open" }
   ],
   "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
-  "groups": [{ "id": "tests", "name": "Tests", "enabled": false }],
+  "roleFolderNames": ["folder-source", "package"],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
   "choices": [
     {
       "id": "arrows",
       "name": "Arrows",
       "default": "plain",
       "options": [
-        { "id": "plain", "name": "Default" },
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
         { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
       ]
     }
@@ -103,15 +104,112 @@ path = "icons/theme.json"
   同一名称有过多匹配方式）、环视、内联标志和命名分组都会被拒绝。
 - **`openIcon`**（文件夹模式）和 **`folderOpen`**（其他文件夹）用于包含已在编辑器中打开文件的文件夹，前提是开启了主题的空心文件夹选项。
 - **`overrides`** 按名称替换 IDE 的内置图标（`chevron-right`、`folder-source` 等）；符号图标（`symbol-<kind>`、`class`、`method` 等）
-  是代码元素图标。
+  是代码元素图标。Spring 配置文件（`application.yml`、`bootstrap.properties` 等）使用 `spring-config-yaml` 和
+  `spring-config-properties`；如果主题只覆盖了 `spring-config`，这两个图标会回退到它。
+- **`roleFolderNames`** 按角色图标列出文件夹角色，这些角色的文件夹也会匹配文件夹模式和 `folderNames`：`folder-source`、
+  `folder-test`、`folder-resources`、`folder-test-resources`、`folder-generated-source`、`folder-generated-test`、
+  `folder-excluded`、`folder-compiled`、`folder-javadoc`、`folder-library`、`folder-github`、`package`、`module`、
+  `gradle-project`、`gradle-module`、`maven-project` 和 `maven-module`，每个最多出现一次。所列角色的文件夹若名称没有匹配，只有当主题覆盖了该角色图标（在 `overrides`
+  或所选 `choices` 选项中）时才保留角色图标；否则与普通文件夹一样显示主题的 `folder`（或 `folderExpanded` / `folderOpen`）。例如在 Gradle Kotlin 项目中，`src/main/kotlin` 是源码根目录，`config` 是包。若 `roleFolderNames`
+  列出 `folder-source` 和 `package`，且 `folderNames` 为 `{ "kotlin": "folder-kotlin", "config": "folder-config" }`，
+  这两个文件夹都会显示各自的命名图标。没有对应条目的包（如 `utils`）显示主题的文件夹图标；若主题在 `overrides` 中为 `package` 定义了图标，则显示该图标。
 - **`groups`** 是用户可以整组开关的模式集合；`enabled` 为默认状态。
-- **`choices`** 是用户从中选一个的变体；所选选项的 `overrides` 优先于顶层的 `overrides`。
+- **`choices`** 是用户从中选一个的变体；所选选项的 `overrides` 优先于顶层的 `overrides`。一个主题最多有 64 个 `choices`，每个最多 16 个选项。
+- **`choices` 选项上的 `groups`** 列出该选项要打开的分组，这样一个 `choices` 就能在同一类文件的多个变体图标之间切换（见下面的示例）。
+  被某个 `choices` 列出的分组归它**所有**：只有当前选中的选项（用户的选择，否则为该 `choices` 的 `default`）列出它时它才是开启的，
+  与分组自己的 `enabled` 以及用户之前对该分组的勾选无关。归 `choices` 所有的分组不会出现在 `groups` 复选框中。
+  每个 id 都必须是该主题的分组；同一个 `choices` 的多个选项可以列出同一个分组，但两个不同的 `choices` 不能列出同一个分组。
+- **`choices` 选项上的 `folder`、`folderExpanded` 和 `folderOpen`** 是 `iconDefinitions` 中的图标 id，
+  在该选项被选中时，分别替换主题顶层的 `folder`、`folderExpanded` 和 `folderOpen`（通用文件夹、展开的文件夹，
+  以及启用空心文件夹时包含已打开文件的文件夹）。选项省略的键沿用主题自己的值，因此默认选项可以不设置任何键。
+  命名文件夹和文件夹模式不受影响。一个主题只能有一个 `choices` 设置这些键；未知的 id，或第二个设置它们的 `choices`，都会被拒绝。
+- **`icon`**（可用于分组，也可用于 `choices` 的选项）是同一主题 `iconDefinitions` 中的图标 id。设置页面会把它显示在分组复选框的文字之前，
+  或显示在选项下拉框里对应选项的旁边，让用户直观看到每个图标包或变体的样子。即使该主题当前没有被选中，图标也会显示。
+  引用不存在的 id 会被拒绝；不写 `icon` 则什么都不显示。
 - **`accent: true`**：带 `data-tint="true"` 的元素使用用户选择的颜色。
 - 带 `data-themed="true"` 的元素使用 **设置 › 外观与行为 › 外观** 中的强调色，或配色主题自定义的强调色。
 
+### 同一类文件的多套图标，选其一
+
+```json
+{
+  "groups": [
+    { "id": "alt-kotlin", "name": "Kotlin, alternative", "enabled": false, "icon": "kotlin-alt" },
+    { "id": "alt-kotlin-2", "name": "Kotlin, alternative 2", "enabled": false, "icon": "kotlin-alt-2" }
+  ],
+  "patterns": [
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt", "group": "alt-kotlin" },
+    { "pattern": "^.*\\.kts?$", "icon": "kotlin-alt-2", "group": "alt-kotlin-2" }
+  ],
+  "fileExtensions": { "kt": "kotlin", "kts": "kotlin" },
+  "choices": [
+    {
+      "id": "family-kotlin",
+      "name": "Kotlin",
+      "default": "base",
+      "options": [
+        { "id": "base", "name": "Base", "icon": "kotlin" },
+        { "id": "alt", "name": "Alternative", "icon": "kotlin-alt", "groups": ["alt-kotlin"] },
+        { "id": "alt-2", "name": "Alternative 2", "icon": "kotlin-alt-2", "groups": ["alt-kotlin-2"] }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Icons per family",
+      "items": [{ "option": "choice", "choice": "family-kotlin", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Base` 不列出任何分组，因此 Kotlin 文件使用 `fileExtensions` 中的图标；`Alternative` 会打开 `alt-kotlin`，它的模式优先。
+这两个分组不会显示为复选框，由 `choices` 决定。
+
+### 选择默认文件夹图标
+
+```json
+{
+  "folder": "folder",
+  "folderExpanded": "folder-open",
+  "choices": [
+    {
+      "id": "default-folder",
+      "name": "Default folder",
+      "default": "plain",
+      "options": [
+        { "id": "plain", "name": "Plain", "icon": "folder" },
+        {
+          "id": "blue",
+          "name": "Blue",
+          "icon": "folder-blue",
+          "folder": "folder-blue",
+          "folderExpanded": "folder-blue-open"
+        },
+        {
+          "id": "green",
+          "name": "Green",
+          "icon": "folder-green",
+          "folder": "folder-green",
+          "folderExpanded": "folder-green-open"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "title": "Folders",
+      "items": [{ "option": "choice", "choice": "default-folder", "presentation": "radio" }]
+    }
+  ]
+}
+```
+
+`Plain` 不设置任何键，因此文件夹沿用主题的 `folder` 和 `folderExpanded`；`Blue` 和 `Green` 会同时替换这两个。
+
 ## 设置页面
 
-`settings` 描述主题在 **设置 › 插件** 下的页面，页面以主题的 label 命名。没有 `settings` 的主题没有设置页面。
+`settings` 描述主题在 **设置 › 插件** 下的页面，页面以主题的 label 命名。没有 `settings` 的主题没有设置页面。插件详情窗格中，主题行的 **应用** 按钮旁会有一个 **设置…** 按钮，点击即可跳转到该页面。
 
 ```json
 {
@@ -131,15 +229,21 @@ path = "icons/theme.json"
 
 每个分区有 `title` 和 `items`。每一项指定一个由 IDE 实现的 `option`，附上主题提供的 `label`、可选的 `hint`，以及该选项需要时的 `default`：
 
-| `option`                                                                                | 控件               | 字段                                                 |
-| --------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------- |
-| `hideFiles`、`hideFolders`、`hideUiIcons`、`hidePsiIcons`、`hollowFolders`              | 复选框             | `invert`：勾选表示关闭                               |
-| `groups`                                                                                | 每个分组一个复选框 | `columns`（1–4）、`label?`（显示分组名）             |
-| `choice`                                                                                | 该变体的选项       | `choice`（其 id）、`label?`（默认为其名称）          |
-| `accent`、`monochrome`                                                                  | 复选框和颜色       | `default`（`#rrggbb`）；`accent` 需要 `accent: true` |
-| `saturation`（0–20）、`opacity`（10–100）、`iconSize`（12–32）、`rowHeight`（16–48 px） | 复选框和数字       | `default`，须在范围内                                |
+| `option`                                                                                       | 控件               | 字段                                                         |
+| ---------------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------ |
+| `hideFiles`、`hideFolders`、`hideUiIcons`、`hidePsiIcons`、`hollowFolders`、`fileIconsForCode` | 复选框             | `invert`：勾选表示关闭                                       |
+| `groups`                                                                                       | 每个分组一个复选框 | `columns`（1–4）、`label?`（显示分组名）                     |
+| `choice`                                                                                       | 该变体的选项       | `choice`（其 id）、`label?`（默认为其名称）、`presentation?` |
+| `accent`、`monochrome`                                                                         | 复选框和颜色       | `default`（`#rrggbb`）；`accent` 需要 `accent: true`         |
+| `saturation`（0–20）、`opacity`（10–100）、`iconSize`（12–32）、`rowHeight`（16–48 px）        | 复选框和数字       | `default`，须在范围内                                        |
+
+`choice` 项默认显示为下拉框。`presentation` 取值与插件设置控件相同：`"select"`（下拉框）、`"radio"`（单选按钮，换行排列）或
+`"segmented"`（分段控件）。单选按钮和分段控件适合选项少且文字短的情况。三种方式下每个选项都会显示它的 `icon`。
+在其他类型的项上写 `presentation` 会被拒绝。
 
 这些值按主题保存在 `appearance.fileIconThemeOptions` 设置中，在该主题被选中时生效。
+
+`fileIconsForCode` 默认关闭。用户开启后，项目树中的 Java 和 Kotlin 文件会显示主题的文件图标，而不是代码元素图标（类、接口、枚举、测试、Spring Boot 等），并在图标上以小角标标出元素类型。`hideFiles` 开启时不起作用。
 
 ## 为插件自己的文件类型提供图标
 
@@ -155,6 +259,13 @@ iconDark = "icons/graphviz_dark.svg"  # 可选
 
 [Graphviz](https://github.com/l0ng-ai/openidea/tree/main/plugins/official/graphviz) 用它为 `.dot` 文件提供图标。
 这些 SVG 与图标主题的 SVG 一样会被净化。
+
+## 旧版 IDE
+
+`theme.json` 的读取是严格的：IDE 不认识的字段会导致主题文件被拒绝，主题无法加载。`choices` 选项上的 `groups`、`folder`、`folderExpanded`、`folderOpen` 和 `choice` 项上的
+`presentation` 与分组和选项上的 `icon` 一样是新增字段，因此使用它们的主题只能在包含这些功能的 IDE 版本中加载。
+`engines.openidea` 不会对主题文件强制这一点：如果主题还要在旧版 IDE 中工作，请另外发布一个不含这些字段的版本
+（`choices` 只用 `overrides`，分组仍用 `groups` 复选框）。参见 [API 版本与兼容](/zh/plugins/versioning)。
 
 ## 建议
 

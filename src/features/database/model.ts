@@ -27,21 +27,10 @@ export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<read
 /**
  * Every value on a single `, `-separated line (IDEA's One-Row extractor, for
  * `IN (…)` lists): NULL for nulls, numbers unquoted, everything else
- * single-quoted with `'` doubled. `numeric(c)` decides quoting per column.
+ * single-quoted with `'` doubled. `literal` writes a value of column `col`.
  */
-export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, numeric: (col: number) => boolean): string {
-  return rows.flatMap((r) => r.map((v, c) => sqlLiteral(v, numeric(c)))).join(", ");
-}
-
-/**
- * A value as an SQL literal: NULL, a number unquoted in a numeric column, else single-quoted
- * with `'` doubled (and `\\` doubled for drivers that read backslash escapes in strings).
- */
-export function sqlLiteral(v: Cell, numeric: boolean, driver?: DbDriver): string {
-  if (v === null) return "NULL";
-  if (numeric && Number.isFinite(Number(v))) return v;
-  const escaped = driver === "clickhouse" || driver === "snowflake" ? v.replace(/\\/g, "\\\\") : v;
-  return `'${escaped.replace(/'/g, "''")}'`;
+export function toOneRow(rows: ReadonlyArray<readonly Cell[]>, literal: (v: Cell, col: number) => string): string {
+  return rows.flatMap((r) => r.map(literal)).join(", ");
 }
 
 /** RFC 4180 CSV; NULL is an empty field. */
@@ -572,7 +561,7 @@ export function schemaTreeRows(
       value: schemaTreeValue(database),
       label: database,
       verbatim: true,
-      icon: "database",
+      icon: "toolwindow-database",
       tree: { depth: 0, expanded: open },
     });
     if (!open) continue;

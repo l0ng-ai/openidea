@@ -8,6 +8,8 @@ import { LogOptionsContext } from "./logContext";
 
 export type LogSort = "date" | "topo" | "standard";
 
+export type DiffLocation = "editor" | "right" | "bottom";
+
 export interface LogOptions {
   sort: LogSort;
   firstParent: boolean;
@@ -42,7 +44,9 @@ export interface LogOptions {
   showRepository: boolean;
   showOnlyAffected: boolean;
   changesFromParents: boolean;
-  diffLocation: "editor" | "right" | "bottom";
+  diffLocation: DiffLocation;
+  /** File history keeps its own location (IDEA's FileHistoryUiProperties): its file's diff beside the revisions. */
+  historyDiffLocation: DiffLocation;
   columnOrder: string[];
   columnWidths: Record<string, number>;
   linearizeMerges: boolean;
@@ -78,6 +82,7 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
   showOnlyAffected: false,
   changesFromParents: false,
   diffLocation: "editor",
+  historyDiffLocation: "right",
   columnOrder: ["author", "date", "hash"],
   columnWidths: {},
   linearizeMerges: false,
@@ -99,6 +104,7 @@ const APPLICATION_LOG_OPTION_KEYS = [
   "diffPreview",
   "changesFromParents",
   "diffLocation",
+  "historyDiffLocation",
   "columnOrder",
 ] as const satisfies readonly (keyof LogOptions)[];
 
@@ -112,9 +118,10 @@ export function parseLogOptions(raw: unknown): LogOptions {
   for (const k of Object.keys(out) as Array<keyof LogOptions>) {
     if (k === "sort")
       out.sort = o.sort === "standard" || o.sort === "topo" || o.sort === "date" ? o.sort : DEFAULT_LOG_OPTIONS.sort;
-    else if (k === "diffLocation")
-      out.diffLocation = o.diffLocation === "right" || o.diffLocation === "bottom" ? o.diffLocation : "editor";
-    else if (k === "columnOrder")
+    else if (k === "diffLocation" || k === "historyDiffLocation") {
+      const v = o[k];
+      out[k] = v === "editor" || v === "right" || v === "bottom" ? v : DEFAULT_LOG_OPTIONS[k];
+    } else if (k === "columnOrder")
       out.columnOrder = Array.isArray(o.columnOrder)
         ? [...new Set(o.columnOrder.filter((v): v is string => typeof v === "string"))]
         : [...DEFAULT_LOG_OPTIONS.columnOrder];

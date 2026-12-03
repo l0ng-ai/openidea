@@ -154,12 +154,12 @@ describe("dogfood local and all", () => {
     ] as const) {
       const vanilla = readFileSync(join(sourceDir, vanillaName), "utf8");
       const dogfood = readFileSync(join(sourceDir, dogfoodName), "utf8");
-      expect(dogfood).not.toContain("#D9582C");
       const recolored = vanilla
         .replaceAll('aria-label="OpenIDEA"', 'aria-label="OpenIDEA Dogfood"')
-        .replaceAll("#EAE7E0", "#E6E7E9")
-        .replaceAll("#D9582C", "#787B82")
-        .replaceAll("#1B1A1A", "#1B1C1E");
+        .replace(
+          "<image ",
+          '<defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><image filter="url(#grey)" ',
+        );
       expect(dogfood).toBe(recolored);
     }
   });

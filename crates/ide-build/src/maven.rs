@@ -43,6 +43,10 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// The `<activation><jdk>` values of the projects' own POMs that the JDK matches.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(crate) jdk_activations: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1434,6 +1438,22 @@ pub fn external_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
     out
 }
 
+/// Linked POMs inside the opened root that a folder scan doesn't reach: it stops at the
+/// first folder with a `pom.xml` and follows only that project's modules, so a POM linked
+/// below another Maven project's folder (a deployable module its parent doesn't list) is
+/// never found. jdtls imports this way.
+pub fn linked_poms_below_projects(root: &Path, linked: &[String]) -> Vec<PathBuf> {
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    linked_poms(root, linked)
+        .into_iter()
+        .filter(|pom| {
+            let Some(dir) = pom.parent() else { return false };
+            dir.starts_with(&base)
+                && dir.ancestors().skip(1).take_while(|d| d.starts_with(&base)).any(|d| is_pom_file(&d.join("pom.xml")))
+        })
+        .collect()
+}
+
 type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
 
 fn file_stamp(path: &Path) -> FileStamp {
@@ -1604,6 +1624,8 @@ pub fn load_with_linked_jdk(
         for p in resolver.active(&pom.profiles) {
             module_names.extend(p.modules.iter().cloned());
         }
+        let jdks = pom.profiles.iter().filter_map(|p| p.activation_jdk.as_ref());
+        model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
             let mut mp = crate::gradle::normalize(&dir.join(i(&m)));

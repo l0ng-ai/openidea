@@ -746,3 +746,62 @@
   padding-top: 4px;
   border-top: 1px solid var(--border);
 }
+
+.settingsPage {
+  max-width: 760px;
+}
+
+.alignedForm button[aria-haspopup="listbox"] {
+  width: min(320px, 100%);
+  min-width: 0;
+}
+
+.schedulerStrip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  margin: var(--space-1) 0 var(--space-2);
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.schedulerTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.schedulerMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  min-width: 0;
+}
+
+.schedulerPath {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.schedulerError {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
+.schedulerWarning {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  color: var(--warning);
+  font-size: var(--fs-small);
+}
