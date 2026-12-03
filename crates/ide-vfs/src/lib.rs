@@ -322,6 +322,11 @@ pub fn rename(from: &Path, to: &Path) -> IdeResult<()> {
 pub fn validate_rename(from: &Path, to: &Path) -> IdeResult<()> {
     ops::validate_rename(from, to)
 }
+/// Whether two existing paths reach the same file or folder, however they are spelled:
+/// through links, with another case or with a trailing separator.
+pub fn same_file(a: &Path, b: &Path) -> IdeResult<bool> {
+    ops::reach_same_file(a, b)
+}
 /// Moves to the OS trash (recoverable), like IDEA's safe delete for files.
 /// Deletes permanently when the trash is unavailable.
 pub fn delete(path: &Path) -> IdeResult<()> {
