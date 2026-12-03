@@ -303,7 +303,7 @@ describe("applying completions", () => {
   ])("applies a Java interface completion in $doc", ({ doc, prefix, label, expected }) => {
     const { view, req, pos } = setup(doc);
     const suggestion = item({ label, kind: "interface", insertText: `${label} `, isSnippet: true });
-    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), pos - prefix.length);
+    apply(view, makeCompletion(suggestion, { ...req, languageId: "java" }), pos - prefix.length);
     expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
     expect(view.state.selection.main.head).toBe(expected.indexOf("|"));
   });
@@ -334,7 +334,7 @@ describe("applying completions", () => {
     const typed = doc.slice(0, doc.indexOf("|")).match(/\w+$/)![0];
     apply(
       view,
-      makeCompletion(item({ label, kind: "keyword", insertText: label }), { ...req, language: "java" }),
+      makeCompletion(item({ label, kind: "keyword", insertText: label }), { ...req, languageId: "java" }),
       pos - typed.length,
     );
     expect(view.state.doc.toString()).toBe(expected.replace("|", ""));
@@ -357,7 +357,7 @@ describe("applying completions", () => {
       replaceRange: { start: { line: 0, col: 1 }, end: { line: 0, col: pos } },
       replaceRangeTab: { start: { line: 0, col: 1 }, end: { line: 0, col: 17 } },
     });
-    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, pos, "replace");
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 1, pos, "replace");
     expect(view.state.doc.toString()).toBe('@SuppressWarnings("unused")');
     expect(view.state.selection.main.head).toBe(17);
   });
@@ -365,7 +365,7 @@ describe("applying completions", () => {
   it("keeps spacing in a Java annotation attribute completion", () => {
     const { view, req } = setup("@Tag(va|)");
     const suggestion = item({ label: "value", kind: "field", insertText: "value = ", isSnippet: true });
-    apply(view, makeCompletion(suggestion, { ...req, language: "java" }), 5);
+    apply(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 5);
     expect(view.state.doc.toString()).toBe("@Tag(value = )");
     expect(view.state.selection.main.head).toBe(13);
   });
@@ -374,7 +374,7 @@ describe("applying completions", () => {
     const { view, req } = setup("@Ov|\n@Ovpublic void run() {}", "", [EditorState.allowMultipleSelections.of(true)]);
     view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(3), EditorSelection.cursor(7)]) });
     const suggestion = item({ label: "Override", kind: "interface", insertText: "Override ", isSnippet: true });
-    applyLspCompletion(view, makeCompletion(suggestion, { ...req, language: "java" }), 1, 3, "insert");
+    applyLspCompletion(view, makeCompletion(suggestion, { ...req, languageId: "java" }), 1, 3, "insert");
     expect(view.state.doc.toString()).toBe("@Override\n@Override public void run() {}");
     expect(view.state.selection.ranges.map((r) => r.head)).toEqual([9, 20]);
   });
@@ -609,6 +609,37 @@ describe("applying completions", () => {
       startCompletion(view);
       await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
       expect((currentCompletions(view.state)[0] as unknown as { lsp: CompletionItem }).lsp.kind).toBe("keyword");
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each([
+    { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
+    { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+  ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
+    const { view } = setup(doc);
+    setInvokeRoute((cmd) => {
+      if (cmd === "cancel_request") return Promise.resolve(null);
+      if (cmd === "lsp_completion") {
+        const insertText = kind === "interface" ? `${label} ` : label;
+        return Promise.resolve({ isIncomplete: false, items: [item({ label, kind, insertText, isSnippet: true })] });
+      }
+      return Promise.resolve(null);
+    });
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7234, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      // The lookup ignores an accept right after it opens.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(acceptCompletion(view)).toBe(true);
+      expect(view.state.doc.toString()).toBe(expected);
     } finally {
       setInvokeRoute(null);
     }
