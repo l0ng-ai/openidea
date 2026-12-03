@@ -526,6 +526,42 @@ async function onCallName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
   return usageRole(at) === "call";
 }
 
+/**
+ * Java: a call whose arguments don't fit any method — one still being typed, a stray comma —
+ * resolves to nothing in jdtls, while IDEA offers the methods of that name. The candidates of
+ * an unqualified call are this file's own methods (its outline); a qualified one needs the
+ * receiver's type and stays unanswered.
+ */
+async function unqualifiedCallTargets(view: EditorView, doc: EditorDocContext, offset: number) {
+  if (doc.language !== "java") return [];
+  const word = navigationWord(view, offset);
+  if (!word) return [];
+  const text = view.state.doc;
+  const before = text.sliceString(Math.max(0, word.from - 64), word.from).trimEnd();
+  const after = text.sliceString(word.to, Math.min(text.length, word.to + 8)).trimStart();
+  if (!after.startsWith("(") || /(\.|::|->|\bnew)$/.test(before)) return [];
+  const outline = await lspRequest(() => commands.docOutline(doc.doc)).catch(() => []);
+  return outlineMethods(outline, text.sliceString(word.from, word.to)).map((it): DeclarationTarget => ({
+    path: doc.path,
+    range: it.selection_range,
+    name: it.name,
+    kind: it.kind,
+  }));
+}
+
+/** Methods named `name` anywhere in `items`; jdtls names them with their parameters (`run(String)`). */
+export function outlineMethods(items: readonly OutlineItem[], name: string): OutlineItem[] {
+  const out: OutlineItem[] = [];
+  const walk = (list: readonly OutlineItem[]) => {
+    for (const it of list) {
+      if (it.kind === "method" && it.name.split("(")[0]!.trim() === name) out.push(it);
+      walk(it.children);
+    }
+  };
+  walk(items);
+  return out;
+}
+
 /** A C-family member must come from its receiver's type, not a project-wide bare-name lookup. */
 async function onMemberName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
   const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
@@ -833,7 +869,9 @@ async function gotoResolved(
     if (superseded()) return;
     if (declaration && !fromSyntax && !moduleName && !clangMember) {
       const name = nameAt(view, offset);
-      const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
+      let targets = await unqualifiedCallTargets(view, doc, offset);
+      if (superseded()) return;
+      if (!targets.length && name) targets = await indexDefinitions(doc.path, name).catch(() => []);
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
           if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
@@ -1185,7 +1223,7 @@ async function probeNavigation(
         const word = navigationWord(view, offset);
         const name = word ? view.state.sliceDoc(word.from, word.to) : null;
         const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
-        navigable = targets.length > 0;
+        navigable = targets.length > 0 || (await unqualifiedCallTargets(view, doc, offset)).length > 0;
       }
     }
   }
