@@ -1,9 +1,9 @@
 """Runs a script, module (-m) or code (-c) under a profiler for the IDE's Profile action.
 
-Usage: python python_profile.py cprofile <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
+Usage: python python_profile.py (cprofile | memray) <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
 
 Runs the target as `python <target>` would (it is `__main__` until the process exits, its
-exit code is kept) and writes <out>/profile.pstats when it ends, also when Stop interrupts
+exit code is kept) and writes <out>/profile.pstats (cprofile) or <out>/memray.bin when it ends, also when Stop interrupts
 it (KeyboardInterrupt).
 `--stop`: where Stop cannot interrupt the process itself (Windows), its stop command opens
 this named pipe (a FIFO elsewhere); the profile is then saved and the run interrupted.
@@ -116,13 +116,20 @@ def cprofile(out):
     return profiler.enable, save
 
 
+def memray_allocations(out):
+    import memray
+
+    tracker = memray.Tracker(os.path.join(out, "memray.bin"))
+    return tracker.__enter__, lambda: tracker.__exit__(None, None, None)
+
+
 def main():
     args = sys.argv[1:]
     profiler, out, target = args[0], args[1], args[2:]
     stop_file = None
     if target[:1] == ["--stop"]:
         stop_file, target = target[1], target[2:]
-    start, save = {"cprofile": cprofile}[profiler](out)
+    start, save = {"cprofile": cprofile, "memray": memray_allocations}[profiler](out)
     save = Once(save)
     if stop_file:
         # The watcher blocks before profiling starts, so it stays out of the profile.

@@ -31,6 +31,12 @@ description: "用采样分析器对运行配置做性能分析，并以火焰图
 
 暂不支持：Bun 和 Deno 程序、Windows 上的 JVM 程序、macOS 和 Windows 上的原生程序和 `cargo run`，以及 Maven、Gradle 配置。
 
+## 分析 Python 内存分配
+
+在 macOS 和 Linux 上，**对 '…' 分析内存分配** 会在 [memray](https://github.com/bloomberg/memray) 跟踪内存分配的情况下运行 Python 脚本、模块或 pytest 配置。项目解释器中需要装有 memray；缺少时通知会给出安装命令。memray 不支持 Windows。
+
+快照按分配调用栈显示 **内存占用最高的那一刻** 仍占用的分配，大小以字节计。在那之前已经释放的内存不会列出。只跟踪被分析的进程，不跟踪它的子进程。
+
 ## 查看结果
 
 每次分析得到一个快照，最近五个快照以标签页形式保留在性能分析器工具窗口的标题栏上。每个快照有三个视图：

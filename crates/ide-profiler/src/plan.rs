@@ -6,6 +6,7 @@ use ide_run::wrap::{self, program_name};
 use std::path::{Path, PathBuf};
 
 const ASYNC_PROFILER_HOME: &str = "https://github.com/async-profiler/async-profiler/releases";
+const MEMRAY_HOME: &str = "https://github.com/bloomberg/memray";
 const PY_SPY_HOME: &str = "https://github.com/benfred/py-spy";
 const PYTHON_LAUNCHER: &str = include_str!("python_profile.py");
 
@@ -39,7 +40,7 @@ fn append_env(config: &mut RunConfig, key: &str, value: &str) {
 
 /// How to run `config` under a profiler. `out` is an existing empty directory for the
 /// profile; `python_profiler` is the `languages.python.profiler` setting. Probes tools:
-/// call from a blocking thread. Allocation modes exist for JVM programs only.
+/// call from a blocking thread. Allocations: JVM and Python programs; live objects: JVM only.
 pub fn prepare(
     root: &Path,
     config: &RunConfig,
@@ -50,7 +51,11 @@ pub fn prepare(
     let dir = wrap::run_dir(root, config);
     let program = program_name(&config.command);
     if mode != ProfileMode::Cpu && program != "java" {
-        return unsupported("Allocation profiling is available for JVM applications.");
+        let py = wrap::python_command(config).filter(|_| mode == ProfileMode::Allocations && config.kind != "native");
+        return match py {
+            Some(py) => memray(config, &dir, out, py),
+            None => unsupported("Allocation profiling is available for JVM and Python programs."),
+        };
     }
     match program.as_str() {
         "node" | "npx" | "tsx" | "ts-node" | "npm" | "pnpm" | "yarn" => node(root, config, out),
@@ -139,6 +144,43 @@ fn python(
         mode: ProfileMode::Cpu,
     };
     ready("py-spy", launch, spec)
+}
+
+/// Runs the program with memray tracking its allocations, through the same launcher as cProfile.
+fn memray(config: &RunConfig, dir: &Path, out: &Path, py: wrap::PythonCommand) -> ProfilePrepared {
+    if cfg!(windows) {
+        return unsupported("Python allocation profiling needs memray, which does not run on Windows.");
+    }
+    if py.target.is_empty() {
+        return unsupported("Profiling needs a Python script or module to run.");
+    }
+    let with =
+        |extra: &[&str]| -> Vec<String> { py.interpreter.iter().cloned().chain(extra.iter().map(|e| s(e))).collect() };
+    if !wrap::probe(&with(&["-c", "import memray"]), dir, config) {
+        let mut argv = match py.manager.as_deref() {
+            Some("uv") => vec![s("uv"), s("add"), s("--dev"), s("memray")],
+            Some("poetry") => vec![s("poetry"), s("add"), s("--group"), s("dev"), s("memray")],
+            Some("pdm") => vec![s("pdm"), s("add"), s("-d"), s("memray")],
+            _ => with(&["-m", "pip", "install", "memray"]),
+        };
+        let command = argv.remove(0);
+        return ProfilePrepared::MissingTool {
+            tool: s("memray"),
+            message: s("Profiling Python allocations needs memray in the project's interpreter."),
+            install: Some(ProfilerInstall { command, args: argv, cwd: Some(dir.to_path_buf().into()) }),
+            homepage: Some(MEMRAY_HOME.into()),
+        };
+    }
+    let spec = ProfileSpec::Memray {
+        python: py.interpreter.clone(),
+        dir: out.to_path_buf().into(),
+        root: dir.to_path_buf().into(),
+        env: config.env.clone(),
+    };
+    match python_launcher(config, dir, out, py, "memray", "memray") {
+        ProfilePrepared::Ready { profiler, launch, .. } => ProfilePrepared::Ready { profiler, launch, spec },
+        other => other,
+    }
 }
 
 /// Runs the script, module or `-c` code under cProfile with the configuration's own interpreter
@@ -453,6 +495,36 @@ mod tests {
         // `-c` code is what runs, not an interpreter option.
         let code = launch(cfg("python", "python3", &["-u", "-c", "print(1)", "x"]));
         assert_eq!(code.args, [v(&["-u"]), profiled, v(&["-c", "print(1)", "x"])].concat());
+    }
+
+    #[test]
+    fn python_allocations_use_memray() {
+        let dir = tempfile::tempdir().unwrap();
+        let plan = |c: &RunConfig, mode| prepare(dir.path(), c, dir.path(), mode, "auto");
+        let missing = dir.path().join("venv/bin/python").to_string_lossy().into_owned();
+        let c = cfg("python", &missing, &["main.py"]);
+        assert!(matches!(plan(&c, ProfileMode::LiveObjects), ProfilePrepared::Unsupported { .. }));
+        assert!(matches!(
+            plan(&cfg("node", "node", &["a.js"]), ProfileMode::Allocations),
+            ProfilePrepared::Unsupported { .. }
+        ));
+        match plan(&c, ProfileMode::Allocations) {
+            ProfilePrepared::Unsupported { reason } if cfg!(windows) => assert!(reason.contains("Windows"), "{reason}"),
+            // No such interpreter: it cannot import memray, so the notice offers pip.
+            ProfilePrepared::MissingTool { tool, install: Some(i), .. } => {
+                assert_eq!((tool.as_str(), i.command.as_str()), ("memray", missing.as_str()));
+                assert_eq!(i.args, ["-m", "pip", "install", "memray"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        if cfg!(windows) {
+            return;
+        }
+        // No script to run.
+        assert!(matches!(
+            plan(&cfg("python", "python3", &[]), ProfileMode::Allocations),
+            ProfilePrepared::Unsupported { .. }
+        ));
     }
 
     fn v(args: &[&str]) -> Vec<String> {
