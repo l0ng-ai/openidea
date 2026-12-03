@@ -141,6 +141,8 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
+import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
 import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
@@ -934,6 +936,18 @@ export function registerVcsActions(): () => void {
           await openVcsDiff({ ...data, line });
           return;
         }
+        // Several selected changed files (a changelist node) open as one diff chain,
+        // as the modal interface does; a path that the tree lists once keeps its group.
+        if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
+          await openVcsDiff({
+            ...withChain(
+              targets.map((t) => changeNodeDiff(t)),
+              0,
+            ),
+            line,
+          });
+          return;
+        }
         for (const target of targets.slice(0, 5)) {
           const data = typeof target === "string" ? groupDiffData(tree, target) : changeNodeDiffData(tree, target);
           // oxlint-disable-next-line no-await-in-loop -- diff tabs open in selection order
@@ -1333,6 +1347,62 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn update", "file", "directory", "folder"],
       run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.browseRepository",
+      title: "Browse Subversion Repository…",
+      category: "Subversion",
+      keywords: ["svn", "repository", "browser", "remote"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (!root) {
+          openSvnRepositoryBrowser();
+          return;
+        }
+        void call(commands.svnRepositoryInfo(root))
+          .then((info) => openSvnRepositoryBrowser(info.rootUrl || info.url))
+          .catch(() => openSvnRepositoryBrowser());
+      },
+    },
+    {
+      id: "svn.export",
+      title: "Export from Subversion…",
+      category: "Subversion",
+      keywords: ["svn", "export", "unversioned"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        openSvnExportDialog(root ?? undefined);
+      },
+    },
+    {
+      id: "svn.switchUrl",
+      title: "Switch to URL…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "switch", "branch", "url"],
+      run: ({ arg }) => openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.compareWithBranch",
+      title: "Compare with Branch…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "compare", "diff", "branch"],
+      run: ({ arg, ctx }) => {
+        const targetPath = focusedPaths(arg, ctx)[0] ?? null;
+        openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion"), targetPath);
+      },
+    },
+    {
+      id: "svn.configureBranches",
+      title: "Configure Branches…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "branches", "trunk", "tags"],
+      run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
       id: "svn.cleanup",

@@ -169,6 +169,16 @@ it("keeps the front diff dialog when the diff window cannot open", async () => {
   expect(closeOpenDiffDialog).not.toHaveBeenCalled();
 });
 
+it("opens a changelist-node selection of several changed files as one diff chain", async () => {
+  setContext("activeToolWindow", "commit");
+  useCommit.setState({ selection: ["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"] });
+  await getAction("vcs.showDiff")!.run({ arg: undefined, ctx: { vcsAvailable: true } });
+  expect(opened).toHaveBeenCalledTimes(1);
+  const data = opened.mock.calls[0]![0].data;
+  expect(data.path).toBe("/repo/a.ts");
+  expect(data.chain.map((d: { path: string }) => d.path)).toEqual(["/repo/a.ts", "/repo/b.ts", "/repo/z.ts"]);
+});
+
 it("opens the front diff window from the modal Local Changes selection (⌘D)", async () => {
   modal();
   setContext("activeToolWindow", "git");
