@@ -4,6 +4,7 @@ import type { DbDriver, DbTablePage } from "@/platform/ipc";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { activeCellGrid, installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
+import { ContextMenuHost } from "@/ui";
 import { TableEditor, _resetTableViewStates } from "./TableEditor";
 import { activeTableEditor, installTableEditorFocus } from "./tableEditorFocus";
 import { tableInput } from "./tableInput";
@@ -128,6 +129,31 @@ describe("table editor capabilities", () => {
       expect(backend.applyEdits).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["postgres", "app", undefined, "app.users"],
+    ["mysql", "my db", undefined, "`my db`.users"],
+    ["sqlite", "main", undefined, "users"],
+    ["sqlite", "attached", undefined, "attached.users"],
+    ["jdbc", "main", "other", "other.main.users"],
+  ] as const)("copies %s statements for the table in %s of %s", async (driver, schema, catalog, target) => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    backend.driver = driver;
+    backend.catalogPage.mockResolvedValue({ status: "ok", data: page });
+    await act(async () => {
+      render(
+        <>
+          <TableEditor input={tableInput("source", schema, "users", catalog)} />
+          <ContextMenuHost />
+        </>,
+      );
+    });
+    await screen.findByRole("gridcell", { name: "Ann" });
+    fireEvent.click(screen.getByRole("button", { name: "Export Data" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Deletes" })));
+    expect(writeText.mock.lastCall?.[0]).toBe(`DELETE FROM ${target} WHERE id = 1;`);
+  });
 
   it("opens the table's DDL from the data view's toolbar", async () => {
     backend.driver = "postgres";

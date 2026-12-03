@@ -20,7 +20,7 @@ import { notifications, type EditorInput } from "@/workbench/contributions";
 import { SqlFilterInput } from "./SqlFilterInput";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
-import type { ExportFormat } from "./export";
+import { tableTarget, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
   colorVar,
@@ -298,21 +298,13 @@ export function TableEditor({ input }: { input: EditorInput }) {
   };
   const restoreRows = (rows: number[]) =>
     setEdits((e) => ({ ...e, deletes: new Set([...e.deletes].filter((d) => !rows.includes(d))) }));
+  const exportSource = (p: DbTablePage): ExportData => {
+    const driver = sourceById(ref.id)?.driver ?? "sqlite";
+    const target = tableTarget(driver, ref.schema, ref.table, ref.catalog);
+    return { columns: gridColumns, rows: p.result.rows, table: ref.table, target, driver };
+  };
   const showExport = (at: { x: number; y: number }) =>
-    page &&
-    showContextMenu(
-      at,
-      exportMenu(
-        {
-          columns: gridColumns,
-          rows: page.result.rows,
-          table: ref.table,
-          driver: sourceById(ref.id)?.driver ?? "sqlite",
-        },
-        `${ref.schema}.${ref.table}`,
-        extractor,
-      ),
-    );
+    page && showContextMenu(at, exportMenu(exportSource(page), `${ref.schema}.${ref.table}`, extractor));
   const canPrevious = offset > 0 && !loading;
   const canNext = !!page?.result.hasMore && !loading;
   handle.commands = {
@@ -493,12 +485,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             extractor={{
               value: extractor,
               onChange: setExtractor,
-              table: () => ({
-                columns: gridColumns,
-                rows: page.result.rows,
-                table: ref.table,
-                driver: sourceById(ref.id)?.driver ?? "sqlite",
-              }),
+              table: () => exportSource(page),
             }}
             searchOpen={searchOpen}
             onSearchOpenChange={setSearchOpen}
