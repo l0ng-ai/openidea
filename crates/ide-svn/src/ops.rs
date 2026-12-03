@@ -247,24 +247,6 @@ pub struct PropertyDiff {
     pub base_value: Option<String>,
 }
 
-/// Strict 5-column parser for `svn update` output lines, ignoring headers/summaries.
-fn parse_svn_action_line(line: &str) -> Option<(u8, u8, u8)> {
-    let bytes = line.as_bytes();
-    if bytes.len() <= 5 || bytes[4] != b' ' {
-        return None;
-    }
-    let valid_col0 = matches!(bytes[0], b' ' | b'U' | b'A' | b'D' | b'G' | b'C' | b'E' | b'R');
-    let valid_col1 = matches!(bytes[1], b' ' | b'U' | b'C' | b'G' | b'M');
-    let valid_col2 = matches!(bytes[2], b' ' | b'B');
-    let valid_col3 = matches!(bytes[3], b' ' | b'C');
-    let any_status = bytes[0] != b' ' || bytes[1] != b' ' || bytes[2] != b' ' || bytes[3] != b' ';
-    if valid_col0 && valid_col1 && valid_col2 && valid_col3 && any_status && !line[5..].trim().is_empty() {
-        Some((bytes[0], bytes[1], bytes[3]))
-    } else {
-        None
-    }
-}
-
 fn parse_update_output(lines: Vec<String>) -> UpdateResult {
     let joined = lines.join("\n");
     let mut res = UpdateResult { revision: reached_revision(&joined), output: lines, ..UpdateResult::default() };

@@ -1808,8 +1808,8 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
-          action("svn.cleanup", "Cleanup"),
-          action("svn.relocate", "Relocate…"),
+          act("svn.cleanup", "Cleanup"),
+          act("svn.relocate", "Relocate…"),
           act("svn.copyUrl", "Copy URL"),
           { kind: "separator" } as MenuItem,
         ]

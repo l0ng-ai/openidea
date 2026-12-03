@@ -12423,7 +12423,6 @@
   "Updated to r{revision}": "已更新至 r{revision}",
   "Updated working copy": "已更新工作副本",
   "Update Subversion ({repo})": "更新 Subversion ({repo})",
-  "Update Directory": "更新目录",
   "Updating…": "正在更新…",
   "Update depth permanently (--set-depth)": "永久更新深度 (--set-depth)",
   "Ignore externals": "忽略外部定义",

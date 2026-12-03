@@ -7,12 +7,10 @@
 import type { SvnProperty } from "@/bindings";
 import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { Button, Dialog, IconButton, Input, T } from "@/ui";
-import { openDialog, promptText } from "./dialogs";
+import { promptText } from "./dialogs";
 import { useProject } from "@/platform/project";
 import { runOp, runRemoteRound, saveAll } from "./ops";
 import { repoOf, vcsKindOf } from "./store";
-import styles from "./svn.module.css";
 import { openSvnCleanupDialog, openSvnPropertiesDiffDialog, openSvnUnlockDialog } from "./svnWcOps";
 
 /** Lines of development New Branch may create: `branches/x`, `tags/x`. */
