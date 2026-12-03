@@ -2682,6 +2682,13 @@ pub(crate) mod inlay_bindings {
     });
 }
 
+pub(crate) mod syntax_decoration_bindings {
+    wasmtime::component::bindgen!({
+        world: "syntax-decorations", path: "../../wit",
+        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+    });
+}
+
 pub(crate) mod endpoints_bindings {
     wasmtime::component::bindgen!({
         world: "endpoints", path: "../../wit",

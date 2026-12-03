@@ -2,6 +2,7 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { Channel } from "@tauri-apps/api/core";
@@ -1933,14 +1934,15 @@ async function run(
 /**
  * Runs statements the tree's object actions generated (Drop, Rename, Modify
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
+ * With `schema` and `path`, they run as that console's statements do.
  */
-export async function runSql(id: string, texts: string[]): Promise<boolean> {
+export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
   });
   try {
-    const outcomes = await run(id, statements, nextRequestId());
+    const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
     if (failed) {
       notifications().notify({
@@ -2033,6 +2035,12 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
   return driver === "sqlite" ? formatted(text, driver) : text;
 }
 
+/** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
+async function writeDdl(path: string, text: string): Promise<void> {
+  await call(commands.dbExportFile(path, text));
+  await executeAction("file.reloadFromDisk", [path]);
+}
+
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
 export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
@@ -2042,7 +2050,7 @@ export async function openDdl(id: string, schema: string, name: string, catalog?
     ]);
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, readableDdl(text, sourceById(id)?.driver)));
+    await writeDdl(path, readableDdl(text, sourceById(id)?.driver));
     bindConsole(path, id);
     // Reload on the generated file needs the table it came from; the path cannot be parsed back
     // into one (`safe` above is lossy).
@@ -2063,7 +2071,7 @@ export async function reloadDdl(path: string): Promise<void> {
   if (!target) return;
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
-    await call(commands.dbExportFile(path, readableDdl(text, sourceById(target.id)?.driver)));
+    await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${target.table}`, body: message(e) });

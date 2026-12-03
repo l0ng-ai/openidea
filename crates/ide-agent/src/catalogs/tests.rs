@@ -157,6 +157,7 @@ fn make_manager_at(root: &Path, models_file: &Path, catalogs: Arc<AgentCatalogs>
             store_dir: root.join("store"),
             worktrees_dir: root.join("worktrees"),
             models_file: models_file.to_path_buf(),
+            cli_dir: root.join("agent-cli"),
             catalogs,
             custom_agents_dir: Some(root.join("agents")),
             home_dir: Some(root.to_path_buf()),

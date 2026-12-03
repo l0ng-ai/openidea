@@ -5,6 +5,7 @@ import { readDesktopText } from "@/platform/desktopFiles";
 import { Channel } from "@tauri-apps/api/core";
 import type {
   AcpImportOutcome,
+  AgentCliInstallResult,
   AgentCliOffer,
   AgentCliUpdateResult,
   AgentLoginEvent,
@@ -31,6 +32,7 @@ export interface RegistryBackend {
 
 /** The built-in agents' launch commands: read, and override through an agent file. */
 export interface CommandsBackend {
+  installCli(id: string, approvedCommand: string, request: RequestId): Promise<AgentCliInstallResult>;
   checkCli(id: string, request: RequestId): Promise<AgentCliUpdateResult>;
   updateCli(id: string, offer: AgentCliOffer, request: RequestId): Promise<AgentCliUpdateResult>;
   cancel(request: RequestId): void;
@@ -64,6 +66,7 @@ export const tauriRegistry: RegistryBackend = {
 };
 
 export const tauriCommands: CommandsBackend = {
+  installCli: (id, command, request) => call(commands.agentCliInstall(id, command, request)),
   checkCli: (id, request) => call(commands.agentCliUpdateCheck(id, request)),
   updateCli: (id, offer, request) => call(commands.agentCliUpdate(id, offer, request)),
   cancel: tauriRegistry.cancel,

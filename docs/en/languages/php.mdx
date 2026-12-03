@@ -56,7 +56,7 @@ When a `.php` file opens and Intelephense is missing, a notification offers **In
 **Settings › Languages & Frameworks › PHP**, section **CLI Interpreter**:
 
 - **PHP interpreter**: the `php` that runs scripts, PHPUnit, Composer, `artisan` and PHP-based servers such as phpactor. **Default** uses `php` on `PATH`. Its folder is put first on `PATH`, so `vendor/bin/phpunit` and other `#!/usr/bin/env php` scripts use the same PHP. The list includes PHP found on `PATH` (also versioned binaries like `php8.3`), Homebrew, phpbrew, phpenv, Laravel Herd, and on Windows XAMPP and Laragon.
-- **Run in target**: run PHP and Composer commands locally or in a run target from **Settings › Build, Execution, Deployment › Run Targets**.
+- **Run in target**: run PHP and Composer commands locally or in a run target from **Settings › Build, Execution, Deployment › Run Targets**. A target runs the `php` on its own `PATH`; set the target's **PHP interpreter** to run another one, such as `/usr/local/bin/php8.3`.
 - The page shows the selected PHP's version and the loaded Xdebug version (or **Not installed**).
 
 ### Language level

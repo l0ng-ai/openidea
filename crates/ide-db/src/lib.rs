@@ -2451,9 +2451,16 @@ mod tests {
             DataSource { url_only: true, ..source.clone() },
             DataSource { plugin_owner: Some("sample".into()), ..source.clone() },
             DataSource { driver: DbDriver::Jdbc, ..source.clone() },
+            DataSource { driver: DbDriver::Sqlite, ..source.clone() },
+            DataSource { driver: DbDriver::Snowflake, ..source.clone() },
             DataSource { ssh: Some(DbSsh { enabled: true, ..Default::default() }), ..source.clone() },
         ] {
             assert!(db.approve_external_tunnel(&bad).await.is_err());
+        }
+        // Every driver an SSH tunnel can carry can use a helper too (kubectl port-forward and the like).
+        for driver in [DbDriver::Postgres, DbDriver::Mysql, DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Oracle]
+        {
+            assert!(db.external_config(&DataSource { driver, ..source.clone() }).is_ok(), "{driver:?}");
         }
     }
 

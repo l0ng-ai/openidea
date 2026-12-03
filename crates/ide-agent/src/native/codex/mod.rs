@@ -66,7 +66,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     attach(client, |events| {
-        let command = super::newest_install(&spec.command);
+        let command = super::newest_install(spec.executable());
         Peer::spawn_framed(&command, &spec.args, cwd, &spec.env, events, on_stderr, Framing::Lines)
     })
 }

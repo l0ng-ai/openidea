@@ -760,6 +760,9 @@ pub struct AgentProvider {
     pub command_read_only_reason: Option<AgentCommandReadOnlyReason>,
     /// Whether the command was found (on `PATH`).
     pub installed: bool,
+    /// Command the project host can run to install this missing built-in CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_install_command: Option<String>,
     /// Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal.
     #[serde(default)]
     pub can_sign_in: bool,

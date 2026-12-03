@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import { useState } from "react";
 import { render, screen, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
 import { newConfigOfType, missingParams } from "./types";
+import { validateConfig } from "./configs";
 import {
   TOMCAT_BUILD_TASK,
   buildTomcatArtifact,
@@ -126,6 +127,17 @@ describe("Tomcat Local", () => {
     expect(list.getByRole("button", { name: /^2\.\s?Build$/ })).toBeTruthy();
     expect(screen.getByRole("checkbox", { name: "Focus tool window" })).toBeTruthy();
   });
+  it("saves the artifact Build next to build tool steps", () => {
+    const config = newConfigOfType(tomcatType, []);
+    const beforeLaunch = [
+      { kind: "maven", target: "validate", projectDir: "prep" },
+      { kind: "gradle", target: "prepareRelease", projectDir: "gradle-prep" },
+      { kind: TOMCAT_BUILD_TASK, target: "" },
+    ];
+    expect(validateConfig({ ...config, beforeLaunch }).beforeLaunch).toBeUndefined();
+    expect(validateConfig({ ...config, beforeLaunch: [{ kind: "maven", target: " " }] }).beforeLaunch).toBeDefined();
+  });
+
   it("offers a Tomcat Server configuration grouped under Servers with build and browser defaults", () => {
     const config = newConfigOfType(tomcatType, []);
     expect(config.params).toMatchObject({

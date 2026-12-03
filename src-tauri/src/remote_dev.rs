@@ -377,6 +377,10 @@ struct ClientHandler {
 }
 
 impl Handler for ClientHandler {
+    fn trace_payloads(&self) -> bool {
+        false
+    }
+
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "event" => match serde_json::from_value::<EventMessage>(params) {

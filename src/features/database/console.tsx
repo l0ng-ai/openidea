@@ -562,7 +562,9 @@ function ConsoleBar({ path, view }: { path: string; view: EditorView }) {
       />
       {ddlTable && <IconButton icon="refresh" title="Reload the DDL" onClick={() => void reloadDdl(path)} />}
       <span className={styles.spacer} />
-      {bound && driver === "snowflake" && <SnowflakeSession target={bound} idle={!running} />}
+      {bound && driver === "snowflake" && (
+        <SnowflakeSession target={bound} idle={!running} schema={schema} path={path} />
+      )}
       <Select
         variant="ghost"
         aria-label="Data source"
@@ -701,8 +703,20 @@ const quoted = (name: string) => `"${name.replace(/"/g, '""')}"`;
 /**
  * Warehouse and role of a Snowflake data source's session (its consoles share them). Read
  * once connected and after each run, since `USE WAREHOUSE` / `USE ROLE` in a console moves them too.
+ * Neither moves the session out of the console's database and schema, which the new role may not
+ * be allowed to enter.
  */
-function SnowflakeSession({ target, idle }: { target: string; idle: boolean }) {
+function SnowflakeSession({
+  target,
+  idle,
+  schema,
+  path,
+}: {
+  target: string;
+  idle: boolean;
+  schema: string;
+  path: string;
+}) {
   const connected = useDatabase((s) => s.connected.has(target));
   const [state, setState] = useState<DbSessionContext>({
     warehouse: "",
@@ -730,7 +744,8 @@ function SnowflakeSession({ target, idle }: { target: string; idle: boolean }) {
   }, [target, connected, idle]);
   if (!connected) return null;
   const use = async (what: "WAREHOUSE" | "ROLE", name: string) => {
-    if (await runSql(target, [`USE ${what} ${quoted(name)}`]))
+    // In the console's schema: the session enters it before the role changes, and stays there.
+    if (await runSql(target, [`USE ${what} ${quoted(name)}`], schema, path))
       setState((s) => (what === "WAREHOUSE" ? { ...s, warehouse: name } : { ...s, role: name }));
   };
   const options = (names: string[], current: string) =>

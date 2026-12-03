@@ -64,6 +64,8 @@ export interface ToolEnv {
   tool(name: string): LocatedTool | null | undefined;
   /** Where single source files are compiled to. */
   compileDir: string;
+  /** macOS SDK for `clang -isysroot`, so newer compilers don't pick an uninstalled SDK by target version. */
+  macosSysroot?: string | null;
   /** Windows: compile-and-run lines are for `cmd /c` (quoting, `.exe`, `mkdir`). */
   windows?: boolean;
   /** The project interpreter from settings (Python). */
@@ -624,7 +626,14 @@ function compiled(
       : lang === "kotlin"
         ? // The jar's manifest names the file's main class (`HiKt`, `pkg.HiKt`).
           ["-include-runtime", "-d", out, s.arg]
-        : ["-g", ...(lang === "cpp" ? ["-std=c++17"] : []), "-o", out, s.arg];
+        : [
+            "-g",
+            ...(lang === "cpp" ? ["-std=c++17"] : []),
+            ...(env.macosSysroot ? ["-isysroot", env.macosSysroot] : []),
+            "-o",
+            out,
+            s.arg,
+          ];
   const build = `${mkdirLine(dir, win)} && ${shellLine([compiler.command, ...flags], win)}`;
   const runArgs = test?.filter ?? [];
   const run = lang === "kotlin" ? [java!.command, "-jar", out] : [out, ...runArgs];

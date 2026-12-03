@@ -31,6 +31,12 @@ pub use wasmtime::component::Component;
 mod execution;
 pub use execution::*;
 
+mod syntax_decorations;
+pub use syntax_decorations::{
+    MAX_SYNTAX_MARKS, MAX_SYNTAX_NAME, MAX_SYNTAX_NODES, MAX_SYNTAX_RANGES, SYNTAX_TOKENS, SyntaxSnapshotError,
+    filter_syntax_marks, syntax_foreground, syntax_token_allowed, validate_syntax_snapshot,
+};
+
 pub use ide_core::remote_settings::PluginRunTarget;
 
 pub mod language_features;

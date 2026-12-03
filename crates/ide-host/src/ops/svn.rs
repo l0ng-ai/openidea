@@ -196,6 +196,27 @@ pub async fn svn_repository_info(host: &Host, window: &str, repo: Option<PathBuf
     .await
 }
 
+/// Reads a changed path at a fixed revision without requiring a checkout of that path.
+#[command(trust = trusted)]
+pub async fn svn_repository_file_at(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    path: String,
+    revision: String,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&repo), |wc| {
+            wc.repository_text_at(&path, &revision, |bytes| {
+                let display_path = wc.root().join(path.trim_start_matches('/'));
+                project.staged_file_encoding(&display_path, bytes)
+            })
+        })
+    })
+    .await
+}
+
 /// VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme).
 #[command(trust = trusted)]
 pub async fn svn_relocate(host: &Host, window: &str, repo: Option<PathBuf>, url: String) -> IdeResult<()> {
@@ -480,6 +501,7 @@ ide_command::domain!(
     svn_merge_sources,
     svn_properties,
     svn_relocate,
+    svn_repository_file_at,
     svn_repository_info,
     svn_revert_revision,
     svn_set_property,
