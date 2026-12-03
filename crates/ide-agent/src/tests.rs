@@ -663,6 +663,30 @@ async fn subscribers_do_not_replace_or_close_each_other() {
     mgr.shutdown();
 }
 
+#[tokio::test]
+async fn detach_ui_sinks_preserves_internal_host_subscribers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let ui = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = |key: &str, events: &Arc<Mutex<Vec<AgentEvent>>>| {
+        let events = events.clone();
+        mgr.subscribe_as(key, Arc::new(move |event| events.lock().push(event)));
+    };
+    subscribe("main", &ui);
+    subscribe("__automation_watch_run1", &watcher);
+
+    mgr.detach_ui_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(ui.lock().len(), 0, "UI window sink must be detached");
+    assert_eq!(watcher.lock().len(), 1, "internal __-prefixed automation watcher must stay attached");
+
+    mgr.detach_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(watcher.lock().len(), 1, "detach_sinks clears all remaining sinks");
+    mgr.shutdown();
+}
+
 fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentManager {
     // These tests speak to FakeAgent, never an installed CLI, including after a provider reload.
     let agents = dir.join("agents");

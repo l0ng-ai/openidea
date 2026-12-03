@@ -340,9 +340,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        let keep_for_automations = settings.agents.automations.auto_start_service
-                            && settings.agents.automations.keep_alive_in_background
-                            && state.host.automations.has_enabled_schedules();
+                        let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         w.keep_alive.store(
                             settings.general.close_without_welcome || keep_for_automations,
                             std::sync::atomic::Ordering::SeqCst,

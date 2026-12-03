@@ -3326,3 +3326,289 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     host.mcp.stop(&host);
     host.automations.stop();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_service() {
+    struct HostGuard(Arc<Host>);
+    impl Drop for HostGuard {
+        fn drop(&mut self) {
+            self.0.automations.stop();
+            self.0.close_project("main");
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let (host, root) = setup_host_and_repo(&base);
+    let _guard = HostGuard(host.clone());
+
+    let defaults = host.global_settings.effective().agents.automations;
+    assert!(!defaults.auto_start_service, "autoStartService must default to false");
+    assert!(defaults.keep_alive_in_background, "keepAliveInBackground must default to true");
+
+    // 1. No schedules and no running runs -> do not keep local host alive.
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 2. Enabled recurring schedule with default settings (`autoStartService = false`,
+    //    `keepAliveInBackground = true`) MUST keep the local host alive.
+    let hourly = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Local Background Hourly".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "enabled local schedule must keep host alive when keepAliveInBackground = true even if autoStartService = false"
+    );
+
+    // Turning `keepAliveInBackground` off disables keep-alive even if `autoStartService` is on.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(false))
+        .unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(true))
+        .unwrap();
+    assert!(
+        !host.automations.keeps_local_host_alive(&host),
+        "keepAliveInBackground = false must not keep local host alive even when autoStartService = true"
+    );
+
+    // Turning `keepAliveInBackground` back on with `autoStartService = true` re-enables keep-alive.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(true))
+        .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+
+    // Restore default `autoStartService = false` and pause all schedules -> returns false.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(false))
+        .unwrap();
+    agent_automation_set_enabled(&host, "main", hourly.id.clone(), false).await.unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 3. Unpaused in-session schedule (`SendLater`) keeps local host alive under default settings.
+    let t0: u64 = 1_796_400_000_000;
+    host.automations.set_clock_override_ms(t0);
+    let task = host
+        .project("main")
+        .unwrap()
+        .agents
+        .create(ide_agent::NewAgentTask {
+            provider: "mock-acp".into(),
+            prompt: AgentPrompt { text: "seed task".into(), files: vec![], images: vec![] },
+            isolation: Isolation::Local,
+            base: None,
+            project_root: Some(IpcPath(root.clone())),
+            config: vec![],
+            idle: false,
+            ephemeral: false,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+        })
+        .await
+        .unwrap();
+    wait_until("seed task finished", || {
+        host.project("main")
+            .unwrap()
+            .agents
+            .task_snapshot(&task.id)
+            .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready)
+    })
+    .await;
+    let sess = agent_session_schedule_create(
+        &host,
+        "main",
+        CreateSessionScheduleInput {
+            task_id: task.id.clone(),
+            prompt: AgentPrompt { text: "later ping".into(), files: vec![], images: vec![] },
+            kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 600_000) as f64 },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+    agent_session_schedule_delete(&host, "main", sess.id.clone()).await.unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 4. In-flight Manual run (`has_enabled_schedules() == false`, `has_running_runs() == true`)
+    //    MUST keep local host alive and survive window close when `keepAliveInBackground = true`.
+    let manual = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Manual Run Keep Alive".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let run = agent_automation_run_now(&host, "main", manual.id.clone()).await.unwrap();
+    wait_until("manual run entered NeedsInput", || {
+        host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    assert!(!host.automations.has_enabled_schedules(), "Manual trigger without override is not scheduled");
+    assert!(host.automations.has_running_runs(), "NeedsInput run counts as an active run");
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "in-flight Manual run must keep local host alive when keepAliveInBackground = true"
+    );
+
+    // Closing the project window retains the AgentManager headlessly and keeps the local host alive.
+    let task_id = host.automations.get_run(&run.id).unwrap().task_id.unwrap();
+    host.close_project("main");
+    assert!(host.projects().is_empty());
+    assert!(host.automations.keeps_local_host_alive(&host));
+
+    // Turning `keepAliveInBackground` off stops keeping the host alive even during a running run.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(false))
+        .unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(true))
+        .unwrap();
+
+    // Reopen the window, approve the pending permission, and verify keep-alive clears once finished.
+    host.open_project("main", &root).unwrap();
+    let req_id = host
+        .project("main")
+        .unwrap()
+        .agents
+        .entries(&task_id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(id),
+            _ => None,
+        })
+        .expect("retained headless AgentManager must preserve pending permission after window reopen");
+    agent_respond(&host, "main", task_id, req_id, Some("allow".into())).unwrap();
+    wait_until("manual run completed after approval", || {
+        host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 5. OneShot that just fired (disabling its schedule while the run is still in progress)
+    //    MUST still keep the local host alive until the run finishes.
+    let oneshot_due = t0 + 120_000;
+    let oneshot = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "OneShot In-Flight Keep Alive".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: oneshot_due as f64 },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+    host.automations.set_clock_override_ms(oneshot_due + 1_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("oneshot run entered NeedsInput after schedule disabled", || {
+        host.automations
+            .runs(Some(&root), Some(&oneshot.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    assert!(!host.automations.has_enabled_schedules(), "fired OneShot without self-chaining is no longer scheduled");
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "in-flight OneShot run must still keep local host alive until completion"
+    );
+    let oneshot_run = host.automations.runs(Some(&root), Some(&oneshot.id), None, None).runs[0].clone();
+    let oneshot_task_id = oneshot_run.task_id.unwrap();
+    let oneshot_req_id = host
+        .project("main")
+        .unwrap()
+        .agents
+        .entries(&oneshot_task_id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    agent_respond(&host, "main", oneshot_task_id, oneshot_req_id, Some("allow".into())).unwrap();
+    wait_until("oneshot run completed", || {
+        host.automations.get_run(&oneshot_run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    assert!(!host.automations.keeps_local_host_alive(&host));
+}
