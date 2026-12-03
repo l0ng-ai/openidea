@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import { registerAction } from "@/platform/actions";
 import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
+import { provideRevisionComparisonService } from "@/workbench/gitActions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { handleRuntimeEvent } from "../runtimeUi";
 
@@ -120,5 +121,41 @@ it("acknowledges database connection only after the normal project action succee
   });
   await waitFor(() =>
     expect(answerCommand).toHaveBeenCalledWith("failed", { kind: "failed", value: "Error: offline" }),
+  );
+});
+
+it("answers a revision comparison request after the native comparison opens", async () => {
+  let finish!: () => void;
+  const open = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  dispose = provideRevisionComparisonService(open);
+  const answerCommand = vi.fn().mockResolvedValue(true);
+  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
+  const comparison = {
+    repository: "/work/repo",
+    left: "1".repeat(40),
+    right: "2".repeat(40),
+    leftLabel: "Merge base",
+    rightLabel: null,
+  };
+  handleRuntimeEvent({
+    type: "windowRequest",
+    pluginId: "p",
+    requestId: "compare",
+    request: { kind: "revisionComparison", comparison },
+  });
+  await waitFor(() => expect(open).toHaveBeenCalledWith(comparison));
+  expect(answerCommand).not.toHaveBeenCalled();
+  finish();
+  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("compare", { kind: "value", value: null }));
+
+  open.mockRejectedValueOnce(new Error("repository closed"));
+  handleRuntimeEvent({
+    type: "windowRequest",
+    pluginId: "p",
+    requestId: "failed-compare",
+    request: { kind: "revisionComparison", comparison },
+  });
+  await waitFor(() =>
+    expect(answerCommand).toHaveBeenCalledWith("failed-compare", { kind: "failed", value: "Error: repository closed" }),
   );
 });

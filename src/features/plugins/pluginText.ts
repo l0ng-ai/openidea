@@ -78,6 +78,7 @@ const TEXT_KEYS: Record<string, readonly string[]> = {
   searchCategories: ["title"],
   menus: ["submenu"],
   views: ["title"],
+  projectViewPanes: ["title"],
   markerIcons: ["tooltip"],
   customEditors: ["title"],
   dialogs: ["title"],

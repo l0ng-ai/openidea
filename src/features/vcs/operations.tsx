@@ -21,6 +21,7 @@ import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { notifications } from "@/workbench/contributions";
+import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask } from "@/workbench/messages";
 import { windowBackgroundHex } from "@/workbench/theme";
 import { diffInput, openVcsDiff, vcsDiffInFront, type DiffData, type DiffSide } from "./diffInput";
@@ -54,6 +55,7 @@ import {
   repoOf,
   selectRepo,
   useVcs,
+  vcsKindOf,
 } from "./store";
 import styles from "./common.module.css";
 import resetStyles from "./ResetDialog.module.css";
@@ -1063,19 +1065,41 @@ export function showCompareRevisions(from: string, to: string, fromLabel = from,
   showComparison({ rev: from, label: fromLabel }, { rev: to, label: toLabel }, undefined, repo);
 }
 
+export async function openGitRevisionComparison(comparison: RevisionComparison): Promise<void> {
+  const { repository, left, right, leftLabel, rightLabel } = comparison;
+  const repo = ipcPath(repository);
+  if (!useVcs.getState().roots.includes(repo) || vcsKindOf(repo) !== "git")
+    throw new Error(tx("Could not open comparison"));
+  await openComparison(
+    { rev: left, label: leftLabel ?? short(left) },
+    { rev: right, label: rightLabel ?? short(right) },
+    undefined,
+    repo,
+  );
+}
+
 export function showPathComparison(paths: string[], rev: string, repositories: string[] | null) {
   showComparison({ rev, label: rev }, null, { paths, repositories });
 }
 
 function showComparison(from: Revision, to: Revision | null, scope?: ScopedComparison, repo = currentRepo()) {
+  void openComparison(from, to, scope, repo).catch((error) =>
+    notifications().notify({ level: "error", title: "Could not open comparison", body: String(error) }),
+  );
+}
+
+async function openComparison(
+  from: Revision,
+  to: Revision | null,
+  scope: ScopedComparison | undefined,
+  repo: string | null,
+) {
   if (!isTauri()) {
     openDialog((close) => <ChangesBetweenDialog from={from} to={to} scope={scope} repo={repo} onClose={close} />);
     return;
   }
   const comparison = { from, to, scope: scope ?? null, repo };
-  void call(commands.windowOpenComparison(comparison, windowBackgroundHex())).catch((error) =>
-    notifications().notify({ level: "error", title: "Could not open comparison", body: String(error) }),
-  );
+  await call(commands.windowOpenComparison(comparison, windowBackgroundHex()));
 }
 
 export interface Revision {

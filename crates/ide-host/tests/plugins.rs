@@ -428,6 +428,7 @@ impl Fixture {
             editor: None,
             selected_paths: Vec::new(),
             global_settings: false,
+            git_action: None,
         }
     }
 

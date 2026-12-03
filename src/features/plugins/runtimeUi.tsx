@@ -51,6 +51,7 @@ import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
 import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
+import { openRevisionComparison } from "@/workbench/gitActions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
@@ -933,6 +934,11 @@ export function startRuntimeUi(): () => void {
 async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowRequest" }>) {
   const r = e.request;
   try {
+    if (r.kind === "revisionComparison") {
+      await openRevisionComparison(r.comparison);
+      await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
     if (r.kind === "databaseConnect") {
       if (!getAction("db.pluginConnect")) throw new Error(tx("Database service unavailable"));
       await executeActionOrThrow("db.pluginConnect", r.id);

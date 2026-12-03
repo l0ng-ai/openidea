@@ -15,6 +15,7 @@ import type {
 import { notifications } from "@/workbench/contributions";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
+import type { GitActionContext } from "@/workbench/gitActions";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
 import { translatorOf, usePluginCatalogs } from "./pluginText";
 
@@ -488,9 +489,11 @@ export async function runPluginCommand(
   commandId: string,
   arg: string | null = null,
   paths: string[] = [],
+  gitAction?: GitActionContext,
 ) {
   const title = commandTitle(pluginId, commandId);
   try {
+    if (gitAction) return await pluginsBackend().runGitCommand(pluginId, commandId, gitAction, editorContext());
     return await pluginsBackend().runCommand(pluginId, commandId, arg, editorContext(), paths);
   } catch (e) {
     await refreshPlugins();
