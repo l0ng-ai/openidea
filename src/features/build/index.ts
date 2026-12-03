@@ -17,7 +17,15 @@ import {
 } from "@/workbench/contributions";
 import { BuildTitleItem } from "./BuildTitleItem";
 import { BuildHeaderActions, BuildView } from "./BuildView";
-import { BUILD_RUNNING, resetBuildRun, startBuild, startCompileFile, stopBuild, useBuildRun } from "./store";
+import {
+  BUILD_RUNNING,
+  resetBuildRun,
+  startBuild,
+  startCompileFile,
+  startDotnetFormat,
+  stopBuild,
+  useBuildRun,
+} from "./store";
 
 const WHEN = `projectOpen && !${BUILD_RUNNING}`;
 
@@ -140,6 +148,18 @@ export function activate(): () => void {
           const activate = !("activate" in options && options.activate === false);
           const build = startBuild("artifacts", moduleTarget(arg), activate);
           if ("wait" in options && options.wait === true) return build.then(() => undefined);
+        },
+      },
+      // The .NET feature picks the solution or project and runs this.
+      {
+        id: "build.dotnetFormat",
+        title: "Run dotnet format",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: ({ arg }) => {
+          const a = arg as { file: string; verify?: boolean };
+          void startDotnetFormat(a.file, a.verify === true);
         },
       },
       {

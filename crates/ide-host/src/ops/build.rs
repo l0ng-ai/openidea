@@ -1502,6 +1502,45 @@ pub async fn build_compile_file(
     Ok(outcome)
 }
 
+/// Run dotnet format: `dotnet format` on a solution or project file (`verify`:
+/// `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn build_dotnet_format(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    verify: bool,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let (root, sink) = (project.root.clone(), project.sink.clone());
+    let file = ide_core::project_roots::resolve(&root, &file);
+    let token = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        for path in clear {
+            sink.emit(IdeEvent::Diagnostics {
+                path: path.into(),
+                source: compile::DIAGNOSTICS_SOURCE.into(),
+                items: Vec::new(),
+            });
+        }
+        let plan = compile::dotnet_format_plan(&file, verify)?;
+        let result = compile::run(&root, &plan, &token, &|e| {
+            let _ = on_event.send(e);
+        })?;
+        for (path, items) in compile::diagnostics(&result.messages) {
+            sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
+        }
+        Ok::<_, IdeError>(result)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 #[cfg(test)]
 mod build_tool_settings_tests {
     use super::*;
@@ -1892,6 +1931,7 @@ mod maven_completion_tests {
 ide_command::domain!(
     build:
     build_compile_file,
+    build_dotnet_format,
     build_model,
     build_run,
     build_sync,
