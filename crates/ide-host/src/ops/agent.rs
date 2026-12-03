@@ -1476,11 +1476,12 @@ fn resolve_skills_with_host_plugins(
     );
     let projected = ide_agent::plugins::projected_skill_roots(&plug_states, None);
     ide_agent::skills::resolve(
-        ide_agent::skills::discover_skills_with_agent_plugins(
+        ide_agent::skills::discover_skills_with_indexed_files(
             &policy.workspace_roots,
             home,
             &policy.plugin_dirs,
             &projected,
+            &policy.indexed_skill_files,
         ),
         None,
         &policy.workspace,
@@ -1700,6 +1701,13 @@ pub(crate) fn workspace_skill_roots(root: &std::path::Path) -> Vec<std::path::Pa
     roots
 }
 
+/// Non-ignored `SKILL.md` files currently known to `index`, used to discover deeply nested
+/// workspace skills without walking the filesystem again.
+pub(crate) fn indexed_skill_files(index: &ide_index::ProjectIndex) -> Vec<std::path::PathBuf> {
+    let names = std::collections::HashSet::from([std::ffi::OsStr::new("SKILL.md")]);
+    index.files_with_names(&names)
+}
+
 /// The skill policies a session of `project` (or global Settings without a project) resolves against.
 fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPolicy {
     match project {
@@ -1720,6 +1728,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted,
                 workspace_roots: workspace_skill_roots(&project.root),
                 plugin_dirs,
+                indexed_skill_files: indexed_skill_files(&project.index),
             }
         }
         None => {
@@ -1730,6 +1739,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted: true,
                 workspace_roots: Vec::new(),
                 plugin_dirs,
+                indexed_skill_files: Vec::new(),
             }
         }
     }
