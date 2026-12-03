@@ -1,6 +1,6 @@
-# Settings controls fixture (API 1.20)
+# Settings controls fixture (API 1.21)
 
-A declarative plugin (no code) whose settings page uses every control of API 1.20:
+A declarative plugin (no code) whose settings page uses every control of API 1.21:
 
 - `density`: a segmented control whose options have labels, a hint and light/dark icons;
 - `rowHeight`: an integer slider shown only while `density` is `custom` (`when` … `equals`);

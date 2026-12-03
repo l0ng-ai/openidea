@@ -3294,9 +3294,9 @@ See the [complete two-page fixture](../crates/ide-plugin/tests/fixtures/settings
 for a model-profile table and working Test action, and the
 [Rust SDK settings example](../sdk/rust/openidea-plugin/README.md#multi-page-settings-api-13).
 
-#### Controls, option labels and conditions (API 1.20)
+#### Controls, option labels and conditions (API 1.21)
 
-Require `engines.openidea = "^1.20"` when a property uses `presentation`,
+Require `engines.openidea = "^1.21"` when a property uses `presentation`,
 `enumOptions` or `when`:
 
 ```json
@@ -3349,7 +3349,7 @@ table columns; a plugin has at most 256 option icons.
 `minimum`, `maximum` and `step` apply to any `number` or `integer` setting or
 table column: a stored value outside the bounds reads as the default, and a
 missing `default` is 0 brought within them. Manifests that admit an API older
-than 1.20 keep ignoring these three words, as older IDEs did.
+than 1.21 keep ignoring these three words, as older IDEs did.
 
 `when` (`{"key", "equals"}` or `{"key", "in": [...]}`, 1–100 values) hides the
 setting, rather than disabling it, unless the named setting of the **same page**

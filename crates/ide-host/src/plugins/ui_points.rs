@@ -475,27 +475,27 @@ pub struct SettingSchema {
     pub items: Option<Box<SettingSchema>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<SettingSchema>,
-    /// API 1.20: how the value is edited (`radio`, `segmented`, `slider`, `color`, `checkbox-list`;
+    /// API 1.21: how the value is edited (`radio`, `segmented`, `slider`, `color`, `checkbox-list`;
     /// `select` is the default for an `enum`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation: Option<String>,
-    /// API 1.20: a label, hint and icon for each `enum` value, in `enum` order.
+    /// API 1.21: a label, hint and icon for each `enum` value, in `enum` order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enum_options: Vec<SettingOption>,
-    /// API 1.20: bounds of a number or integer setting (`step`: the slider's increment).
+    /// API 1.21: bounds of a number or integer setting (`step`: the slider's increment).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maximum: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<f64>,
-    /// API 1.20: shown only while another setting of the page has one of some values.
+    /// API 1.21: shown only while another setting of the page has one of some values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SettingWhen>,
 }
 
 /// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
-const SETTING_CONTROLS_API: u64 = 20;
+const SETTING_CONTROLS_API: u64 = 21;
 const RADIO: &str = "radio";
 const SEGMENTED: &str = "segmented";
 const SLIDER: &str = "slider";
@@ -505,7 +505,7 @@ const PRESENTATIONS: [&str; 6] = ["select", RADIO, SEGMENTED, SLIDER, COLOR, CHE
 /// Option icons across a plugin's settings, each a light and maybe a dark SVG.
 const MAX_SETTING_ICONS: usize = 256;
 
-/// One value of an `enum` setting as the page shows it (API 1.20).
+/// One value of an `enum` setting as the page shows it (API 1.21).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingOption {
@@ -2304,18 +2304,18 @@ mod tests {
         assert_eq!(props[4]["items"]["enumOptions"][2]["description"], "Cargo and rustfmt files");
         assert_eq!(props[6]["default"], "chevron");
 
-        let older = source.replace("^1.20", "^1.19");
+        let older = source.replace("^1.21", "^1.20");
         let err = check(&older, &root).unwrap_err();
-        assert!(err.contains("`presentation` is new in plugin API 1.20"), "{err}");
+        assert!(err.contains("`presentation` is new in plugin API 1.21"), "{err}");
 
-        // Below 1.20, a schema's JSON Schema bounds stay ignored, as older IDEs ignored them.
+        // Below 1.21, a schema's JSON Schema bounds stay ignored, as older IDEs ignored them.
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("settings.schema.json"),
             r#"{"properties":{"n":{"type":"integer","minimum":5,"maximum":1,"default":0}}}"#,
         )
         .unwrap();
-        let legacy = check(&older.replace("^1.19", "^1.0"), dir.path()).unwrap();
+        let legacy = check(&older.replace("^1.20", "^1.0"), dir.path()).unwrap();
         assert_eq!(
             legacy.json["properties"][0],
             serde_json::json!({"key":"n","type":"integer","title":"n","default":0,"multiline":false})
