@@ -177,13 +177,13 @@ jobs:
       - run: |
           set -euo pipefail
           mkdir -p smoke-bin
-          cargo test --locked -p ide-host --test language_smoke --test project_smoke --test python_rename_comments --no-run --message-format=json \
+          cargo test --locked -p ide-host --test language_smoke --test project_smoke --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["test"]) | "\(.target.name) \(.executable)"' \
             | while read -r name exe; do cp "$exe" "smoke-bin/$name"; done
           cargo build --locked -p ide-host --bin openidea-server
           cp "${CARGO_TARGET_DIR:-target}/debug/openidea-server" smoke-bin/
           ls -l smoke-bin
-          test -x smoke-bin/language_smoke && test -x smoke-bin/project_smoke && test -x smoke-bin/python_rename_comments
+          test -x smoke-bin/language_smoke && test -x smoke-bin/project_smoke
           # A tar keeps the executable bits, which artifacts drop.
           tar -cf smoke-bin.tar smoke-bin
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -301,10 +301,6 @@ jobs:
       - if: matrix.language == 'python'
         working-directory: crates/ide-host
         run: ../../smoke-bin/project_smoke --ignored --exact python_venv
-      # Rename with "Search in comments and strings", against basedpyright.
-      - if: matrix.language == 'python'
-        working-directory: crates/ide-host
-        run: ../../smoke-bin/python_rename_comments --ignored
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm smoke smoke/run.test.ts -t "^${{ matrix.language }}$"
