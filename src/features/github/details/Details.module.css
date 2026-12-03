@@ -260,6 +260,9 @@
   flex-direction: column;
   min-height: 60px;
 }
+.treePane {
+  display: contents;
+}
 .tree {
   flex: 1;
   min-height: 0;
