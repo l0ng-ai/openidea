@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { presentationIcon } from "./filePresentation";
+import { iconMarkup, registerExternalIcons, setFileIconTheme } from "./icons";
 import type { RootFolder } from "@/platform/languageSettings";
 import type { JvmPresentation } from "@/platform/ipc";
 
@@ -43,15 +44,70 @@ describe("JVM file presentation", () => {
     expect(icon("Foo.class")).toBe("file-binary");
     expect(icon("Contest.java", type("class"))).toBe("class");
   });
-  it.each(["application.yml", "application-dev.yaml", "bootstrap.properties", "bootstrap-local.yml"])(
-    "requires Spring or a resource root: %s",
-    (name) => {
-      expect(icon(`src/main/resources/${name}`)).toBe("spring-config");
-      expect(icon(`src/test/resources/${name}`)).toBe("spring-config");
-      expect(icon(name, null, true)).toBe("spring-config");
-      expect(icon(name)).not.toBe("spring-config");
-    },
-  );
+  it.each([
+    ["application.yml", "spring-config-yaml"],
+    ["application-dev.yaml", "spring-config-yaml"],
+    ["bootstrap.properties", "spring-config-properties"],
+    ["application-local.properties", "spring-config-properties"],
+    ["bootstrap-local.yml", "spring-config-yaml"],
+  ])("requires Spring or a resource root: %s", (name, expected) => {
+    expect(icon(`src/main/resources/${name}`)).toBe(expected);
+    expect(icon(`src/test/resources/${name}`)).toBe(expected);
+    expect(icon(name, null, true)).toBe(expected);
+    expect(icon(name)).not.toMatch(/^spring-config/);
+  });
+  describe("with an icon theme", () => {
+    const svg = (d: string) => `<svg viewBox="0 0 16 16"><path d="${d}"/></svg>`;
+    const boot = iconMarkup("spring-config")!;
+    const withTheme = (overrides: Record<string, string>, run: () => void) => {
+      const unregister = registerExternalIcons([
+        ["ext:t/general", svg("M1 1h9z")],
+        ["ext:t/yaml", svg("M2 2h9z")],
+      ]);
+      setFileIconTheme({ file: () => null, folder: () => null, icon: (name) => overrides[name] ?? null });
+      try {
+        run();
+      } finally {
+        setFileIconTheme(null);
+        unregister();
+      }
+    };
+    const markup = (path: string) => iconMarkup(presentationIcon(`/p/${path}`, null, roots, "/p", false))!;
+    const strip = (html: string) => html.replace(/\bm\d+-/g, "").replace(/ data-icon="[^"]*"/, "");
+    const yml = "src/main/resources/application.yml";
+    const props = "src/main/resources/application.properties";
+
+    it("renders both Spring config files like the Spring icon by default", () => {
+      expect(strip(markup(yml))).toBe(strip(boot));
+      expect(strip(markup(props))).toBe(strip(boot));
+    });
+    it("applies a spring-config override to both", () => {
+      withTheme({ "spring-config": "ext:t/general" }, () => {
+        expect(markup(yml)).toContain("M1 1h9z");
+        expect(markup(props)).toContain("M1 1h9z");
+      });
+    });
+    it("lets spring-config-yaml override YAML only", () => {
+      withTheme({ "spring-config-yaml": "ext:t/yaml" }, () => {
+        expect(markup(yml)).toContain("M2 2h9z");
+        expect(strip(markup(props))).toBe(strip(boot));
+      });
+    });
+    it("prefers the specific override over spring-config", () => {
+      withTheme({ "spring-config": "ext:t/general", "spring-config-yaml": "ext:t/yaml" }, () => {
+        expect(markup(yml)).toContain("M2 2h9z");
+        expect(markup(props)).toContain("M1 1h9z");
+      });
+    });
+    it("leaves YAML outside Spring projects alone", () => {
+      withTheme({ "spring-config": "ext:t/general", "spring-config-yaml": "ext:t/yaml" }, () => {
+        expect(icon("config/app.yaml")).not.toMatch(/^spring-config/);
+        expect(icon("src/main/resources/other.yml")).not.toMatch(/^spring-config/);
+        for (const path of ["config/application.yaml", "src/main/resources/other.yml"])
+          expect(markup(path)).not.toMatch(/M[12] [12]h9z/);
+      });
+    });
+  });
   it("uses the entire Boot icon on application classes", () => {
     expect(icon("App.java", { ...type("class"), springBoot: true, runnable: true })).toBe("spring-boot");
   });

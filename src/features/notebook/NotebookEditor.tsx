@@ -65,7 +65,14 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     estimateSize: () => 220,
     overscan: 3,
     initialOffset: session.scrollTop,
+    initialMeasurementsCache: session.measurements,
   });
+  useLayoutEffect(
+    () => () => {
+      session.measurements = virtualizer.takeSnapshot();
+    },
+    [session, virtualizer],
+  );
   useEffect(() => {
     invoke(session.load());
   }, [session, invoke]);

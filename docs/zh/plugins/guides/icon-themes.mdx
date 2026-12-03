@@ -63,7 +63,7 @@ path = "icons/theme.json"
 匹配规则：
 
 - 文件先按完整文件名匹配，再按最长扩展名（`a.test.ts` 先试 `test.ts`，再试 `ts`），最后用 `file`。
-- 文件夹先按名称匹配，再用 `folder` / `folderExpanded`。有特殊角色的文件夹（源码根目录、已排除、模块）保留内置图标。
+- 文件夹先按名称匹配，再用 `folder` / `folderExpanded`。有特殊角色的文件夹（源码根目录、包、已排除、模块）保留角色图标，除非主题在 `roleFolderNames`（见下文）中列出该角色，列出后这些文件夹也按名称匹配。
 - 名称不区分大小写。
 
 限制：最多 5000 个图标，每个最大 64 KiB，映射总数最多 20,000 条。每个 SVG 在安装时都会被净化：只允许白名单内的元素和属性，
@@ -81,6 +81,7 @@ path = "icons/theme.json"
     { "pattern": "^src$", "icon": "folder-src", "target": "folder", "openIcon": "folder-src-open" }
   ],
   "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
+  "roleFolderNames": ["folder-source", "package"],
   "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
   "choices": [
     {
@@ -103,7 +104,15 @@ path = "icons/theme.json"
   同一名称有过多匹配方式）、环视、内联标志和命名分组都会被拒绝。
 - **`openIcon`**（文件夹模式）和 **`folderOpen`**（其他文件夹）用于包含已在编辑器中打开文件的文件夹，前提是开启了主题的空心文件夹选项。
 - **`overrides`** 按名称替换 IDE 的内置图标（`chevron-right`、`folder-source` 等）；符号图标（`symbol-<kind>`、`class`、`method` 等）
-  是代码元素图标。
+  是代码元素图标。Spring 配置文件（`application.yml`、`bootstrap.properties` 等）使用 `spring-config-yaml` 和
+  `spring-config-properties`；如果主题只覆盖了 `spring-config`，这两个图标会回退到它。
+- **`roleFolderNames`** 按角色图标列出文件夹角色，这些角色的文件夹也会匹配文件夹模式和 `folderNames`：`folder-source`、
+  `folder-test`、`folder-resources`、`folder-test-resources`、`folder-generated-source`、`folder-generated-test`、
+  `folder-excluded`、`folder-compiled`、`folder-javadoc`、`folder-library`、`folder-github`、`package`、`module`、
+  `gradle-project`、`gradle-module`、`maven-project` 和 `maven-module`，每个最多出现一次。所列角色的文件夹若名称没有匹配，只有当主题覆盖了该角色图标（在 `overrides`
+  或所选 `choices` 选项中）时才保留角色图标；否则与普通文件夹一样显示主题的 `folder`（或 `folderExpanded` / `folderOpen`）。例如在 Gradle Kotlin 项目中，`src/main/kotlin` 是源码根目录，`config` 是包。若 `roleFolderNames`
+  列出 `folder-source` 和 `package`，且 `folderNames` 为 `{ "kotlin": "folder-kotlin", "config": "folder-config" }`，
+  这两个文件夹都会显示各自的命名图标。没有对应条目的包（如 `utils`）显示主题的文件夹图标；若主题在 `overrides` 中为 `package` 定义了图标，则显示该图标。
 - **`groups`** 是用户可以整组开关的模式集合；`enabled` 为默认状态。
 - **`choices`** 是用户从中选一个的变体；所选选项的 `overrides` 优先于顶层的 `overrides`。
 - **`icon`**（可用于分组，也可用于 `choices` 的选项）是同一主题 `iconDefinitions` 中的图标 id。设置页面会把它显示在分组复选框的文字之前，
@@ -114,7 +123,7 @@ path = "icons/theme.json"
 
 ## 设置页面
 
-`settings` 描述主题在 **设置 › 插件** 下的页面，页面以主题的 label 命名。没有 `settings` 的主题没有设置页面。
+`settings` 描述主题在 **设置 › 插件** 下的页面，页面以主题的 label 命名。没有 `settings` 的主题没有设置页面。插件详情窗格中，主题行的 **应用** 按钮旁会有一个 **设置…** 按钮，点击即可跳转到该页面。
 
 ```json
 {

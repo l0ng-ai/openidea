@@ -34,6 +34,7 @@ vi.mock("./store", () => ({
   withConnection: (_id: string, run: () => unknown) => run(),
   openDialog: vi.fn(),
   openDdl: backend.openDdl,
+  prefetchDdl: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-virtual", () => ({

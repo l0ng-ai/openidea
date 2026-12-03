@@ -4,7 +4,7 @@ import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
-import { isBusy, isInterrupted, isWaitingForNetwork } from "./model";
+import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
@@ -85,7 +85,6 @@ export function useAgentsHeaderMenu(): MenuItem[] {
 }
 
 export const canArchive = (task: AgentTask) => !isBusy(task.status) && task.status !== "archived";
-const canFork = (task: AgentTask) => canArchive(task) && !!task.capabilities?.fork;
 
 function resolveTasks(arg: unknown): AgentTask[] {
   if (arg == null) arg = focusedTaskListSelection();
@@ -385,7 +384,7 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       const task = resolveTasks([arg])[0];
-      if (task && canFork(task))
+      if (task && canForkTask(task))
         return forkTask(task.id, null).catch((e: unknown) => showError(tx("Couldn't fork the task"), String(e)));
     },
   },
@@ -605,7 +604,7 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
             label: "Fork",
             icon: "branch",
             arg: task.id,
-            disabled: !canFork(task),
+            disabled: !canForkTask(task),
           },
         ] satisfies MenuItem[])
       : []),

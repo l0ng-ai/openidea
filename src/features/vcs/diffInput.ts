@@ -246,7 +246,8 @@ export async function openVcsDiff(data: DiffData, opts: { preview?: boolean; foc
     // Settings › Version Control › Confirmation: "Open diff as editor tab" off.
     if (workflowSettings().vcs.diffAsEditorTab || combinedOf(data)) return openDiff(data, opts);
     const { showDiffWindow } = await import("./DiffWindow");
-    return showDiffWindow(data, () => void openDiff(data, opts));
+    await showDiffWindow(data, () => void openDiff(data, opts));
+    return;
   }
   const { openDiffDialog } = await import("./diffDialog");
   openDiffDialog(data);

@@ -309,6 +309,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     confirmTerminateOnClose: true,
     defaults: {},
     mcpServers: {},
+    mcpRegistryUrl: "",
     skills: {},
     memory: {
       autoMemory: "inherit",
@@ -383,6 +384,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
     const url = typeof s.url === "string" && s.url.trim() ? s.url.trim() : null;
     const headers = stringMap(s.headers);
     const agents = stringList(s.agents);
+    const registryName = typeof s.registryName === "string" && s.registryName.trim() ? s.registryName.trim() : null;
+    const registryUrl = typeof s.registryUrl === "string" && s.registryUrl.trim() ? s.registryUrl.trim() : null;
     out[name] = {
       transport,
       enabled,
@@ -392,6 +395,8 @@ function agentMcpServers(v: unknown): Required<AgentSettings>["mcpServers"] {
       ...(url ? { url } : {}),
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(agents.length ? { agents } : {}),
+      ...(registryName ? { registryName } : {}),
+      ...(registryUrl ? { registryUrl } : {}),
     };
   }
   return out;
@@ -634,6 +639,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       confirmTerminateOnClose: bool(agents.confirmTerminateOnClose, d.agents.confirmTerminateOnClose),
       defaults: agentDefaults(agents.defaults),
       mcpServers: agentMcpServers(agents.mcpServers),
+      mcpRegistryUrl: typeof agents.mcpRegistryUrl === "string" ? agents.mcpRegistryUrl.trim() : "",
       skills: agentSkillPolicies(agents.skills),
       memory: agentMemorySettings(agents.memory),
       plugins: agentPluginSettings(agents.plugins),

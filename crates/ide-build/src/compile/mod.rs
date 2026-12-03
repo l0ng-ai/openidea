@@ -359,16 +359,14 @@ pub(super) fn maven_steps(
     };
     // The reactor root containing the module builds it with what it depends on (`-pl … -am`).
     let rel = rel_str(root, module);
-    if !m.projects.iter().any(|p| p.dir == rel) {
+    let Some(target) = m.projects.iter().find(|p| p.dir == rel) else {
         return Err(IdeError::not_found("no linked Maven project found for module"));
-    }
+    };
     let top = maven_reactor(m, &rel).ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    if module == top_dir {
-        return Ok(vec![step(top, &[])]);
+    if let Some(pl) = maven::module_selector(root, top, target) {
+        return Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])]);
     }
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or(rel);
-    Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])])
+    Ok(vec![step(top, &[])])
 }
 
 fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option<&Path>) -> IdeResult<Vec<BuildStep>> {
@@ -569,6 +567,27 @@ fn dotnet_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
     // terminal logger (.NET 8+) only appears on a terminal, but rules it out for older SDKs too.
     step.env.insert("MSBUILDTERMINALLOGGER".into(), "off".into());
     Ok(vec![step])
+}
+
+/// `dotnet format` of a solution or C# / VB project file; `verify` only reports what it would
+/// change and fails when there is anything.
+pub fn dotnet_format_plan(file: &Path, verify: bool) -> IdeResult<BuildPlan> {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (Some(dir), Some(name), true) =
+        (file.parent(), file.file_name(), matches!(ext.as_str(), "sln" | "slnx" | "csproj" | "vbproj"))
+    else {
+        return Err(IdeError::invalid("dotnet format needs a solution or a C# / VB project"));
+    };
+    if !file.is_file() {
+        return Err(IdeError::not_found(format!("{} does not exist", file.display())));
+    }
+    let name = name.to_string_lossy();
+    // Verbose output names the files it changed; verifying changes none.
+    let options: &[&str] = if verify { &["--verify-no-changes"] } else { &["--verbosity", "normal"] };
+    let mut step = BuildStep::new("dotnet", &["format", &name], dir, Format::Msbuild);
+    step.args.extend(options.iter().map(|o| (*o).to_owned()));
+    step.env.insert("MSBUILDTERMINALLOGGER".into(), "off".into());
+    Ok(BuildPlan { system: BuildSystem::Dotnet, title: format!("dotnet format {name}"), steps: vec![step] })
 }
 
 fn ts_steps(dir: &Path, kind: BuildKind) -> Vec<BuildStep> {
@@ -959,17 +978,7 @@ pub fn has_non_java_sources(module: &Path) -> bool {
 }
 
 fn reactor_projects<'a>(m: &'a maven::MavenModel, top: &'a maven::MavenProject) -> Vec<&'a maven::MavenProject> {
-    let mut projects = Vec::new();
-    let mut pending = vec![top];
-    let mut seen = HashSet::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(&p.pom) {
-            continue;
-        }
-        projects.push(p);
-        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
-    }
-    projects
+    maven::reactor_projects(m, top)
 }
 
 /// A step running Maven, its output parsed as Maven's.
@@ -995,7 +1004,7 @@ pub(crate) fn reactor_projects_of<'a>(
 }
 
 fn maven_reactor<'a>(m: &'a maven::MavenModel, module: &str) -> Option<&'a maven::MavenProject> {
-    m.projects.iter().filter(|p| !p.aggregated).find(|top| reactor_projects(m, top).iter().any(|p| p.dir == module))
+    maven::reactor_for_dir(m, module)
 }
 
 /// Launch module first, followed by its upstream modules in the same Maven reactor.
@@ -2062,6 +2071,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sibling_reactor_launch_uses_relative_module_selector() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "parent/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules></project>",
+        );
+        write(
+            root,
+            "common/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        );
+        write(
+            root,
+            "app/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId></project>",
+        );
+        let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let plan =
+            launch_plan(root, &model, &root.join("app"), false, BuildKind::Build, &CancellationToken::new()).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].cwd, root.join("parent"));
+        let pl = plan.steps[0].args.iter().position(|a| a == "-pl").unwrap();
+        assert_eq!(&plan.steps[0].args[pl..pl + 3], &["-pl", "../app", "-am"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn external_launch_returns_upstream_outputs_and_blocks_failure_or_cancellation() {
@@ -2230,5 +2267,61 @@ mod tests {
                 .unwrap();
         assert_eq!(whole.steps[0].cwd, root);
         assert_eq!(whole.steps[0].args, ["build", "./..."]);
+    }
+
+    #[test]
+    fn dotnet_format_runs_on_the_given_solution_or_project() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["App.sln", "App.slnx", "App.csproj", "App.vbproj", "App.fsproj", "A.cs"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        for name in ["App.sln", "App.slnx", "App.csproj", "App.vbproj"] {
+            let plan = super::dotnet_format_plan(&dir.path().join(name), false).unwrap();
+            assert_eq!(plan.steps[0].args, ["format", name, "--verbosity", "normal"]);
+            assert_eq!(plan.steps[0].cwd, dir.path());
+            let verify = super::dotnet_format_plan(&dir.path().join(name), true).unwrap();
+            assert_eq!(verify.steps[0].args, ["format", name, "--verify-no-changes"]);
+        }
+        for name in ["App.fsproj", "A.cs", "Missing.sln"] {
+            assert!(super::dotnet_format_plan(&dir.path().join(name), false).is_err(), "{name}");
+        }
+    }
+
+    /// The real `dotnet format` (`-- --ignored`): verifying reports and changes nothing, formatting rewrites.
+    #[test]
+    #[ignore = "needs the .NET SDK"]
+    fn dotnet_format_reports_and_rewrites_with_the_real_sdk() {
+        let found = std::process::Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !found {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        for args in [
+            &["new", "console", "-n", "App", "-o", "App"][..],
+            &["new", "sln", "-n", "Sln", "--format", "slnx"],
+            &["new", "sln", "-n", "Classic", "--format", "sln"],
+            &["sln", "Sln.slnx", "add", "App/App.csproj"],
+            &["sln", "Classic.sln", "add", "App/App.csproj"],
+        ] {
+            assert!(std::process::Command::new("dotnet").args(args).current_dir(&root).status().unwrap().success());
+        }
+        let source = root.join("App").join("中 A.cs");
+        let messy = "class A{void M( ){var x=1;}}\n";
+        for target in ["Sln.slnx", "Classic.sln", "App/App.csproj"] {
+            std::fs::write(&source, messy).unwrap();
+            let run = |verify| {
+                let plan = super::dotnet_format_plan(&root.join(target), verify).unwrap();
+                super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap()
+            };
+            let verified = run(true);
+            assert!(!verified.success, "{target}");
+            let message = verified.messages.iter().find(|m| m.code.as_deref() == Some("WHITESPACE")).unwrap();
+            assert!(message.path.as_ref().unwrap().ends_with("中 A.cs"), "{message:?}");
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), messy);
+            assert!(run(false).success, "{target}");
+            assert_ne!(std::fs::read_to_string(&source).unwrap(), messy);
+            assert!(run(true).success, "{target}");
+        }
     }
 }

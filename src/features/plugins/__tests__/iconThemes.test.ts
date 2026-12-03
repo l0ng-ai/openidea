@@ -13,7 +13,8 @@ const MAP = {
   folder: "folder",
   fileExtensions: {},
   fileNames: {},
-  folderNames: {},
+  folderNames: { config: "test" },
+  roleFolderNames: ["package"],
   patterns: [
     {
       pattern: "^.*\\.spec\\.ts$",
@@ -65,6 +66,10 @@ describe("plugin icon themes", () => {
     await waitFor(() => expect(fileIconName("a.spec.ts")).toBe("ext:p/t/test"));
     expect(fileIconName("a.rs")).toBe("ext:p/t/file");
     expect(iconMarkup("chevron-right")).toContain("M0 0h16v16z");
+    expect(themedFolderIconName("config", false, false, "/p/config", "package")).toBe("ext:p/t/test");
+    // The theme does not override the role, so an unmatched folder of it gets the theme's folder.
+    expect(themedFolderIconName("other", false, false, "/p/other", "package")).toBe("ext:p/t/folder");
+    expect(themedFolderIconName("config", false, false, "/p/config", "folder-source")).toBeNull();
 
     const revision = useFileIconRevision.getState();
     setOptions({});

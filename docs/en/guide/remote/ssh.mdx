@@ -58,6 +58,21 @@ OpenIDEA has its own SSH client and reads `~/.ssh/config` itself. It understands
 `UserKnownHostsFile`. Jump hosts authenticate with the agent and identity files; the password or passphrase of the
 configuration is only used for the target host.
 
+#### Older servers
+
+The client offers the algorithms the OpenSSH client offers by default. A server that only speaks older ones (for
+example `diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1` or CBC ciphers) fails with an error that names what
+it offers. Allow them for that host with `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs`, written as for
+OpenSSH: `+` adds to the defaults, `-` removes, `^` puts first, and a plain list replaces them. These apply whichever
+way the SSH configuration signs in:
+
+```text
+Host legacy.example.com
+  KexAlgorithms +diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  Ciphers +aes128-cbc
+```
+
 The SSH agent is the one `IdentityAgent` names, otherwise `SSH_AUTH_SOCK` as your login shell sets it, so an agent
 socket exported in `~/.zshrc` (for example a password manager's agent) works even when OpenIDEA is started from the Dock.
 

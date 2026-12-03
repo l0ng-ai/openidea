@@ -11,23 +11,24 @@ OpenIDEA 本身不带模型或账号：它启动你已安装并登录的 agent�
 
 以下 agent 是内置的。可以在智能体配置中使用**安装 CLI**，也可以自行安装命令行工具并将其加入 `PATH`。然后在智能体配置中或项目主机的终端里登录。
 
-| Agent          | OpenIDEA 启动的命令         | 登录命令              |
-| -------------- | --------------------------- | --------------------- |
-| Claude Code    | `claude`                    | `claude`              |
-| Codex          | `codex app-server`          | `codex login`         |
-| Gemini CLI     | `gemini --experimental-acp` | `gemini`              |
-| GitHub Copilot | `copilot --acp`             | `copilot login`       |
-| Cursor         | `cursor-agent acp`          | `cursor-agent login`  |
-| OpenCode       | `opencode acp`              | `opencode auth login` |
-| Qwen Code      | `qwen --experimental-acp`   | `qwen`                |
-| Qoder          | `qodercli --acp`            | `qodercli login`      |
-| Qoder CN       | `qoderclicn --acp`          | `qoderclicn login`    |
-| Kimi CLI       | `kimi acp`                  | `kimi`                |
-| Goose          | `goose acp`                 | `goose configure`     |
-| Auggie         | `auggie --acp`              | `auggie login`        |
-| Kiro           | `kiro-cli acp`              | `kiro-cli login`      |
-| Mistral Vibe   | `vibe-acp`                  | `vibe`                |
-| Hermes Agent   | `hermes acp`                | `hermes model`        |
+| Agent              | OpenIDEA 启动的命令         | 登录命令              |
+| ------------------ | --------------------------- | --------------------- |
+| Claude Code        | `claude`                    | `claude`              |
+| Codex              | `codex app-server`          | `codex login`         |
+| Gemini CLI         | `gemini --experimental-acp` | `gemini`              |
+| GitHub Copilot     | `copilot --acp`             | `copilot login`       |
+| Cursor             | `cursor-agent acp`          | `cursor-agent login`  |
+| OpenCode           | `opencode acp`              | `opencode auth login` |
+| Qwen Code          | `qwen --experimental-acp`   | `qwen`                |
+| Qoder              | `qodercli --acp`            | `qodercli login`      |
+| Qoder CN           | `qoderclicn --acp`          | `qoderclicn login`    |
+| Kimi CLI           | `kimi acp`                  | `kimi`                |
+| Goose              | `goose acp`                 | `goose configure`     |
+| Auggie             | `auggie --acp`              | `auggie login`        |
+| Kiro               | `kiro-cli acp`              | `kiro-cli login`      |
+| Mistral Vibe       | `vibe-acp`                  | `vibe`                |
+| Hermes Agent       | `hermes acp`                | `hermes model`        |
+| Google Antigravity | `agy acp`                   | `agy acp --login`     |
 
 **Claude Code** 和 **Codex** 通过它们自己的协议驱动（Claude Code 的 stream-json 模式和 `codex app-server`）。它们的 ACP 适配器（`claude-acp`、`codex-acp`）不再列出；已经在用它们的任务照常运行，为这两个 id 写一个 [agent 文件](#添加自定义-agent)也会重新列出。agent 需要登录时，任务中会提示该运行哪条命令。
 

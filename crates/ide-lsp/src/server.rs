@@ -794,6 +794,38 @@ impl Server {
         self.phase_ended();
     }
 
+    /// Whether jdtls instance `generation` imported the project (`ServiceReady`).
+    pub fn java_ready(&self, generation: u64) -> bool {
+        self.java_ready.load(std::sync::atomic::Ordering::Acquire) && self.running_gen(generation).is_some()
+    }
+
+    /// Waits for [`Server::java_ready`], however long the import takes; false once the instance is
+    /// gone. [`Server::wait_indexed`] also returns while jdtls reports no work yet.
+    pub async fn wait_java_ready(&self, generation: u64) -> bool {
+        loop {
+            let phase = self.phase_notify.notified();
+            if self.java_ready(generation) {
+                return true;
+            }
+            if self.running_gen(generation).is_none() {
+                return false;
+            }
+            phase.await;
+        }
+    }
+
+    /// Down, with nothing about to start it: stopped on request, missing, or given up on.
+    /// Not a server that was never started, is restarting, or crashed and comes back.
+    pub fn is_stopped(&self) -> bool {
+        let st = self.state.lock();
+        match &st.conn {
+            Conn::Starting | Conn::Ready(_) => false,
+            Conn::Stopping => !st.restarting,
+            Conn::Idle => st.generation > 0 && !st.restarting && self.status() != ServerStatus::Crashed,
+            Conn::Missing | Conn::Failed => true,
+        }
+    }
+
     /// Whether progress token `token` is still running on this instance.
     pub fn has_progress(&self, token: &str) -> bool {
         self.progress.lock().contains_key(token)
@@ -1325,6 +1357,26 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(s.fail_start(generation, Conn::Failed, &sink, ServerStatus::Crashed, Some("boom".into())));
         assert_eq!(waiter.await.unwrap(), (true, ServerStatus::Crashed));
+    }
+
+    #[test]
+    fn only_a_server_nothing_starts_again_is_stopped() {
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let s = server();
+        assert!(!s.is_stopped(), "never started");
+        let generation = s.begin_start().unwrap();
+        assert!(!s.is_stopped(), "starting");
+        s.on_closed(generation, &sink, Some(1)).unwrap().unwrap();
+        assert!(!s.is_stopped(), "comes back after the crash");
+        s.begin_start().unwrap();
+        s.begin_stop(&sink, false);
+        assert!(!s.is_stopped(), "restarting");
+        s.begin_start().unwrap();
+        s.begin_stop(&sink, true);
+        assert!(s.is_stopped(), "stopped on request");
+        let generation = s.begin_start().unwrap();
+        assert!(s.fail_start(generation, Conn::Missing, &sink, ServerStatus::Missing, None));
+        assert!(s.is_stopped(), "missing");
     }
 
     #[test]

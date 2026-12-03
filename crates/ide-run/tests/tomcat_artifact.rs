@@ -148,3 +148,100 @@ fn gradle_packaged_artifacts_deploy_with_custom_archive_names() {
         );
     }
 }
+
+fn read_jar_entry_in_dir(dir: &Path, jar_name: &str, entry_name: &str) -> String {
+    let jar_bytes = fs::read(dir.join("WEB-INF/lib").join(jar_name)).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(jar_bytes)).unwrap();
+    let mut entry = archive.by_name(entry_name).unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+    text
+}
+
+#[test]
+#[ignore = "requires Maven and downloads Maven plugins"]
+fn maven_sibling_reactor_rebuilds_dependency_into_war() {
+    let tmp = tempfile::Builder::new().prefix("tomcat sibling maven ").tempdir().unwrap();
+    let root = tmp.path();
+    let cache = root.join("工作 cache");
+    let plugins = "<pluginManagement><plugins><plugin><artifactId>maven-war-plugin</artifactId><version>3.4.0</version><configuration><failOnMissingWebXml>false</failOnMissingWebXml></configuration></plugin></plugins></pluginManagement>";
+    write(
+        root,
+        "parent/pom.xml",
+        &format!(
+            "<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>parent</artifactId><version>1.0</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules><properties><maven.compiler.source>1.8</maven.compiler.source><maven.compiler.target>1.8</maven.compiler.target></properties><build>{plugins}</build></project>"
+        ),
+    );
+    write(
+        root,
+        "common/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1.0</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+    );
+    write(
+        root,
+        "app/pom.xml",
+        "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1.0</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId><packaging>war</packaging><dependencies><dependency><groupId>test</groupId><artifactId>common</artifactId><version>1.0</version></dependency></dependencies><build><finalName>app</finalName></build></project>",
+    );
+    write(
+        root,
+        "common/src/main/java/demo/Greeting.java",
+        "package demo; public class Greeting { public static String value() { return \"v1\"; } }",
+    );
+    write(root, "common/src/main/resources/greeting.txt", "v1");
+    write(
+        root,
+        "app/src/main/java/demo/App.java",
+        "package demo; public class App { public static String call() { return Greeting.value(); } }",
+    );
+    write(root, "app/src/main/webapp/index.html", "sibling war");
+
+    let model = ide_build::load(root, &cache, None);
+    let modules: Vec<std::path::PathBuf> =
+        model.maven.iter().flat_map(|m| m.projects.iter().map(|p| std::path::PathBuf::from(&p.dir))).collect();
+    let mut config: ide_run::RunConfig = serde_json::from_value(serde_json::json!({
+        "id": "tomcat:sibling", "name": "Tomcat", "kind": "tomcat", "command": "catalina",
+        "args": [], "env": {}, "detected": false, "isTest": false
+    }))
+    .unwrap();
+    config.cwd = Some("app".into());
+    config.extras.params.insert("artifact".into(), "maven:app/pom.xml".into());
+
+    let run_build = || {
+        let mut plan = ide_build::web::build(root, &model, "maven:app/pom.xml", &cache).unwrap();
+        assert_eq!(plan.cwd, "parent");
+        assert_eq!(&plan.args[..3], &["-pl", "../app", "-am"]);
+        plan.resolve_project(root, &std::env::vars().collect(), &ide_core::CancellationToken::new()).unwrap();
+        let output = Command::new(&plan.command)
+            .args(&plan.args)
+            .envs(&plan.env)
+            .current_dir(root.join(&plan.cwd))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        ide_run::tomcat::deployment(root, &cache, &config, false).unwrap()
+    };
+
+    let deployed = run_build();
+    assert_eq!(read_jar_entry_in_dir(&deployed, "common-1.0.jar", "greeting.txt"), "v1");
+    assert!(ide_run::tomcat::artifact_is_current(root, &cache, &config, &modules));
+
+    write(
+        root,
+        "common/src/main/java/demo/Greeting.java",
+        "package demo; public class Greeting { public static String value() { return \"v2\"; } }",
+    );
+    write(root, "common/src/main/resources/greeting.txt", "v2");
+    let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    for rel in ["common/src/main/java/demo/Greeting.java", "common/src/main/resources/greeting.txt"] {
+        fs::OpenOptions::new().write(true).open(root.join(rel)).unwrap().set_modified(newer).unwrap();
+    }
+    assert!(!ide_run::tomcat::artifact_is_current(root, &cache, &config, &modules));
+
+    let deployed = run_build();
+    assert_eq!(read_jar_entry_in_dir(&deployed, "common-1.0.jar", "greeting.txt"), "v2");
+}
