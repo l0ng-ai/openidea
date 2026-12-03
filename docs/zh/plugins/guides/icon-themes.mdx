@@ -82,14 +82,14 @@ path = "icons/theme.json"
   ],
   "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
   "roleFolderNames": ["folder-source", "package"],
-  "groups": [{ "id": "tests", "name": "Tests", "enabled": false }],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
   "choices": [
     {
       "id": "arrows",
       "name": "Arrows",
       "default": "plain",
       "options": [
-        { "id": "plain", "name": "Default" },
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
         { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
       ]
     }
@@ -115,6 +115,9 @@ path = "icons/theme.json"
   这两个文件夹都会显示各自的命名图标。没有对应条目的包（如 `utils`）显示主题的文件夹图标；若主题在 `overrides` 中为 `package` 定义了图标，则显示该图标。
 - **`groups`** 是用户可以整组开关的模式集合；`enabled` 为默认状态。
 - **`choices`** 是用户从中选一个的变体；所选选项的 `overrides` 优先于顶层的 `overrides`。
+- **`icon`**（可用于分组，也可用于 `choices` 的选项）是同一主题 `iconDefinitions` 中的图标 id。设置页面会把它显示在分组复选框的文字之前，
+  或显示在选项下拉框里对应选项的旁边，让用户直观看到每个图标包或变体的样子。即使该主题当前没有被选中，图标也会显示。
+  引用不存在的 id 会被拒绝；不写 `icon` 则什么都不显示。
 - **`accent: true`**：带 `data-tint="true"` 的元素使用用户选择的颜色。
 - 带 `data-themed="true"` 的元素使用 **设置 › 外观与行为 › 外观** 中的强调色，或配色主题自定义的强调色。
 

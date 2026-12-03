@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { FileIconThemeOptions as Options } from "@/bindings";
-import { Checkbox, Select } from "@/ui";
+import { Checkbox, Icon, Select } from "@/ui";
+import { useGivenTx } from "@/platform/i18n";
 import { ICON_THEME_LIMITS, validateIconThemeOptions } from "@/platform/iconThemeOptions";
 import type { IconThemeDetails, IconThemeSettingItem } from "@/platform/themes";
 import { ColorSwatches, NumberInput, Row, Section, Toggle } from "../components/Form";
@@ -18,6 +19,8 @@ interface ItemProps {
   details: IconThemeDetails;
   options: Options;
   set: (patch: Partial<Options>) => void;
+  /** The `Icon` name for an icon of the theme (a group's or option's `icon`); the theme need not be selected. */
+  iconName?: (icon: string) => string | undefined;
 }
 
 function Hint({ text }: { text?: string | null }) {
@@ -40,16 +43,29 @@ function FlagItem({ item, options, set, flag }: ItemProps & { flag: Flag }) {
   );
 }
 
-function GroupsItem({ item, details, options, set }: ItemProps) {
+function GroupsItem({ item, details, options, set, iconName }: ItemProps) {
+  const tx = useGivenTx();
   const style = { "--icon-pack-columns": item.columns ?? 1 } as CSSProperties;
+  const icons = details.groups.map((g) => (g.icon ? iconName?.(g.icon) : undefined));
+  // With some previews, the packs without one keep an empty slot so the labels stay aligned.
+  const previewed = icons.some(Boolean);
   return (
     <>
       {item.label && <div className={styles.iconLabel}>{item.label}</div>}
       <div className={styles.iconPacks} style={style}>
-        {details.groups.map((g) => (
+        {details.groups.map((g, i) => (
           <Checkbox
             key={g.id}
-            label={g.name}
+            label={
+              previewed ? (
+                <span className={styles.iconPackLabel}>
+                  {icons[i] ? <Icon name={icons[i]} size={16} /> : <span className={styles.iconPackSlot} />}
+                  {tx(g.name)}
+                </span>
+              ) : (
+                g.name
+              )
+            }
             checked={options.groups?.[g.id] ?? g.enabled}
             onChange={(on) => set({ groups: { ...options.groups, [g.id]: on } })}
           />
@@ -60,7 +76,7 @@ function GroupsItem({ item, details, options, set }: ItemProps) {
   );
 }
 
-function ChoiceItem({ item, details, options, set }: ItemProps) {
+function ChoiceItem({ item, details, options, set, iconName }: ItemProps) {
   const choice = details.choices.find((c) => c.id === item.choice);
   if (!choice) return null;
   return (
@@ -68,7 +84,12 @@ function ChoiceItem({ item, details, options, set }: ItemProps) {
       <Select
         aria-label={item.label ?? choice.name}
         value={options.choices?.[choice.id] ?? choice.default}
-        options={choice.options.map((o) => ({ value: o.id, verbatim: true, label: o.name }))}
+        options={choice.options.map((o) => ({
+          value: o.id,
+          verbatim: true,
+          label: o.name,
+          icon: (o.icon && iconName?.(o.icon)) || undefined,
+        }))}
         onChange={(value) => set({ choices: { ...options.choices, [choice.id]: value } })}
       />
     </Row>
@@ -145,7 +166,15 @@ function Item(props: ItemProps) {
   }
 }
 
-export function IconThemeSettings({ themeKey, details }: { themeKey: string; details: IconThemeDetails }) {
+export function IconThemeSettings({
+  themeKey,
+  details,
+  iconName,
+}: {
+  themeKey: string;
+  details: IconThemeDetails;
+  iconName?: ItemProps["iconName"];
+}) {
   const [all, setAll] = useSetting<Record<string, Options> | undefined>("appearance.fileIconThemeOptions");
   const options = validateIconThemeOptions(all?.[themeKey]);
   const set = (patch: Partial<Options>) => setAll({ ...all, [themeKey]: { ...options, ...patch } });
@@ -153,7 +182,7 @@ export function IconThemeSettings({ themeKey, details }: { themeKey: string; det
     <Section key={section.title} title={section.title}>
       {section.items.map((item, j) => (
         // oxlint-disable-next-line react/no-array-index-key -- items can repeat; position is the identity
-        <Item key={j} item={item} details={details} options={options} set={set} />
+        <Item key={j} item={item} details={details} options={options} set={set} iconName={iconName} />
       ))}
     </Section>
   ));

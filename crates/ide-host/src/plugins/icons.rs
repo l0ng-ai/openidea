@@ -790,6 +790,44 @@ mod tests {
         assert!(d.files.iter().any(|f| f.ends_with("icons/rust-dark.svg")));
     }
 
+    const SETTINGS_PAGE: &str =
+        r#","settings":[{"title":"Packs","items":[{"option":"groups"},{"option":"choice","choice":"arrows"}]}]"#;
+
+    const PREVIEWS: &str = r#","groups":[{"id":"tests","name":"Tests","icon":"tests"},{"id":"plain","name":"Plain"}],
+        "choices":[{"id":"arrows","name":"Arrows","default":"plain","options":[
+            {"id":"plain","name":"Default","icon":"arrow"},{"id":"material","name":"Material"}]}]"#;
+
+    #[test]
+    fn setting_icons_reach_the_mapping_and_the_summary() {
+        let d = load(&with(&format!("{PREVIEWS}{SETTINGS_PAGE}"))).unwrap();
+        let groups = serde_json::json!([{"id":"tests","name":"Tests","enabled":true,"icon":"tests"},
+            {"id":"plain","name":"Plain","enabled":true}]);
+        let options =
+            serde_json::json!([{"id":"plain","name":"Default","icon":"arrow"},{"id":"material","name":"Material"}]);
+        let map = map_of(&d);
+        assert_eq!(map["groups"], groups);
+        assert_eq!(map["choices"][0]["options"][0]["icon"], "arrow");
+        assert!(map["choices"][0]["options"][1].get("icon").is_none());
+        let s = settings_of(&d).unwrap();
+        assert_eq!(s["groups"], groups);
+        assert_eq!(s["choices"][0]["options"], options);
+    }
+
+    #[test]
+    fn setting_icons_must_be_icons_of_the_theme() {
+        let cases = [
+            (r#","groups":[{"id":"a","name":"A","icon":"nope"}]"#, "unknown icon"),
+            (
+                r#","choices":[{"id":"c","name":"C","default":"y","options":[{"id":"y","name":"Y","icon":"nope"}]}]"#,
+                "unknown icon",
+            ),
+        ];
+        for (extra, needle) in cases {
+            let err = load(&with(extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains(needle), "{extra}: {err}");
+        }
+    }
+
     #[test]
     fn themes_without_extensions_keep_their_mapping() {
         let map = map_of(&load(&with("")).unwrap());
@@ -930,6 +968,7 @@ mod tests {
             serde_json::json!([{"id":"arrows","name":"Arrows","default":"plain","options":[
                 {"id":"plain","name":"Default"},{"id":"material","name":"Material"}]}])
         );
+        assert!(s["groups"][0].get("icon").is_none());
         assert_eq!(s["settings"][0]["title"], "Toggle");
         assert_eq!(
             s["settings"][0]["items"][0],

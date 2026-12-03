@@ -91,14 +91,14 @@ handlers, external references, `url()` or entities.
   ],
   "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
   "roleFolderNames": ["folder-source", "package"],
-  "groups": [{ "id": "tests", "name": "Tests", "enabled": false }],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
   "choices": [
     {
       "id": "arrows",
       "name": "Arrows",
       "default": "plain",
       "options": [
-        { "id": "plain", "name": "Default" },
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
         { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
       ]
     }
@@ -136,6 +136,11 @@ handlers, external references, `url()` or entities.
 - **`groups`** are packs of patterns the user turns on or off; `enabled` is the default.
 - **`choices`** are variants the user picks one of; the chosen option's `overrides` win over
   the top-level `overrides`.
+- **`icon`** (on a group, or on a choice option) is an `iconDefinitions` id of the same theme.
+  The settings page shows it before the group's checkbox label, or next to the option in the
+  choice's dropdown, so users can see what each pack or variant looks like. It appears even
+  when the theme is not the selected one. An unknown id is refused; without `icon` nothing
+  is shown.
 - **`accent: true`**: elements with `data-tint="true"` take the colour the user picks.
 - Elements with `data-themed="true"` take the accent colour of **Settings › Appearance &
   Behavior › Appearance**, or the colour theme's custom accent.

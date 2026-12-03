@@ -77,6 +77,9 @@ pub(super) struct Group {
     name: String,
     #[serde(default = "enabled_by_default")]
     enabled: bool,
+    /// An icon of the theme shown next to the checkbox on the settings page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -84,6 +87,9 @@ pub(super) struct Group {
 pub(super) struct ChoiceOption {
     pub(super) id: String,
     pub(super) name: String,
+    /// An icon of the theme shown next to the option on the settings page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) icon: Option<String>,
     #[serde(default)]
     overrides: BTreeMap<String, String>,
 }
@@ -160,8 +166,14 @@ impl Extensions {
             }
         }
         check_overrides(&self.overrides, check_ref, "overrides")?;
+        for icon in self.groups.iter().filter_map(|g| g.icon.as_deref()) {
+            check_ref(icon, "groups")?;
+        }
         for choice in &self.choices {
             for option in &choice.options {
+                if let Some(icon) = &option.icon {
+                    check_ref(icon, "choices")?;
+                }
                 check_overrides(&option.overrides, check_ref, "choices")?;
             }
         }

@@ -69,6 +69,8 @@ struct ChoiceSummary<'a> {
 struct OptionSummary<'a> {
     id: &'a str,
     name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<&'a str>,
 }
 
 fn check_text(text: &str, max: usize, what: &str) -> Result<(), String> {
@@ -173,7 +175,11 @@ pub(super) fn summary(sections: &[SettingsSection], ext: &Extensions) -> serde_j
             id: &c.id,
             name: &c.name,
             default: &c.default,
-            options: c.options.iter().map(|o| OptionSummary { id: &o.id, name: &o.name }).collect(),
+            options: c
+                .options
+                .iter()
+                .map(|o| OptionSummary { id: &o.id, name: &o.name, icon: o.icon.as_deref() })
+                .collect(),
         })
         .collect();
     serde_json::json!({
