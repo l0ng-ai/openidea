@@ -793,6 +793,141 @@ mod tests {
         }
     }
 
+    const FAMILIES: &str = r#","groups":[{"id":"alt-kt","name":"Kotlin alt","enabled":false},
+            {"id":"alt-kt-2","name":"Kotlin alt 2"},{"id":"tests","name":"Tests"}],
+        "choices":[{"id":"family-kt","name":"Kotlin","default":"base","options":[
+            {"id":"base","name":"Base","icon":"rust"},
+            {"id":"alt","name":"Alt","groups":["alt-kt"]},
+            {"id":"alt-2","name":"Alt 2","groups":["alt-kt-2"]},
+            {"id":"alt-again","name":"Alt 3","groups":["alt-kt"]}]}]"#;
+
+    fn families_with(items: &str) -> Result<UiDecl, String> {
+        load(&with(&format!(r#"{FAMILIES},"settings":[{{"title":"T","items":[{items}]}}]"#)))
+    }
+
+    #[test]
+    fn choice_options_turn_groups_on() {
+        let d = families_with(r#"{"option":"groups"},{"option":"choice","choice":"family-kt","presentation":"radio"}"#)
+            .unwrap();
+        let map = map_of(&d);
+        assert_eq!(map["choices"][0]["options"][1]["groups"], serde_json::json!(["alt-kt"]));
+        assert!(map["choices"][0]["options"][0].get("groups").is_none());
+        assert_eq!(map["groups"].as_array().unwrap().len(), 3, "the mapping keeps every group");
+        let s = settings_of(&d).unwrap();
+        assert_eq!(s["groups"], serde_json::json!([{"id":"tests","name":"Tests","enabled":true}]));
+        assert_eq!(s["settings"][0]["items"][1]["presentation"], "radio");
+        assert!(s["settings"][0]["items"][0].get("presentation").is_none());
+    }
+
+    #[test]
+    fn choice_option_groups_are_validated() {
+        let choices = |a: &str, b: &str| {
+            format!(
+                r#","groups":[{{"id":"a","name":"A"}},{{"id":"b","name":"B"}}],"choices":[
+                {{"id":"c1","name":"C1","default":"x","options":[{{"id":"x","name":"X","groups":{a}}}]}},
+                {{"id":"c2","name":"C2","default":"y","options":[{{"id":"y","name":"Y","groups":{b}}}]}}]"#
+            )
+        };
+        let one_choice = r#","groups":[{"id":"a","name":"A"}],"choices":[{"id":"c","name":"C","default":"x","options":[
+            {"id":"x","name":"X","groups":["a"]},{"id":"y","name":"Y","groups":["a"]},{"id":"z","name":"Z"}]}]"#;
+        assert!(load(&with(one_choice)).is_ok(), "several options of one choice may list a group");
+        assert!(load(&with(&choices(r#"["a"]"#, r#"["b"]"#))).is_ok());
+        let unknown =
+            r#","choices":[{"id":"c","name":"C","default":"x","options":[{"id":"x","name":"X","groups":["a"]}]}]"#;
+        let cases = [
+            (choices(r#"["nope"]"#, "[]"), "unknown group"),
+            (choices(r#"["a"]"#, r#"["a"]"#), "one choice"),
+            (choices(r#"["a","a"]"#, "[]"), "duplicate"),
+            (unknown.to_string(), "unknown group"),
+        ];
+        for (extra, needle) in cases {
+            let err = load(&with(&extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains(needle), "{extra}: {err}");
+        }
+    }
+
+    #[test]
+    fn choices_are_limited_to_64() {
+        let choices = |n: usize| {
+            let one =
+                |i: usize| format!(r#"{{"id":"c{i}","name":"C","default":"x","options":[{{"id":"x","name":"X"}}]}}"#);
+            let all: Vec<String> = (0..n).map(one).collect();
+            format!(r#","choices":[{}]"#, all.join(","))
+        };
+        assert!(load(&with(&choices(64))).is_ok());
+        assert!(load(&with(&choices(65))).err().unwrap().contains("too many groups or choices"));
+    }
+
+    #[test]
+    fn choice_presentation_is_validated() {
+        for presentation in ["select", "radio", "segmented"] {
+            let item = format!(r#"{{"option":"choice","choice":"family-kt","presentation":"{presentation}"}}"#);
+            assert!(families_with(&item).is_ok(), "{presentation}");
+        }
+        let cases = [
+            (r#"{"option":"choice","choice":"family-kt","presentation":"slider"}"#, "unknown variant"),
+            (r#"{"option":"choice","choice":"family-kt","presentation":"Radio"}"#, "unknown variant"),
+            (r#"{"option":"groups","presentation":"radio"}"#, "only for choice"),
+            (r#"{"option":"hideFiles","label":"F","presentation":"radio"}"#, "only for choice"),
+        ];
+        for (item, needle) in cases {
+            let err = families_with(item).err().unwrap_or_else(|| panic!("accepted: {item}"));
+            assert!(err.contains(needle), "{item}: {err}");
+        }
+    }
+
+    const FOLDER_CHOICE: &str = r#","choices":[{"id":"default-folder","name":"Default folder","default":"plain","options":[
+            {"id":"plain","name":"Plain","icon":"folder"},
+            {"id":"src","name":"Src","folder":"folder-src","folderExpanded":"folder-src-open","folderOpen":"folder-src-open"},
+            {"id":"only","name":"Only","folder":"folder-src"}]}]"#;
+
+    #[test]
+    fn choice_options_set_the_default_folder_icons() {
+        let map = map_of(&load(&with(FOLDER_CHOICE)).unwrap());
+        let options = &map["choices"][0]["options"];
+        assert_eq!(options[1]["folder"], "folder-src");
+        assert_eq!(options[1]["folderExpanded"], "folder-src-open");
+        assert_eq!(options[1]["folderOpen"], "folder-src-open");
+        assert_eq!(options[2]["folder"], "folder-src");
+        for key in ["folder", "folderExpanded", "folderOpen"] {
+            assert!(options[0].get(key).is_none(), "{key} is only serialized when set");
+        }
+        assert!(options[2].get("folderExpanded").is_none());
+        assert!(options[2].get("folderOpen").is_none());
+    }
+
+    #[test]
+    fn choice_option_folder_icons_are_validated() {
+        let option = |key: &str| {
+            format!(
+                r#","choices":[{{"id":"c","name":"C","default":"x","options":[{{"id":"x","name":"X","{key}":"nope"}}]}}]"#
+            )
+        };
+        for key in ["folder", "folderExpanded", "folderOpen"] {
+            let err = load(&with(&option(key))).err().unwrap_or_else(|| panic!("accepted {key}"));
+            assert!(err.contains("unknown icon"), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_one_choice_sets_folder_icons() {
+        let two = |a: &str, b: &str| {
+            format!(
+                r#","choices":[
+                {{"id":"c1","name":"C1","default":"x","options":[{{"id":"x","name":"X"{a}}}]}},
+                {{"id":"c2","name":"C2","default":"y","options":[{{"id":"y","name":"Y"{b}}}]}}]"#
+            )
+        };
+        let folder = r#","folder":"folder-src""#;
+        let expanded = r#","folderExpanded":"folder-src-open""#;
+        assert!(load(&with(&two(folder, ""))).is_ok());
+        assert!(load(&with(&two("", folder))).is_ok());
+        for (a, b) in [(folder, folder), (folder, expanded), (expanded, folder)] {
+            let err = load(&with(&two(a, b))).err().unwrap_or_else(|| panic!("accepted: {a} {b}"));
+            assert!(err.contains("only one choice") && err.contains("c1") && err.contains("c2"), "{err}");
+        }
+    }
+
     #[test]
     fn themes_without_extensions_keep_their_mapping() {
         let map = map_of(&load(&with("")).unwrap());

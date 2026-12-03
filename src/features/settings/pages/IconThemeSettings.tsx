@@ -1,7 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { FileIconThemeOptions as Options } from "@/bindings";
-import { Checkbox, Icon, Select } from "@/ui";
-import { useGivenTx } from "@/platform/i18n";
+import { Checkbox, Icon, RadioGroup, SegmentedControl, Select } from "@/ui";
+import { useGivenTx, VerbatimTextContext } from "@/platform/i18n";
 import { ICON_THEME_LIMITS, validateIconThemeOptions } from "@/platform/iconThemeOptions";
 import type { IconThemeDetails, IconThemeSettingItem } from "@/platform/themes";
 import { ColorSwatches, NumberInput, Row, Section, Toggle } from "../components/Form";
@@ -45,6 +45,8 @@ function FlagItem({ item, options, set, flag }: ItemProps & { flag: Flag }) {
 
 function GroupsItem({ item, details, options, set, iconName }: ItemProps) {
   const tx = useGivenTx();
+  // Groups a choice turns on are not listed: the choice owns them.
+  if (details.groups.length === 0) return null;
   const style = { "--icon-pack-columns": item.columns ?? 1 } as CSSProperties;
   const icons = details.groups.map((g) => (g.icon ? iconName?.(g.icon) : undefined));
   // With some previews, the packs without one keep an empty slot so the labels stay aligned.
@@ -79,18 +81,35 @@ function GroupsItem({ item, details, options, set, iconName }: ItemProps) {
 function ChoiceItem({ item, details, options, set, iconName }: ItemProps) {
   const choice = details.choices.find((c) => c.id === item.choice);
   if (!choice) return null;
+  const label = item.label ?? choice.name;
+  const value = options.choices?.[choice.id] ?? choice.default;
+  const pick = (picked: string) => set({ choices: { ...options.choices, [choice.id]: picked } });
+  const choices = choice.options.map((o) => ({
+    value: o.id,
+    label: o.name,
+    icon: (o.icon && iconName?.(o.icon)) || undefined,
+  }));
+  const hint = item.hint ? <span>{item.hint}</span> : undefined;
+  if (item.presentation === "radio" || item.presentation === "segmented") {
+    return (
+      <Row label={label} hint={hint}>
+        <VerbatimTextContext.Provider value={true}>
+          {item.presentation === "radio" ? (
+            <RadioGroup aria-label={label} value={value} options={choices} onChange={pick} inline />
+          ) : (
+            <SegmentedControl aria-label={label} value={value} options={choices} onChange={pick} />
+          )}
+        </VerbatimTextContext.Provider>
+      </Row>
+    );
+  }
   return (
-    <Row label={item.label ?? choice.name} hint={item.hint ? <span>{item.hint}</span> : undefined}>
+    <Row label={label} hint={hint}>
       <Select
-        aria-label={item.label ?? choice.name}
-        value={options.choices?.[choice.id] ?? choice.default}
-        options={choice.options.map((o) => ({
-          value: o.id,
-          verbatim: true,
-          label: o.name,
-          icon: (o.icon && iconName?.(o.icon)) || undefined,
-        }))}
-        onChange={(value) => set({ choices: { ...options.choices, [choice.id]: value } })}
+        aria-label={label}
+        value={value}
+        options={choices.map((o) => ({ ...o, verbatim: true }))}
+        onChange={pick}
       />
     </Row>
   );
