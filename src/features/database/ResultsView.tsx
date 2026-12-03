@@ -76,6 +76,7 @@ import {
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
+import { discardingEdits } from "./unsubmittedEdits";
 
 function time(t: number): string {
   const d = new Date(t);
@@ -143,7 +144,8 @@ function pagerOf(tab: ResultTab) {
   const state = { page, pageSize, rows: r.rows.length, hasMore: r.hasMore, total: tab.total ?? null };
   const w = pageWindow(state);
   const canPage = pageable(tab) && !tab.busy;
-  const go = (p: number, size = pageSize) => void loadResultPage(tab.id, p, size);
+  const go = (p: number, size = pageSize) =>
+    discardingEdits(keptEdits.get(r), () => void loadResultPage(tab.id, p, size));
   const goLast = async () => {
     let lastPage = w.lastPage;
     if (lastPage === null) {
@@ -426,6 +428,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const dirty = hasEdits(edits);
   const submitting = useSyncExternalStore(subscribeResults, () => !!r && submittingResults.has(r));
   const busy = submitting || !!tab.busy;
+  const rerun = () => discardingEdits(edits, () => void rerunResult(tab.id));
 
   const submit = async () => {
     if (!r || !target || !pk || !editable || busy || submittingResults.has(r)) return;
@@ -517,7 +520,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     const rowsEditable = editable && !busy && view === "table";
     handle.commands = pager
       ? {
-          reload: { enabled: () => !busy, run: () => void rerunResult(tab.id) },
+          reload: { enabled: () => !busy, run: rerun },
           firstPage: { enabled: () => pager.canPrevious, run: () => pager.go(0) },
           previousPage: { enabled: () => pager.canPrevious, run: () => pager.go(pager.page - 1) },
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
@@ -576,7 +579,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           title="Rerun Query"
           shortcut={shortcutLabel("db.reloadPage")}
           disabled={busy}
-          onClick={() => void rerunResult(tab.id)}
+          onClick={rerun}
         />
         {!onClose && <PinButton tab={tab} />}
         {view === "table" && (

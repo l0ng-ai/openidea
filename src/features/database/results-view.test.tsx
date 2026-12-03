@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChannelFrame,
   DbDriver,
@@ -37,7 +37,8 @@ import {
   type ResultTab,
 } from "./store";
 import { registerResultTabActions } from "./resultTabActions";
-import { activeTableEditor, installTableEditorFocus } from "./tableEditorFocus";
+import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
+import { MessagesHost } from "@/workbench/messages";
 import * as contributions from "@/workbench/contributions";
 import { provideToolWindowService } from "@/workbench/contributions";
 
@@ -94,6 +95,7 @@ vi.mock("@tanstack/react-virtual", () => ({
     getTotalSize: () => count * 24,
     getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
     scrollToIndex: () => {},
+    measure: () => {},
   }),
 }));
 
@@ -566,6 +568,81 @@ describe("SQL copied from a result", () => {
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
     await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
     expect(writeText.mock.lastCall?.[0]).toMatch(new RegExp(`^INSERT INTO ${target.replaceAll(".", "\\.")} \\(`));
+  });
+});
+
+describe("unsubmitted edits of a result", () => {
+  const button = (name: string) => screen.getByRole("button", { name });
+  const command = (name: TableCommand) => activeTableEditor()!.commands![name]!.run([]);
+
+  async function edited() {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    Object.assign(tab, { page: 1, total: 1600 });
+    tab.outcome.result!.hasMore = true;
+    await act(async () =>
+      render(
+        <>
+          <ResultsView />
+          <MessagesHost />
+        </>,
+      ),
+    );
+    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "Ann" }));
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "Changed" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    act(() => screen.getByRole("grid").focus());
+  }
+
+  let uninstall = () => {};
+  beforeEach(() => {
+    uninstall = installTableEditorFocus();
+  });
+  afterEach(() => uninstall());
+
+  it.each<[string, () => void, number, number]>([
+    ["Rerun Query", () => fireEvent.click(button("Rerun Query")), 1, 500],
+    ["First Page", () => fireEvent.click(button("First Page")), 0, 500],
+    ["Previous Page", () => fireEvent.click(button("Previous Page")), 0, 500],
+    ["Next Page", () => fireEvent.click(button("Next Page")), 2, 500],
+    ["Last Page", () => fireEvent.click(button("Last Page")), 3, 500],
+    [
+      "a page size",
+      () => {
+        fireEvent.click(button("Page size"));
+        fireEvent.click(screen.getByRole("option", { name: "100" }));
+      },
+      0,
+      100,
+    ],
+    ["the Reload shortcut", () => command("reload"), 1, 500],
+    ["the Next Page shortcut", () => command("nextPage"), 2, 500],
+    ["the Last Page shortcut", () => command("lastPage"), 3, 500],
+  ])("%s asks before dropping them", async (_label, run, page, pageSize) => {
+    await edited();
+    run();
+    await act(async () => {});
+    expect(screen.getByRole("dialog", { name: "Ignore Unsubmitted Changes" })).toBeVisible();
+    await act(async () => fireEvent.click(button("Cancel")));
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: "Changed" })).toBeVisible();
+    expect(useDatabase.getState().results[0]).toMatchObject({ page: 1, pageSize: 500 });
+
+    act(() => screen.getByRole("grid").focus());
+    run();
+    await act(async () => {});
+    await act(async () => fireEvent.click(button("Continue")));
+    expect(backend.execute).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("gridcell", { name: "Changed" })).toBeNull();
+    expect(useDatabase.getState().results[0]).toMatchObject({ page, pageSize });
+  });
+
+  it("does not ask once they are reverted", async () => {
+    await edited();
+    await act(async () => fireEvent.click(button("Revert")));
+    await act(async () => fireEvent.click(button("Next Page")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(backend.execute).toHaveBeenCalledTimes(1);
   });
 });
 

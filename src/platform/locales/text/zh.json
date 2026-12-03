@@ -457,6 +457,8 @@
   "I have configured built-in connection security.": "我已配置内置驱动的连接安全设置。",
   "Passed to the JDBC driver as connection properties. Configure TLS and other driver-specific settings here or in the JDBC URL. Use the User and Password fields for credentials.": "作为连接属性传递给 JDBC 驱动。请在此处或 JDBC URL 中配置 TLS 和其他驱动专用设置。凭据请使用“用户”和“密码”字段。",
   "Use the query console to change JDBC data.": "请使用查询控制台修改 JDBC 数据。",
+  "Ignore Unsubmitted Changes": "忽略未提交的更改",
+  "Changes are not submitted. Data will be lost. Continue?": "更改尚未提交，数据将会丢失。是否继续？",
   "Presentation Assistant": "演示助手",
   "Small": "小",
   "Large": "大",
