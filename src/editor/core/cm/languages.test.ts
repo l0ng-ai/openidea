@@ -140,6 +140,15 @@ describe("language modes", () => {
     expect(insertState.doc.lineAt(insertFold.from).text.trim()).toBe("SELECT x, y");
     // The INSERT line itself has no fold.
     expect(foldable(insertState, insertState.doc.line(1).from, insertState.doc.line(1).to)).toBeNull();
+
+    // A SELECT inside a subquery is not the statement's own: only its parentheses fold.
+    const updateState = EditorState.create({
+      doc: "UPDATE t\nSET a = 1\nWHERE id IN (SELECT id\n  FROM s);",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(updateState, updateState.doc.length, 1000);
+    const subquery = foldable(updateState, updateState.doc.line(3).from, updateState.doc.line(3).to)!;
+    expect(updateState.sliceDoc(subquery.from, subquery.to)).toBe("SELECT id\n  FROM s");
   });
 
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {

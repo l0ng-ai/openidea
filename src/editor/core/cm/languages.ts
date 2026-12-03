@@ -140,23 +140,17 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
 }
 
 /**
- * Fold the SELECT part of a SQL statement. lang-sql exposes no dedicated
- * SELECT node — a `Statement` may be a bare multi-line `SELECT ... FROM ...`
- * or an `INSERT ... SELECT ...`. Locate the top-level SELECT keyword and fold
- * from the end of its line to the end of the statement, so the `SELECT …`
- * header stays visible while the `FROM`/`WHERE` body collapses, and an
- * `INSERT ... SELECT` keeps the INSERT line visible too. Single-line
- * statements are left unfolded.
+ * Folds the SELECT part of a multi-line SQL statement: from the end of the line with the
+ * statement's own `SELECT` keyword (not one inside a subquery) to the statement's end, so the
+ * `SELECT …` line and an `INSERT … SELECT`'s INSERT line stay visible.
  */
 function foldSelectPart(node: SyntaxNode, state: EditorState) {
-  const text = state.sliceDoc(node.from, node.to);
-  const match = text.match(/\bselect\b/i);
-  if (!match) return null;
-  const line = state.doc.lineAt(node.from + (match.index ?? 0));
-  if (line.to >= node.to || line.number === state.doc.lineAt(node.to - 1).number) {
-    return null;
-  }
-  return { from: line.to, to: node.to };
+  let select: SyntaxNode | null = null;
+  for (let child = node.firstChild; child && !select; child = child.nextSibling)
+    if (child.name === "Keyword" && state.sliceDoc(child.from, child.to).toLowerCase() === "select") select = child;
+  if (!select) return null;
+  const line = state.doc.lineAt(select.from);
+  return line.to < node.to && line.number !== state.doc.lineAt(node.to).number ? { from: line.to, to: node.to } : null;
 }
 
 const supports = new Map<string, Promise<LanguageSupport | null>>();
