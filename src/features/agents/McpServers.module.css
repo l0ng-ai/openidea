@@ -360,43 +360,6 @@
   margin-top: 9px;
 }
 
-.registryIconBox {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 32px;
-  height: 32px;
-  margin-top: 1px;
-  border-radius: var(--radius-control);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border);
-  overflow: hidden;
-}
-
-.registryIconImg {
-  width: 28px;
-  height: 28px;
-  object-fit: contain;
-  border-radius: var(--radius-small);
-}
-
-.registryIconFallback {
-  color: var(--fg-muted);
-}
-
-.registryIconDark {
-  display: none;
-}
-
-:global(:root[data-theme^="dark"]) .registryIconLight {
-  display: none;
-}
-
-:global(:root[data-theme^="dark"]) .registryIconDark {
-  display: block;
-}
-
 .registryCount {
   color: var(--fg-muted);
   font-size: var(--fs-small);
