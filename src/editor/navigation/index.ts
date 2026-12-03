@@ -345,4 +345,5 @@ export function registerNavigationActions(): () => void {
 }
 
 export { implementationGutter } from "./implementationGutter";
+export { springBeanGutter } from "./springBeanGutter";
 export { pythonStubGutter } from "./pythonStubs";

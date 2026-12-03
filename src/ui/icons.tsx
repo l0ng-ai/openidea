@@ -520,6 +520,8 @@ const ICONS = {
   "gutter-overriding": "gutter/overridingMethod",
   "gutter-javadoc-read": "gutter/javadocRead",
   "gutter-javadoc-edit": "gutter/javadocEdit",
+  "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
+  "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
