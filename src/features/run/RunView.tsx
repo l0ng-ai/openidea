@@ -50,6 +50,7 @@ import {
   isLive,
   pinSession,
 } from "./store";
+import { toggleAutoRerun } from "./autoRerun";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
@@ -436,7 +437,7 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }
-                    : undefined
+                    : { on: !!session.autoRerun, toggle: () => toggleAutoRerun(session.id), delayed: true }
                 }
               />
             </SplitPanel>
