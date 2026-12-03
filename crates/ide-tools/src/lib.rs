@@ -36,7 +36,7 @@ use ide_core::settings::ToolDownloadSettings;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use ide_language::LanguageConfig;
 use parking_lot::Mutex;
-use platform::{Os, Platform};
+use platform::{Arch, Os, Platform};
 pub use process::progress_event;
 pub use process::{
     Emit, Http, PUBLIC_NPM_REGISTRY, is_npm_registry_miss, npm_public_registry_args, run_npm_with_public_fallback,
@@ -740,6 +740,16 @@ impl Tools {
 
     /// Requirement check for installing `spec` right now.
     fn unavailable_reason(&self, spec: &ToolSpec) -> Option<String> {
+        // Where netcoredbg has no prebuilt download, say how to get it instead of "no release asset".
+        let (os, arch) = (self.platform.os, self.platform.arch);
+        if spec.name == "netcoredbg"
+            && let Some(why) = ide_core::tool_path::netcoredbg_no_prebuilt(
+                os == Os::Mac && arch == Arch::X64,
+                os == Os::Windows && arch == Arch::Arm64,
+            )
+        {
+            return Some(why);
+        }
         self.method_missing(self.install_method(spec))
             .or_else(|| spec.needs.iter().find(|(cmd, _)| self.which(cmd).is_none()).map(|(_, why)| why.to_string()))
     }
@@ -770,9 +780,9 @@ impl Tools {
             }
             Method::Release { assets, .. } => {
                 let p = self.platform;
-                let has_rule = assets.iter().any(|r| {
-                    r.os == p.os && (r.arch.is_none_or(|a| a == p.arch) || (p.os == Os::Mac && r.arch.is_some()))
-                });
+                // Apple silicon also runs x64 builds (Rosetta); an Intel Mac runs no arm64 one.
+                let rosetta = p.os == Os::Mac && p.arch == Arch::Arm64;
+                let has_rule = assets.iter().any(|r| r.os == p.os && (r.arch.is_none_or(|a| a == p.arch) || rosetta));
                 if !has_rule {
                     return Some(format!("No prebuilt release for {:?} {:?}", p.os, p.arch));
                 }

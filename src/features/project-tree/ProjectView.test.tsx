@@ -951,6 +951,28 @@ describe("ProjectView", () => {
     }
   });
 
+  it("moves a row dragged below the last row into the first root, as before (#7619)", async () => {
+    fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
+    setProjectFsForTests(fs, ROOT);
+    initProjectTree(ROOT, "acme", [ROOT, "/w/lib"]);
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Program.cs"));
+    // Below the last row the point is on the view itself, not on a row.
+    document.elementFromPoint = () => document.querySelector("[data-project-view]");
+    fireEvent(
+      row("Program.cs").querySelector("[data-project-path]")!,
+      new MouseEvent("pointerdown", { bubbles: true, button: 0 }),
+    );
+    act(() => void window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1, clientX: 40, clientY: 400 })));
+    expect(row("acme").querySelector("[data-project-path]")!.className).toContain(styles.dropTarget);
+    act(() => void window.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, clientX: 40, clientY: 400 })));
+    // IDEA's Move dialog, aimed at the first root.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Move file 'Program.cs'");
+    expect(dialog.textContent).toContain("Project root");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  });
+
   it("does not offer to move an attached project root inside the tree", async () => {
     fs = new MemoryFs({ "/w/acme/src/App.kt": "x", "/w/lib/Program.cs": "x" }, ROOT);
     setProjectFsForTests(fs, ROOT);

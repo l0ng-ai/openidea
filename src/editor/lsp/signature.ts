@@ -50,12 +50,22 @@ export function splitSignature(label: string, params: ReadonlyArray<[number, num
   return { before: label.slice(0, s), param: label.slice(s, e), after: label.slice(e) };
 }
 
-/** Whether an overload can take an argument at `index` (varargs take any number). */
-export function acceptsParameter(sig: { label: string; parameters: ReadonlyArray<[number, number]> }, index: number) {
-  if (index < sig.parameters.length) return true;
-  const last = sig.parameters[sig.parameters.length - 1];
-  return !!last && /\.\.\.|^\s*\*/.test(sig.label.slice(last[0], last[1]));
+type Sig = { label: string; parameters: ReadonlyArray<[number, number]> };
+
+/**
+ * The parameter that takes argument `index`: a variadic last one (`...`, `*args`, C# `params`)
+ * takes all the rest. Roslyn counts arguments past it.
+ */
+export function parameterAt(sig: Sig, index: number) {
+  const last = sig.parameters.length - 1;
+  const range = sig.parameters[last];
+  if (index <= last || !range) return index;
+  const variadic = /\.\.\.|^\s*\*/.test(sig.label.slice(...range)) || /[([,]\s*params\s/.test(sig.label);
+  return variadic ? last : index;
 }
+
+/** Whether an overload can take an argument at `index`. */
+export const acceptsParameter = (sig: Sig, index: number) => parameterAt(sig, index) < sig.parameters.length;
 
 function signatureTooltip(s: SigState): Tooltip {
   return {
@@ -77,7 +87,7 @@ function signatureTooltip(s: SigState): Tooltip {
           row.setAttribute("aria-current", "true");
           active = row;
         } else if (!acceptsParameter(sig, activeParameter)) row.classList.add("cm-lsp-signature-disabled");
-        const parts = splitSignature(sig.label, sig.parameters, activeParameter);
+        const parts = splitSignature(sig.label, sig.parameters, parameterAt(sig, activeParameter));
         row.append(parts.before);
         if (parts.param) {
           const b = document.createElement("b");

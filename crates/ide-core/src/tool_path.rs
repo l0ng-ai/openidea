@@ -8,6 +8,21 @@ use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+/// Why netcoredbg can't be installed here, for the two platforms Samsung publishes no build
+/// for; the tool installer and the debugger's "not found" error both say it.
+pub fn netcoredbg_no_prebuilt(intel_mac: bool, windows_arm64: bool) -> Option<String> {
+    let platform = match (intel_mac, windows_arm64) {
+        (true, _) => "Intel Macs",
+        (_, true) => "Windows on ARM64",
+        _ => return None,
+    };
+    Some(format!(
+        "Samsung publishes no prebuilt netcoredbg for {platform}. Build it from source \
+         (https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on PATH \
+         or set its executable path in Settings › Languages & Frameworks › Language Servers"
+    ))
+}
+
 /// Where executables are looked up: this process's `PATH` (the login shell's in the
 /// app), the login shell's `PATH` as last read, then per-user directories and mise's,
 /// asdf's and pyenv's shims, for when the shell's setup didn't reach the app. Language server

@@ -218,6 +218,7 @@ async function format(target: EditorView | DocumentAttachment, opts: FormatDocum
               timedOut: opts.safeFix ? "Ruff safe fixes timed out" : "Ruff formatting timed out",
             },
             black: { failed: "Black formatting failed", timedOut: "Black formatting timed out" },
+            csharpier: { failed: "CSharpier formatting failed", timedOut: "CSharpier formatting timed out" },
           }[e.data.tool]
         : undefined;
     if (e instanceof IpcError && e.data?.type === "tool" && formatter) {
