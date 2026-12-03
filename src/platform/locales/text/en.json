@@ -5441,5 +5441,8 @@
   "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace",
   "Set AutoTest Delay": "Set AutoTest Delay",
   "1 second": "1 second",
-  "{seconds} seconds": "{seconds} seconds"
+  "{seconds} seconds": "{seconds} seconds",
+  "Maven build scripts found": "Maven build scripts found",
+  "Gradle build scripts found": "Gradle build scripts found",
+  "Load Gradle Project": "Load Gradle Project"
 }

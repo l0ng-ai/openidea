@@ -12349,5 +12349,8 @@
   "Official Anthropic Claude plugins marketplace": "Anthropic Claude 官方插件市场",
   "Set AutoTest Delay": "设置自动测试延迟",
   "1 second": "1 秒",
-  "{seconds} seconds": "{seconds} 秒"
+  "{seconds} seconds": "{seconds} 秒",
+  "Maven build scripts found": "找到 Maven 构建脚本",
+  "Gradle build scripts found": "找到 Gradle 构建脚本",
+  "Load Gradle Project": "加载 Gradle 项目"
 }
