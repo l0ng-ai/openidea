@@ -725,13 +725,22 @@ pub async fn vcs_check_incoming(
     result
 }
 
+/// Whether an editor file reached through a symlink has a tracked file at its target's HEAD.
+#[command(trust = always)]
+pub async fn vcs_linked_file_has_history(host: &Host, window: &str, path: PathBuf) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    blocking(move || project.linked_file_has_history(&path)).await
+}
+
 /// Gutter change markers for a file, computed against its current (unsaved) text.
 #[command(trust = always)]
 pub async fn vcs_line_hunks(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<LineHunk>> {
     let project = host.project(window)?;
     blocking(move || {
-        let text = project.text_of(&path)?;
-        project.with_backend_of(&path, |r| r.line_hunks(&path, &text, false, project.vcs_encoding(&path, None)?))
+        project.with_editor_backend_of(&path, |repo, repo_path| {
+            let text = project.text_of(&path)?;
+            repo.line_hunks(repo_path, &text, false, project.vcs_encoding(&path, None)?)
+        })
     })
     .await
 }
@@ -745,6 +754,11 @@ pub async fn vcs_staging_line_hunks(
 ) -> IdeResult<Option<ide_vcs::StagingLineHunks>> {
     let project = host.project(window)?;
     blocking(move || {
+        // A linked editor file uses the target's HEAD for markers, not the
+        // index of a repository that might track the link itself.
+        if project.linked_file_target(&path).is_some() {
+            return Ok(None);
+        }
         let text = project.text_of(&path)?;
         project.with_repo_of(&path, |repo| {
             repo.staging_line_hunks(
@@ -881,14 +895,20 @@ pub async fn vcs_blame(
     // An explicit text wins (merge view annotates its side panes, not the worktree).
     blocking(move || {
         let text = text.or_else(|| project.documents.text_of(&path));
-        project.with_backend_of(&path, |backend| {
+        project.with_editor_backend_of(&path, |backend, repo_path| {
             let encoding = project.vcs_encoding(&path, revision.as_deref())?;
             let text = text.as_deref();
             let revision = revision.as_deref();
             if let Some(repo) = backend.as_git() {
-                repo.blame_with_options(&path, text, revision, encoding, project.settings.effective().vcs.git.annotate)
+                repo.blame_with_options(
+                    repo_path,
+                    text,
+                    revision,
+                    encoding,
+                    project.settings.effective().vcs.git.annotate,
+                )
             } else {
-                backend.blame(&path, text, revision, encoding)
+                backend.blame(repo_path, text, revision, encoding)
             }
         })
     })
@@ -3770,6 +3790,7 @@ ide_command::domain!(
     vcs_has_hook,
     vcs_ignore_blame_revision,
     vcs_init,
+    vcs_linked_file_has_history,
     vcs_line_hunks,
     vcs_staging_line_hunks,
     vcs_log,
