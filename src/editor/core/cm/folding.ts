@@ -109,6 +109,29 @@ function commentPlaceholderFold(
   return { from, to: from + closeOffset, text };
 }
 
+/**
+ * A one-line summary of a folded SQL region (a subquery or a whole SELECT),
+ * mirroring DataGrip: show the first meaningful line of the folded body. The
+ * body is the text after the header line (the `IN (` / `SELECT` opener) up to
+ * the fold end, so the summary names what was folded, e.g. `SELECT y FROM s …`.
+ */
+function sqlFoldPlaceholder(state: EditorState, range: { from: number; to: number }): string | null {
+  const header = state.doc.lineAt(range.from);
+  // The body starts at the end of the header line (where folding begins).
+  const bodyFrom = header.to;
+  const body = state.doc.sliceString(bodyFrom, range.to);
+  // Take the first non-empty trimmed line as the summary, truncated for display.
+  const first = body
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!first) return null;
+  const more = body.length > first.length + 1;
+  const limit = 60;
+  const shown = first.length > limit ? first.slice(0, limit - 1) + "…" : first;
+  return `${shown}${more ? " …" : ""}`;
+}
+
 /** Converts backend line ranges to offsets in `state`. */
 export function foldsFromRanges(state: EditorState, ranges: readonly FoldRange[]): BackendFold[] {
   const out: BackendFold[] = [];
@@ -586,6 +609,12 @@ export function foldingExtension(showOutline = true, visibility: FoldingOutlineV
       preparePlaceholder: (state, range) => {
         const name = regionNameAt(state, range.from);
         if (name) return name;
+        // SQL folds a subquery or a whole SELECT via `foldNodeProp`; show the first line
+        // of the folded body as a one-line summary (DataGrip style) instead of a bare "…".
+        if (state.facet(language)?.name === "sql") {
+          const summary = sqlFoldPlaceholder(state, range);
+          if (summary) return summary;
+        }
         const header = state.doc.lineAt(range.from);
         const fold = foldAtLine(state.field(backendFolds), header.from, header.to);
         if (fold?.kind === "compact" && fold.from === range.from && fold.to === range.to) {
