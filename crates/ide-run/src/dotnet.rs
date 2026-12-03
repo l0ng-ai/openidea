@@ -165,6 +165,13 @@ pub fn parse_profiles(json: &str) -> BTreeMap<String, Profile> {
         .collect()
 }
 
+/// An MSBuild project file of C#, F# or Visual Basic.
+pub(crate) fn is_project_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ["csproj", "fsproj", "vbproj"].iter().any(|ext| e.eq_ignore_ascii_case(ext)))
+}
+
 pub fn solution_projects(src: &str, xml: bool) -> Vec<PathBuf> {
     let paths: Vec<String> = if xml {
         elements(src)
@@ -184,17 +191,16 @@ pub fn solution_projects(src: &str, xml: bool) -> Vec<PathBuf> {
             })
             .collect()
     };
-    paths
-        .into_iter()
-        .filter(|p| p.to_ascii_lowercase().ends_with(".csproj"))
-        .map(|p| PathBuf::from(p.replace('\\', "/")))
-        .collect()
+    paths.into_iter().map(|p| PathBuf::from(p.replace('\\', "/"))).filter(|p| is_project_file(p)).collect()
 }
 
 pub(crate) fn profiles(project: &Path) -> BTreeMap<String, Profile> {
+    // Where `dotnet run` looks: Visual Basic keeps its properties folder as `My Project`.
+    let vb = project.extension().is_some_and(|e| e.eq_ignore_ascii_case("vbproj"));
+    let folder = if vb { "My Project" } else { "Properties" };
     project
         .parent()
-        .and_then(|p| fs::read_to_string(p.join("Properties/launchSettings.json")).ok())
+        .and_then(|p| fs::read_to_string(p.join(folder).join("launchSettings.json")).ok())
         .map(|s| parse_profiles(&s))
         .unwrap_or_default()
 }

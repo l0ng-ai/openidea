@@ -117,3 +117,42 @@ test("docks a session tab dropped on the tool window", async ({ page }) => {
   await expect(page.getByRole("tree", { name: "Agent tasks" })).toHaveCount(0);
   await expect(page.locator("span[title='Repro task']").first()).toBeVisible();
 });
+
+test("Delete edits the file after opening a conversation in the tool window", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("tree", { name: "Project" }).waitFor();
+  await page.getByRole("treeitem", { name: "README.md", exact: true }).dblclick();
+  await page.getByRole("tab", { name: "README.md" }).waitFor();
+  await page.evaluate(async (task) => {
+    const storePath = "/src/features/agents/store.ts";
+    const modelPath = "/src/features/agents/model.ts";
+    const contributionsPath = "/src/workbench/contributions.ts";
+    const store = await import(storePath);
+    const { TOOL_WINDOW } = await import(modelPath);
+    const { toolWindowService } = await import(contributionsPath);
+    store.useAgents.setState({
+      loaded: true,
+      error: null,
+      providers: [],
+      tasks: new Map([[task.id, task]]),
+      unread: new Set(),
+      docked: null,
+      sessionLocation: "toolWindow",
+    });
+    toolWindowService().show(TOOL_WINDOW, true);
+  }, TASK);
+  await page.getByRole("tree", { name: "Agent tasks" }).getByText("Repro task").click();
+  await expect(page.locator("span[title='Repro task']").first()).toBeVisible();
+  await expect(page.getByRole("tree", { name: "Agent tasks" })).toHaveCount(0);
+
+  const line = page
+    .getByRole("textbox", { name: /README/ })
+    .locator(".cm-line")
+    .first();
+  await line.click();
+  await page.keyboard.press("Home");
+  const text = (await line.textContent())!;
+  await page.keyboard.press("Delete");
+  await expect(line).toHaveText(text.slice(1));
+  await expect(page.getByRole("dialog", { name: "Delete Agent Task" })).toHaveCount(0);
+});

@@ -22,6 +22,7 @@ import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbenc
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
 import {
   applyPluginTheme,
+  expireInstalledUpdates,
   followThemeSetting,
   PLUGIN_THEME_STYLE_ID,
   handlePluginEvent,
@@ -53,6 +54,7 @@ import {
   setAllInstalledEnabled,
   setConsentPrompt,
   setPluginEnabled,
+  syncPluginsAcrossWindows,
   usePlugins,
   type ConsentRequest,
 } from "../store";
@@ -1769,6 +1771,26 @@ describe("marketplace", () => {
       await user.click(within(list).getAllByRole("button", { name: /^b/i })[0]!);
       await user.click(await screen.findByRole("button", { name: "Update to 2.0.0" }));
       await waitFor(() => expect(consents.map(([id]) => id)).toEqual(["b"]));
+    });
+
+    it("hides the update notice once another window installed the updates (#7742)", async () => {
+      const expire = vi.fn();
+      provideNotificationService({ notify: (n) => void notes.push(n), expire });
+      const base = createMemoryPluginsBackend([plugin({ id: "a", version: "1.0.0" })]);
+      setPluginsBackend(base);
+      const stops = [expireInstalledUpdates(), syncPluginsAcrossWindows()];
+      await refreshPlugins();
+      handlePluginEvent({ type: "updatesAvailable", updates: [{ id: "a", name: "A", version: "1.1.0" }] });
+      expect(notes.at(-1)).toMatchObject({ key: "plugins.updates" });
+      // The other window updated A and announced it; this one reads the plugins again.
+      const list = vi.spyOn(base, "list").mockResolvedValue({
+        ...(await base.list()),
+        plugins: [plugin({ id: "a", version: "1.1.0" })],
+      });
+      window.dispatchEvent(new StorageEvent("storage", { key: "openidea.plugins.changed.v1" }));
+      await waitFor(() => expect(expire).toHaveBeenCalledWith("plugins.updates"));
+      expect(list).toHaveBeenCalled();
+      stops.forEach((stop) => stop());
     });
 
     it("announces updates with actions to install them or show the plugins", async () => {
