@@ -13,7 +13,7 @@ import { tx } from "@/platform/i18n";
 import { confirmLeaveProject, useProject } from "@/platform/project";
 import { ConnectHost } from "./ConnectDialog";
 import { installConnectHandoff, showConnect } from "./connectWindow";
-import { reopenInContainer } from "./container";
+import { installDevContainerNotifications, registerDevContainerBanner, reopenInContainer } from "./container";
 import { installDirenvNotifications, reloadEnvironment } from "./environment";
 import { REMOTE_RESOURCES_WIDGET, RemoteResources } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
@@ -88,6 +88,8 @@ export function activate(): () => void {
     trackPortsWindow(),
     installReconnect(),
     installDirenvNotifications(),
+    installDevContainerNotifications(),
+    registerDevContainerBanner(),
     registerOverlay({ id: "remote.connect", component: ConnectHost }),
     installConnectHandoff(),
     registerStatusItem({
@@ -124,7 +126,7 @@ export function activate(): () => void {
       {
         id: "remote.connect",
         title: "Remote Development…",
-        description: "Opens a project folder on an SSH host; the IDE backend runs on that host.",
+        description: "Opens a project on an SSH host, in WSL, or in a dev container.",
         category: "File",
         icon: "remote",
         keywords: ["ssh", "remote", "server", "gateway", "connect", "host"],
@@ -193,7 +195,7 @@ export function activate(): () => void {
         icon: "folder",
         keywords: ["devcontainer", "dev container", "docker", "container", "remote"],
         when: "projectOpen",
-        run: () => reopenInContainer(),
+        run: ({ arg }) => reopenInContainer(typeof arg === "string" ? arg : undefined),
       },
       {
         id: "remote.reloadEnvironment",

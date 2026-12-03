@@ -9,7 +9,11 @@ use std::path::{Path, PathBuf};
 struct DocumentsHost<'a>(&'a Documents);
 
 impl ReplaceHost for DocumentsHost<'_> {
-    fn edit_file(&self, path: &Path, compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>) -> IdeResult<u32> {
+    fn edit_file(
+        &self,
+        path: &Path,
+        compute: &mut dyn FnMut(&str) -> IdeResult<Vec<TextEdit>>,
+    ) -> IdeResult<(u32, bool)> {
         let docs = self.0;
         let (doc, transient) = match docs.by_path(path) {
             Some(doc) => (doc, false),
@@ -24,7 +28,7 @@ impl ReplaceHost for DocumentsHost<'_> {
                 let snap = docs.text_snapshot(doc)?;
                 let edits = compute(&snap.text)?;
                 if edits.is_empty() {
-                    return Ok(0);
+                    return Ok((0, false));
                 }
                 if docs.text_snapshot(doc)?.version != snap.version {
                     continue;
@@ -33,12 +37,13 @@ impl ReplaceHost for DocumentsHost<'_> {
                 // An open tab's file may have changed on disk before the watcher reported it:
                 // autosave keeps that change and leaves the replacement unsaved. A file opened
                 // just for this was read now.
-                if transient {
+                let disk_conflict = if transient {
                     docs.save(doc)?;
-                } else if save {
-                    docs.autosave(doc)?;
-                }
-                return Ok(edits.len() as u32);
+                    false
+                } else {
+                    save && !docs.autosave(doc)?
+                };
+                return Ok((edits.len() as u32, disk_conflict));
             }
             Err(ide_core::IdeError::unavailable("the file kept changing during Replace"))
         })();
@@ -144,10 +149,11 @@ pub async fn replace_preview(
     .map_err(|e| ide_core::IdeError::internal(e.to_string()))?
 }
 
-/// Validates a query (e.g. regex syntax) while the user types.
+/// Validates a query (e.g. regex syntax), and what Replace would insert, while the user types.
 #[command(trust = always)]
-pub fn search_validate(query: SearchQuery) -> IdeResult<()> {
-    ide_search::validate_query(&query)
+pub fn search_validate(query: SearchQuery, replacement: Option<String>) -> IdeResult<()> {
+    ide_search::validate_query(&query)?;
+    replacement.map_or(Ok(()), |r| ide_search::validate_replacement(&query, &r))
 }
 
 ide_command::domain!(search_commands: replace_in_files, replace_preview, search_validate);

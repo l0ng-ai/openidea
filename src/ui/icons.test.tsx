@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { activateFeatures } from "@/features";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
   ICON_NAMES,
+  addPathIconProvider,
   SymbolBadge,
   fileIconName,
   hasIcon,
@@ -15,6 +16,7 @@ import {
   iconMarkupOrFallback,
   registerExternalIcons,
   setFileIconTheme,
+  themedFolderIconName,
 } from "./icons";
 
 describe("tool window icons", () => {
@@ -122,6 +124,32 @@ describe("Icon", () => {
     }
   });
 
+  it("keeps the Skills action monochrome without changing the editor intention bulb", () => {
+    const { container } = render(
+      <>
+        <Icon name="skills" />
+        <Icon name="bulb" />
+      </>,
+    );
+    const [skills, intention] = container.querySelectorAll("svg");
+    expect(skills!.innerHTML).toContain('stroke="currentColor"');
+    expect(skills!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(intention!.innerHTML).toContain("#FFAF0F");
+  });
+
+  it("uses a theme-coloured agent resume action without changing the debugger resume icon", () => {
+    const { container } = render(
+      <>
+        <Icon name="agent-resume" />
+        <Icon name="resume" />
+      </>,
+    );
+    const [agent, debuggerIcon] = container.querySelectorAll("svg");
+    expect(agent!.innerHTML).toContain('stroke="currentColor"');
+    expect(agent!.innerHTML).not.toMatch(/#[0-9a-f]{6}/i);
+    expect(debuggerIcon!.innerHTML).toContain("#208A3C");
+  });
+
   it("uses the 20px variant for large tool window icons", () => {
     const { container } = render(<Icon name="toolwindow-project" size={20} />);
     expect(container.querySelector("svg")!.getAttribute("viewBox")).toBe("0 0 20 20");
@@ -165,6 +193,12 @@ describe("fileIconName", () => {
     ["api.ts", "file-ts"],
     ["types.d.ts", "file-ts"],
     ["App.TSX", "file-tsx"],
+    // Jinja2 templates: the icon of what they render, HTML when the name doesn't tell.
+    ["base.jinja", "file-html"],
+    ["page.html.j2", "file-html"],
+    ["nginx.conf.j2", "file-config"],
+    ["values.yaml.jinja2", "file-yaml"],
+    ["page.html.twig", "file-html"],
     ["package.json", "file-npm"],
     ["package-lock.json", "file-lock"],
     ["yarn.lock", "file-lock"],
@@ -219,6 +253,11 @@ describe("fileIconName", () => {
     ["build.gradle.kts", "file-gradle-kts"],
     ["pom.xml", "file-maven"],
     ["App.swift", "file-swift"],
+    ["App.entitlements", "file-xml"],
+    ["PrivacyInfo.xcprivacy", "file-xml"],
+    ["Localizable.xcstrings", "file-json"],
+    ["Debug.xcconfig", "file-config"],
+    ["Localizable.strings", "file-properties"],
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
@@ -228,6 +267,8 @@ describe("fileIconName", () => {
     ["index.jsp", "file-jsp"],
     ["footer.jspf", "file-jsp"],
     ["card.tag", "file-jsp"],
+    ["Index.cshtml", "file-razor"],
+    ["Counter.razor", "file-razor"],
     ["orders.ftl", "file-freemarker"],
     ["styles.scss", "file-scss"],
     ["styles.sass", "file-sass"],
@@ -321,5 +362,51 @@ describe("image icons", () => {
       expect(container.querySelector("svg")).toBeTruthy();
       unmount();
     }
+  });
+});
+
+describe("themed folder icons", () => {
+  const removers: Array<() => void> = [];
+  afterEach(() => {
+    removers.splice(0).forEach((remove) => remove());
+    setFileIconTheme(null);
+  });
+
+  it("asks the theme for the role icon and returns its name match, or null to keep the role icon", () => {
+    const folder = vi.fn(
+      (name: string, _expanded: boolean, _open?: boolean, _path?: string | null, role?: string | null) =>
+        role === "package" && name === "api" ? "folder-github" : null,
+    );
+    setFileIconTheme({ file: () => null, folder });
+    expect(themedFolderIconName("api", true, true, "/p/api", "package")).toBe("folder-github");
+    expect(folder).toHaveBeenLastCalledWith("api", true, true, "/p/api", "package");
+    expect(themedFolderIconName("api", false, false, "/p/api", "folder-source")).toBeNull();
+    expect(themedFolderIconName("other", false, false, "/p/other", "package")).toBeNull();
+  });
+
+  it("returns null for a role without an icon theme", () => {
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+  });
+
+  it("does not ask plugin path icon providers about folders with a role, but still does for plain ones", () => {
+    const provide = vi.fn((path: string) => (path === "/p/api" ? "folder-resources" : null));
+    removers.push(addPathIconProvider(provide));
+    setFileIconTheme({
+      file: () => null,
+      folder: (_name, _expanded, _open, _path, role) => (role ? "folder-github" : null),
+    });
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
+    expect(provide).toHaveBeenCalledWith("/p/api");
+    provide.mockClear();
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBe("folder-github");
+    expect(provide).not.toHaveBeenCalled();
+  });
+
+  it("keeps the role icon for a folder with a role when only a path provider knows it", () => {
+    removers.push(addPathIconProvider(() => "folder-resources"));
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    setFileIconTheme({ file: () => null, folder: () => null });
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
   });
 });

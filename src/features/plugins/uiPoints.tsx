@@ -24,7 +24,11 @@ import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
-import { addContributedFileTemplate } from "@/workbench/contributions";
+import {
+  addContributedFileTemplate,
+  registerDatabaseTableMenuProvider,
+  type DatabaseTableContext,
+} from "@/workbench/contributions";
 import {
   addContributedSnippets,
   registerEditorKind,
@@ -64,6 +68,7 @@ import { layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
+import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { registerContentActions } from "./views/contentActions";
 import {
@@ -95,7 +100,10 @@ interface MenuDecl {
     | "tools"
     | "commit.message"
     | "services.context"
-    | "services.toolbar";
+    | "services.toolbar"
+    | "database.table.context"
+    | "openIn"
+    | "runConsole.toolbar";
   view?: string | null;
   command: string;
   when?: string | null;
@@ -111,6 +119,7 @@ const CONTEXT_MENUS: Record<string, ContextMenuId> = {
   "searchResults.context": "searchResults",
   "projectView.context": "projectView",
   "editorTab.context": "editorTab",
+  openIn: "openIn",
 };
 
 const contextItems = new Map<string, { pluginId: string; decl: MenuDecl }>();
@@ -185,6 +194,45 @@ export function pluginViewItemMenuItems(pluginId: string, view: string, key: str
   return flattenSingleGroups(out);
 }
 
+/** Database table menu commands (API 1.20); the right-clicked table is included in selection by the Database tree. */
+export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  if (!tables.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  // Explicitly pick non-secret fields; never forward a DataSource or DbNode.
+  const arg = JSON.stringify({
+    tables: tables.map(({ sourceId, catalog, schema, table, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      table,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.table.context") continue;
+    if (
+      !tables.every((table) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: table.driver,
+          databaseObjectKind: table.kind,
+          databaseSchema: table.schema,
+          databaseTable: table.table,
+          databaseSelectionCount: tables.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
+
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
   return {
@@ -251,7 +299,12 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
   }
-  if (decl.menu === "commit.message" || decl.menu === "editor.title" || decl.menu === "mainToolbar") {
+  if (
+    decl.menu === "commit.message" ||
+    decl.menu === "editor.title" ||
+    decl.menu === "mainToolbar" ||
+    decl.menu === "runConsole.toolbar"
+  ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
@@ -589,6 +642,10 @@ export function defineViewUiPoints(): () => void {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
     }),
+    defineUiPoint<RunConfigTypeDecl>("runConfigTypes", {
+      title: "Run Configuration Types",
+      project: ({ pluginId, decl }) => projectRunConfigType(pluginId, decl),
+    }),
     defineUiPoint<RunAnythingDecl>("runAnything", {
       title: "Run Anything",
       project: ({ pluginId, decl }) => projectRunAnything(pluginId, decl),
@@ -677,7 +734,7 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
     registerServiceSelectionItems({ id: "plugins", menu: pluginServiceMenuItems, actions: pluginServiceActions }),
     registerMenuGroup({
       id: "plugins",
-      menus: ["editor", "projectView", "editorTab", "problems", "searchResults"],
+      menus: ["editor", "projectView", "editorTab", "problems", "searchResults", "openIn"],
       order: 90,
       items: (menu, ctx) => {
         const items = pluginMenuItems(

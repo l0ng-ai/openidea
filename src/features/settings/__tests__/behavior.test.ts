@@ -45,6 +45,7 @@ describe("appearance & behavior settings", () => {
           hollowFolders: "x",
           hideUiIcons: true,
           hidePsiIcons: 1,
+          fileIconsForCode: true,
           monochrome: "#546E7A",
           saturation: 50,
           opacity: 1,
@@ -65,6 +66,7 @@ describe("appearance & behavior settings", () => {
         hollowFolders: false,
         hideUiIcons: true,
         hidePsiIcons: false,
+        fileIconsForCode: true,
         monochrome: "#546E7A",
         saturation: 20,
         opacity: 10,
@@ -98,6 +100,12 @@ describe("appearance & behavior settings", () => {
     expect(validateAppearanceExtras({}).showToolWindowBadges).toBe(true);
     expect(validateAppearanceExtras({ showToolWindowBadges: false }).showToolWindowBadges).toBe(false);
     expect(validateAppearanceExtras({ showToolWindowBadges: 1 }).showToolWindowBadges).toBe(true);
+  });
+
+  it("defaults Hide open tool windows on shortcut to off and honours the stored value", () => {
+    expect(validateAppearanceExtras({}).toggleToolWindowsOnShortcut).toBe(false);
+    expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: true }).toggleToolWindowsOnShortcut).toBe(true);
+    expect(validateAppearanceExtras({ toggleToolWindowsOnShortcut: "yes" }).toggleToolWindowsOnShortcut).toBe(false);
   });
 
   it("defaults the Navigation Bar to the status bar and migrates the legacy boolean", () => {

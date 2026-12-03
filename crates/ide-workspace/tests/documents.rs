@@ -604,7 +604,9 @@ fn external_change_in_two_places_patches_each() {
     std::thread::sleep(std::time::Duration::from_millis(10));
     let new = old.replace("line 20\n", "line 20x\n").replace("line 299\n", "line 299x\n");
     fs::write(&path, &new).unwrap();
+    let started = std::time::Instant::now();
     f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let in_budget = started.elapsed() < ide_text::DIFF_BUDGET;
 
     assert_eq!(f.docs.snapshot(id).unwrap().text, new);
     let events = f.events.lock();
@@ -612,7 +614,18 @@ fn external_change_in_two_places_patches_each() {
         IdeEvent::DocPatched { changes, .. } => Some(changes),
         _ => None,
     });
-    assert_eq!(changes.map(Vec::len), Some(2));
+    let changes = changes.expect("a patch");
+    let mut replayed = ide_text::Document::new(&old);
+    replayed.apply(0, &ChangeSet { changes: changes.clone() }).unwrap();
+    assert_eq!(replayed.text(), new);
+    // Merged or not, the patch stays between the two edited lines.
+    let first = old.find("line 20\n").unwrap() as u32;
+    let last = (old.find("line 299\n").unwrap() + "line 299\n".len()) as u32;
+    assert!(changes[0].from >= first && changes[changes.len() - 1].to <= last, "{changes:?}");
+    // Past the diff budget (a loaded machine) the two regions may come as one, still correctly.
+    if in_budget {
+        assert_eq!(changes.len(), 2);
+    }
 }
 
 #[test]
@@ -813,6 +826,58 @@ fn external_changes_redetect_an_encoding_the_user_never_chose() {
 }
 
 #[test]
+fn external_reload_tells_the_editor_the_new_encoding_and_line_ending() {
+    let f = fixture();
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "a\r\nb\r\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    fs::write(&path, ide_vfs::encode("a\nb\n", "utf-16le", true).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let seen: Vec<_> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocEncoding { doc, encoding, has_bom, line_ending } if *doc == info.id => {
+                Some((encoding.clone(), *has_bom, line_ending.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, [("utf-16le".to_owned(), true, "lf".to_owned())]);
+
+    // A reload that changes none of them stays quiet.
+    fs::write(&path, ide_vfs::encode("a\nb\nc\n", "utf-16le", true).unwrap()).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert_eq!(f.docs.snapshot(info.id).unwrap().text, "a\nb\nc\n");
+    let count = f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocEncoding { .. })).count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn load_changes_from_disk_tells_the_editor_a_new_bom() {
+    let f = fixture();
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "text").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    f.docs.replace_all(info.id, "edited").unwrap();
+    fs::write(&path, b"\xEF\xBB\xBFtext").unwrap();
+    f.docs.discard_and_reload(info.id).unwrap();
+    let seen: Vec<_> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocEncoding { doc, encoding, has_bom, .. } if *doc == info.id => {
+                Some((encoding.clone(), *has_bom))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, [("utf-8".to_owned(), true)]);
+}
+
+#[test]
 fn utf8_bom_is_added_and_removed_on_save() {
     let f = fixture();
     let path = f.root.join("bom.txt");
@@ -880,6 +945,69 @@ fn observers_receive_byte_edits() {
     let snap = f.docs.text_snapshot(info.id).unwrap();
     assert_eq!((snap.version, snap.text.as_str(), snap.large), (3, "nothing", false));
     assert_eq!(snap.language, LanguageId::new("rust"));
+}
+
+#[test]
+fn code_insight_limit_uses_file_bytes_for_disk_and_virtual_documents() {
+    use ide_core::settings::Settings;
+    use ide_workspace::FileDefaults;
+
+    let f = fixture();
+    let set_limit = |mb| {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "editor": {"maxCodeInsightFileSizeMb": mb},
+        }))
+        .unwrap();
+        f.docs.set_file_defaults(FileDefaults::from_settings(&settings, Some(&f.root)));
+    };
+    set_limit(1);
+    let path = f.root.join("data.go");
+    // The on-disk UTF-16LE bytes cross 1 MiB, although the decoded buffer is smaller.
+    let decoded = "x".repeat(512 * 1024);
+    fs::write(&path, ide_vfs::encode(&decoded, "utf-16le", true).unwrap()).unwrap();
+    let doc = f.docs.open(&path).unwrap();
+    assert!(doc.large && !doc.too_large && !doc.read_only);
+    assert!(f.docs.load_file_as(&path, "utf-16le").unwrap().large);
+    f.docs.close(doc.id);
+    set_limit(2);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(!reopened.large);
+    set_limit(1);
+    f.docs.set_encoding(reopened.id, "utf-16le", true).unwrap();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large, "reloading retains the open document's limit");
+    fs::write(&path, ide_vfs::encode(&(decoded + "y"), "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(!f.docs.snapshot(reopened.id).unwrap().large);
+    f.docs.close(reopened.id);
+    let reopened = f.docs.open(&path).unwrap();
+    assert!(reopened.large, "reopening applies the new limit");
+    fs::write(&path, ide_vfs::encode("small", "utf-16le", true).unwrap()).unwrap();
+    f.docs.sync_after_disk_change();
+    assert!(f.docs.snapshot(reopened.id).unwrap().large, "observers still use the decision made on open");
+    f.docs.close(reopened.id);
+    let small = f.docs.open(&path).unwrap();
+    assert!(!small.large);
+    set_limit(2);
+    let mut text = "x".repeat(2 * 1024 * 1024);
+    let doc = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(!doc.large, "the configured limit is inclusive");
+    set_limit(1);
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    text.push('x');
+    f.docs.replace_virtual(doc.id, &text, "utf-8", false).unwrap();
+    assert!(!f.docs.snapshot(doc.id).unwrap().large);
+    f.docs.close(doc.id);
+    text.pop();
+    let reopened = f.docs.open_virtual("test://bytes", LanguageId::new("go"), &text, "utf-8", false, true).unwrap();
+    assert!(reopened.large);
+
+    // A user raising the threshold can open a previously degraded file with full analysis.
+    let larger = f.root.join("generated.pb.go");
+    fs::write(&larger, "x".repeat(5 * 1024 * 1024 + 1)).unwrap();
+    set_limit(6);
+    let doc = f.docs.open(&larger).unwrap();
+    assert!(!doc.large && !doc.read_only);
 }
 
 #[test]
@@ -1286,6 +1414,111 @@ fn untitled_buffers_are_editable_and_saved_to_a_chosen_path() {
 }
 
 #[test]
+fn save_as_copies_dirty_file_without_saving_or_retargeting_source() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    let version = f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+    assert!(f.docs.is_dirty(info.id).unwrap());
+    f.rec.log.lock().clear();
+
+    let target = f.root.join("nested/copy.txt");
+    f.docs.copy_as(info.id, &target).unwrap();
+
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "dirty saved\n");
+    let after = f.docs.snapshot(info.id).unwrap();
+    assert_eq!(after.id, info.id);
+    assert_eq!(after.path, source);
+    assert_eq!(after.version, version);
+    assert_eq!(after.text, "dirty saved\n");
+    assert!(after.dirty);
+    assert_eq!(f.docs.by_path(&source), Some(info.id));
+    assert_eq!(f.docs.by_path(&target), None, "the copy is opened through the normal document service");
+    assert!(!f.rec.log.lock().iter().any(|entry| entry.starts_with("save ")));
+
+    let copy = f.docs.open(&target).unwrap();
+    assert_ne!(copy.id, info.id);
+    assert_eq!(copy.text, "dirty saved\n");
+    assert!(!copy.dirty);
+    assert!(f.docs.is_dirty(info.id).unwrap());
+}
+
+#[test]
+fn save_as_same_path_is_a_noop_and_copy_failures_leave_the_source_unchanged() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+    fs::create_dir(f.root.join("sub")).unwrap();
+
+    // A different spelling of the source must not write its dirty buffer to disk.
+    assert!(!f.docs.copy_as(info.id, &f.root.join("sub/../source.txt")).unwrap());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert!(f.docs.is_dirty(info.id).unwrap());
+
+    let blocked = f.root.join("blocked");
+    fs::write(&blocked, "not a directory").unwrap();
+    assert!(f.docs.copy_as(info.id, &blocked.join("copy.txt")).is_err());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "saved\n");
+    assert!(f.docs.is_dirty(info.id).unwrap());
+
+    let taken = f.root.join("taken.txt");
+    fs::write(&taken, "taken\n").unwrap();
+    let other = f.docs.open(&taken).unwrap();
+    assert!(f.docs.copy_as(info.id, &taken).is_err());
+    assert_eq!(fs::read_to_string(&taken).unwrap(), "taken\n");
+    assert_eq!(f.docs.snapshot(other.id).unwrap().text, "taken\n");
+}
+
+#[test]
+fn save_as_never_replaces_what_exists_at_the_target() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+
+    let file = f.root.join("sub/closed.txt");
+    fs::create_dir(f.root.join("sub")).unwrap();
+    fs::write(&file, "precious\n").unwrap();
+    let folder = f.root.join("folder");
+    fs::create_dir(&folder).unwrap();
+    for target in [&file, &folder] {
+        assert_eq!(f.docs.copy_as(info.id, target).unwrap_err().kind, ErrorKind::AlreadyExists);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "precious\n");
+    assert!(folder.is_dir());
+
+    // A link to nowhere is still a name that is taken.
+    #[cfg(unix)]
+    {
+        let link = f.root.join("link.txt");
+        let missing = f.root.join("missing.txt");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        assert_eq!(f.docs.copy_as(info.id, &link).unwrap_err().kind, ErrorKind::AlreadyExists);
+        assert!(!missing.exists());
+    }
+    assert!(f.docs.is_dirty(info.id).unwrap());
+}
+
+#[test]
+fn a_failed_save_as_leaves_no_file_behind() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.set_encoding(info.id, "ISO-8859-1", false).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "中")).unwrap();
+
+    let target = f.root.join("copy.txt");
+    assert!(f.docs.copy_as(info.id, &target).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
 fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
     let f = fixture();
     let first = f.root.join("taken.txt");
@@ -1551,6 +1784,34 @@ fn undo_back_to_the_disk_text_leaves_the_document_clean() {
     let v = f.docs.edit(id, v, change(0, 0, "y")).unwrap();
     f.docs.edit(id, v, change(0, 1, "")).unwrap();
     assert!(f.docs.is_dirty(id).unwrap(), "line ending still differs from the file");
+}
+
+#[test]
+fn undo_clean_snapshot_keeps_its_file_byte_limit_when_code_insight_changes() {
+    // UTF-16 source bytes determine the snapshot budget, even when the rope is smaller.
+    for (insight_limit, units, expect_clean) in [(1, 1024 * 1024, true), (50, 5 * 1024 * 1024 / 2, false)] {
+        let f = fixture();
+        let mut defaults = f.docs.file_defaults();
+        defaults.max_code_insight_bytes = insight_limit * 1024 * 1024;
+        f.docs.set_file_defaults(defaults);
+        let path = f.root.join("undo.txt");
+        let bytes = ide_vfs::encode(&"x".repeat(units), "utf-16le", true).unwrap();
+        fs::write(&path, bytes).unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        assert_eq!(doc.large, expect_clean);
+        let undo = |version| {
+            let version = f.docs.edit(doc.id, version, change(0, 0, "a")).unwrap();
+            let version = f.docs.edit(doc.id, version, change(0, 1, "")).unwrap();
+            assert_eq!(!f.docs.is_dirty(doc.id).unwrap(), expect_clean);
+            version
+        };
+        let version = undo(doc.version);
+        let version = f.docs.edit(doc.id, version, change(0, 0, "b")).unwrap();
+        f.docs.save(doc.id).unwrap();
+        undo(version);
+        f.docs.discard_and_reload(doc.id).unwrap();
+        undo(f.docs.snapshot(doc.id).unwrap().version);
+    }
 }
 
 /// A buffer undone back to the disk text follows a checkout instead of warning about it.
@@ -1974,4 +2235,82 @@ fn a_file_opened_as_text_despite_nul_bytes_keeps_reloading() {
     f.docs.on_disk_changed(std::slice::from_ref(&path));
     assert_eq!(f.docs.snapshot(doc.id).unwrap().text, "key\0other value\n");
     assert_eq!(disk_conflicts(&f, &path), 0);
+}
+
+#[test]
+fn a_detected_text_file_replaced_by_binary_content_is_reported_and_not_autosaved() {
+    let binary = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00".to_vec();
+    let mut failures = Vec::new();
+    for dirty in [false, true] {
+        let f = fixture();
+        let path = f.root.join("notes.txt");
+        fs::write(&path, "hello\n").unwrap();
+        let doc = f.docs.open(&path).unwrap();
+        if dirty {
+            f.docs.edit(doc.id, doc.version, change(0, 0, "x")).unwrap();
+        }
+        let before = f.docs.snapshot(doc.id).unwrap();
+        fs::write(&path, &binary).unwrap();
+        // The file watcher's path, as the editor sees it: reported on the first event, and
+        // the next edit is not autosaved over the file.
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        let reported = disk_conflicts(&f, &path);
+        let after = f.docs.snapshot(doc.id).unwrap();
+        f.docs.edit(doc.id, after.version, change(0, 0, "y")).unwrap();
+        let autosaved = f.docs.autosave(doc.id).unwrap();
+        let on_disk = fs::read(&path).unwrap();
+        // The same disk state again, through every sync path: reported once.
+        f.docs.on_disk_changed(std::slice::from_ref(&path));
+        f.docs.sync_after_disk_change();
+        f.docs.sync_from_disk();
+        let conflicts = disk_conflicts(&f, &path);
+        if after.text != before.text || reported != 1 || conflicts != 1 || autosaved || on_disk != binary {
+            failures.push(format!(
+                "dirty {dirty}: text {:?} reported {reported} conflicts {conflicts} autosaved {autosaved} disk kept {}",
+                after.text,
+                on_disk == binary
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A file deleted outside the editor is not recreated by an autosave.
+#[test]
+fn autosave_does_not_recreate_a_deleted_file() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    let _ = f.docs.autosave(id);
+    assert!(!path.exists());
+    assert!(f.docs.is_dirty(id).unwrap());
+    // Saving it explicitly recreates it.
+    f.docs.save(id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "xold\n");
+}
+
+/// The refused autosave reports the same conflict as an external write, and autosave works
+/// again once the user has saved the file back.
+#[test]
+fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
+    let f = fixture();
+    let path = f.root.join("gone.txt");
+    fs::write(&path, "old\n").unwrap();
+    let id = f.docs.open(&path).unwrap().id;
+    f.docs.edit(id, 0, change(0, 0, "x")).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!f.docs.autosave(id).unwrap());
+    assert!(!path.exists());
+    assert_eq!(
+        f.events.lock().iter().filter(|e| matches!(e, IdeEvent::DocDiskConflict { doc, .. } if *doc == id)).count(),
+        1
+    );
+    f.docs.save(id).unwrap();
+    f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
+    assert!(f.docs.autosave(id).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
 }

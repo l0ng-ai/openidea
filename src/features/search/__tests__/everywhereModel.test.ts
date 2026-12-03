@@ -32,6 +32,7 @@ const sym = (
   path,
   relPath: path.replace("/p/", ""),
   range: range(line),
+  definition: true,
   score: 0,
   indices: [0],
 });
@@ -394,6 +395,7 @@ describe("parseCommand", () => {
       "/classes",
       "/files",
       "/symbols",
+      "/endpoints",
       "/actions",
       "/text",
     ]);

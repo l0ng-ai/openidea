@@ -209,7 +209,8 @@ fn typed(name: &str) -> String {
     crate::sql::quote_ident(crate::DbDriver::Snowflake, &name)
 }
 
-fn first_word(sql: &str) -> String {
+/// `sql` without the comments and blanks it starts with.
+fn skip_comments(sql: &str) -> &str {
     let mut sql = sql.trim_start();
     loop {
         if let Some(rest) = sql.strip_prefix("--").or_else(|| sql.strip_prefix("//")) {
@@ -220,7 +221,41 @@ fn first_word(sql: &str) -> String {
             break;
         }
     }
-    sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default().to_ascii_uppercase()
+    sql
+}
+
+fn word(sql: &str) -> &str {
+    sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default()
+}
+
+fn first_word(sql: &str) -> String {
+    word(skip_comments(sql)).to_ascii_uppercase()
+}
+
+/// What a `USE` statement switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// `USE ROLE`, `USE SECONDARY ROLES`: what the session may reach changes, not where it is.
+    Role,
+    /// `USE WAREHOUSE`: neither.
+    Warehouse,
+    /// `USE DATABASE`, `USE SCHEMA`, `USE <name>`: the session moves.
+    Place,
+}
+
+fn use_kind(sql: &str) -> Option<Use> {
+    let sql = skip_comments(sql);
+    let first = word(sql);
+    if !first.eq_ignore_ascii_case("USE") {
+        return None;
+    }
+    let rest = skip_comments(&sql[first.len()..]);
+    // `USE "ROLE"` is a database of that name.
+    Some(match word(rest).to_ascii_uppercase().as_str() {
+        "ROLE" | "SECONDARY" => Use::Role,
+        "WAREHOUSE" => Use::Warehouse,
+        _ => Use::Place,
+    })
 }
 
 /// Whether `sql` may change data or objects (a read-only data source refuses it).
@@ -657,17 +692,33 @@ impl SnowflakePool {
             () = self.closed.cancelled() => return Err(closed()),
             turn = self.lane().turn.lock() => turn,
         };
+        let switch = use_kind(sql);
         // A `USE` needs no schema to run in, and may be what makes the schema reachable. Ending a
         // transaction needs none either, and must not fail because the schema is gone meanwhile.
-        let context = match first_word(sql).as_str() {
-            "USE" | "COMMIT" | "ROLLBACK" => None,
+        let first = first_word(sql);
+        let context = match first.as_str() {
+            "USE" => {
+                // The role being left may use this schema and the next one may not: the session
+                // goes there first, and stays there, as a session of its own would. Refused: the
+                // new role may be the one that can.
+                if switch == Some(Use::Role)
+                    && let Err(error) = self.enter(schema, cancel).await
+                    && error.kind != ErrorKind::InvalidInput
+                {
+                    return Err(error);
+                }
+                None
+            }
+            "COMMIT" | "ROLLBACK" => None,
             _ => {
                 self.enter(schema, cancel).await?;
                 self.context(schema)
             }
         };
-        // These can move the session to another database or schema.
-        let moves = matches!(first_word(sql).as_str(), "USE" | "CALL" | "EXECUTE");
+        // These can move the session to another database or schema. A role or a warehouse does
+        // not: the schema is not asked for again, which the new role may not be allowed to use
+        // while its statements name what they read in full.
+        let moves = switch == Some(Use::Place) || matches!(first.as_str(), "CALL" | "EXECUTE");
         let result = self.statement(sql, skip, max_rows, Lost::Enter(context.as_deref()), cancel).await;
         if moves {
             *self.lane().context.lock() = None;
@@ -675,18 +726,45 @@ impl SnowflakePool {
         result.map_err(|error| explain_use(sql, error))
     }
 
+    /// A statement about the session itself (its role, its warehouse): it runs wherever the
+    /// session is and leaves it there, so the session's role need not be allowed to use this
+    /// target's schema.
+    pub(crate) async fn execute_here(
+        &self,
+        sql: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        let _turn = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(IdeError::cancelled()),
+            () = self.closed.cancelled() => return Err(closed()),
+            turn = self.lane().turn.lock() => turn,
+        };
+        self.statement(sql, 0, max_rows, Lost::Enter(None), cancel).await
+    }
+
     /// Puts the session under this target's database and `schema` when it is not there already.
     async fn enter(&self, schema: Option<&str>, cancel: &CancellationToken) -> IdeResult<()> {
         if let Some(wanted) = self.context(schema)
             && self.lane().context.lock().as_deref() != Some(wanted.as_str())
         {
-            *self.lane().context.lock() = None;
             // Refused (the session's role may not use this database or schema): the statement
             // does not run, since the session is still wherever it was, which may be another
             // target's database. Tried again with the next statement.
             if let Err(error) = self.statement(&wanted, 0, 0, Lost::Enter(None), cancel).await {
+                // Snowflake's own refusal leaves the session where it was known to be; after
+                // anything else (cancelled, the session lost) it may be anywhere.
+                if error.kind != ErrorKind::InvalidInput {
+                    *self.lane().context.lock() = None;
+                }
+                let hint = if error.kind == ErrorKind::InvalidInput {
+                    "\nChoose a schema the current role can use, or switch roles."
+                } else {
+                    ""
+                };
                 return Err(IdeError {
-                    message: format!("{wanted} failed, so the statement was not run: {}", error.message),
+                    message: format!("{wanted} failed, so the statement was not run: {}{hint}", error.message),
                     ..error
                 });
             }

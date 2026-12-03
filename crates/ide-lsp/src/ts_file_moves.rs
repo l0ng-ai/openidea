@@ -87,9 +87,55 @@ pub(crate) fn file_references(result: &Value) -> Vec<ide_core::Location> {
         .collect()
 }
 
+/// The `typescript.tsserverRequest` arguments asking where the selection of vtsls' Move to File
+/// command (`_typescript.moveToFileRefactoring` with `[action, uri, range]`, run with the target
+/// file appended) can go.
+pub(crate) fn move_to_file_suggestions_request(file: &std::path::Path, arguments: &[Value]) -> Option<Value> {
+    let range: lsp_types::Range = serde_json::from_value(arguments.get(2)?.clone()).ok()?;
+    // tsserver: 1-based lines and UTF-16 offsets; vtsls speaks UTF-16.
+    Some(json!({
+        "command": COMMAND,
+        "arguments": ["getMoveToRefactoringFileSuggestions", {
+            "file": file,
+            "startLine": range.start.line + 1,
+            "startOffset": range.start.character + 1,
+            "endLine": range.end.line + 1,
+            "endOffset": range.end.character + 1,
+        }],
+    }))
+}
+
+/// The files tsserver suggests in its `getMoveToRefactoringFileSuggestions` answer.
+pub(crate) fn move_to_file_suggestions(result: &Value) -> Vec<PathBuf> {
+    let body = result.get("body").unwrap_or(result);
+    serde_json::from_value(body.get("files").cloned().unwrap_or_default()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_tsserver_where_the_move_to_file_selection_can_go() {
+        let action = json!({ "name": "Move to file", "kind": "refactor.move.file" });
+        let range = json!({ "start": { "line": 6, "character": 16 }, "end": { "line": 8, "character": 1 } });
+        let request = move_to_file_suggestions_request(
+            std::path::Path::new("/p/src/util.ts"),
+            &[action.clone(), json!("file:///p/src/util.ts"), range],
+        )
+        .unwrap();
+        assert_eq!(
+            request["arguments"],
+            json!(["getMoveToRefactoringFileSuggestions", {
+                "file": "/p/src/util.ts", "startLine": 7, "startOffset": 17, "endLine": 9, "endOffset": 2,
+            }])
+        );
+        assert!(move_to_file_suggestions_request(std::path::Path::new("/p/a.ts"), &[action]).is_none());
+        let answer =
+            json!({ "success": true, "body": { "newFileName": "/p/src/greet.ts", "files": ["/p/src/app.ts"] } });
+        assert_eq!(move_to_file_suggestions(&answer), vec![PathBuf::from("/p/src/app.ts")]);
+        assert!(move_to_file_suggestions(&json!({ "success": false })).is_empty());
+    }
 
     #[test]
     fn converts_tsserver_file_references() {

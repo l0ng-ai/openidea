@@ -3,7 +3,7 @@ use crate::plugin_point::PluginLanguages;
 use ide_core::settings::{FileSettings, FileTypeAssociation};
 use ide_core::{IdeError, IdeResult, LanguageId};
 use parking_lot::RwLock;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +14,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("astro", include_str!("../../../languages/astro.toml")),
     ("axaml", include_str!("../../../languages/axaml.toml")),
     ("bat", include_str!("../../../languages/bat.toml")),
+    ("blade", include_str!("../../../languages/blade.toml")),
     ("c", include_str!("../../../languages/c.toml")),
     ("clojure", include_str!("../../../languages/clojure.toml")),
     ("cmake", include_str!("../../../languages/cmake.toml")),
@@ -31,6 +32,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("erlang", include_str!("../../../languages/erlang.toml")),
     ("freemarker", include_str!("../../../languages/freemarker.toml")),
     ("fsharp", include_str!("../../../languages/fsharp.toml")),
+    ("fsharp-signature", include_str!("../../../languages/fsharp-signature.toml")),
     ("gitattributes", include_str!("../../../languages/gitattributes.toml")),
     ("gdscript", include_str!("../../../languages/gdscript.toml")),
     ("gdshader", include_str!("../../../languages/gdshader.toml")),
@@ -50,6 +52,8 @@ const BUILTIN: &[(&str, &str)] = &[
     ("ignore", include_str!("../../../languages/ignore.toml")),
     ("ini", include_str!("../../../languages/ini.toml")),
     ("java", include_str!("../../../languages/java.toml")),
+    ("jinja", include_str!("../../../languages/jinja.toml")),
+    ("jinja-html", include_str!("../../../languages/jinja-html.toml")),
     ("javascript", include_str!("../../../languages/javascript.toml")),
     ("javascriptreact", include_str!("../../../languages/javascriptreact.toml")),
     ("json", include_str!("../../../languages/json.toml")),
@@ -78,6 +82,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("proto", include_str!("../../../languages/proto.toml")),
     ("python", include_str!("../../../languages/python.toml")),
     ("r", include_str!("../../../languages/r.toml")),
+    ("razor", include_str!("../../../languages/razor.toml")),
     ("restructuredtext", include_str!("../../../languages/restructuredtext.toml")),
     ("ruby", include_str!("../../../languages/ruby.toml")),
     ("rust", include_str!("../../../languages/rust.toml")),
@@ -88,14 +93,17 @@ const BUILTIN: &[(&str, &str)] = &[
     ("slint", include_str!("../../../languages/slint.toml")),
     ("sql", include_str!("../../../languages/sql.toml")),
     ("svelte", include_str!("../../../languages/svelte.toml")),
+    ("strings", include_str!("../../../languages/strings.toml")),
     ("swift", include_str!("../../../languages/swift.toml")),
     ("terraform", include_str!("../../../languages/terraform.toml")),
     ("terraform-vars", include_str!("../../../languages/terraform-vars.toml")),
     ("toml", include_str!("../../../languages/toml.toml")),
+    ("twig", include_str!("../../../languages/twig.toml")),
     ("typescript", include_str!("../../../languages/typescript.toml")),
     ("typescriptreact", include_str!("../../../languages/typescriptreact.toml")),
     ("typst", include_str!("../../../languages/typst.toml")),
     ("vue", include_str!("../../../languages/vue.toml")),
+    ("xcconfig", include_str!("../../../languages/xcconfig.toml")),
     ("xml", include_str!("../../../languages/xml.toml")),
     ("yaml", include_str!("../../../languages/yaml.toml")),
     ("zig", include_str!("../../../languages/zig.toml")),
@@ -155,6 +163,8 @@ struct Tables {
     hashbangs: Vec<(String, usize)>,
     first_line: Vec<(regex_lite::Regex, usize)>,
     overrides: HashMap<PathBuf, usize>,
+    /// Extensions the user's File Types associate.
+    user_exts: HashSet<String>,
 }
 
 /// How a file name pattern is looked up.
@@ -211,6 +221,7 @@ impl Tables {
             for pattern in assoc.patterns.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
                 match classify(pattern) {
                     Pattern::Ext(ext) => {
+                        t.user_exts.insert(ext.clone());
                         t.by_ext.insert(ext, i);
                     }
                     Pattern::Name(name) => {
@@ -368,6 +379,19 @@ impl LanguageRegistry {
         self.state().languages.iter().find(|l| &l.id == id).cloned()
     }
 
+    /// The `languageId` the server named `server` is told for a `language`
+    /// document: its `language-id` there, else the language's own id.
+    pub fn server_language_id(&self, language: &LanguageId, server: &str) -> String {
+        let state = self.state();
+        state
+            .languages
+            .iter()
+            .find(|l| &l.id == language)
+            .and_then(|l| l.language_servers.iter().find(|s| s.name == server))
+            .and_then(|s| s.language_id.clone())
+            .unwrap_or_else(|| language.as_str().to_owned())
+    }
+
     /// The `framework-ui-modes` mode of a `language` file at `path`: the first
     /// whose root marker is in a directory above it, up to `project_root` (any
     /// directory without one: loose files). `None` keeps the language's own
@@ -387,13 +411,24 @@ impl LanguageRegistry {
     pub fn is_framework_marker(&self, path: &Path) -> bool {
         let state = self.state();
         let modes = state.languages.iter().flat_map(|l| &l.framework_ui_modes).map(|f| &f.root_markers);
-        let files = state.languages.iter().flat_map(|l| &l.framework_files).map(|f| &f.root_markers);
+        let files = state.languages.iter().flat_map(|l| &l.framework_files);
+        let files = files.flat_map(|f| [&f.root_markers, &f.exclude_markers]);
         modes.chain(files).flatten().any(|m| crate::markers::is_marker_path(path, m))
+    }
+
+    /// Editing `path` in place can change a file's language: a `framework-files` marker
+    /// that reads its content (`requirements*.txt::flask`).
+    pub fn is_content_marker(&self, path: &Path) -> bool {
+        let state = self.state();
+        let files = state.languages.iter().flat_map(|l| &l.framework_files);
+        files
+            .flat_map(|f| f.root_markers.iter().chain(&f.exclude_markers))
+            .any(|m| m.contains("::") && crate::markers::is_marker_path(path, m))
     }
 
     /// Detects by Override File Type, exact file name, then file-name pattern
     /// (`Dockerfile.*`), then extension (longest compound first, e.g. `d.ts`),
-    /// then hashbang / first line; falls back to plaintext. The user's patterns
+    /// then hashbang / first line and toolchain headers; falls back to plaintext. The user's patterns
     /// win over the definitions'.
     pub fn detect(&self, path: &Path, first_line: Option<&str>) -> LanguageId {
         let state = self.state();
@@ -410,10 +445,15 @@ impl LanguageRegistry {
         if let Some((_, i)) = t.name_globs.iter().find(|(p, _)| wildcard_match(p, file_name)) {
             return languages[*i].id.clone();
         }
+        let user_ext = file_name
+            .to_ascii_lowercase()
+            .match_indices('.')
+            .any(|(dot, _)| t.user_exts.contains(&file_name[dot + 1..].to_ascii_lowercase()));
         let framework_language = |root_marker_in_parent| {
             languages.iter().find(|l| {
                 l.framework_files
                     .iter()
+                    .filter(|f| !(user_ext && is_nearest(f)))
                     .any(|f| f.root_marker_in_parent == root_marker_in_parent && is_framework_file(f, path))
             })
         };
@@ -436,8 +476,27 @@ impl LanguageRegistry {
                 return languages[*i].id.clone();
             }
         }
+        if is_cpp_toolchain_header(path, file_name)
+            && let Some(cpp) = languages.iter().find(|l| l.id.as_str() == "cpp")
+        {
+            return cpp.id.clone();
+        }
         LanguageId::plain_text()
     }
+}
+
+fn is_cpp_toolchain_header(path: &Path, name: &str) -> bool {
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+        return false;
+    }
+    let named = |dir: &Path, expected: &str| {
+        dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    };
+    path.ancestors().skip(1).any(|dir| {
+        // libstdc++ and libc++ use include/c++; MSVC uses MSVC/<version>/include.
+        (named(dir, "c++") && dir.parent().is_some_and(|parent| named(parent, "include")))
+            || (named(dir, "include") && dir.parent().and_then(Path::parent).is_some_and(|p| named(p, "MSVC")))
+    })
 }
 
 /// `path` has a listed extension and lies under a matching folder with a root marker.
@@ -452,9 +511,33 @@ fn is_framework_file(files: &crate::FrameworkFiles, path: &Path) -> bool {
         folders
             .filter_map(Path::parent)
             .any(|parent| crate::marked_root(Some(parent), parent, &files.root_markers).is_some())
+    } else if is_nearest(files) {
+        folders.next().is_some_and(|folder| nearest_declares(files, folder))
     } else {
         folders.next().is_some_and(|folder| crate::marked_root(None, folder, &files.root_markers).is_some())
     }
+}
+
+fn is_nearest(files: &crate::FrameworkFiles) -> bool {
+    !files.exclude_markers.is_empty() || !files.stop_markers.is_empty()
+}
+
+/// The nearest directory from `folder` up with an exclude, root or stop marker has a root marker.
+fn nearest_declares(files: &crate::FrameworkFiles, folder: &Path) -> bool {
+    let home = std::env::home_dir();
+    let has = |dir: &Path, markers: &[String]| markers.iter().any(|m| crate::markers::has_marker(dir, m));
+    for dir in folder.ancestors().take_while(|dir| Some(*dir) != home.as_deref()) {
+        if has(dir, &files.exclude_markers) {
+            return false;
+        }
+        if has(dir, &files.root_markers) {
+            return true;
+        }
+        if has(dir, &files.stop_markers) {
+            return false;
+        }
+    }
+    false
 }
 
 /// `*` matches any (possibly empty) run of characters, `?` exactly one; everything else is literal.
@@ -506,6 +589,7 @@ mod tests {
         "Java",
         "JavaScript",
         "Jinja",
+        "Jinja HTML",
         "JSON",
         "JSX",
         "LESS",
@@ -648,7 +732,10 @@ mod tests {
         "Angular TypeScript",
         "Thymeleaf",
         "ERB",
+        "Blade",
+        "Twig",
         "JSP",
+        "Razor",
         "FreeMarker",
         "Astro",
         "GoMod",
@@ -660,6 +747,23 @@ mod tests {
 
     fn detect(reg: &LanguageRegistry, path: &str) -> String {
         reg.detect(Path::new(path), None).0
+    }
+
+    /// The .NET files get their SchemaStore schemas in the JSON server (#7729).
+    #[test]
+    fn dotnet_json_files_have_schemas() {
+        let registry = LanguageRegistry::load(None).unwrap();
+        for (path, url) in [
+            ("app/global.json", "https://json.schemastore.org/global.json"),
+            ("app/Properties/launchSettings.json", "https://json.schemastore.org/launchsettings.json"),
+        ] {
+            let language = registry.detect(Path::new(path), None);
+            let config = registry.get(&language).unwrap();
+            let settings = config.language_servers[0].settings.as_ref().unwrap();
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+            let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == name);
+            assert_eq!(schema.unwrap()["url"], url, "{path}");
+        }
     }
 
     #[test]
@@ -685,6 +789,74 @@ mod tests {
         assert_eq!(reg.get(&LanguageId::new("bat")).unwrap().line_comment.as_deref(), Some("@REM"));
         let rust = reg.get(&LanguageId::new("rust")).unwrap();
         assert_eq!(rust.language_servers[0].name, "rust-analyzer");
+    }
+
+    #[test]
+    fn detects_extensionless_cpp_toolchain_headers() {
+        let reg = reg();
+        for path in [
+            "/usr/include/c++/13/vector",
+            "/sdk/usr/include/c++/v1/__algorithm/copy",
+            "C:/Program Files/LLVM/include/c++/v1/iostream",
+            "C:/Program Files/Microsoft Visual Studio/VC/Tools/MSVC/14.40.33807/include/vector",
+        ] {
+            assert_eq!(detect(&reg, path), "cpp", "{path}");
+        }
+        assert_eq!(detect(&reg, "/project/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/project/include/vector"), "plaintext");
+        assert_eq!(detect(&reg, "/usr/include/c++/13/README"), "plaintext");
+    }
+
+    #[test]
+    fn detects_cpp_header_signatures_outside_toolchain_trees() {
+        let reg = reg();
+        for line in [
+            "// <vector> -*- C++ -*-",
+            "// The -*- C++ -*- standard stream header.",
+            "/* -*- mode: c++; tab-width: 4 -*- */",
+            "// vector standard header",
+            "// cstdint standard header (core)",
+        ] {
+            assert_eq!(reg.detect(Path::new("/copied/headers/vector"), Some(line)).as_str(), "cpp", "{line}");
+        }
+
+        for line in [
+            "// -*- C -*-",
+            "// -*- Objective-C++ -*-",
+            "Emacs uses -*- C++ -*- mode markers.",
+            "// vector internal header",
+            "1.2.3",
+        ] {
+            assert_eq!(reg.detect(Path::new("/project/include/vector"), Some(line)).as_str(), "plaintext", "{line}");
+        }
+
+        assert_eq!(reg.detect(Path::new("/usr/include/c++/13/vector"), Some("/* Copyright */")).as_str(), "cpp");
+        assert_eq!(
+            reg.detect(Path::new("/usr/include/c++/13/vector"), Some("#!/usr/bin/env python3")).as_str(),
+            "python"
+        );
+        assert_eq!(reg.detect(Path::new("compat.h"), Some("// -*- C++ -*-")).as_str(), "c");
+    }
+
+    #[test]
+    fn razor_shares_the_csharp_roslyn_server() {
+        let reg = reg();
+        let razor = reg.get(&LanguageId::new("razor")).unwrap();
+        assert_eq!(razor.ui_mode.as_deref(), Some("Razor"));
+        assert_eq!(razor.block_comment, Some(("@*".to_owned(), "*@".to_owned())));
+        assert!(razor.debugger.is_some(), "breakpoints go into views");
+        // One instance per project serves both: the server keys instances by name and root,
+        // and the first file opened decides its configuration.
+        let csharp = reg.get(&LanguageId::new("csharp")).unwrap();
+        let roslyn = |cfg: &crate::LanguageConfig| {
+            cfg.language_servers.iter().find(|s| s.name == "roslyn-language-server").cloned().unwrap()
+        };
+        let (a, b) = (roslyn(&razor), roslyn(&csharp));
+        assert_eq!(
+            (&a.command, &a.args, &a.root_markers, &a.settings),
+            (&b.command, &b.args, &b.root_markers, &b.settings)
+        );
+        assert!(!razor.language_servers.iter().any(|s| s.name == "csharp-ls"), "csharp-ls has no Razor");
     }
 
     #[test]
@@ -720,6 +892,21 @@ mod tests {
             let expected: Vec<(&str, bool)> = servers.iter().enumerate().map(|(i, name)| (*name, i > 0)).collect();
             assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn java_analyzer_does_not_fill_empty_files() {
+        let reg = reg();
+        let java = reg.get(&LanguageId::new("java")).unwrap();
+        let analyzer = java.language_servers.iter().find(|s| s.name == "java-analyzer").unwrap();
+        assert_eq!(
+            analyzer
+                .initialization_options
+                .as_ref()
+                .and_then(|v| v.get("newFileTemplate"))
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
     }
 
     #[test]
@@ -855,6 +1042,23 @@ mod tests {
     }
 
     #[test]
+    fn sourcekit_lsp_serves_xcode_projects() {
+        let reg = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["App/App.xcodeproj", "Suite/Suite.xcworkspace", "Bsp/.bsp", "Plain/Sources"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let cfg = reg.get(&LanguageId::new("swift")).unwrap();
+        let sourcekit = cfg.language_servers.iter().find(|s| s.name == "sourcekit-lsp").unwrap();
+        let served = |file: &str| crate::marked_root(Some(root), &root.join(file), &sourcekit.root_markers);
+        assert_eq!(served("App/Sources/View.swift"), Some(root.join("App")));
+        assert_eq!(served("Suite/Sources/View.swift"), Some(root.join("Suite")));
+        assert_eq!(served("Bsp/View.swift"), Some(root.join("Bsp")));
+        assert_eq!(served("Plain/Sources/View.swift"), None);
+    }
+
+    #[test]
     fn stylelint_serves_style_sheets_only_below_its_config() {
         let reg = reg();
         let tmp = tempfile::tempdir().unwrap();
@@ -887,7 +1091,10 @@ mod tests {
         let cfg = reg.get(&LanguageId::new("php")).unwrap();
         let names: Vec<&str> = cfg.language_servers.iter().map(|s| s.name.as_str()).collect();
         // After the fallback: hover, rename and symbols stay with Intelephense.
-        assert_eq!(names, ["intelephense", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        assert_eq!(names, ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls", "laravel-lsp"]);
+        let phpantom = &cfg.language_servers[1];
+        assert!(phpantom.fallback && phpantom.args.is_empty());
+        assert_eq!(phpantom.command, "phpantom_lsp");
         // Phoxite answers the Laravel strings itself.
         let phoxite = cfg.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
         assert!(phoxite.fallback && phoxite.replaces == ["laravel-lsp"]);
@@ -911,6 +1118,60 @@ mod tests {
         let served = |file: &str| crate::marked_root(Some(root), &root.join(file), &lsp.root_markers);
         assert_eq!(served("shop/app/Models/Order.php"), Some(root.join("shop")));
         assert_eq!(served("lib/src/Parser.php"), None);
+    }
+
+    #[test]
+    fn a_blade_view_is_served_by_the_php_servers_which_know_it_as_php() {
+        let reg = reg();
+        let (php, blade) = (LanguageId::new("php"), LanguageId::new("blade"));
+        let detect = |path: &str| reg.detect(Path::new(path), None);
+        assert_eq!(detect("resources/views/orders/show.blade.php"), blade);
+        assert_eq!(detect("resources/views/orders/SHOW.BLADE.PHP"), blade);
+        assert_eq!(detect("app/Models/Blade.php"), php);
+        // The same servers, defined the same way, so each runs once for both languages.
+        let strip = |language: &LanguageId| -> Vec<crate::LanguageServerConfig> {
+            let mut servers = reg.get(language).unwrap().language_servers;
+            for server in &mut servers {
+                server.language_id = None;
+                server.install_hint = None;
+            }
+            servers
+        };
+        assert_eq!(strip(&blade), strip(&php));
+        for server in reg.get(&blade).unwrap().language_servers {
+            // Phoxite has Blade support of its own; the others read the view as PHP, as before.
+            let told = if server.name == "phoxite" { "blade" } else { "php" };
+            assert_eq!(reg.server_language_id(&blade, &server.name), told, "{}", server.name);
+            assert_eq!(reg.server_language_id(&php, &server.name), "php", "{}", server.name);
+        }
+        assert_eq!(reg.server_language_id(&blade, "a-server-of-the-user"), "blade");
+    }
+
+    #[test]
+    fn phoxite_reads_templates_env_and_translation_files_where_it_serves_php() {
+        let reg = reg();
+        let php = reg.get(&LanguageId::new("php")).unwrap();
+        let of_php = php.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
+        for (language, files) in [("twig", &[][..]), ("dotenv", &[][..]), ("json", &["**/lang/**/*.json"][..])] {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            let phoxite = cfg.language_servers.iter().find(|s| s.name == "phoxite").unwrap();
+            assert_eq!(phoxite.joins.as_deref(), Some("php"), "{language}");
+            assert_eq!(phoxite.files, files, "{language}");
+            // The same program and roots as PHP's, so one process serves them all.
+            assert_eq!(
+                (&phoxite.command, &phoxite.args, &phoxite.root_markers),
+                (&of_php.command, &of_php.args, &of_php.root_markers),
+                "{language}"
+            );
+            assert_eq!(reg.server_language_id(&cfg.id, "phoxite"), language);
+        }
+        // No other language starts a PHP server.
+        for lang in reg.all() {
+            for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
+                assert_eq!((server.name.as_str(), server.joins.as_deref()), ("phoxite", Some("php")), "{}", lang.id);
+            }
+        }
+        assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
     }
 
     #[test]
@@ -1009,6 +1270,77 @@ mod tests {
         assert_eq!(detect("site/templates/index.html"), "html");
         assert_eq!(detect("page.djhtml"), "django-html");
         assert!(reg.is_framework_marker(&root.join("src/manage.py")));
+    }
+
+    #[test]
+    fn html_in_templates_of_a_jinja_project_is_jinja_html() {
+        let registry = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let detect = |rel: &str| registry.detect(&root.join(rel), None).as_str().to_owned();
+        for dir in ["web/app/templates/auth", "web/static", "other/templates", "site/templates"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        assert_eq!(detect("web/app/templates/index.html"), "html");
+        std::fs::write(root.join("web/pyproject.toml"), "[project]\ndependencies = [\"flask>=3\"]\n").unwrap();
+        assert!(registry.is_framework_marker(&root.join("web/pyproject.toml")));
+        assert_eq!(detect("web/app/templates/index.html"), "jinja-html");
+        assert_eq!(detect("web/app/templates/auth/login.HTML"), "jinja-html");
+        // Only HTML under `templates`, only below the project that declares the package.
+        assert_eq!(detect("web/static/index.html"), "html");
+        assert_eq!(detect("web/app/templates/mail.txt"), "plaintext");
+        assert_eq!(detect("other/templates/index.html"), "html");
+        assert!(registry.is_content_marker(&root.join("web/pyproject.toml")));
+        assert!(!registry.is_content_marker(&root.join("web/manage.py")));
+        // `.htm` is left alone, as by Django's rule.
+        assert_eq!(detect("web/app/templates/old.htm"), "html");
+        // A Django project, with or without manage.py above, keeps its templates.
+        std::fs::write(root.join("site/requirements.txt"), "django\njinja2\n").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "html");
+        std::fs::write(root.join("site/manage.py"), "").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "django-html");
+        assert_eq!(detect("site/templates/old.htm"), "html");
+    }
+
+    #[test]
+    fn jinja_rule_stops_at_the_nearest_project() {
+        let registry = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let detect = |rel: &str| registry.detect(&root.join(rel), None).as_str().to_owned();
+        for dir in ["web/src/templates", "lib/templates", "repo/.git", "repo/templates", "api/templates"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::fs::write(root.join("requirements.txt"), "fastapi\n").unwrap();
+        assert_eq!(detect("api/templates/a.html"), "jinja-html");
+        // An Angular or other JavaScript package, and another repository, are not the Python project.
+        std::fs::write(root.join("web/package.json"), "{}").unwrap();
+        assert_eq!(detect("web/src/templates/x.component.html"), "html");
+        assert_eq!(detect("repo/templates/a.html"), "html");
+        // A nearer Django declaration (a reusable app) wins over the root's.
+        std::fs::write(root.join("lib/pyproject.toml"), "[project]\ndependencies = [\"django\", \"jinja2\"]\n")
+            .unwrap();
+        assert_eq!(detect("lib/templates/a.html"), "html");
+        // The user's association of the extension wins.
+        let mut types = FileTypes::default();
+        types.associations.insert("django-html".into(), assoc(&["*.html"], &[], &[]));
+        registry.set_file_types(types);
+        assert_eq!(detect("api/templates/a.html"), "django-html");
+    }
+
+    #[test]
+    fn jinja_templates_are_html_only_by_inner_extension() {
+        let reg = reg();
+        let detect = |file: &str| reg.detect(Path::new(file), None).as_str().to_owned();
+        assert_eq!(detect("templates/base.jinja"), "jinja");
+        assert_eq!(detect("roles/web/templates/nginx.conf.J2"), "jinja");
+        assert_eq!(detect("templates/values.yaml.j2"), "jinja");
+        assert_eq!(detect("templates/page.html.jinja2"), "jinja-html");
+        assert_eq!(detect("templates/page.HTML.j2"), "jinja-html");
+        assert_eq!(detect("templates/mail.htm.jinja"), "jinja-html");
+        // The HTML and Tailwind servers only serve the HTML ones.
+        let servers = |id: &str| reg.get(&LanguageId::new(id)).unwrap().language_servers.len();
+        assert_eq!((servers("jinja"), servers("jinja-html")), (0, 2));
     }
 
     #[test]
@@ -1240,14 +1572,23 @@ mod tests {
             ("x.cc", "cpp"),
             ("blink.ino", "arduino"),
             ("P.cs", "csharp"),
+            ("Views/Home/Index.cshtml", "razor"),
+            ("Components/Pages/Counter.razor", "razor"),
             ("V.swift", "swift"),
             ("AppDelegate.m", "objective-c"),
+            ("App.entitlements", "xml"),
+            ("PrivacyInfo.xcprivacy", "xml"),
+            ("Localizable.xcstrings", "json"),
+            ("Debug.xcconfig", "xcconfig"),
+            ("en.lproj/Localizable.strings", "strings"),
             ("a.rb", "ruby"),
             ("Gemfile", "ruby"),
             ("show.html.erb", "erb"),
             ("index.ftl", "freemarker"),
             ("page.ftlh", "freemarker"),
             ("index.php", "php"),
+            ("resources/views/welcome.blade.php", "blade"),
+            ("templates/base.html.twig", "twig"),
             ("init.lua", "lua"),
             ("main.dart", "dart"),
             ("build.zig", "zig"),
@@ -1255,6 +1596,9 @@ mod tests {
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),
             ("a.mli", "ocaml.interface"),
+            ("Program.fs", "fsharp"),
+            ("build.fsx", "fsharp"),
+            ("Library.fsi", "fsharp.signature"),
             ("analysis.R", "r"),
             ("a.jl", "julia"),
             ("deploy.sh", "shellscript"),

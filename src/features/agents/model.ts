@@ -1,10 +1,12 @@
 /** Pure helpers: task grouping, entry updates, labels. */
-import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentStatus, AgentSubagentStatus, AgentTask, InterruptionReason } from "@/bindings";
 import { isIconName } from "@/ui/icons";
 
 export const SESSION_KIND = "agent-session";
 export const HOME_KIND = "agent-home";
 export const HOME_KEY = "agent:new";
+export const AUTOMATIONS_KIND = "agent-automations";
+export const AUTOMATIONS_KEY = "agent:automations";
 export const TOOL_WINDOW = "agents";
 /** MIME of a dragged agent task (a tree row or the docked conversation bar): the payload is the task id. */
 export const TASK_DRAG = "application/x-openidea-agent-task";
@@ -14,10 +16,16 @@ export const GROUP_DRAG = "application/x-openidea-agent-group";
 export const REGISTRY_PAGE = "agents.list";
 /** The Settings folder holding the agent pages. */
 export const AGENTS_GROUP = "Agents";
+/** Settings › Agents › Agent Plugins: composite agent bundles (skills, MCP, rules, hooks). */
+export const AGENT_PLUGINS_PAGE = "agents.plugins";
 /** Settings › Agents › MCP Connections. */
 export const MCP_PAGE = "agents.mcpServers";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */
 export const SKILLS_PAGE = "agents.skills";
+/** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */
+export const MEMORY_PAGE = "agents.memory";
+/** Settings › Agents › Automations: background scheduler, OS login service, misfire & worktree GC. */
+export const AUTOMATIONS_PAGE = "agents.automations";
 /** Settings › Agents › Command Rules. */
 export const POLICY_PAGE = "agents.policy";
 
@@ -80,43 +88,98 @@ export function providerIcon(provider: string): string {
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }
 
+export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+
+export const isInterrupted = (t: Pick<AgentTask, "status" | "interrupted"> | null | undefined) =>
+  t?.status === "ready" && !!t.interrupted;
+
+export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | null | undefined) =>
+  !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
+
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "ready" | "archived";
+  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
   label: string;
   tasks: AgentTask[];
 }
 
-/** Groups in attention order: what waits for the user comes first. */
+/** Groups in attention order: what waits for the user comes first; non-urgent automated runs sit in their own group. */
 const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["needsInput", "Needs Input", ["needsInput"]],
   ["failed", "Failed", ["failed"]],
   ["limited", "Usage Limit", ["limited"]],
   ["running", "Running", ["running", "starting"]],
+  ["interrupted", "Interrupted", []],
   ["ready", "Ready to Review", ["ready"]],
+  ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
 ];
 
-const ATTENTION_RANK = new Map<AgentStatus, number>(
-  GROUPS.flatMap(([, , members], rank) => members.map((status): [AgentStatus, number] => [status, rank])),
-);
-
-/** Where a task sits in the panel by status: what waits for the user comes first. */
-export const attentionRank = (status: AgentStatus) => ATTENTION_RANK.get(status) ?? GROUPS.length;
+const STATUS_RANK: Record<AgentStatus, number> = {
+  needsInput: 0,
+  failed: 1,
+  limited: 2,
+  running: 3,
+  starting: 3,
+  ready: 5,
+  archived: 6,
+};
 
 /** The group a status is shown in (`starting` runs). */
-export const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
+const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
   GROUPS.find(([, , members]) => members.includes(status))?.[0] ?? "ready";
 
-export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
-  const sorted = [...tasks].sort((a, b) => (b.updatedMs ?? 0) - (a.updatedMs ?? 0));
-  return GROUPS.map(([status, label, members]) => ({
-    status,
-    label,
-    tasks: sorted.filter((t) => members.includes(t.status)),
-  })).filter((g) => g.tasks.length > 0);
+/** Whether an automated task needs immediate attention and should escalate out of `Automations`. */
+export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
+  task.status === "needsInput" || task.status === "failed" || task.status === "limited";
+
+/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
+export const taskGroupStatus = (
+  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+): TaskGroup["status"] => {
+  if (task.status === "archived") return "archived";
+  if (task.automation && !isUrgentTask(task)) return "automated";
+  return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+};
+
+export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
+  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+
+/** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
+export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {
+  const auto = task.automation;
+  if (!auto) return task.title;
+  const prefix = `${auto.automationName} (#`;
+  if (task.title.startsWith(prefix) && task.title.endsWith(")")) {
+    const num = task.title.slice(prefix.length, -1);
+    if (num.length > 0 && /^\d+$/.test(num)) return auto.automationName;
+  }
+  return task.title;
 }
 
-export const isBusy = (s: AgentStatus) => s === "running" || s === "starting" || s === "needsInput";
+/** Active sections sort by creation time (newest first) so turns don't reshuffle rows. */
+export const compareTaskCreated = (a: AgentTask, b: AgentTask): number =>
+  (b.createdMs ?? b.updatedMs ?? 0) - (a.createdMs ?? a.updatedMs ?? 0) || (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
+
+/** Archived tasks sort by last update (newest first) so a just-archived task appears at the top. */
+export const compareTaskUpdated = (a: AgentTask, b: AgentTask): number =>
+  (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0);
+
+export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
+  const list = [...tasks];
+  return GROUPS.map(([status, label]) => ({
+    status,
+    label,
+    tasks: list
+      .filter((t) => taskGroupStatus(t) === status)
+      .sort(
+        status === "archived"
+          ? compareTaskUpdated
+          : status === "automated"
+            ? (a, b) => taskAttentionRank(a) - taskAttentionRank(b) || compareTaskUpdated(a, b)
+            : compareTaskCreated,
+      ),
+  })).filter((g) => g.tasks.length > 0);
+}
 
 /** Whether `task` runs outside the project root (its own worktree, or an imported subfolder). */
 export const hasTaskTerminal = (task: AgentTask, projectRoot?: string | null) =>
@@ -185,6 +248,55 @@ export function statusLabel(s: AgentStatus): string {
   }
 }
 
+export function taskStatusLabel(task: Pick<AgentTask, "status" | "interrupted" | "retry">): string {
+  if (isWaitingForNetwork(task)) return "Waiting for network";
+  if (isInterrupted(task)) return "Interrupted";
+  return statusLabel(task.status);
+}
+
+export function interruptionBannerText(reason: InterruptionReason, wasWaitingForInput = false): string {
+  if (wasWaitingForInput) return "Interrupted while waiting for your approval.";
+  switch (reason) {
+    case "windowClose":
+      return "Interrupted when the project window closed.";
+    case "quit":
+      return "Interrupted when OpenIDEA quit.";
+    case "restart":
+      return "Interrupted when OpenIDEA restarted.";
+    case "backendUpgrade":
+      return "Interrupted when the OpenIDEA backend upgraded.";
+    case "backendStop":
+      return "Interrupted when the OpenIDEA backend stopped.";
+    case "unexpectedExit":
+      return "Interrupted when OpenIDEA exited unexpectedly.";
+    case "cursorCapacity":
+      return "Cursor is still at capacity. Automatic retries have stopped.";
+    case "networkTimeout":
+      return "Paused after the network retry window expired.";
+  }
+}
+
+export function recoveryDividerLabel(reason: InterruptionReason): string {
+  switch (reason) {
+    case "windowClose":
+      return "Resumed after window close";
+    case "quit":
+      return "Resumed after OpenIDEA quit";
+    case "restart":
+      return "Resumed after OpenIDEA restart";
+    case "backendUpgrade":
+      return "Resumed after backend upgrade";
+    case "backendStop":
+      return "Resumed after backend stop";
+    case "unexpectedExit":
+      return "Resumed after unexpected exit";
+    case "cursorCapacity":
+      return "Retry after Cursor capacity limit";
+    case "networkTimeout":
+      return "Resumed after network drop";
+  }
+}
+
 /** Index of each turn-starting message in `entries`: its turn's number (messages steered into a running turn don't start one). */
 export function turnNumbers(entries: AgentEntry[]): Map<number, number> {
   const out = new Map<number, number>();
@@ -241,10 +353,25 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
+/** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
+export function canForkTask(task: AgentTask): boolean {
+  const { fork = false, rollback = false } = task.capabilities ?? {};
+  return task.status !== "archived" && fork && (!isBusy(task.status) || rollback);
+}
+
+/** Whether the task can be copied up to and including `turn` of its `turnCount` turns. */
+export function canForkAt(task: AgentTask, turn: number, turnCount: number): boolean {
+  if (!canForkTask(task)) return false;
+  const latest = turn === turnCount - 1;
+  // A running turn is the latest one: only the finished ones before it can be copied.
+  if (isBusy(task.status)) return !latest;
+  return !!task.capabilities?.rollback || latest;
+}
+
 export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, turnCount: number) {
   const idle = task.status !== "archived" && !isBusy(task.status) && !!reply;
   const latest = reply?.turn === turnCount - 1;
-  const { fork = false, rollback = false } = task.capabilities ?? {};
+  const { rollback = false } = task.capabilities ?? {};
   return {
     regenerate:
       idle &&
@@ -253,7 +380,7 @@ export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, t
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),
-    fork: idle && fork && (rollback || latest),
+    fork: !!reply && canForkAt(task, reply.turn, turnCount),
   };
 }
 

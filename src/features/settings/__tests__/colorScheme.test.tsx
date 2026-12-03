@@ -6,6 +6,7 @@ import { executeAction } from "@/platform/actions";
 import { CLEAR_COLOR, _setSchemeSource, resolvedAttribute } from "@/platform/colorScheme";
 import { setLocale } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
+import { usePlugins } from "@/features/plugins/store";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { languagePageId } from "../pages/editor/colorSchemeMeta";
 import { openSettings, stage, stagedValue, useSettingsDialog } from "../model/staging";
@@ -283,7 +284,7 @@ describe("Go scheme attributes", () => {
     expect(value("colorOverrides")).toEqual({
       dark: { packageReference: { foreground: "#139839" }, "go.packageReference": { bold: true } },
     });
-    expect(preview.style.getPropertyValue("--syn-namespace-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(preview.style.getPropertyValue("--syn-go-package-bold")).toBe("var(--fw-code-bold, 700)");
 
     act(() => fireEvent.click(screen.getByRole("button", { name: "Restore Defaults" })));
     expect(value("colorOverrides")).toEqual({});
@@ -306,6 +307,39 @@ describe("scheme attribute state", () => {
     expect(italic).not.toBeChecked();
     expect(preview.style.getPropertyValue("--syn-static-italic")).toBe("normal");
     expect(value("colorOverrides")).toEqual({ dark: { staticSymbol: { italic: false } } });
+  });
+
+  it("shows a followed plugin theme's comment style and saves clearing it (#7453)", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    const theme = {
+      id: "one",
+      name: "Plugin One",
+      kind: "dark" as const,
+      tokens: { "--syn-comment": "#5c6370", "--syn-comment-style": "italic" },
+    };
+    try {
+      act(() => {
+        usePlugins.setState({ activeTheme: { pluginId: "p", theme } });
+        stage("editor.colorScheme", "global", "editor.colorScheme", "theme-default");
+      });
+      expect(screen.getByText("Follows the IDE theme: currently Plugin One.")).toBeInTheDocument();
+      const preview = screen.getByLabelText("Color scheme preview");
+      expect(preview.style.getPropertyValue("--syn-comment-style")).toBe("italic");
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-italic"]')!));
+      expect(screen.getByRole("textbox", { name: "Foreground hex" })).toHaveValue("#5c6370");
+      const italic = screen.getByRole("checkbox", { name: "Italic" });
+      expect(italic).toBeChecked();
+      act(() => fireEvent.click(italic));
+      expect(value("colorOverrides")).toEqual({ dark: { lineComment: { italic: false } } });
+      expect(preview.style.getPropertyValue("--syn-comment-style")).toBe("normal");
+
+      // An explicitly chosen scheme replaces the plugin theme's colours, in the editor and here.
+      act(() => stage("editor.colorScheme", "global", "editor.colorScheme", "dark"));
+      expect(preview.style.getPropertyValue("--syn-comment")).not.toBe("#5c6370");
+    } finally {
+      usePlugins.setState({ activeTheme: null });
+      _setSchemeSource("");
+    }
   });
 
   it("shows the red-green colours the editor uses and the setting behind them (#3851)", () => {
@@ -518,5 +552,25 @@ describe("Git colors", () => {
     expect(bold).toBeEnabled();
     act(() => fireEvent.click(bold));
     expect(value("colorOverrides")).toEqual({ dark: { gitLocalBranch: { bold: true } } });
+  });
+});
+
+describe("language-scoped comment inheritance", () => {
+  it("reflects Language Defaults italic override on JavaScript and TypeScript comments", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    try {
+      act(() => {
+        stage("editor.colorScheme", "global", "editor.colorScheme", "light");
+        stage("editor.colorScheme", "global", "editor.colorOverrides", {
+          light: { lineComment: { italic: false } },
+        });
+      });
+      schemePage("editor.colorScheme.javascript-and-typescript");
+      const preview = screen.getByLabelText("Color scheme preview");
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-style"]')!));
+      expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    } finally {
+      _setSchemeSource("");
+    }
   });
 });

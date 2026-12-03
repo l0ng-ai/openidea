@@ -6,7 +6,12 @@ import { parentPath, splitList } from "../pages/runTargets";
 describe("Run Targets page", () => {
   it("is found by its fields", () => {
     expect(pageLabels("build.runTargets")).toEqual(
-      expect.arrayContaining(["SSH configuration", "Project folder on target", "Python interpreter"]),
+      expect.arrayContaining([
+        "SSH configuration",
+        "Project folder on target",
+        "Python interpreter",
+        "PHP interpreter",
+      ]),
     );
     expect(pageLabels("build.runTargets")).toEqual(
       expect.arrayContaining(["Docker connection", "Image", "Service", "Published ports"]),
@@ -25,6 +30,10 @@ describe("Run Targets page", () => {
       service: "web",
       ports: ["8000:8000"],
     });
+    expect(ssh!.php).toBe("");
+    expect(validateRunTargets([{ kind: "docker", id: "php", php: "/usr/local/bin/php8.3" }])[0]!.php).toBe(
+      "/usr/local/bin/php8.3",
+    );
     expect(validateRunTargets([{ kind: "kubernetes", id: "k" }])[0]!.kind).toBe("ssh");
   });
 

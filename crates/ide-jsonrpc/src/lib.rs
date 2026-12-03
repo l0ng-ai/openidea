@@ -218,6 +218,11 @@ pub trait Handler: Send + Sync + 'static {
     /// Respond to a server→client request (e.g. `workspace/configuration`).
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)>;
 
+    /// Whether wire traces may include message bodies on this connection.
+    fn trace_payloads(&self) -> bool {
+        true
+    }
+
     /// [`on_request`](Self::on_request) for handlers whose errors carry `data`.
     fn on_request_with_data(&self, method: &str, params: Value) -> Result<Value, (i64, String, Option<Value>)> {
         self.on_request(method, params).map_err(|(code, message)| (code, message, None))
@@ -259,6 +264,7 @@ struct Inner {
     out: mpsc::UnboundedSender<Outgoing>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
+    trace_payloads: bool,
     /// Set once the transport is gone; new requests fail fast.
     transport_closed: AtomicBool,
     /// `None` while open; `Some(exit code)` once fully closed.
@@ -274,12 +280,20 @@ struct Inner {
 }
 
 impl Inner {
+    fn trace_message(&self, direction: &str, body: &[u8]) {
+        if self.trace_payloads {
+            tracing::trace!(target: "ide_jsonrpc::wire", "{direction} {}", String::from_utf8_lossy(body));
+        } else {
+            tracing::trace!(target: "ide_jsonrpc::wire", "{direction} {} bytes", body.len());
+        }
+    }
+
     fn send_value(&self, value: &Value) -> Result<(), RpcError> {
         if self.transport_closed.load(Ordering::Acquire) {
             return Err(RpcError::Closed);
         }
         let body = serde_json::to_vec(value).map_err(|e| RpcError::Protocol(e.to_string()))?;
-        tracing::trace!(target: "ide_jsonrpc::wire", "--> {}", String::from_utf8_lossy(&body));
+        self.trace_message("-->", &body);
         self.out.send(Outgoing::Message(body)).map_err(|_| RpcError::Closed)
     }
 
@@ -369,14 +383,20 @@ pub fn resolve_spawn_program(command: &str, env: &[(String, String)]) -> std::pa
     if path.components().count() > 1 || path.is_absolute() {
         return path.to_path_buf();
     }
-    let search = env
+    if let Some(found) = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-        .map(|(_, v)| std::ffi::OsString::from(v))
-        .or_else(|| ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v))
-        .or_else(|| ide_core::process::host_var_os("PATH"))
-        .unwrap_or_default();
-    ide_core::process::find_executable(command, &search).unwrap_or_else(|| path.to_path_buf())
+        .and_then(|(_, v)| ide_core::process::find_executable(command, std::ffi::OsStr::new(v)))
+    {
+        return found;
+    }
+    if let Some(shell_path) = ide_core::process::shell_env().find(|(k, _)| k == "PATH").map(|(_, v)| v)
+        && let Some(found) = ide_core::process::find_executable(command, &shell_path)
+    {
+        return found;
+    }
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path())
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 impl Peer {
@@ -545,6 +565,7 @@ impl Peer {
             out: out_tx,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
+            trace_payloads: handler.trace_payloads(),
             transport_closed: AtomicBool::new(false),
             closed,
             kill: CancellationToken::new(),
@@ -835,7 +856,7 @@ async fn handle_request(
 }
 
 fn dispatch(inner: &Arc<Inner>, handler: &dyn Handler, notif_tx: &std::sync::mpsc::Sender<Incoming>, body: &[u8]) {
-    tracing::trace!(target: "ide_jsonrpc::wire", "<-- {}", String::from_utf8_lossy(body));
+    inner.trace_message("<--", body);
     let mut msg: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
@@ -865,7 +886,11 @@ fn dispatch(inner: &Arc<Inner>, handler: &dyn Handler, notif_tx: &std::sync::mps
         None => {
             let Some(id) = id.as_ref().and_then(parse_id) else {
                 if let Some(err) = obj.get("error") {
-                    tracing::warn!("jsonrpc: error response without id: {err}");
+                    if inner.trace_payloads {
+                        tracing::warn!("jsonrpc: error response without id: {err}");
+                    } else {
+                        tracing::warn!("jsonrpc: error response without id");
+                    }
                 }
                 return;
             };

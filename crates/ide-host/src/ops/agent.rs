@@ -5,12 +5,17 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent, AgentModelCatalog,
-    AgentProbe, AgentPrompt, AgentProvider, AgentQueued, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask,
-    CopilotAuthStatus, CustomAgentInput, ExternalSession, InstallRemoteSkillRequest, LoginLaunch, McpExternalSource,
-    McpImportSelection, McpProbeResult, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SkillsPolicy,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
+    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
+    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
+    AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
+    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
+    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
+    AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -28,18 +33,47 @@ pub fn agent_subscribe(
     on_event: Channel<AgentEvent>,
     subscriber: String,
 ) -> IdeResult<Vec<AgentTask>> {
-    Ok(host.project(window)?.agents.subscribe_as(
-        &subscriber,
-        std::sync::Arc::new(move |e| {
-            let _ = on_event.send(e);
-        }),
-    ))
+    let sink: ide_agent::AgentSink = std::sync::Arc::new(move |e| {
+        let _ = on_event.send(e);
+    });
+    let scope = crate::automations::AutomationTaskScope::for_window(host, window);
+    let mut by_id: std::collections::HashMap<String, AgentTask> = std::collections::HashMap::new();
+    match host.project(window) {
+        Ok(proj) => {
+            for t in proj.agents.subscribe_as(&subscriber, sink.clone()) {
+                by_id.insert(t.id.clone(), t);
+            }
+        }
+        Err(e) => {
+            // Without an open project, `scope.allowed_roots` is empty (no wildcard!) so ONLY
+            // `ChatOnly` tasks may be subscribed if any exist.
+            let extras = host.automations.subscribe_window_extras(host, &scope, &subscriber, sink);
+            if extras.is_empty() {
+                return Err(e);
+            }
+            for t in extras {
+                by_id.insert(t.id.clone(), t);
+            }
+            let mut list: Vec<AgentTask> = by_id.into_values().collect();
+            list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+            return Ok(list);
+        }
+    }
+    for extra in host.automations.subscribe_window_extras(host, &scope, &subscriber, sink) {
+        by_id.insert(extra.id.clone(), extra);
+    }
+    let mut list: Vec<AgentTask> = by_id.into_values().collect();
+    list.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    Ok(list)
 }
 
 /// Stops the events of a window that closed.
 #[command(trust = always)]
 pub fn agent_unsubscribe(host: &Host, window: &str, subscriber: String) -> IdeResult<()> {
-    host.project(window)?.agents.unsubscribe(&subscriber);
+    host.automations.unsubscribe_window_extras(&subscriber);
+    if let Ok(proj) = host.project(window) {
+        proj.agents.unsubscribe(&subscriber);
+    }
     Ok(())
 }
 
@@ -144,12 +178,18 @@ fn prepare_login_launch_env(
     env: &mut std::collections::BTreeMap<String, String>,
     host_has: impl Fn(&str) -> bool,
 ) {
-    if !is_remote {
-        return;
-    }
     let has_non_empty = |env: &std::collections::BTreeMap<String, String>, key: &str| {
         env.get(key).is_some_and(|v| !v.is_empty()) || host_has(key)
     };
+    // Skip `gh`'s `termenv` OSC 11 background-color probe during interactive login (`gh auth login`
+    // renders no markdown); if an OSC 11 reply arrives late over a PTY or SSH link, `survey` aborts
+    // with `unexpected escape sequence from terminal: ['\x1b' ']']`.
+    if target_is_gh && !has_non_empty(env, "GLAMOUR_STYLE") {
+        env.insert("GLAMOUR_STYLE".into(), "notty".into());
+    }
+    if !is_remote {
+        return;
+    }
     // `openidea-server` spawns sign-in commands in a real PTY even inside WSL, dev containers,
     // and `--web`, where `SSH_*` variables are absent; mark the session remote so CLIs such as
     // `copilot login` choose OAuth device-code sign-in over a remote-only loopback server.
@@ -158,6 +198,14 @@ fn prepare_login_launch_env(
     }
     if target_is_gh && !has_non_empty(env, "GH_BROWSER") && !has_non_empty(env, "BROWSER") {
         env.insert("GH_BROWSER".into(), "true".into());
+    }
+}
+
+/// `codex login` waits for the browser redirect on a loopback port of this host, which a browser on
+/// the user's machine can't reach, and ignores the remote markers above.
+fn use_device_auth(is_remote: bool, id: &str, args: &mut Vec<String>) {
+    if is_remote && matches!(id, "codex" | "codex-acp") && *args == ["login"] {
+        args.push("--device-auth".into());
     }
 }
 
@@ -213,11 +261,12 @@ pub async fn agent_login_spawn(
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
+    let agent = id.clone();
     let (cwd, mut launch) = match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
-            let launch = host.blocking(move || agents.login_launch(&id)).await?;
+            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
             (root, launch)
         }
         Err(_) => {
@@ -226,13 +275,14 @@ pub async fn agent_login_spawn(
             let cwd_for_lookup = cwd.clone();
             let launch = host
                 .blocking(move || {
-                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &id)
+                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &agent)
                 })
                 .await?;
             (cwd, launch)
         }
     };
     apply_remote_login_env(host, &cwd, false, &mut launch);
+    use_device_auth(host.environment.is_remote(), &id, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
@@ -256,22 +306,29 @@ pub async fn agent_gh_login_spawn(
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
-/// Saves a new custom ACP agent through its agent file.
-pub fn save_custom_agent(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
+/// Saves a new custom ACP agent through its agent file; refuses built-in and
+/// ACP Registry ids and taken ids.
+#[command(trust = trusted)]
+pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.save_custom_agent(input)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_custom_agent(input)).await
 }
 
-/// Removes a custom agent's file (registry installs go through `registry_remove`).
-pub fn remove_custom_agent(host: &Host, window: &str, id: String) -> IdeResult<()> {
+/// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
+#[command(trust = trusted)]
+pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.remove_custom_agent(&id)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.remove_custom_agent(&id)).await
 }
 
 /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
-pub fn import_acp_agents(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
+#[command(trust = trusted)]
+pub async fn agent_custom_import(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.import_acp_agents(&text)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.import_acp_agents(&text)).await
 }
 
 /// Where ACP Registry agents are saved (`<config>/agents`, like the user's own) and installed.
@@ -414,8 +471,7 @@ pub async fn agent_entries(
     task: String,
     subagent: Option<String>,
 ) -> IdeResult<Vec<AgentEntry>> {
-    let agents = host.project(window)?.agents.clone();
-    host.blocking(move || agents.entries(&task, subagent)).await
+    host.automations.route_entries(host, window, task, subagent).await
 }
 
 /// Sessions of the project on this machine that no task holds yet, newest first.
@@ -470,8 +526,8 @@ pub async fn agent_create(host: &Host, window: &str, request: NewAgentTask) -> I
 /// Sends a message; while the agent works it is queued, or with `now` it interrupts the turn.
 #[command(trust = trusted)]
 pub async fn agent_prompt(host: &Host, window: &str, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.prompt(&task, prompt, now).await
+    host.require_trust_if_project(window)?;
+    host.automations.route_prompt(host, window, task, prompt, now).await
 }
 
 /// Runs a `!` line of the composer in the task's folder with the user's shell, without
@@ -501,8 +557,8 @@ pub async fn agent_answer_question(
     question: String,
     answer: Option<String>,
 ) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.answer_question(&task, &question, answer).await
+    host.require_trust_if_project(window)?;
+    host.automations.route_answer_question(host, window, task, question, answer).await
 }
 
 /// Drops a queued message and returns it (to edit it).
@@ -557,6 +613,35 @@ pub async fn agent_cli_update_check(
     cli_update(host, window, provider, None, request).await
 }
 
+/// Installs a missing built-in CLI on the project host using the command shown in Agent Setup.
+#[command(trust = trusted)]
+pub async fn agent_cli_install(
+    host: &Host,
+    window: &str,
+    provider: String,
+    approved_command: String,
+    request: RequestId,
+) -> IdeResult<AgentCliInstallResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
+    let result = blocking(move || {
+        let _installing = installing;
+        let result = project.agents.cli_install(&provider, &approved_command, &cancel)?;
+        if result == AgentCliInstallResult::Installed {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Installs the exact version offered if the selected installation still matches.
 #[command(trust = trusted)]
 pub async fn agent_cli_update(
@@ -607,13 +692,84 @@ pub async fn agent_context_usage(host: &Host, window: &str, task: String) -> Ide
 /// Stops the task's current turn, or with `subagent` only that subagent's work.
 #[command(trust = always)]
 pub fn agent_cancel(host: &Host, window: &str, task: String, subagent: Option<String>) -> IdeResult<()> {
-    host.project(window)?.agents.cancel(&task, subagent)
+    host.automations.route_cancel(host, window, task, subagent)
+}
+
+/// Resumes an interrupted task with a continuation turn (or immediately wakes a task waiting
+/// in the transient network outage retry loop).
+#[command(trust = trusted)]
+pub async fn agent_resume_task(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume(&task)).await
+}
+
+/// Resumes all interrupted tasks in the project and returns their IDs.
+#[command(trust = trusted)]
+pub async fn agent_resume_all_interrupted(host: &Host, window: &str) -> IdeResult<Vec<String>> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.resume_all_interrupted()).await
+}
+
+/// Clears a task's interrupted state without sending a continuation prompt.
+#[command(trust = always)]
+pub async fn agent_dismiss_interrupted(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.dismiss_interrupted(&task)).await
+}
+
+/// Marks a task as read (`unread = false`) when viewed by the user.
+#[command(trust = always)]
+pub async fn agent_mark_read(host: &Host, window: &str, task: String) -> IdeResult<()> {
+    let agents = match host.automations.authorized_local_manager(host, window, &task, false)? {
+        Some(mgr) => mgr,
+        None => host.project(window)?.agents.clone(),
+    };
+    host.blocking(move || agents.mark_read(&task)).await
+}
+
+/// Overrides the recovery / network auto-retry window (`None` = global default,
+/// `Some(0)` = Off / Ask, `Some(minutes)` = override) for `task`.
+#[command(trust = trusted)]
+pub async fn agent_set_recovery_window(host: &Host, window: &str, task: String, minutes: Option<u32>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.set_recovery_window(&task, minutes)).await
+}
+
+/// Arms or clears the one-shot auto-resume flag on active/interrupted tasks before window close.
+#[command(trust = trusted)]
+pub async fn agent_set_auto_resume_once(host: &Host, window: &str, tasks: Vec<String>, enabled: bool) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || {
+        agents.set_auto_resume_once(&tasks, enabled);
+        Ok(())
+    })
+    .await
+}
+
+/// Wakes any task waiting in the transient network outage loop so reachability is probed now.
+#[command(trust = always)]
+pub fn agent_poke_network(host: &Host, window: &str) -> IdeResult<()> {
+    host.project(window)?.agents.poke_network();
+    Ok(())
+}
+
+/// Reconciles interrupted tasks once per `AgentManager` incarnation according to the user's
+/// recovery policy and safety guardrails.
+#[command(trust = trusted)]
+pub async fn agent_reconcile_interrupted(host: &Host, window: &str) -> IdeResult<AgentRecoveryReport> {
+    host.require_trust(window)?;
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || Ok(agents.reconcile_interrupted())).await
 }
 
 /// Stops one of the task's background tasks.
 #[command(trust = always)]
 pub async fn agent_stop_background(host: &Host, window: &str, task: String, background: String) -> IdeResult<()> {
-    host.project(window)?.agents.stop_background(&task, &background).await
+    host.automations.route_stop_background(host, window, task, background).await
 }
 
 /// Answers a permission request; `option: null` cancels it.
@@ -625,29 +781,48 @@ pub fn agent_respond(
     permission: u32,
     option: Option<String>,
 ) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.respond(&task, permission, option)
+    host.require_trust_if_project(window)?;
+    host.automations.route_respond(host, window, task, permission, option)
 }
 
 #[command(trust = always)]
 pub fn agent_archive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    host.project(window)?.agents.archive(&task)
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
+        Some(mgr) => mgr.archive(&task),
+        None => host.project(window)?.agents.archive(&task),
+    }
 }
 
 #[command(trust = always)]
 pub fn agent_unarchive(host: &Host, window: &str, task: String) -> IdeResult<()> {
-    host.project(window)?.agents.unarchive(&task)
+    match host.automations.authorized_local_manager(host, window, &task, false)? {
+        Some(mgr) => mgr.unarchive(&task),
+        None => host.project(window)?.agents.unarchive(&task),
+    }
 }
 
 #[command(trust = trusted)]
 pub fn agent_rename(host: &Host, window: &str, task: String, title: String) -> IdeResult<()> {
-    host.project(window)?.agents.rename(&task, &title)
+    host.require_trust_if_project(window)?;
+    match host.automations.authorized_local_manager(host, window, &task, true)? {
+        Some(mgr) => mgr.rename(&task, &title),
+        None => {
+            host.require_trust(window)?;
+            host.project(window)?.agents.rename(&task, &title)
+        }
+    }
 }
 
 #[command(trust = trusted)]
 pub async fn agent_delete(host: &Host, window: &str, task: String, remove_worktree: bool) -> IdeResult<()> {
-    host.require_trust(window)?;
-    host.project(window)?.agents.delete(&task, remove_worktree).await
+    host.require_trust_if_project(window)?;
+    match host.automations.authorized_local_manager(host, window, &task, true)? {
+        Some(mgr) => mgr.delete(&task, remove_worktree).await,
+        None => {
+            host.require_trust(window)?;
+            host.project(window)?.agents.delete(&task, remove_worktree).await
+        }
+    }
 }
 
 /// The task's changed files as `view` compares them (without: since it started).
@@ -880,7 +1055,20 @@ fn listed(
             }
         }
     }
-    out
+    let plug_policy = host_plugins_policy(host, project.map(|p| p.as_ref()));
+    let home = host.home_dir();
+    let plug_states = ide_agent::plugins::resolve_plugins(
+        ide_agent::plugins::discover_plugins(&plug_policy.workspace_roots, home.as_deref()),
+        &plug_policy,
+        Some(&*host.agent_secrets),
+    );
+    let projected = ide_agent::plugins::projected_mcp_servers(
+        &plug_states,
+        &plug_policy,
+        home.as_deref(),
+        Some(&*host.agent_secrets),
+    );
+    ide_agent::mcp::merge_projected_servers(out, projected)
 }
 
 /// The MCP servers agent sessions of the project at `root` get: the user's, values filled in, and
@@ -1017,6 +1205,42 @@ pub async fn agent_mcp_import_selected(
     })
 }
 
+/// Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
+/// When `registry_url` is omitted or blank, uses `agents.mcpRegistryUrl` or GitHub's MCP Registry.
+#[command(trust = always)]
+pub async fn agent_mcp_registry_search(
+    host: &Host,
+    registry_url: Option<String>,
+    query: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    request: RequestId,
+) -> IdeResult<McpRegistryPage> {
+    let effective_url =
+        registry_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| {
+            let configured = host.global_settings.effective().agents.mcp_registry_url;
+            let trimmed = configured.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+    let cancel = host.begin_request(request);
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::mcp_registry::HttpMcpRegistryFetcher::new(&search_path)?;
+        ide_agent::mcp_registry::search_registry(
+            &fetcher,
+            effective_url.as_deref(),
+            query.as_deref(),
+            cursor.as_deref(),
+            limit,
+            &search_path,
+            &cancel,
+        )
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
 #[command(trust = trusted)]
 pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<McpProbeResult> {
@@ -1039,11 +1263,16 @@ pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<
     let cwd = project.as_ref().map(|p| p.root.clone()).or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
     match server.transport {
         McpTransport::Stdio => Ok(ide_agent::mcp::probe_stdio_server(&server, &cwd).await),
-        McpTransport::Http | McpTransport::Sse => Ok(probe_http_mcp_server(&server).await),
+        McpTransport::Http | McpTransport::Sse => {
+            Ok(probe_http_mcp_server(&server, &ide_core::proxy_settings::proxy()).await)
+        }
     }
 }
 
-async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> McpProbeResult {
+async fn probe_http_mcp_server(
+    server: &ide_core::settings::AgentMcpServer,
+    proxy: &ide_core::proxy_settings::ProxySettings,
+) -> McpProbeResult {
     let started = std::time::Instant::now();
     let elapsed_ms = || u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
     let Some(url) = server.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
@@ -1069,31 +1298,36 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
             headers.insert(name, val);
         }
     }
-    let client =
-        match reqwest::Client::builder().default_headers(headers).timeout(std::time::Duration::from_secs(12)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                return McpProbeResult {
-                    ok: false,
-                    server_name: None,
-                    server_version: None,
-                    protocol_version: None,
-                    tools: Vec::new(),
-                    duration_ms: elapsed_ms(),
-                    error: Some(format!("HTTP client error: {e}")),
-                };
-            }
-        };
+    let client = match ide_http::client::build(proxy) {
+        Ok(c) => c,
+        Err(e) => {
+            return McpProbeResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                protocol_version: None,
+                tools: Vec::new(),
+                duration_ms: elapsed_ms(),
+                error: Some(format!("HTTP client error: {}", e.message)),
+            };
+        }
+    };
 
+    // The shared client has no MCP headers or 12 s limit of its own. The protocol's headers win over the
+    // configured ones, as they did over the client's default headers.
+    let post = |client: &reqwest::Client, url: &str, session_id: Option<&str>| {
+        let mut headers = headers.clone();
+        headers.insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        if let Some(value) = session_id.and_then(|sid| reqwest::header::HeaderValue::from_str(sid).ok()) {
+            headers.insert("mcp-session-id", value);
+        }
+        client.post(url).headers(headers).timeout(std::time::Duration::from_secs(12))
+    };
     let post_rpc = |session_id: Option<String>, body: serde_json::Value| {
         let client = client.clone();
         let url = url.to_owned();
         async move {
-            let mut req =
-                client.post(&url).header(reqwest::header::CONTENT_TYPE, "application/json").body(body.to_string());
-            if let Some(sid) = session_id.as_deref() {
-                req = req.header("Mcp-Session-Id", sid);
-            }
+            let req = post(&client, &url, session_id.as_deref()).body(body.to_string());
             let resp = req
                 .send()
                 .await
@@ -1142,7 +1376,7 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
     };
 
     // Best-effort `notifications/initialized` + `tools/list`.
-    let mut not_req = client.post(url).header(reqwest::header::CONTENT_TYPE, "application/json").body(
+    let not_req = post(&client, url, session_id.as_deref()).body(
         serde_json::json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized",
@@ -1150,9 +1384,6 @@ async fn probe_http_mcp_server(server: &ide_core::settings::AgentMcpServer) -> M
         })
         .to_string(),
     );
-    if let Some(sid) = session_id.as_deref() {
-        not_req = not_req.header("Mcp-Session-Id", sid);
-    }
     let _ = not_req.send().await;
 
     let tools_res = post_rpc(
@@ -1221,27 +1452,55 @@ pub fn agent_set_skill_overrides(
     host.project(window)?.agents.set_skill_overrides(&task, overrides)
 }
 
+/// Updates per-session memory overrides (auto-memory mode and per-entry modes) on `task`.
+#[command(trust = always)]
+pub fn agent_set_memory_overrides(
+    host: &Host,
+    window: &str,
+    task: String,
+    overrides: AgentMemoryOverrides,
+) -> IdeResult<AgentTask> {
+    host.project(window)?.agents.set_memory_overrides(&task, overrides)
+}
+
+fn resolve_skills_with_host_plugins(
+    policy: &SkillsPolicy,
+    plug_policy: &ide_agent::plugins::PluginsPolicy,
+    home: Option<&std::path::Path>,
+    secrets: Option<&dyn ide_agent::EnvSecrets>,
+) -> Vec<AgentSkillState> {
+    let plug_states = ide_agent::plugins::resolve_plugins(
+        ide_agent::plugins::discover_plugins(&policy.workspace_roots, home),
+        plug_policy,
+        secrets,
+    );
+    let projected = ide_agent::plugins::projected_skill_roots(&plug_states, None);
+    ide_agent::skills::resolve(
+        ide_agent::skills::discover_skills_with_indexed_files(
+            &policy.workspace_roots,
+            home,
+            &policy.plugin_dirs,
+            &projected,
+            &policy.indexed_skill_files,
+        ),
+        None,
+        &policy.workspace,
+        &policy.user,
+        policy.workspace_trusted,
+    )
+}
+
 /// Every skill discovered in the project, the user's folders and enabled plugins, with
 /// the mode a session runs it with (without any session's own overrides).
 #[command(trust = always)]
 pub async fn agent_skills_list(host: &Host, window: &str) -> IdeResult<Vec<AgentSkillState>> {
     let project = host.project(window).ok().filter(|p| !p.light);
     let policy = host_skills_policy(host, project.as_deref());
-    let home = dirs::home_dir();
-    blocking(move || {
-        Ok(ide_agent::skills::resolve(
-            ide_agent::skills::discover_skills_with_plugins(
-                &policy.workspace_roots,
-                home.as_deref(),
-                &policy.plugin_dirs,
-            ),
-            None,
-            &policy.workspace,
-            &policy.user,
-            policy.workspace_trusted,
-        ))
-    })
-    .await
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
 }
 
 /// Sets how `name` may run in `scope`, in the settings file of that scope, and returns the
@@ -1286,14 +1545,9 @@ pub fn agent_skills_set_mode(
         }
     }
     let policy = host_skills_policy(host, project.as_deref());
-    let home = dirs::home_dir();
-    Ok(ide_agent::skills::resolve(
-        ide_agent::skills::discover_skills_with_plugins(&policy.workspace_roots, home.as_deref(), &policy.plugin_dirs),
-        None,
-        &policy.workspace,
-        &policy.user,
-        policy.workspace_trusted,
-    ))
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*host.agent_secrets)))
 }
 
 /// Resolves a GitHub `owner/repo[/path][@ref]` source and lists the `SKILL.md` skills in it.
@@ -1384,20 +1638,10 @@ pub async fn agent_skills_install(
     }
 
     let policy = host_skills_policy(host, project.as_deref());
-    blocking(move || {
-        Ok(ide_agent::skills::resolve(
-            ide_agent::skills::discover_skills_with_plugins(
-                &policy.workspace_roots,
-                home.as_deref(),
-                &policy.plugin_dirs,
-            ),
-            None,
-            &policy.workspace,
-            &policy.user,
-            policy.workspace_trusted,
-        ))
-    })
-    .await
+    let plug_policy = host_plugins_policy(host, project.as_deref());
+    let secrets = host.agent_secrets.clone();
+    blocking(move || Ok(resolve_skills_with_host_plugins(&policy, &plug_policy, home.as_deref(), Some(&*secrets))))
+        .await
 }
 
 /// The user's and the workspace's skill policies (`[agents.skills.<name>]`).
@@ -1457,6 +1701,13 @@ pub(crate) fn workspace_skill_roots(root: &std::path::Path) -> Vec<std::path::Pa
     roots
 }
 
+/// Non-ignored `SKILL.md` files currently known to `index`, used to discover deeply nested
+/// workspace skills without walking the filesystem again.
+pub(crate) fn indexed_skill_files(index: &ide_index::ProjectIndex) -> Vec<std::path::PathBuf> {
+    let names = std::collections::HashSet::from([std::ffi::OsStr::new("SKILL.md")]);
+    index.files_with_names(&names)
+}
+
 /// The skill policies a session of `project` (or global Settings without a project) resolves against.
 fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPolicy {
     match project {
@@ -1477,6 +1728,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted,
                 workspace_roots: workspace_skill_roots(&project.root),
                 plugin_dirs,
+                indexed_skill_files: indexed_skill_files(&project.index),
             }
         }
         None => {
@@ -1487,9 +1739,586 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted: true,
                 workspace_roots: Vec::new(),
                 plugin_dirs,
+                indexed_skill_files: Vec::new(),
             }
         }
     }
+}
+
+fn host_memory_policy(host: &Host, project: Option<&crate::Project>) -> ide_agent::memory::MemoryPolicy {
+    match project {
+        Some(project) => ide_agent::memory::MemoryPolicy {
+            user: project.settings.layer(ide_workspace::settings::SettingsScope::Global).agents.memory.clone(),
+            workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone(),
+            workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            workspace_roots: workspace_skill_roots(&project.root),
+        },
+        None => ide_agent::memory::MemoryPolicy {
+            user: host.global_settings.effective().agents.memory.clone(),
+            workspace: Default::default(),
+            workspace_trusted: true,
+            workspace_roots: Vec::new(),
+        },
+    }
+}
+
+fn memory_settings_layers(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+) -> (AgentMemorySettings, Option<AgentMemorySettings>) {
+    let user = host.global_settings.effective().agents.memory.clone();
+    let workspace =
+        project.map(|p| p.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.memory.clone());
+    (user, workspace)
+}
+
+fn is_default_memory_settings(s: &AgentMemorySettings) -> bool {
+    s.auto_memory == AutoMemoryMode::Inherit && s.providers.is_empty() && s.entries.is_empty()
+}
+
+fn persist_memory_settings(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+    scope: McpScope,
+    settings: &AgentMemorySettings,
+) -> IdeResult<()> {
+    let value = if is_default_memory_settings(settings) {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(settings).map_err(|e| IdeError::invalid(e.to_string()))?
+    };
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    match scope {
+        McpScope::User => {
+            host.global_settings.set(ide_workspace::settings::SettingsScope::Global, "agents.memory", value)?;
+            for p in host.projects() {
+                p.settings.reload();
+                p.agents.notify_mcp_servers_changed();
+                p.sink.emit(event.clone());
+            }
+        }
+        McpScope::Workspace => {
+            let p = project.ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            p.settings.set(ide_workspace::settings::SettingsScope::Project, "agents.memory", value)?;
+            p.agents.notify_mcp_servers_changed();
+            p.sink.emit(event);
+        }
+    }
+    Ok(())
+}
+
+async fn current_memory_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentMemoryCatalog> {
+    let policy = host_memory_policy(host, project);
+    let plug_policy = host_plugins_policy(host, project);
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+    blocking(move || {
+        let plug_states = ide_agent::plugins::resolve_plugins(
+            ide_agent::plugins::discover_plugins(&policy.workspace_roots, home.as_deref()),
+            &plug_policy,
+            Some(&*secrets),
+        );
+        let projected = ide_agent::plugins::projected_memory_entries(&plug_states);
+        let entries =
+            ide_agent::memory::discover_memories_with_plugins(&policy.workspace_roots, home.as_deref(), projected);
+        Ok(ide_agent::memory::resolve_catalog(entries, None, &policy, home.as_deref()))
+    })
+    .await
+}
+
+/// Discovers every agent instruction file, path-scoped rule, and learned auto-memory note
+/// with resolved modes and per-provider auto-memory statuses.
+#[command(trust = always)]
+pub async fn agent_memory_list(host: &Host, window: &str) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets how memory entry `id` runs in `scope` (`settings.toml` vs `.openidea/settings.toml`),
+/// never modifying the file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_set_mode(
+    host: &Host,
+    window: &str,
+    id: String,
+    scope: McpScope,
+    mode: AgentMemoryMode,
+    agents: Vec<String>,
+) -> IdeResult<AgentMemoryCatalog> {
+    let id = id.trim().to_owned();
+    if id.is_empty() {
+        return Err(IdeError::invalid("a memory entry needs an id"));
+    }
+    let clean_agents: Vec<String> = agents.into_iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()).collect();
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        if mode == AgentMemoryMode::Auto && clean_agents.is_empty() {
+            layer.entries.remove(&id).is_some()
+        } else {
+            let next = AgentMemoryEntryPolicy { mode, agents: clean_agents.clone() };
+            layer.entries.insert(id.clone(), next.clone()).as_ref() != Some(&next)
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Sets the cross-session auto-memory policy (`Inherit`, `ReadWrite`, `ReadOnly`, `Off`)
+/// globally or for one `provider` in `scope`.
+#[command(trust = always)]
+pub async fn agent_memory_set_auto(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    provider: Option<String>,
+    mode: AutoMemoryMode,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
+    let prov_key = provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| ide_agent::memory::normalize_provider_id(s).to_owned());
+    let apply = |layer: &mut AgentMemorySettings| -> bool {
+        match &prov_key {
+            None => {
+                let changed = layer.auto_memory != mode;
+                layer.auto_memory = mode;
+                changed
+            }
+            Some(key) => {
+                if mode == AutoMemoryMode::Inherit {
+                    layer.providers.remove(key).is_some()
+                } else {
+                    let next = AgentProviderMemoryPolicy { auto_memory: mode };
+                    layer.providers.insert(key.clone(), next.clone()).as_ref() != Some(&next)
+                }
+            }
+        }
+    };
+    match scope {
+        McpScope::User => {
+            if apply(&mut user) {
+                persist_memory_settings(host, None, scope, &user)?;
+            }
+        }
+        McpScope::Workspace => {
+            let ws =
+                workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace memory"))?;
+            if apply(ws) {
+                let updated = ws.clone();
+                persist_memory_settings(host, project.as_ref(), scope, &updated)?;
+            }
+        }
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Creates a new instruction or path-scoped rule file on disk.
+#[command(trust = always)]
+pub async fn agent_memory_create(
+    host: &Host,
+    window: &str,
+    input: CreateAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if input.scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let ws_root = project.as_ref().map(|p| p.root.clone());
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::create_memory(&input, ws_root.as_deref(), home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Promotes a learned auto-memory note into `<workspace>/AGENTS.md`.
+#[command(trust = trusted)]
+pub async fn agent_memory_promote(
+    host: &Host,
+    window: &str,
+    input: PromoteAgentMemoryInput,
+) -> IdeResult<AgentMemoryCatalog> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let ws_root = project.root.clone();
+    let roots = workspace_skill_roots(&ws_root);
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::promote_memory(&input, &entries, &ws_root).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, Some(&project)).await
+}
+
+/// Deletes a writable memory entry (learned auto-memory note or OpenIDEA shared memory file).
+#[command(trust = always)]
+pub async fn agent_memory_delete(host: &Host, window: &str, id: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if id.starts_with("workspace::") {
+        host.require_trust(window)?;
+    }
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        let entries = ide_agent::memory::discover_memories(&roots, home.as_deref());
+        ide_agent::memory::delete_memory(&id, &entries).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+/// Clears local auto-memory files for `provider` (`claude`, `codex`, or `hermes`).
+#[command(trust = always)]
+pub async fn agent_memory_reset_provider(host: &Host, window: &str, provider: String) -> IdeResult<AgentMemoryCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let roots = project.as_ref().map(|p| workspace_skill_roots(&p.root)).unwrap_or_default();
+    let home = host.home_dir();
+    blocking(move || {
+        ide_agent::memory::reset_provider_memory(&provider, &roots, home.as_deref()).map_err(IdeError::invalid)
+    })
+    .await?;
+    let event = IdeEvent::SettingsChanged { key: "agents.memory".into() };
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        p.sink.emit(event.clone());
+    }
+    current_memory_catalog(host, project.as_deref()).await
+}
+
+fn host_plugins_policy(host: &Host, project: Option<&crate::Project>) -> ide_agent::plugins::PluginsPolicy {
+    match project {
+        Some(project) => ide_agent::plugins::PluginsPolicy {
+            user: project.settings.layer(ide_workspace::settings::SettingsScope::Global).agents.plugins.clone(),
+            workspace: project.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.plugins.clone(),
+            workspace_trusted: project.trusted.load(std::sync::atomic::Ordering::Acquire),
+            workspace_roots: workspace_skill_roots(&project.root),
+            approved_capabilities: host.plugin_approvals.snapshot(),
+        },
+        None => ide_agent::plugins::PluginsPolicy {
+            user: host.global_settings.effective().agents.plugins.clone(),
+            workspace: Default::default(),
+            workspace_trusted: true,
+            workspace_roots: Vec::new(),
+            approved_capabilities: host.plugin_approvals.snapshot(),
+        },
+    }
+}
+
+fn plugins_settings_layers(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+) -> (AgentPluginSettings, Option<AgentPluginSettings>) {
+    let user = host.global_settings.effective().agents.plugins.clone();
+    let workspace =
+        project.map(|p| p.settings.layer(ide_workspace::settings::SettingsScope::Project).agents.plugins.clone());
+    (user, workspace)
+}
+
+fn is_default_plugin_settings(s: &AgentPluginSettings) -> bool {
+    s.marketplaces.is_empty() && s.entries.is_empty()
+}
+
+fn persist_plugin_settings(
+    host: &Host,
+    project: Option<&std::sync::Arc<crate::Project>>,
+    scope: McpScope,
+    settings: &AgentPluginSettings,
+) -> IdeResult<()> {
+    let value = if is_default_plugin_settings(settings) {
+        serde_json::Value::Null
+    } else {
+        serde_json::to_value(settings).map_err(|e| IdeError::invalid(e.to_string()))?
+    };
+    match scope {
+        McpScope::User => {
+            host.global_settings.set(ide_workspace::settings::SettingsScope::Global, "agents.plugins", value)?;
+            for p in host.projects() {
+                p.settings.reload();
+                p.agents.notify_mcp_servers_changed();
+                emit_plugin_projection_events(&p.sink);
+            }
+        }
+        McpScope::Workspace => {
+            let p = project.ok_or_else(|| IdeError::invalid("Open a project to configure workspace agent plugins"))?;
+            p.settings.set(ide_workspace::settings::SettingsScope::Project, "agents.plugins", value)?;
+            p.agents.notify_mcp_servers_changed();
+            emit_plugin_projection_events(&p.sink);
+        }
+    }
+    Ok(())
+}
+
+fn emit_plugin_projection_events(sink: &SharedSink) {
+    for key in ["agents.plugins", "agents.skills", "agents.mcpServers", "agents.memory"] {
+        sink.emit(IdeEvent::SettingsChanged { key: key.into() });
+    }
+}
+
+async fn current_plugins_catalog(host: &Host, project: Option<&crate::Project>) -> IdeResult<AgentPluginCatalog> {
+    let policy = host_plugins_policy(host, project);
+    let home = host.home_dir();
+    let secrets = host.agent_secrets.clone();
+    blocking(move || {
+        let discovered = ide_agent::plugins::discover_plugins(&policy.workspace_roots, home.as_deref());
+        Ok(ide_agent::plugins::resolve_catalog(discovered, &policy, home.as_deref(), Some(&*secrets)))
+    })
+    .await
+}
+
+/// Lists all discovered agent plugin bundles, registered/discovered marketplaces, and projection counts.
+#[command(trust = always)]
+pub async fn agent_plugins_list(host: &Host, window: &str) -> IdeResult<AgentPluginCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Enables or disables an installed plugin in that harness's native configuration.
+#[command(trust = always)]
+pub async fn agent_plugins_set_enabled(
+    host: &Host,
+    window: &str,
+    id: String,
+    scope: McpScope,
+    enabled: bool,
+    approve_capabilities: bool,
+    capability_hash: Option<String>,
+) -> IdeResult<AgentPluginCatalog> {
+    let id = id.trim().to_owned();
+    if id.is_empty() {
+        return Err(IdeError::invalid("Plugin ID is required"));
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let project_root = project.as_ref().map(|p| p.root.clone());
+    let policy = host_plugins_policy(host, project.as_deref());
+    let home = host.home_dir();
+    let lookup_id = id.clone();
+    let home_for_discovery = home.clone();
+    let found_plugin = blocking(move || {
+        let discovered = ide_agent::plugins::discover_plugins(&policy.workspace_roots, home_for_discovery.as_deref());
+        // Ids are owner-qualified and stable, so only an exact match may be toggled.
+        Ok(discovered.into_iter().find(|p| p.scope == scope && p.id == lookup_id))
+    })
+    .await?;
+
+    let plugin = found_plugin.ok_or_else(|| IdeError::not_found(format!("Plugin `{id}` not found")))?;
+    if plugin.scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let approval_key = ide_agent::plugins::capability_approval_key(&plugin);
+    let already_approved = approval_key.as_ref().is_some_and(|key| host.plugin_approvals.snapshot().contains(key));
+    if enabled && plugin.capabilities.requires_consent && !approve_capabilities && !already_approved {
+        return Err(IdeError::invalid("Approve the plugin's executable capabilities before enabling it"));
+    }
+    if approve_capabilities && let Some(key) = approval_key {
+        // Approve only the capabilities the user was shown; re-inspection may have found others.
+        if capability_hash.as_deref() != plugin.capabilities.capability_hash.as_deref() {
+            return Err(IdeError::invalid(
+                "The plugin's executable capabilities changed since they were shown; review them again",
+            ));
+        }
+        host.plugin_approvals.approve(key)?;
+    }
+    let plugin_for_write = plugin.clone();
+    let home_for_write = home.clone();
+    blocking(move || {
+        ide_agent::plugins::set_plugin_enabled(
+            &plugin_for_write,
+            enabled,
+            home_for_write.as_deref(),
+            project_root.as_deref(),
+        )
+    })
+    .await?;
+
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        emit_plugin_projection_events(&p.sink);
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Registers a marketplace source (`owner/repo[#ref]`, GitHub URL, or local path) in `scope`.
+#[command(trust = always)]
+pub async fn agent_plugins_add_marketplace(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    source: String,
+) -> IdeResult<AgentPluginCatalog> {
+    let clean = source.trim().to_owned();
+    if clean.is_empty() {
+        return Err(IdeError::invalid("Enter a marketplace repository or local path"));
+    }
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
+    let target = match scope {
+        McpScope::User => &mut user,
+        McpScope::Workspace => {
+            workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace marketplaces"))?
+        }
+    };
+    if !target.marketplaces.iter().any(|m| m == &clean) {
+        target.marketplaces.push(clean);
+        let to_save = target.clone();
+        persist_plugin_settings(host, project.as_ref(), scope, &to_save)?;
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Removes a registered marketplace source from `scope`.
+#[command(trust = always)]
+pub async fn agent_plugins_remove_marketplace(
+    host: &Host,
+    window: &str,
+    scope: McpScope,
+    source: String,
+) -> IdeResult<AgentPluginCatalog> {
+    let clean = source.trim();
+    if scope == McpScope::Workspace {
+        host.require_trust(window)?;
+    }
+    let project = host.project(window).ok().filter(|p| !p.light);
+    let (mut user, mut workspace) = plugins_settings_layers(host, project.as_ref());
+    let target = match scope {
+        McpScope::User => &mut user,
+        McpScope::Workspace => {
+            workspace.as_mut().ok_or_else(|| IdeError::invalid("Open a project to configure workspace marketplaces"))?
+        }
+    };
+    let before = target.marketplaces.len();
+    target.marketplaces.retain(|m| m != clean);
+    if target.marketplaces.len() != before {
+        let to_save = target.clone();
+        persist_plugin_settings(host, project.as_ref(), scope, &to_save)?;
+    }
+    current_plugins_catalog(host, project.as_deref()).await
+}
+
+/// Browses installable plugins inside a marketplace (`owner/repo[#ref]`, GitHub URL, or local directory/manifest).
+#[command(trust = always)]
+pub async fn agent_plugins_browse_marketplace(
+    host: &Host,
+    window: &str,
+    source: String,
+    request: RequestId,
+) -> IdeResult<AgentMarketplaceBrowseResult> {
+    let cancel = host.begin_request(request);
+    let ws_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let home = host.home_dir();
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::browse_marketplace(&fetcher, &source, home.as_deref(), ws_root.as_deref(), &cancel)
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
+/// Previews an agent plugin bundle from GitHub or a local folder before installation, scanning files and capabilities.
+#[command(trust = always)]
+pub async fn agent_plugins_preview(
+    host: &Host,
+    window: &str,
+    source: String,
+    subpath: Option<String>,
+    marketplace: Option<String>,
+    request: RequestId,
+) -> IdeResult<AgentPluginPreview> {
+    let cancel = host.begin_request(request);
+    let ws_root = host.project(window).ok().filter(|p| !p.light).map(|p| p.root.clone());
+    let home = host.home_dir();
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::preview_plugin(
+            &fetcher,
+            &source,
+            subpath.as_deref(),
+            marketplace.as_deref(),
+            home.as_deref(),
+            ws_root.as_deref(),
+            &cancel,
+        )
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
+/// Atomically installs a previewed agent plugin into the selected harness's native plugin directory.
+#[command(trust = always)]
+pub async fn agent_plugins_install(
+    host: &Host,
+    window: &str,
+    input: InstallAgentPluginRequest,
+    request: RequestId,
+) -> IdeResult<AgentPluginCatalog> {
+    let project = host.project(window).ok().filter(|p| !p.light);
+    if input.scope == McpScope::Workspace || input.source_kind == "local" {
+        host.require_trust(window)?;
+    }
+    let ws_root = project.as_ref().map(|p| p.root.clone());
+    let home = host.home_dir();
+    let cancel = host.begin_request(request);
+    let search_path = ide_core::tool_path::search_path();
+    let req_clone = input.clone();
+    let install_res = blocking(move || {
+        let fetcher = ide_agent::skill_installer::GitHubHttpFetcher::new(&search_path)?;
+        ide_agent::plugins::install_plugin(&fetcher, &req_clone, home.as_deref(), ws_root.as_deref(), &cancel)
+    })
+    .await;
+    host.end_request(request);
+    let (_, approval_key) = install_res?;
+    if input.approve_capabilities
+        && let Some(key) = approval_key
+    {
+        host.plugin_approvals.approve(key)?;
+    }
+    for p in host.projects() {
+        p.agents.notify_mcp_servers_changed();
+        emit_plugin_projection_events(&p.sink);
+    }
+
+    current_plugins_catalog(host, project.as_deref()).await
 }
 
 fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::Path>) -> IdeResult<std::path::PathBuf> {
@@ -1509,9 +2338,421 @@ fn validate_project_root(root: &std::path::Path, requested: Option<&std::path::P
     Err(IdeError::invalid("Agent project must be the window project or a workspace member"))
 }
 
+// ---------------------------------------------------------------------------
+// Agent Automations & In-Session Schedules
+// ---------------------------------------------------------------------------
+
+fn host_label_for(remote: bool) -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| if remote { "Remote Server".into() } else { "Local Host".into() })
+}
+
+fn window_automation_scope(host: &Host, window: &str) -> (Option<Vec<std::path::PathBuf>>, bool) {
+    if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+        let trusted = host.trust.window_trusted(&p.root).unwrap_or(false);
+        let mut roots = vec![dunce::canonicalize(&p.root).unwrap_or_else(|_| p.root.clone())];
+        if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(&p.root) {
+            for member in ws.projects {
+                let canon = dunce::canonicalize(&member).unwrap_or(member);
+                if !roots.contains(&canon) {
+                    roots.push(canon);
+                }
+            }
+        }
+        (Some(roots), trusted)
+    } else {
+        (Some(Vec::new()), true)
+    }
+}
+
+fn require_window_trust_if_project(host: &Host, window: &str) -> IdeResult<()> {
+    if let Some(p) = host.project(window).ok().filter(|p| !p.light) {
+        p.require_trust()?;
+    }
+    Ok(())
+}
+
+fn ensure_window_owns_automation(host: &Host, window: &str, id: &str) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
+    let auto = host.automations.get(id).ok_or_else(|| IdeError::not_found(format!("unknown automation '{id}'")))?;
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
+    if let Some(roots) = allowed_roots {
+        match &auto.workspace {
+            AutomationWorkspace::ChatOnly if include_chat_only => {}
+            AutomationWorkspace::ChatOnly => {
+                return Err(IdeError::invalid("Trust the project before accessing automations"));
+            }
+            AutomationWorkspace::Project { root, .. } => {
+                let cand = dunce::canonicalize(&root.0).unwrap_or_else(|_| root.0.clone());
+                if !roots.contains(&cand) {
+                    return Err(IdeError::invalid("Automation belongs to a different project"));
+                }
+            }
+        }
+    }
+    Ok(auto)
+}
+
+fn ensure_window_owns_session_schedule(host: &Host, window: &str, id: &str) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let (allowed_roots, _) = window_automation_scope(host, window);
+    if let Some(roots) = allowed_roots {
+        let schedules = host.automations.list_session_schedules_scoped(Some(&roots), None);
+        if !schedules.iter().any(|s| s.id == id) {
+            return Err(IdeError::not_found(format!("unknown session schedule '{id}'")));
+        }
+    }
+    Ok(())
+}
+
+/// Returns the current project's automations, first page of run history, active session schedules,
+/// and scheduler/boot-service status.
+#[command(trust = always)]
+pub async fn agent_automation_snapshot(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    remote: bool,
+) -> IdeResult<AutomationSnapshot> {
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
+    let h = host.clone();
+    host.blocking(move || {
+        Ok(h.automations.snapshot_scoped(
+            &h,
+            allowed_roots.as_deref(),
+            include_chat_only,
+            remote,
+            host_label_for(remote),
+        ))
+    })
+    .await
+}
+
+/// Creates or updates an [`AgentAutomation`]. Project-scoped automations require a trusted project.
+#[command(trust = trusted)]
+pub async fn agent_automation_save(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    mut input: SaveAutomationInput,
+) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
+    if let Some(existing_id) = input.id.as_deref() {
+        let _ = ensure_window_owns_automation(host, window, existing_id)?;
+    }
+    if let AutomationWorkspace::Project { root, isolation, base, auto_clean_worktree } = input.workspace {
+        let project = host.project(window).ok().filter(|p| !p.light);
+        let validated = match &project {
+            Some(p) => {
+                p.require_trust()?;
+                validate_project_root(&p.root, Some(&root.0))?
+            }
+            None => {
+                if !host.trust.window_trusted(&root.0)? {
+                    return Err(IdeError::invalid("Trust the project before creating an automation in it"));
+                }
+                dunce::canonicalize(&root.0)?
+            }
+        };
+        input.workspace =
+            AutomationWorkspace::Project { root: IpcPath(validated), isolation, base, auto_clean_worktree };
+    }
+    let h = host.clone();
+    host.blocking(move || h.automations.save(&h, input)).await
+}
+
+/// Enables or pauses an automation schedule.
+#[command(trust = trusted)]
+pub async fn agent_automation_set_enabled(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+    enabled: bool,
+) -> IdeResult<AgentAutomation> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.set_enabled(&h, &id, enabled)).await
+}
+
+/// Pauses all enabled schedules (for the current window's project, or across all projects when `all_projects` is true).
+#[command(trust = trusted)]
+pub async fn agent_automation_pause_all(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    all_projects: bool,
+) -> IdeResult<u32> {
+    require_window_trust_if_project(host, window)?;
+    let (allowed_roots, include_chat_only) =
+        if all_projects { (None, true) } else { window_automation_scope(host, window) };
+    let h = host.clone();
+    host.blocking(move || h.automations.pause_all_scoped(&h, allowed_roots.as_deref(), include_chat_only)).await
+}
+
+/// Deletes an automation and its run history entries.
+#[command(trust = trusted)]
+pub async fn agent_automation_delete(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.delete(&h, &id)).await
+}
+
+/// Immediately triggers a manual run of automation `id`.
+#[command(trust = trusted)]
+pub async fn agent_automation_run_now(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+) -> IdeResult<AutomationRun> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
+    host.automations.clone().run_now(host, &id).await
+}
+
+/// Lists paginated automation run history.
+#[command(trust = always)]
+pub async fn agent_automation_runs(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    automation_id: Option<String>,
+    cursor: Option<u32>,
+    limit: Option<u32>,
+) -> IdeResult<AutomationRunsPage> {
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
+    let h = host.clone();
+    host.blocking(move || {
+        Ok(h.automations.runs_scoped(
+            allowed_roots.as_deref(),
+            include_chat_only,
+            automation_id.as_deref(),
+            cursor,
+            limit,
+        ))
+    })
+    .await
+}
+
+/// Marks one run, one automation's runs, or all runs in the current window's scope as read.
+#[command(trust = trusted)]
+pub async fn agent_automation_mark_read(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    run_id: Option<String>,
+    automation_id: Option<String>,
+) -> IdeResult<()> {
+    require_window_trust_if_project(host, window)?;
+    let (allowed_roots, include_chat_only) = window_automation_scope(host, window);
+    let h = host.clone();
+    host.blocking(move || {
+        h.automations.mark_read_scoped(
+            &h,
+            allowed_roots.as_deref(),
+            include_chat_only,
+            run_id.as_deref(),
+            automation_id.as_deref(),
+        )
+    })
+    .await
+}
+
+/// Previews the next `count` firing timestamps (epoch ms) for a schedule trigger.
+#[command(trust = always)]
+pub async fn agent_automation_preview_schedule(
+    host: &std::sync::Arc<Host>,
+    trigger: AutomationTrigger,
+    count: Option<u32>,
+) -> IdeResult<Vec<f64>> {
+    let h = host.clone();
+    host.blocking(move || h.automations.preview_schedule(&trigger, count)).await
+}
+
+/// Exports automation `id` into portable `.automation.md` text.
+#[command(trust = trusted)]
+pub async fn agent_automation_export_markdown(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+) -> IdeResult<String> {
+    let _ = ensure_window_owns_automation(host, window, &id)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.export_markdown(&id)).await
+}
+
+/// Imports a `.automation.md` template into the current project (or as ChatOnly) with `enabled = false`.
+#[command(trust = trusted)]
+pub async fn agent_automation_import_markdown(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    markdown: String,
+    chat_only: bool,
+    provider: String,
+) -> IdeResult<AgentAutomation> {
+    require_window_trust_if_project(host, window)?;
+    let workspace = if chat_only {
+        AutomationWorkspace::ChatOnly
+    } else {
+        host.require_trust(window)?;
+        let project = host.project(window)?;
+        AutomationWorkspace::Project {
+            root: IpcPath(project.root.clone()),
+            isolation: Isolation::Worktree,
+            base: None,
+            auto_clean_worktree: true,
+        }
+    };
+    let h = host.clone();
+    host.blocking(move || h.automations.import_markdown(&h, &markdown, workspace, provider)).await
+}
+
+/// Attaches a `Send Later` one-shot or `/loop` recurring schedule to an existing task session.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_create(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    input: CreateSessionScheduleInput,
+) -> IdeResult<SessionSchedule> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let root = project.root.clone();
+    let h = host.clone();
+    host.blocking(move || h.automations.create_session_schedule(&h, root, input)).await
+}
+
+/// Pauses or resumes an in-session `/loop` or `Send Later` schedule.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_set_paused(
+    host: &std::sync::Arc<Host>,
+    window: &str,
+    id: String,
+    paused: bool,
+) -> IdeResult<SessionSchedule> {
+    ensure_window_owns_session_schedule(host, window, &id)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.set_session_schedule_paused(&h, &id, paused)).await
+}
+
+/// Sends a queued `Send Later` prompt or fires a `/loop` iteration immediately.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_run_now(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    ensure_window_owns_session_schedule(host, window, &id)?;
+    host.automations.clone().run_session_schedule_now(host, &id).await
+}
+
+/// Cancels and deletes an in-session `Send Later` or `/loop` schedule.
+#[command(trust = trusted)]
+pub async fn agent_session_schedule_delete(host: &std::sync::Arc<Host>, window: &str, id: String) -> IdeResult<()> {
+    ensure_window_owns_session_schedule(host, window, &id)?;
+    let h = host.clone();
+    host.blocking(move || h.automations.delete_session_schedule(&h, &id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_mcp_probe_goes_through_the_manual_proxy_and_keeps_its_headers() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::Manual,
+            host: "127.0.0.1".into(),
+            port: address.port(),
+            ..Default::default()
+        };
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                if reader.read_line(&mut head).unwrap() == 0 {
+                    break;
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            head
+        });
+        let server = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some("http://mcp-target.invalid/mcp".into()),
+            headers: [("X-Test".to_owned(), "1".to_owned())].into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server, &settings).await;
+        assert!(!result.ok);
+        // A probe that bypassed the proxy leaves it waiting in `accept`; a dummy connection releases it.
+        let _ = std::net::TcpStream::connect(address);
+        let head = proxy.join().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("post http://mcp-target.invalid/mcp http/1.1"), "{head}");
+        assert!(head.contains("accept: application/json, text/event-stream"), "{head}");
+        assert!(head.contains("x-test: 1"), "{head}");
+    }
+
+    #[tokio::test]
+    async fn mcp_protocol_headers_win_over_configured_ones_in_all_three_requests() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut heads = Vec::new();
+            for reply in [
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"t","version":"1"}}}"#,
+                "",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#,
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut byte = [0u8; 1];
+                while !raw.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).unwrap();
+                    raw.push(byte[0]);
+                }
+                let head = String::from_utf8(raw).unwrap().to_ascii_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .map_or(0, |value| value.trim().parse().unwrap());
+                let mut body = vec![0u8; length];
+                stream.read_exact(&mut body).unwrap();
+                heads.push(head);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+            heads
+        });
+        let settings = ide_core::proxy_settings::ProxySettings {
+            mode: ide_core::proxy_settings::ProxyMode::None,
+            ..Default::default()
+        };
+        let server_config = ide_core::settings::AgentMcpServer {
+            transport: McpTransport::Http,
+            url: Some(format!("http://127.0.0.1:{port}/mcp")),
+            headers: [
+                ("Content-Type".to_owned(), "text/plain".to_owned()),
+                ("Mcp-Session-Id".to_owned(), "configured".to_owned()),
+                ("Accept".to_owned(), "text/x-configured".to_owned()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let result = probe_http_mcp_server(&server_config, &settings).await;
+        assert!(result.ok, "{:?}", result.error);
+        let heads = server.join().unwrap();
+        let values = |head: &str, name: &str| -> Vec<String> {
+            head.lines().filter_map(|line| line.strip_prefix(name)).map(|v| v.trim().to_owned()).collect()
+        };
+        for (i, head) in heads.iter().enumerate() {
+            assert_eq!(values(head, "content-type:"), ["application/json"], "request {i}: {head}");
+            assert_eq!(values(head, "accept:"), ["text/x-configured"], "request {i}: {head}");
+            // The first request has no session yet, so the configured value stands.
+            let session = if i == 0 { "configured" } else { "s1" };
+            assert_eq!(values(head, "mcp-session-id:"), [session], "request {i}: {head}");
+        }
+    }
 
     #[test]
     fn an_agent_installs_once_at_a_time() {
@@ -1601,26 +2842,50 @@ mod tests {
     }
 
     #[test]
+    fn codex_signs_in_with_a_device_code_only_on_a_remote_host() {
+        let args = |is_remote, id, args: &[&str]| {
+            let mut args = args.iter().map(|a| (*a).to_owned()).collect();
+            use_device_auth(is_remote, id, &mut args);
+            args
+        };
+        assert_eq!(args(true, "codex", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(true, "codex-acp", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(false, "codex", &["login"]), ["login"]);
+        assert_eq!(args(true, "copilot", &["login"]), ["login"]);
+    }
+
+    #[test]
     fn prepare_login_launch_env_marks_remote_sessions_for_device_code_auth() {
-        let mut desktop_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(false, true, &mut desktop_env, |_| false);
-        assert!(desktop_env.is_empty());
+        let mut desktop_agent_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, false, &mut desktop_agent_env, |_| false);
+        assert!(desktop_agent_env.is_empty());
+
+        let mut desktop_gh_env = std::collections::BTreeMap::new();
+        prepare_login_launch_env(false, true, &mut desktop_gh_env, |_| false);
+        assert_eq!(desktop_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
+        assert!(!desktop_gh_env.contains_key("REMOTE_CONTAINERS"));
+        assert!(!desktop_gh_env.contains_key("GH_BROWSER"));
 
         let mut remote_agent_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, false, &mut remote_agent_env, |_| false);
         assert_eq!(remote_agent_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert!(!remote_agent_env.contains_key("GH_BROWSER"));
+        assert!(!remote_agent_env.contains_key("GLAMOUR_STYLE"));
 
         let mut remote_gh_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(true, true, &mut remote_gh_env, |_| false);
         assert_eq!(remote_gh_env.get("REMOTE_CONTAINERS").map(String::as_str), Some("1"));
         assert_eq!(remote_gh_env.get("GH_BROWSER").map(String::as_str), Some("true"));
+        assert_eq!(remote_gh_env.get("GLAMOUR_STYLE").map(String::as_str), Some("notty"));
 
-        // Preserves existing SSH/remote indicators and explicit browser settings.
+        // Preserves existing SSH/remote indicators, browser settings, and GLAMOUR_STYLE.
         let mut ssh_env = std::collections::BTreeMap::new();
-        prepare_login_launch_env(true, true, &mut ssh_env, |k| matches!(k, "SSH_CONNECTION" | "BROWSER"));
+        prepare_login_launch_env(true, true, &mut ssh_env, |k| {
+            matches!(k, "SSH_CONNECTION" | "BROWSER" | "GLAMOUR_STYLE")
+        });
         assert!(!ssh_env.contains_key("REMOTE_CONTAINERS"));
         assert!(!ssh_env.contains_key("GH_BROWSER"));
+        assert!(!ssh_env.contains_key("GLAMOUR_STYLE"));
     }
 }
 
@@ -1633,12 +2898,28 @@ ide_command::domain!(
     agent_cancel,
     agent_context_usage,
     agent_changes,
+    agent_cli_install,
     agent_cli_update,
+    agent_automation_delete,
+    agent_automation_export_markdown,
+    agent_automation_import_markdown,
+    agent_automation_mark_read,
+    agent_automation_pause_all,
+    agent_automation_preview_schedule,
+    agent_automation_run_now,
+    agent_automation_runs,
+    agent_automation_save,
+    agent_automation_set_enabled,
+    agent_automation_snapshot,
     agent_cli_update_check,
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_custom_import,
+    agent_custom_remove,
+    agent_custom_save,
     agent_delete,
+    agent_dismiss_interrupted,
     agent_entries,
     agent_external_sessions,
     agent_fork,
@@ -1648,34 +2929,61 @@ ide_command::domain!(
     agent_hermes_profiles,
     agent_import_session,
     agent_login_spawn,
+    agent_mark_read,
     agent_mcp_discover_sources,
     agent_mcp_import,
     agent_mcp_import_selected,
     agent_mcp_list,
+    agent_mcp_registry_search,
     agent_mcp_remove,
     agent_mcp_save,
     agent_mcp_save_json,
     agent_mcp_set_enabled,
     agent_mcp_test,
+    agent_memory_create,
+    agent_memory_delete,
+    agent_memory_list,
+    agent_memory_promote,
+    agent_memory_reset_provider,
+    agent_memory_set_auto,
+    agent_memory_set_mode,
+    agent_plugins_add_marketplace,
+    agent_plugins_browse_marketplace,
+    agent_plugins_install,
+    agent_plugins_list,
+    agent_plugins_preview,
+    agent_plugins_remove_marketplace,
+    agent_plugins_set_enabled,
+    agent_poke_network,
     agent_preview_copilot_models,
     agent_probe,
     agent_prompt,
     agent_providers,
+    agent_reconcile_interrupted,
     agent_refresh_models,
     agent_registry_install,
     agent_registry_list,
     agent_registry_remove,
     agent_rename,
     agent_respond,
+    agent_resume_all_interrupted,
+    agent_resume_task,
     agent_rollback,
     agent_rollback_changes,
     agent_send_queued_now,
+    agent_session_schedule_create,
+    agent_session_schedule_delete,
+    agent_session_schedule_run_now,
+    agent_session_schedule_set_paused,
     agent_set_additional_args,
+    agent_set_auto_resume_once,
     agent_set_command,
     agent_shell,
     agent_set_config,
     agent_set_env,
     agent_set_mcp_overrides,
+    agent_set_memory_overrides,
+    agent_set_recovery_window,
     agent_set_skill_overrides,
     agent_skills_browse,
     agent_skills_install,

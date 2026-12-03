@@ -151,6 +151,8 @@ describe("paste import selection", () => {
     "Import `std::collections::HashMap`",
     'Add import: "fmt"',
     "Add 'useState' to existing import declaration from 'react'",
+    "using UnityEngine.SceneManagement;",
+    "using static System.Math;",
   ])("recognizes the import quick fix %s", (title) => {
     expect(pastedImport([action({ title }), action({ title: "Create class ArrayList" })])?.title).toBe(title);
   });
@@ -165,6 +167,8 @@ describe("paste import selection", () => {
       { title: "Remove unused import" },
       { title: "Import all missing names" },
       { title: "Optimize imports" },
+      { title: "UnityEngine.SceneManagement.SceneManager" },
+      { title: "Remove unnecessary usings" },
     ])
       expect(pastedImport([action(over)])).toBeNull();
     expect(pastedImport([action({ isPreferred: true }), action({ title: "Import 'ArrayList' (other)" })])).toBeNull();

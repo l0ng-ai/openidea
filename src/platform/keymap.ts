@@ -17,10 +17,12 @@ import { executeAction, executeActionFrom, getAction, isActionEnabled, isActionK
 import { evaluateWhen, getContext, type ContextKeys } from "./context";
 import { intellijMacos } from "./keymaps/intellij-macos";
 import { intellijWindows } from "./keymaps/intellij-windows";
-import { eclipseMacos } from "./keymaps/eclipse-macos";
-import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { vscodeMacos } from "./keymaps/vscode-macos";
 import { vscodeWindows } from "./keymaps/vscode-windows";
+import { eclipseMacos } from "./keymaps/eclipse-macos";
+import { eclipseWindows } from "./keymaps/eclipse-windows";
+import { netbeansMacos } from "./keymaps/netbeans-macos";
+import { netbeansWindows } from "./keymaps/netbeans-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
@@ -43,6 +45,8 @@ export const PRESETS: Record<string, Keymap> = {
   "vscode-windows": vscodeWindows,
   "eclipse-macos": eclipseMacos,
   "eclipse-windows": eclipseWindows,
+  "netbeans-macos": netbeansMacos,
+  "netbeans-windows": netbeansWindows,
 };
 
 /** Display names of the presets, in menu order. */
@@ -53,6 +57,8 @@ export const PRESET_TITLES: Record<string, string> = {
   "vscode-windows": "VS Code (Windows)",
   "eclipse-macos": "Eclipse (macOS)",
   "eclipse-windows": "Eclipse",
+  "netbeans-macos": "NetBeans (macOS)",
+  "netbeans-windows": "NetBeans",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */
@@ -243,10 +249,10 @@ let bindingsCache: {
   extensions: Keymap;
   os: string;
   pairs: Array<[string, string]>;
+  hasWheel: boolean;
 } | null = null;
 
-/** Every (binding, actionId) pair of the effective keymap. */
-export function effectiveBindings(): Array<[string, string]> {
+function cachedBindings() {
   const { preset, overrides, extensions } = useKeymap.getState();
   const { os } = usePlatform.getState();
   // The dispatcher asks for these on every keystroke; merging and normalizing
@@ -258,13 +264,28 @@ export function effectiveBindings(): Array<[string, string]> {
     bindingsCache.overrides === overrides &&
     bindingsCache.extensions === extensions
   )
-    return bindingsCache.pairs;
-  const merged: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset), ...overrides };
-  const pairs = Object.entries(merged).flatMap(([id, keys]) =>
-    keys.map((k) => [normalizeBinding(k), id] as [string, string]),
-  );
-  bindingsCache = { preset, overrides, extensions, os, pairs };
-  return pairs;
+    return bindingsCache;
+  const base: Keymap = { ...usableExtensionBindings(extensions), ...platformPreset(preset) };
+  // Keep overridden actions after preset/extension entries even when the action id already exists in the preset,
+  // so user overrides win over preset bindings on the same keystroke.
+  const entries: Array<[string, string[]]> = [
+    ...Object.entries(base).filter(([id]) => !Object.hasOwn(overrides, id)),
+    ...Object.entries(overrides),
+  ];
+  const pairs = entries.flatMap(([id, keys]) => keys.map((k) => [normalizeBinding(k), id] as [string, string]));
+  const hasWheel = pairs.some(([binding, id]) => isWheelBinding(binding) && supportsWheelShortcut(id));
+  bindingsCache = { preset, overrides, extensions, os, pairs, hasWheel };
+  return bindingsCache;
+}
+
+/** Every (binding, actionId) pair of the effective keymap. */
+export function effectiveBindings(): Array<[string, string]> {
+  return cachedBindings().pairs;
+}
+
+/** Whether any effective keymap binding listens for mouse/trackpad wheel input. */
+function hasWheelBindings(): boolean {
+  return cachedBindings().hasWheel;
 }
 
 let extensionCache: { source: Keymap; preset: string; overrides: Keymap; os: string; usable: Keymap } | null = null;
@@ -590,6 +611,11 @@ function actionEnabledForKey(action: NonNullable<ReturnType<typeof getAction>>, 
   return isActionEnabled(action, whenContextForKey(e, ctx)) && evaluateWhen(action.keyWhen, ctx);
 }
 
+/** A character this key would have typed if the shortcut had not consumed it (⌥ on macOS, AltGr). */
+function typedCharacterOf(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey">): string | undefined {
+  return e.key.length === 1 && !e.metaKey && !e.ctrlKey ? e.key : undefined;
+}
+
 function isTextTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -871,24 +897,33 @@ export function installKeyboardDispatcher(
     // in the project view instead of reaching the Git log's Edit Commit
     // Message. An unmatching `keyWhen` fails the enablement check below, and
     // when no `keyWhen` matches, the preset/override order decides as before.
+    const { overrides } = useKeymap.getState();
+    const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
       const action = getAction(id);
       return !!action?.keyWhen && evaluateWhen(action.keyWhen, ctx);
     };
     const ordered = exact.reverse();
-    const preferred: string[] = [];
-    const fallback: string[] = [];
+    const overridePreferred: string[] = [];
+    const overrideFallback: string[] = [];
+    const presetPreferred: string[] = [];
+    const presetFallback: string[] = [];
     for (const id of ordered) {
-      if (keyWhenMatches(id)) preferred.push(id);
-      else fallback.push(id);
+      const specific = keyWhenMatches(id);
+      if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
+      else (specific ? presetPreferred : presetFallback).push(id);
     }
-    for (const id of [...preferred, ...fallback]) {
+    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
       if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
         e.preventDefault();
         e.stopPropagation();
         reset();
-        void executeActionFrom("keyboard", id);
+        // Call Inline Completion is Alt+\: on some layouts (macOS Option) that
+        // same key types a character such as `}`. The action re-inserts it when
+        // no provider supports the feature, so typing is not blocked.
+        const typedKey = id === "editor.inlineCompletion.trigger" ? typedCharacterOf(e) : undefined;
+        void executeActionFrom("keyboard", id, typedKey !== undefined ? { typedKey } : undefined);
         return;
       }
     }
@@ -994,6 +1029,22 @@ export function installKeyboardDispatcher(
     wheelGesture = null;
   };
 
+  const onWheelPassive = () => {
+    doubleModifier.reset();
+    wheelGesture = null;
+  };
+
+  let activeWheelListener: ((e: WheelEvent) => void) | null = null;
+  const syncWheelListener = () => {
+    const next = hasWheelBindings() ? onWheel : onWheelPassive;
+    if (activeWheelListener === next) return;
+    if (activeWheelListener) target.removeEventListener("wheel", activeWheelListener, true);
+    activeWheelListener = next;
+    // Keep the window-level wheel listener passive whenever no wheel shortcuts are bound so
+    // WebKit's ScrollingTree does not block scroll gestures on a synchronous main-thread round-trip.
+    target.addEventListener("wheel", next, { capture: true, passive: next === onWheelPassive });
+  };
+
   const onSwipe = (event: Event) => {
     const stroke = (event as CustomEvent).detail;
     if (suspended > 0 || !isPageSwipe(stroke)) return;
@@ -1008,17 +1059,21 @@ export function installKeyboardDispatcher(
   target.addEventListener("keydown", onKeyDown, true);
   target.addEventListener("keyup", onKeyUp, true);
   target.addEventListener("mousedown", onMouseDown, true);
-  target.addEventListener("wheel", onWheel, { capture: true, passive: false });
+  syncWheelListener();
+  const unsubKeymap = useKeymap.subscribe(syncWheelListener);
+  const unsubPlatform = usePlatform.subscribe(syncWheelListener);
   target.addEventListener("mouseup", onMouseRelease, true);
   target.addEventListener("auxclick", onMouseRelease, true);
   target.addEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);
   target.addEventListener("blur", onBlur);
   return () => {
+    unsubKeymap();
+    unsubPlatform();
     target.removeEventListener(PAGE_SWIPE_EVENT, onSwipe);
     target.removeEventListener("keydown", onKeyDown, true);
     target.removeEventListener("keyup", onKeyUp, true);
     target.removeEventListener("mousedown", onMouseDown, true);
-    target.removeEventListener("wheel", onWheel, true);
+    if (activeWheelListener) target.removeEventListener("wheel", activeWheelListener, true);
     target.removeEventListener("mouseup", onMouseRelease, true);
     target.removeEventListener("auxclick", onMouseRelease, true);
     target.removeEventListener("webkitmouseforcewillbegin", onForceWillBegin, true);

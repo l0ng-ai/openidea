@@ -448,7 +448,7 @@
   display: none;
 }
 .header {
-  height: var(--h-header);
+  height: var(--h-toolwindow-header);
   flex: none;
   display: flex;
   align-items: center;

@@ -68,6 +68,16 @@ fn yes() -> bool {
     true
 }
 
+/// A before launch task as the configuration file writes it (`project-dir` in kebab case).
+#[derive(Deserialize)]
+struct FileTask {
+    kind: String,
+    #[serde(default)]
+    target: String,
+    #[serde(default, alias = "projectDir", alias = "project-dir")]
+    project_dir: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct FileConfig {
@@ -100,7 +110,7 @@ struct FileConfig {
     #[serde(alias = "outputFile")]
     output_file: Option<String>,
     #[serde(default, alias = "beforeLaunch")]
-    before_launch: Vec<BeforeLaunchTask>,
+    before_launch: Vec<FileTask>,
     #[serde(alias = "buildPolicy")]
     build_policy: Option<BuildPolicy>,
     #[serde(default)]
@@ -177,7 +187,12 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 env_files: c.env_files.into_iter().filter(|f| !f.trim().is_empty()).collect(),
                 stdin_file: non_empty(c.stdin_file),
                 output_file: non_empty(c.output_file),
-                before_launch: c.before_launch.into_iter().filter(|t| !t.kind.is_empty()).collect(),
+                before_launch: c
+                    .before_launch
+                    .into_iter()
+                    .filter(|t| !t.kind.is_empty())
+                    .map(|t| BeforeLaunchTask { kind: t.kind, target: t.target, project_dir: t.project_dir })
+                    .collect(),
                 build_policy: c.build_policy,
                 compound: c.compound,
                 show_on_stdout: c.show_on_stdout,
@@ -190,6 +205,7 @@ fn convert(configs: Vec<FileConfig>, local: bool) -> Vec<RunConfig> {
                 test_runner: non_empty(c.test_runner),
                 watch: c.watch,
                 executor: None,
+                display: None,
             },
         });
     }
@@ -275,6 +291,9 @@ fn to_table(c: &RunConfig) -> Table {
             it.insert("kind", task.kind.as_str().into());
             if !task.target.is_empty() {
                 it.insert("target", task.target.as_str().into());
+            }
+            if let Some(dir) = &task.project_dir {
+                it.insert("project-dir", dir.as_str().into());
             }
             tasks.push(it);
         }

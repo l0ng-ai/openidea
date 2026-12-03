@@ -458,10 +458,12 @@ fn track(window: &NSWindow, app: &tauri::AppHandle) -> Tracked {
 pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<()> {
     let label = window.label().to_owned();
     let app = window.app_handle().clone();
-    // with_webview runs on the AppKit thread.
-    window.with_webview(move |webview| unsafe {
+    let target = window.clone();
+    // The window's own handle works while a background tab's web view is detached.
+    window.run_on_main_thread(move || unsafe {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let native = &*webview.ns_window().cast::<NSWindow>();
+        let Ok(native) = target.ns_window() else { return };
+        let native = &*native.cast::<NSWindow>();
         let (state, buttons, strip) = WINDOWS.with_borrow_mut(|windows| {
             let tracked = windows.entry(label).or_insert_with(|| track(native, &app));
             tracked.height.set(height);
@@ -487,6 +489,27 @@ pub fn set_height(window: &tauri::WebviewWindow, height: f64) -> tauri::Result<(
         }
         sync_chrome(native, &state, height, &buttons, &strip);
     })
+}
+
+/// For each of `windows`: whether it is in native full screen or on its way in or out, and whether
+/// it is leaving (from `willExit` to `didExit`).
+pub fn fullscreen_states(windows: &[tauri::WebviewWindow]) -> tauri::Result<Vec<(bool, bool)>> {
+    let Some(first) = windows.first() else { return Ok(Vec::new()) };
+    let labels: Vec<String> = windows.iter().map(|w| w.label().to_owned()).collect();
+    let check = move || {
+        WINDOWS.with_borrow(|tracked| {
+            let state = |l: &String| tracked.get(l).map(|t| (t.state.entered.get(), t.state.leaving.get()));
+            labels.iter().map(|l| state(l).unwrap_or_default()).collect()
+        })
+    };
+    if MainThreadMarker::new().is_some() {
+        return Ok(check());
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    first.run_on_main_thread(move || {
+        let _ = tx.send(check());
+    })?;
+    rx.recv().map_err(|_| tauri::Error::FailedToReceiveMessage)
 }
 
 /// Stops tracking a destroyed window, which removes its notification observers.

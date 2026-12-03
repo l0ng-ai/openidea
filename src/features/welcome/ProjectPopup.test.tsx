@@ -75,7 +75,7 @@ describe("ProjectPopup", () => {
     expect(within(list).getAllByText("FastAPIProject")).toHaveLength(1);
     const remoteRow = within(list).getByText("FastAPIProject").closest('[role="option"]')!;
     expect(remoteRow.querySelector("[data-remote-badge]")).not.toBeNull();
-    expect(remoteRow.querySelector('[data-remote-kind="wsl"]')?.textContent).toContain("WSL");
+    expect(remoteRow.textContent).toContain("Ubuntu-24.04:/root/projetos/FastAPIProject");
   });
 
   it("leaves local project avatars and rows free of remote badges", async () => {
@@ -96,12 +96,11 @@ describe("ProjectPopup", () => {
     const rows = screen.getAllByRole("option").filter((r) => r.textContent?.includes("same-name"));
     expect(rows).toHaveLength(2);
     expect(rows[0]!.querySelector("[data-remote-badge]")).not.toBeNull();
-    expect(rows[0]!.querySelector('[data-remote-kind="ssh"]')?.textContent).toContain("SSH");
+    expect(rows[0]!.textContent).toContain("devbox:/home/me/same-name");
     expect(rows[1]!.querySelector("[data-remote-badge]")).toBeNull();
-    expect(rows[1]!.querySelector("[data-remote-kind]")).toBeNull();
   });
 
-  it("lists recent projects under the Welcome screen's groups, collapsed or not, then the ungrouped ones", async () => {
+  it("lists recent projects in recency order regardless of Welcome groups", async () => {
     open = [{ name: "current", root: "/w/current", current: true, remote: null }];
     recent = [project("current", 9), project("example-web", 5), project("loose", 4), project("example-api", 3)];
     groups = [
@@ -115,14 +114,16 @@ describe("ProjectPopup", () => {
         <ProjectPopup anchor={anchor} onClose={() => {}} />
       </>,
     );
-    await screen.findByText("Frontend");
+    await screen.findByText("Open Projects");
+    await screen.findByText("Recent Projects");
     const text = screen.getByRole("listbox").textContent ?? "";
-    const order = ["Recent Projects", "Frontend", "example-web", "Backend", "example-api", "loose"];
+    const order = ["Recent Projects", "example-web", "loose", "example-api"];
     expect(order.map((t) => text.indexOf(t))).toEqual([...order.map((t) => text.indexOf(t))].sort((a, b) => a - b));
     expect(order.every((t) => text.includes(t))).toBe(true);
     // The open project stays under Open Projects only.
     expect(within(screen.getByRole("listbox")).getAllByText("current")).toHaveLength(1);
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).not.toContain("Frontend");
+    expect(text).not.toContain("Frontend");
+    expect(text).not.toContain("Backend");
   });
 
   it("opens a recent project in a new window with Shift or Ctrl, in this one with Alt", async () => {
@@ -171,5 +172,52 @@ describe("ProjectPopup", () => {
     expect(openRecent).toHaveBeenLastCalledWith(exampleWeb, "same");
     fireEvent.keyDown(list, { key: "Enter" });
     expect(openRecent).toHaveBeenLastCalledWith(exampleWeb, null);
+  });
+
+  it("keeps local and remote projects in a flat recency-ordered list with remote badges", async () => {
+    const sshA = { kind: "ssh", config: "devbox" } as const;
+    const sshB = { kind: "ssh", config: "mbp" } as const;
+    open = [{ name: "openidea_all", root: "/Users/me/git/openidea_all", current: true, remote: null }];
+    groups = [];
+    recent = [
+      { path: remoteLocation(sshA, "/srv/openidea_all"), name: "openidea_all", openedAtMs: 90, branch: null },
+      { path: "/Users/me/git/gocommon", name: "gocommon", openedAtMs: 80, branch: "main" },
+      { path: remoteLocation(sshB, "/Users/dev/gocommon"), name: "gocommon", openedAtMs: 70, branch: null },
+      { path: remoteLocation(sshA, "/srv/gocommon"), name: "gocommon", openedAtMs: 60, branch: null },
+      { path: "/Users/me/git/superpowers", name: "superpowers", openedAtMs: 50, branch: null },
+    ];
+    const anchor = createRef<HTMLButtonElement>();
+    render(
+      <>
+        <button ref={anchor} />
+        <ProjectPopup anchor={anchor} onClose={() => {}} />
+      </>,
+    );
+    await screen.findByText("Recent Projects");
+    const list = screen.getByRole("listbox");
+    const text = list.textContent ?? "";
+    const order = [
+      "Open Projects",
+      "Recent Projects",
+      "devbox:/srv/openidea_all",
+      "~/git/gocommon",
+      "mbp:/Users/dev/gocommon",
+      "devbox:/srv/gocommon",
+      "~/git/superpowers",
+    ];
+    expect(order.every((t) => text.includes(t))).toBe(true);
+    expect(order.map((t) => text.indexOf(t))).toEqual([...order.map((t) => text.indexOf(t))].sort((a, b) => a - b));
+    expect(text).not.toContain("Local");
+    const remoteRow = within(list).getByText("devbox:/srv/openidea_all").closest('[role="option"]')!;
+    expect(remoteRow.querySelector("[data-remote-badge]")).not.toBeNull();
+    const localRow = within(list).getByText("~/git/gocommon").closest('[role="option"]')!;
+    expect(localRow.querySelector("[data-remote-badge]")).toBeNull();
+    for (const key of "devbox") fireEvent.keyDown(list, { key });
+    const matches = within(list).getAllByRole("option");
+    expect(matches).toHaveLength(2);
+    for (const row of matches) {
+      expect(row.querySelector("[data-remote-badge]")).not.toBeNull();
+      expect(row.querySelector("mark")?.textContent).toBe("devbox");
+    }
   });
 });

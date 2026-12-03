@@ -370,6 +370,55 @@ impl EventTranslator {
         }
         out
     }
+
+    /// Translates one persisted Copilot event returned by `session.getMessages`. The live
+    /// event stream omits historical user messages and emits reasoning deltas, while the
+    /// persisted form has complete user and assistant messages.
+    pub fn translate_history(&mut self, main_session: &str, event: &Value, fallback_limit: Option<u32>) -> Translated {
+        let event_type = str_of(event, "type").unwrap_or_default();
+        let data = event.get("data").unwrap_or(&Value::Null);
+        if event_type == "user.message" {
+            let Some(text) = str_of(data, "content").map(str::trim).filter(|text| !text.is_empty()) else {
+                return Translated { updates: Vec::new(), terminal: None };
+            };
+            let target_session = str_of(event, "agentId")
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("{main_session}:sub:{id}"))
+                .unwrap_or_else(|| main_session.to_owned());
+            return Translated {
+                updates: vec![(
+                    target_session,
+                    json!({
+                        "sessionUpdate": "user_message_chunk",
+                        "content": { "type": "text", "text": text },
+                    }),
+                )],
+                terminal: None,
+            };
+        }
+
+        let mut translated = self.translate(main_session, event, fallback_limit);
+        if event_type == "assistant.message"
+            && !(data.get("parentToolCallId").and_then(Value::as_str).is_some() && str_of(event, "agentId").is_none())
+            && let Some(reasoning) = str_of(data, "reasoningText").map(str::trim).filter(|text| !text.is_empty())
+        {
+            let target_session = str_of(event, "agentId")
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("{main_session}:sub:{id}"))
+                .unwrap_or_else(|| main_session.to_owned());
+            translated.updates.insert(
+                0,
+                (
+                    target_session,
+                    json!({
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": reasoning },
+                    }),
+                ),
+            );
+        }
+        translated
+    }
 }
 
 fn describe_tool(name: &str, args: &Value) -> ToolInfo {

@@ -96,7 +96,14 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const speedGeneration = useRef(0);
   const speedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(speedTimer.current), []);
-  useEffect(() => () => setContext("vcsLogRevisionFocus", false), []);
+  // React reports no blur for a focused list it removes.
+  useEffect(
+    () => () => {
+      setContext("vcsLogRevisionFocus", false);
+      setContext("vcsLogCommitsFocus", false);
+    },
+    [],
+  );
   const columns = useMemo(() => {
     const builtins: LogColumn[] = [
       ...(opts.showAuthor ? [{ id: "author", title: "Author", width: 130, render: (c: Commit) => c.author }] : []),
@@ -554,6 +561,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         role="listbox"
         aria-label={tx("Commits")}
         aria-multiselectable
+        data-vcs-log-commits
+        data-active={active ? "" : undefined}
         aria-activedescendant={selectedIndex >= 0 ? `commit-${scope ?? "log"}-${selectedIndex}` : undefined}
         tabIndex={0}
         onFocusCapture={() => {

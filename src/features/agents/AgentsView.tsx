@@ -1,7 +1,7 @@
 /** Agents tool window: tasks pinned above the user's groups, then by what they need from the user. */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { AgentStatus as Status, AgentTask } from "@/bindings";
+import type { AgentTask } from "@/bindings";
 import { EDITOR_TAB_MIME, maybeEditorService, type EditorInput } from "@/workbench/contributions";
 import {
   EmptyState,
@@ -20,13 +20,18 @@ import {
 } from "@/ui";
 import {
   GROUP_DRAG,
+  REGISTRY_PAGE,
   SESSION_KIND,
   TASK_DRAG,
   age,
   branchLabel,
-  groupStatus,
+  interruptionBannerText,
+  isInterrupted,
+  isWaitingForNetwork,
   providerIcon,
   sessionKey,
+  taskDisplayTitle,
+  taskGroupStatus,
   type TaskGroup,
 } from "./model";
 import {
@@ -49,16 +54,24 @@ import {
   openHome,
   pinTasks,
   refreshExternalSessions,
-  reorderTask,
   reorderTaskGroup,
+  reorderTasks,
   showImportSessions,
   useAgents,
 } from "./store";
-import { canArchive, groupMenu, taskMenu } from "./taskActions";
+import { automationsGroupMenu, canArchive, groupMenu, taskMenu } from "./taskActions";
 import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
+import {
+  automatedTaskVisible,
+  formatShortTimestamp,
+  latestAutomatedTaskIds,
+  openAutomations,
+  useAutomations,
+  useAutomationsSync,
+} from "./automationsModel";
 import styles from "./Agents.module.css";
 import { basename, useProject } from "@/platform/project";
 import { useTx } from "@/platform/i18n";
@@ -68,7 +81,7 @@ export function AgentsHeaderActions() {
   return (
     <>
       <IconButton icon="plus" action="agents.newTask" />
-      <IconButton icon="settings" action="agents.mcpServers" />
+      <IconButton icon="settings" title="Agent Settings" action="file.settings" actionArg={REGISTRY_PAGE} />
     </>
   );
 }
@@ -108,11 +121,23 @@ const sameIndicator = (a: DropIndicator | null, b: DropIndicator | null) =>
     (a.kind !== "row" || b.kind !== "row" || a.position === b.position));
 
 /** A group header row inside the task tree. */
-function GroupRow({ label, count }: { label: ReactNode; count: number }) {
+function GroupRow({
+  icon,
+  label,
+  count,
+  actions,
+}: {
+  icon?: string;
+  label: ReactNode;
+  count: number;
+  actions?: ReactNode;
+}) {
   return (
     <span className={styles.row}>
+      {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
+      {actions && <span className={styles.rowActions}>{actions}</span>}
     </span>
   );
 }
@@ -132,8 +157,14 @@ const sessionPayloadTask = (payload: string): string | null => {
   }
 };
 
-function TaskStatusIcon({ status }: { status: Status }) {
-  switch (status) {
+function TaskStatusIcon({ task }: { task: AgentTask }) {
+  if (isWaitingForNetwork(task)) {
+    return <Icon name="clock" size={13} className={styles.interrupted} label="Waiting for network" />;
+  }
+  if (isInterrupted(task)) {
+    return <Icon name="pause" size={13} className={styles.interrupted} label="Interrupted" />;
+  }
+  switch (task.status) {
     case "needsInput":
       return <Icon name="warning" size={13} label="Needs input" />;
     case "running":
@@ -151,6 +182,7 @@ function TaskStatusIcon({ status }: { status: Status }) {
 }
 
 export function AgentsView() {
+  useAutomationsSync();
   const project = useProject((s) => s.project);
   const tx = useTx();
   const loaded = useAgents((s) => s.loaded);
@@ -160,6 +192,10 @@ export function AgentsView() {
   const providers = useAgents((s) => s.providers);
   const docked = useAgents((s) => s.docked);
   const homeOpen = useAgents((s) => s.homeOpen);
+  const automatedRunFilter = useAutomations((s) => s.automatedRunFilter);
+  const automationsLoaded = useAutomations((s) => s.loaded);
+  const automationsList = useAutomations((s) => s.snapshot.automations);
+  const automationsById = useMemo(() => new Map(automationsList.map((a) => [a.id, a])), [automationsList]);
   const inline = docked !== null || homeOpen;
   const historyRef = useRef<HTMLButtonElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -179,7 +215,6 @@ export function AgentsView() {
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  useEffect(() => () => setFocusedTaskList(null), []);
   const organize = useAgents((s) => s.organize);
   const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
   const [query, setQuery] = useState("");
@@ -208,8 +243,11 @@ export function AgentsView() {
     }
     return found;
   }, [tasks, query]);
+  const latestAutomated = useMemo(() => latestAutomatedTaskIds(tasks.values()), [tasks]);
   const roots = useMemo<Node[]>(() => {
-    const all = [...tasks.values()].filter((t) => !matches || matches.has(t.id));
+    const all = [...tasks.values()].filter((t) =>
+      matches ? matches.has(t.id) : automatedTaskVisible(t, unread, automatedRunFilter, latestAutomated),
+    );
     const pinned = pinnedMembers(all, organize);
     return [
       ...(pinned.length ? [{ kind: "pinned", tasks: pinned } as Node] : []),
@@ -219,7 +257,7 @@ export function AgentsView() {
       }),
       ...statusGroups(all, organize).map((group): Node => ({ kind: "group", group })),
     ];
-  }, [tasks, organize, matches]);
+  }, [tasks, organize, matches, unread, automatedRunFilter, latestAutomated]);
   const expanded = useMemo(
     () => new Set(roots.map(nodeKey).filter((k) => matches || !collapsed.has(k))),
     [roots, collapsed, matches],
@@ -229,7 +267,21 @@ export function AgentsView() {
     searchingRef.current = matches !== null;
   }, [matches]);
   const cancelDragRef = useRef<(() => void) | undefined>(undefined);
+  /** Every task the current drag carries, in list order; set when it starts. */
+  const draggedIdsRef = useRef<string[]>([]);
   const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!tasksEl) return;
+    // A focused element that React removes gets no blur: a row's button, or the list behind a docked session.
+    const onFocusIn = (e: FocusEvent) => {
+      if (!(e.target instanceof Element && tasksEl.contains(e.target))) setFocusedTaskList(null);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      setFocusedTaskList(null);
+    };
+  }, [tasksEl]);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   useEffect(() => {
     if (!tasksEl) return;
@@ -257,11 +309,18 @@ export function AgentsView() {
       const { tasks, organize } = useAgents.getState();
       const source = tasks.get(data.payload);
       if (!source) return null;
+      // Dragging a selected task moves the whole selection.
+      const ids = draggedIdsRef.current.includes(source.id) ? draggedIdsRef.current : [source.id];
+      const sources = ids.flatMap((id) => {
+        const task = tasks.get(id);
+        return task ? [task] : [];
+      });
+      const sourceIds = sources.map((t) => t.id);
 
       if (targetKey === PINNED_SECTION) {
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => pinTasks([source.id], true),
+          apply: () => pinTasks(sourceIds, true),
         };
       }
       if (targetKey.startsWith("ug:")) {
@@ -269,23 +328,33 @@ export function AgentsView() {
         if (!organize.groups.some((g) => g.id === groupId)) return null;
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => moveTasksToGroup([source.id], groupId),
+          apply: () => moveTasksToGroup(sourceIds, groupId),
         };
       }
       if (targetKey.startsWith("g:")) {
-        if (sectionOfTask(source, organize) === targetKey) return null;
-        if (statusSection(groupStatus(source.status)) !== targetKey) return null;
+        // A status group takes the tasks of its status that are elsewhere.
+        const movable = sources.filter(
+          (t) => sectionOfTask(t, organize) !== targetKey && statusSection(taskGroupStatus(t)) === targetKey,
+        );
+        if (!movable.length) return null;
         return {
           indicator: { kind: "section", key: targetKey } as DropIndicator,
-          apply: () => moveTasksToStatusGroup([source.id]),
+          apply: () => moveTasksToStatusGroup(movable.map((t) => t.id)),
         };
       }
       if (searchingRef.current) return null;
       const target = tasks.get(targetKey);
-      if (!target || !canReorderTask(source, target, organize)) return null;
+      if (!target || sourceIds.includes(target.id)) return null;
+      const movable = sources.filter((t) => canReorderTask(t, target, organize));
+      if (!movable.length) return null;
       return {
         indicator: { kind: "row", key: targetKey, position } as DropIndicator,
-        apply: () => reorderTask(source.id, target.id, position),
+        apply: () =>
+          reorderTasks(
+            movable.map((t) => t.id),
+            target.id,
+            position,
+          ),
       };
     };
     const update = () => {
@@ -374,11 +443,26 @@ export function AgentsView() {
     setHistoryOpen(false);
     void executeAction("agents.openTask", task);
   };
+  // A click or arrow key in the list opens the session but keeps focus in the list, so its
+  // shortcuts (Delete) still act on the selection; Enter and double-click focus the session.
+  const previewTask = (task: string) => {
+    if (inline) showTask(task);
+    else void executeAction("agents.openTask", { task, focus: false });
+  };
   const dockedTitle = docked ? (tasks.get(docked)?.title ?? docked) : null;
   const dragTask = (e: ReactPointerEvent<HTMLElement>, task: string, source: HTMLElement = e.currentTarget) => {
     suppressClickRef.current = false;
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
     cancelDragRef.current?.();
+    // A selected row drags the whole selection, in list order.
+    const current = selectedRef.current;
+    draggedIdsRef.current =
+      current.size > 1 && current.has(task)
+        ? roots
+            .flatMap((n) => (n.kind === "group" ? n.group.tasks : n.kind === "task" ? [n.task] : n.tasks))
+            .map((t) => t.id)
+            .filter((id, i, all) => current.has(id) && all.indexOf(id) === i)
+        : [task];
     cancelDragRef.current = startPointerDrag(
       e,
       source,
@@ -415,7 +499,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -469,7 +553,7 @@ export function AgentsView() {
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
         if ((e.target as Element).closest("button, input, textarea, [data-tree-toggle]")) return;
         const key = (e.target as Element).closest<HTMLElement>("[data-tree-key]")?.dataset.treeKey;
-        if (key && tasks.has(key)) showTask(key);
+        if (key && tasks.has(key)) previewTask(key);
       }}
       onFocus={() => setFocusedTaskList(() => [...selectedRef.current])}
       onBlur={(e) => {
@@ -511,7 +595,7 @@ export function AgentsView() {
         getKey={nodeKey}
         getLabel={(n) =>
           n.kind === "task"
-            ? n.task.title
+            ? taskDisplayTitle(n.task)
             : n.kind === "pinned"
               ? "Pinned"
               : n.kind === "custom"
@@ -545,13 +629,17 @@ export function AgentsView() {
             lead?.kind === "task" &&
             sel.has(lead.task.id)
           )
-            showTask(lead.task.id);
+            previewTask(lead.task.id);
         }}
         onActivate={(n) => n.kind === "task" && showTask(n.task.id)}
         onContextMenu={(n, sel, e) => {
           if (!n) return;
           if (n.kind === "custom") {
             showContextMenu(e, groupMenu(n.group));
+            return;
+          }
+          if (n.kind === "group" && n.group.status === "automated") {
+            showContextMenu(e, automationsGroupMenu());
             return;
           }
           if (n.kind !== "task") return;
@@ -573,18 +661,67 @@ export function AgentsView() {
             case "custom":
               return <GroupRow label={n.group.name} count={n.tasks.length} />;
             case "group":
-              return <GroupRow label={<T>{n.group.label}</T>} count={n.group.tasks.length} />;
-            case "task":
               return (
-                <span className={styles.row} title={n.task.error ?? n.task.title}>
+                <GroupRow
+                  icon={n.group.status === "automated" ? "clock" : undefined}
+                  label={<T>{n.group.label}</T>}
+                  count={n.group.tasks.length}
+                  actions={
+                    n.group.status === "automated"
+                      ? rowButton("Open Automations", "external-link", () => openAutomations())
+                      : undefined
+                  }
+                />
+              );
+            case "task": {
+              const interrupted = isInterrupted(n.task);
+              const autoMeta = n.task.automation;
+              const parentAuto = autoMeta ? automationsById.get(autoMeta.automationId) : undefined;
+              const detached = Boolean(autoMeta && automationsLoaded && !parentAuto);
+              const inAutomatedGroup = sectionOfTask(n.task, organize) === statusSection("automated");
+              const displayTitle = taskDisplayTitle(n.task);
+              const tooltipParts: string[] = [];
+              if (interrupted) {
+                tooltipParts.push(
+                  tx(interruptionBannerText(n.task.interrupted!.reason, n.task.interrupted!.wasWaitingForInput)),
+                );
+              } else if (n.task.error) {
+                tooltipParts.push(n.task.error);
+              } else {
+                tooltipParts.push(autoMeta ? `${displayTitle} #${autoMeta.runNumber}` : displayTitle);
+              }
+              if (autoMeta) {
+                if (detached) {
+                  tooltipParts.push(tx("Parent automation was deleted"));
+                } else if (parentAuto) {
+                  if (parentAuto.enabled && parentAuto.nextRunMs) {
+                    const nextLabel = parentAuto.nextRunOverrideMs != null ? tx("Next (by agent):") : tx("Next:");
+                    tooltipParts.push(`${nextLabel} ${formatShortTimestamp(parentAuto.nextRunMs)}`);
+                  } else if (!parentAuto.enabled) {
+                    tooltipParts.push(tx("Schedule paused"));
+                  }
+                }
+              }
+              const tooltip = tooltipParts.join(" · ");
+              return (
+                <span className={styles.row} title={tooltip}>
                   <Icon name={providerIcon(n.task.provider)} size={16} label={providerName(n.task.provider)} />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
-                      <HighlightedText text={n.task.title} indices={matches.get(n.task.id)!} />
+                      <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />
                     ) : (
-                      n.task.title
+                      displayTitle
                     )}
                   </span>
+                  {autoMeta && <span className={styles.runNumber}>#{autoMeta.runNumber}</span>}
+                  {autoMeta && !inAutomatedGroup && (
+                    <Icon name="clock" size={12} className={styles.autoCue} label={tx("Automated")} />
+                  )}
+                  {detached && (
+                    <span className={styles.autoTag}>
+                      <T>Detached</T>
+                    </span>
+                  )}
                   {unread.has(n.task.id) && (
                     <span className={styles.unreadDot} role="img" aria-label={tx("Unread")} title={tx("Unread")} />
                   )}
@@ -597,22 +734,25 @@ export function AgentsView() {
                     <span className={styles.detail}>{branchLabel(n.task.branch)}</span>
                   )}
                   <span className={styles.rowActions}>
+                    {(interrupted || isWaitingForNetwork(n.task)) &&
+                      rowButton("Resume", "agent-resume", () => void executeAction("agents.resumeTasks", [n.task.id]))}
                     {pinned.has(n.task.id)
                       ? rowButton("Unpin", "pin", () => pinTasks([n.task.id], false))
                       : rowButton("Pin", "pin", () => pinTasks([n.task.id], true))}
                     {canArchive(n.task) &&
                       rowButton("Archive", "archive", () => void executeAction("agents.archiveTasks", [n.task.id]))}
                   </span>
-                  {/* Ready tasks say so by their group; the others show what they're doing, in a column
+                  {/* Plain Ready tasks say so by their group; interrupted and active tasks show their mark
                       beside the age so the marks line up whatever the title length. */}
-                  {n.task.status !== "ready" && (
+                  {(n.task.status !== "ready" || interrupted) && (
                     <span className={styles.status}>
-                      <TaskStatusIcon status={n.task.status} />
+                      <TaskStatusIcon task={n.task} />
                     </span>
                   )}
                   <span className={styles.age}>{age(n.task.updatedMs ?? 0)}</span>
                 </span>
               );
+            }
           }
         }}
         empty={
@@ -704,12 +844,17 @@ export function AgentsView() {
                   <div className={styles.empty}>{externalError}</div>
                 ) : (
                   <div className={styles.external}>
-                    {external.map((s) => {
+                    {external.slice(0, 50).map((s) => {
                       const key = externalKey(s.provider, s.sessionId);
                       return (
                         <div key={key} className={styles.row} title={s.cwd ?? s.sessionId}>
                           <Icon name={providerIcon(s.provider)} size={16} label={providerName(s.provider)} />
                           <span className={styles.title}>{s.title}</span>
+                          {s.inUse && (
+                            <span className={styles.inUse} title={tx("Open in another app")}>
+                              <T>In use</T>
+                            </span>
+                          )}
                           <span className={styles.age}>{age(s.updatedMs ?? 0)}</span>
                           <button
                             type="button"

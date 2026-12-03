@@ -9,7 +9,9 @@
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
+import { useDiffSource } from "@/features/vcs/diffSource";
 import { dirKeys, type FileTreeNode } from "@/features/vcs/fileTree";
+import { filesUnder } from "@/features/vcs/logChanges";
 import { dirName, fileCount, KIND_COLOR, renameFrom } from "@/features/vcs/model";
 import { useTx } from "@/platform/i18n";
 import { Icon, Tree, fileIconName, showContextMenu, T, type MenuItem, type TreeHandle } from "@/ui";
@@ -99,6 +101,11 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   });
   useEffect(() => provideGithubHandler("toggleViewed", () => toggleRef.current()), []);
 
+  // Show Diff on the first selected file, else on the tree's first file.
+  const content = useRef<HTMLDivElement>(null);
+  const lead = filesUnder(roots, selection)[0] ?? filesUnder(roots)[0];
+  useDiffSource(content, lead ? { show: () => openDiff(lead) } : null);
+
   const onContextMenu = (_node: Node | null, keys: Set<string>, e: MouseEvent) => {
     setSelection(keys);
     const chosen = selectedFiles(roots, keys);
@@ -150,35 +157,37 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
     );
 
   return (
-    <Tree<Node>
-      handleRef={tree}
-      roots={roots}
-      getKey={(n) => n.key}
-      getLabel={(n) => n.name}
-      getChildren={(n) => (n.file ? undefined : n.children)}
-      isExpandable={(n) => !n.file}
-      expanded={expanded}
-      onExpandedChange={setExpanded}
-      selected={selection}
-      onSelectionChange={(s) => setSelection(s)}
-      rowClassName={() => styles.changeRow}
-      renderNode={(n, state) => (
-        <ChangeRow
-          node={n}
-          flat={!grouped}
-          progress={loading || (!n.file && state.expanded) ? null : progressOf(n, leaf)}
-          hasViewedState={hasViewedState}
-          canEdit={!!n.file && canEdit(n.file)}
-          onToggleViewed={() => n.file && toggle([n.file])}
-          onEdit={() => n.file && jumpToSource(n.file)}
-        />
-      )}
-      onActivate={(n) => n.file && openDiff(n.file)}
-      onContextMenu={onContextMenu}
-      speedSearch
-      aria-label={tx("Changes")}
-      className={styles.tree}
-    />
+    <div ref={content} className={styles.treePane}>
+      <Tree<Node>
+        handleRef={tree}
+        roots={roots}
+        getKey={(n) => n.key}
+        getLabel={(n) => n.name}
+        getChildren={(n) => (n.file ? undefined : n.children)}
+        isExpandable={(n) => !n.file}
+        expanded={expanded}
+        onExpandedChange={setExpanded}
+        selected={selection}
+        onSelectionChange={(s) => setSelection(s)}
+        rowClassName={() => styles.changeRow}
+        renderNode={(n, state) => (
+          <ChangeRow
+            node={n}
+            flat={!grouped}
+            progress={loading || (!n.file && state.expanded) ? null : progressOf(n, leaf)}
+            hasViewedState={hasViewedState}
+            canEdit={!!n.file && canEdit(n.file)}
+            onToggleViewed={() => n.file && toggle([n.file])}
+            onEdit={() => n.file && jumpToSource(n.file)}
+          />
+        )}
+        onActivate={(n) => n.file && openDiff(n.file)}
+        onContextMenu={onContextMenu}
+        speedSearch
+        aria-label={tx("Changes")}
+        className={styles.tree}
+      />
+    </div>
   );
 }
 

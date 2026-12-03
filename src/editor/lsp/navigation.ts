@@ -40,8 +40,10 @@ import {
   type GotoKind,
   type Highlight,
   type Location,
+  type OutlineItem,
   type Pos,
   type RequestId,
+  type SymbolKind,
   type WebReferenceKind,
 } from "@/platform/ipc";
 import {
@@ -66,6 +68,8 @@ import {
   isDeclarationName,
   isSelfTarget,
   localHighlights,
+  projectIndexDefinitions,
+  usageRole,
   type DeclarationTarget,
 } from "./syntaxFallback";
 import { showHint, showPendingHint } from "./hint";
@@ -92,7 +96,12 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
-import { isNavigationGesture, onNavigationModifier, navigationModifierHeld } from "@/platform/navigationModifier";
+import {
+  isNavigationGesture,
+  isNavigationHoverGesture,
+  onNavigationModifier,
+  navigationModifierHeld,
+} from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
@@ -110,6 +119,78 @@ const highlightsBackoff = featureBackoff();
 
 export async function navigateTo(loc: Location) {
   await openCodeLocation(loc.path, { line: loc.range.start.line, col: loc.range.start.col });
+}
+
+const CLANGD_LANGUAGES = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+const CLANGD_SYNTAX_NOTE = "Based on syntax and the project index";
+const C_HEADER = /\.(?:h|hh|hpp|hxx|h\+\+)$/i;
+
+/** `pki_check_bin` for `.../pki_check_bin.h`: the stem a source counterpart shares. */
+function fileStem(path: string): string {
+  const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+  const dot = name.lastIndexOf(".");
+  return (dot > 0 ? name.slice(0, dot) : name).toLowerCase();
+}
+
+/**
+ * `pki_check_bin.c` for `pki_check_bin.h`, or every source when no stem matches: the same
+ * declaration can be implemented in another component (a kernel tree holds many copies).
+ */
+function counterpartSources(header: string, sources: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const stem = fileStem(header);
+  const own = sources.filter((l) => fileStem(l.path) === stem);
+  return own.length ? own : sources;
+}
+
+/**
+ * Header definitions that implement the name for the caret. A `static inline` function is
+ * implemented in a header, and same-named inline functions live in unrelated headers: the
+ * server's target header, the caret's own file and their stems name the right one.
+ */
+function relatedHeaderDefinitions(
+  path: string,
+  targets: readonly DeclarationTarget[],
+  headers: readonly DeclarationTarget[],
+): readonly DeclarationTarget[] {
+  const paths = new Set([path, ...targets.map((l) => l.path)]);
+  const exact = headers.filter((l) => paths.has(l.path));
+  if (exact.length) return exact;
+  const stems = new Set([...paths].filter((p) => C_HEADER.test(p)).map(fileStem));
+  return headers.filter((l) => stems.has(fileStem(l.path)));
+}
+
+const IMPLEMENTATION_KINDS = new Set(["function", "method", "constructor"]);
+
+/** Function definitions first; macros only when the name has no function implementation. */
+function implementationDefinitions(definitions: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const functions = definitions.filter((l) => l.kind === undefined || IMPLEMENTATION_KINDS.has(l.kind));
+  return functions.length ? functions : definitions;
+}
+
+/** One target per file: conditional branches (`#ifdef` / `#else`) define the same function twice. */
+function onePerFile(locs: readonly DeclarationTarget[]): DeclarationTarget[] {
+  const seen = new Set<string>();
+  return locs.filter((l) => {
+    if (seen.has(l.path)) return false;
+    seen.add(l.path);
+    return true;
+  });
+}
+
+/** `#include` names written in `text`. */
+function includeNames(text: Text): string[] {
+  const out: string[] = [];
+  for (let line = 1; line <= text.lines; line++) {
+    const name = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/.exec(text.line(line).text)?.[1];
+    if (name) out.push(name.replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+/** Whether `path` is a header the current file includes (`<linux/compat.h>` -> `.../include/linux/compat.h`). */
+function fromIncludedHeader(path: string, includes: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return includes.some((include) => normalized.endsWith(`/${include}`) || normalized === include);
 }
 
 const NOT_FOUND: Record<GotoKind, string> = {
@@ -188,31 +269,91 @@ async function indexContainers(
 
 const SYMBOL_LIMIT = 500;
 
-/** Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows). */
-export async function locationItems(locs: readonly DeclarationTarget[]): Promise<ListPopupItem[]> {
+const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
+/** Most target files whose outline is read for the interface markers. */
+const MAX_OUTLINE_FILES = 8;
+
+/**
+ * Which targets are an interface / trait or a method declared in one. LSP implementation
+ * answers carry no symbol kind, so the target document's outline supplies it: the symbol
+ * itself for types, its parent for methods. Unresolvable targets (outline missing, a server
+ * without document symbols, a file outside the project) simply get no marker.
+ */
+async function interfaceFlags(locs: readonly DeclarationTarget[]): Promise<boolean[]> {
+  const outlines = new Map<string, OutlineItem[]>();
+  const paths = [...new Set(locs.map((l) => l.path))];
+  // Reading an outline opens the file in the language server: past a few files the chooser
+  // would wait for the server to analyse each one, so it opens with the kinds already known.
+  if (paths.length > MAX_OUTLINE_FILES) return locs.map((l) => !!l.kind && INTERFACE_KINDS.has(l.kind));
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        outlines.set(path, await withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))));
+      } catch {
+        outlines.set(path, []);
+      }
+    }),
+  );
+  return locs.map((l) => {
+    if (l.kind && INTERFACE_KINDS.has(l.kind)) return true;
+    const line = l.range.start.line;
+    const col = l.range.start.col;
+    let found = false;
+    const walk = (items: readonly OutlineItem[], parent: SymbolKind | null) => {
+      for (const it of items) {
+        const s = it.selection_range.start;
+        const r = it.range.start;
+        if (s.line === line && (s.col === col || (r.line === line && col >= r.col && col <= it.range.end.col))) {
+          found = INTERFACE_KINDS.has(it.kind) || (parent !== null && INTERFACE_KINDS.has(parent));
+          return;
+        }
+        walk(it.children, it.kind);
+      }
+    };
+    walk(outlines.get(l.path) ?? [], null);
+    return found;
+  });
+}
+
+/**
+ * Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows).
+ * `markInterfaces` shows the editor's interface / trait badge in place of the file icon for a
+ * target that is one, so it is told apart from the implementations beside it.
+ */
+export async function locationItems(
+  locs: readonly DeclarationTarget[],
+  markInterfaces = false,
+): Promise<ListPopupItem[]> {
   const files = await readManyFileLines(locs.map((l) => l.path));
   const root = useProject.getState().project?.root ?? "";
   const names = locs.map((l) => targetLabel(files.get(l.path)?.[l.range.start.line] ?? "", l.range.start.col));
-  const indexed = await indexContainers(locs, names);
+  const [indexed, interfaces] = await Promise.all([
+    indexContainers(locs, names),
+    markInterfaces ? interfaceFlags(locs) : Promise.resolve([] as boolean[]),
+  ]);
   const rows = locs.map((l, i) => {
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
     const indexSymbol = !!(l.kind && l.name);
     const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
     const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
-    return { l, where, label, container: container || null, indexSymbol };
+    return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
   });
   // Targets that all share one name (the implementations of a method) are told apart, and
   // speed-searched, by their containers, which become the rows' text.
   const byContainer = rows.length > 1 && rows.every((r) => r.container && r.label === rows[0]!.label);
-  return rows.map(({ l, where, label, container, indexSymbol }, i) => ({
-    id: `${i}`,
-    label: byContainer ? container! : label,
-    target: { container: byContainer ? null : container, path: where },
-    ...(indexSymbol ? { symbol: l.kind! } : { icon: fileIconName(basename(l.path), l.path) }),
-    location: { path: l.path, line: l.range.start.line },
-    run: () => navigateTo(l),
-  }));
+  return rows.map(({ l, where, label, container, indexSymbol, isInterface }, i) => {
+    // The outline is what knows an implementation answer points at an interface.
+    const symbol = isInterface ? "interface" : indexSymbol ? l.kind! : undefined;
+    return {
+      id: `${i}`,
+      label: byContainer ? container! : label,
+      target: { container: byContainer ? null : container, path: where },
+      ...(symbol ? { symbol } : { icon: fileIconName(basename(l.path), l.path) }),
+      location: { path: l.path, line: l.range.start.line },
+      run: () => navigateTo(l),
+    };
+  });
 }
 
 /** "Choose Implementation of foo (3 found)". */
@@ -256,7 +397,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
         if (finished || opened || current !== request || !locs.length || superseded()) return;
         opened = true;
         first = dedupeLocations(locs);
-        showing = locationItems(first).then((items) => {
+        showing = locationItems(first, true).then((items) => {
           // All of them arrived meanwhile: shown as usual.
           if (finished || superseded()) {
             opened = false;
@@ -290,7 +431,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
     async complete(locs: readonly DeclarationTarget[]) {
       if (closed || superseded()) return;
       const all = dedupeLocations([...first, ...locs]);
-      const items = await locationItems(all);
+      const items = await locationItems(all, true);
       if (closed || superseded()) return;
       updatePopup("list", {
         title: chooserTitle("implementation", name, all.length),
@@ -303,10 +444,10 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
 }
 
 /** Pin button of the targets chooser: the targets as a Find tool window tab (code-insight). */
-export function pinToFind(symbol: string, locations: readonly Location[]) {
+export function pinToFind(symbol: string, locations: readonly Location[], note?: string) {
   return {
     label: "Open in Find Tool Window",
-    run: () => void executeAction("find.showUsageResults", { symbol, locations }),
+    run: () => void executeAction("find.showUsageResults", note ? { symbol, locations, note } : { symbol, locations }),
   };
 }
 
@@ -364,6 +505,12 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
   }
 }
 
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
+}
+
 /** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
 async function onDeclarationName(view: EditorView, offset: number): Promise<boolean> {
   const doc = docOf(view);
@@ -371,6 +518,18 @@ async function onDeclarationName(view: EditorView, offset: number): Promise<bool
   const pos = offsetToPos(view.state.doc, offset);
   const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
   return isDeclarationName(at);
+}
+
+/** Whether the caret is on a function call, not a declaration whose self-target is legitimate. */
+async function onCallName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return usageRole(at) === "call";
+}
+
+/** A C-family member must come from its receiver's type, not a project-wide bare-name lookup. */
+async function onMemberName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
+  const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
+  return at?.node.kind === "field_identifier" || at?.node.kind === "property_identifier";
 }
 
 /**
@@ -400,7 +559,40 @@ async function implementationFallbackTargets(
   pos: Pos,
 ): Promise<readonly DeclarationTarget[]> {
   const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
-  return declaration.filter((l) => !isSelfTarget([l], path, pos));
+  const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
+  const doc = docOf(view);
+  if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
+  // A header target can be a declaration, not an implementation: a `static inline`
+  // function is implemented in a header, and clangd may answer its prototype anyway.
+  const headerTargets = targets.length > 0 && targets.every((l) => C_HEADER.test(l.path));
+  if (targets.length && !headerTargets) return targets;
+  // Without a compilation database clangd only sees this header. Look the name up in the
+  // project index for a definition; never offer another header declaration.
+  const name = nameAt(view, offset) ?? (offset > 0 ? nameAt(view, offset - 1) : null);
+  if (!name) return targets;
+  const indexed = await projectIndexDefinitions(path, name, "call", true).catch(() => []);
+  const definitions = implementationDefinitions(indexed.filter((l) => !isSelfTarget([l], path, pos)));
+  // The server's own target already carries a body (a static inline definition): keep it.
+  const targetDefinitions = definitions.filter((l) =>
+    targets.some((t) => t.path === l.path && t.range.start.line === l.range.start.line),
+  );
+  if (targetDefinitions.length) return targetDefinitions;
+  // A `static inline` function is implemented by the header itself, which wins over a
+  // same-named function in a source file.
+  const headers = definitions.filter((l) => C_HEADER.test(l.path));
+  const related = onePerFile(relatedHeaderDefinitions(path, targets, headers));
+  if (related.length) return related;
+  // No server answer and no stem counterpart: the header the file includes is the one the
+  // compiler sees (`<linux/compat.h>` for `net/core/sock.c`), not an arch's copy.
+  const includes = includeNames(view.state.doc);
+  const included = onePerFile(headers.filter((l) => fromIncludedHeader(l.path, includes)));
+  if (included.length) return included;
+  // The caret's own header names the source that implements it: its stem picks that source
+  // among same-name definitions elsewhere instead of turning the jump into a chooser.
+  const sources = definitions.filter((l) => !C_HEADER.test(l.path));
+  if (sources.length) return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const others = onePerFile(headers);
+  return others.length ? others : targets;
 }
 
 /** Whether `line` (0-based) of `text` is an import statement. */
@@ -466,7 +658,11 @@ async function gotoResolved(
     // positions they do not own, so try every one instead of letting the first false
     // result hide the real target.
     const own = contributedAtAll<ContributedDefinition>(view.state, CONTRIBUTED_DEFINITION, offset);
-    if (own.some((definition) => definition(view, offset))) return;
+    const anyHandled = async (index: number): Promise<boolean> => {
+      if (index >= own.length) return false;
+      return (await own[index]!(view, offset)) || anyHandled(index + 1);
+    };
+    if (await anyHandled(0)) return;
     if (showPhpConstructDocumentation(view, offset)) return;
     const before = view.state.doc;
     const plugin = await contributedNavigation(view, offset).catch(() => null);
@@ -495,6 +691,7 @@ async function gotoResolved(
   const pos = offsetToPos(view.state.doc, offset);
   let locs: DeclarationTarget[];
   let fromSyntax = false;
+  let syntaxNote = SYNTAX_NOTE;
   const declaration = kind === "definition" || kind === "declaration";
   // A segment of an import path names a file — possibly in a dependency project, which
   // neither the single-root server nor the name index resolves.
@@ -580,6 +777,35 @@ async function gotoResolved(
     const declarationTargets = await implementationFallbackTargets(view, offset, doc.path, pos);
     if (superseded()) return;
     locs = dedupeLocations(declarationTargets);
+    if (declarationTargets.some((target) => target.name && target.kind)) {
+      fromSyntax = true;
+      syntaxNote = CLANGD_SYNTAX_NOTE;
+    }
+  }
+  // Without a compilation database clangd may not resolve nested #include files. Its empty
+  // answer is not authoritative for these languages; the project index still has the local
+  // declarations. An implicit C declaration can also point at the call itself: replace that
+  // pseudo target only when syntax and the index provide a real target elsewhere.
+  if (declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language)) {
+    const selfTargets = locs.length > 0 && locs.every((l) => isSelfTarget([l], doc.path, pos));
+    if (!locs.length || (selfTargets && (await onCallName(doc, pos)))) {
+      const fallback = await gotoFallback(view, doc, pos, false);
+      if (fallback?.length) {
+        if (!locs.length) {
+          locs = fallback;
+          fromSyntax = true;
+          syntaxNote = CLANGD_SYNTAX_NOTE;
+        } else {
+          const elsewhere = fallback.filter((l) => !isSelfTarget([l], doc.path, pos));
+          if (elsewhere.length) {
+            locs = elsewhere;
+            fromSyntax = true;
+            syntaxNote = CLANGD_SYNTAX_NOTE;
+          }
+        }
+      }
+    }
+    if (superseded()) return;
   }
   if (!locs.length) {
     // The server has no definition here: a link (`href`, `#include`, Markdown) or a file path.
@@ -595,18 +821,22 @@ async function gotoResolved(
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
       if (superseded()) return;
-      if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
       return;
     }
     // The server only resolves what it sees: answer from the project index, which also
     // covers attached dependency projects (an unresolved import into them). Never for a
-    // module path: a segment is not a symbol name.
-    if (declaration && !fromSyntax && !moduleName) {
+    // module path: a segment is not a symbol name. A C-family member needs its receiver's
+    // type, so a bare-name dependency lookup would be a guess here too.
+    const clangMember =
+      declaration && !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (superseded()) return;
+    if (declaration && !fromSyntax && !moduleName && !clangMember) {
       const name = nameAt(view, offset);
       const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -677,7 +907,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {
@@ -687,12 +917,12 @@ async function gotoResolved(
       setTimeout(() => {
         if (superseded()) return;
         const target = activeEditor()?.view;
-        if (target) showHint(target, SYNTAX_NOTE, { timeout: 2500 });
+        if (target) showHint(target, syntaxNote, { timeout: 2500 });
       }, 150);
     return;
   }
   const name = nameAt(view, offset);
-  const items = await locationItems(locs);
+  const items = await locationItems(locs, kind === "implementation");
   if (superseded()) return;
   openPopup({
     kind: "list",
@@ -703,7 +933,7 @@ async function gotoResolved(
   });
 }
 
-const WEB_LANGUAGES = new Set(["html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
 
 const WEB_SIGIL: Record<WebReferenceKind, string> = { class: ".", id: "#", anchor: "#", cssVariable: "" };
 
@@ -775,11 +1005,16 @@ async function followReferenceAt(
 }
 
 /** Declaration targets from the structure service; null when it cannot answer for this file. */
-async function gotoFallback(view: EditorView, doc: EditorDocContext, pos: Pos): Promise<DeclarationTarget[] | null> {
+async function gotoFallback(
+  view: EditorView,
+  doc: EditorDocContext,
+  pos: Pos,
+  allowMember = true,
+): Promise<DeclarationTarget[] | null> {
   try {
     await whenSynced(view);
     const text = view.state.doc;
-    const fb = await declarationFallback(doc, text, pos);
+    const fb = await declarationFallback(doc, text, pos, undefined, allowMember);
     return fb.kind === "unsupported" ? null : fb.targets;
   } catch (e) {
     console.debug("[syntax] declaration fallback", e);
@@ -936,11 +1171,14 @@ async function probeNavigation(
       navigable = !!(await gotoFallback(view, doc, pos))?.length;
       fromSyntax = true;
     }
+    if (!navigable && !fromSyntax && CLANGD_LANGUAGES.has(doc.language))
+      navigable = !!(await gotoFallback(view, doc, pos, false))?.length;
     if (!navigable && WEB_LANGUAGES.has(doc.language) && !doc.virtual)
       navigable = !!(await lspRequest(() => commands.webGoto(doc.doc, pos)).catch(() => null))?.targets.length;
     // The index answers across dependency roots too (unresolved imports), but a module path
-    // segment is a file rather than a name.
-    if (!navigable && !fromSyntax) {
+    // segment is a file rather than a name. Keep member probing consistent with the click path.
+    const clangMember = !fromSyntax && CLANGD_LANGUAGES.has(doc.language) && (await onMemberName(doc, pos));
+    if (!navigable && !fromSyntax && !clangMember) {
       const moduleName = importModuleName(view, doc, offset);
       if (moduleName) navigable = !!(await moduleFile(doc, moduleName).catch(() => null));
       else {
@@ -1215,7 +1453,7 @@ const linkPlugin = ViewPlugin.fromClass(
         // Not through a popup or an inlay hint (which navigates on its own ⌘-click) to the text under it.
         const over = e.target instanceof Element ? e.target : null;
         this.last = over?.closest(".cm-tooltip, .cm-lsp-inlay") ? null : { x: e.clientX, y: e.clientY };
-        this.show(isNavigationGesture(e));
+        this.show(isNavigationHoverGesture(e));
       },
       mouseleave() {
         this.last = null;

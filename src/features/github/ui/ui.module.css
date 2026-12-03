@@ -263,3 +263,20 @@
   outline: none;
   border-color: var(--focus-ring);
 }
+.error {
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+/* Share Project on GitHub: commits / files to push */
+.shareList {
+  max-height: 220px;
+  margin: 0;
+  padding: 4px 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  list-style: none;
+}
+.shareList code {
+  color: var(--fg-secondary);
+}

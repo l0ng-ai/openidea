@@ -15,6 +15,7 @@ import {
   searchCategories,
   onEndpointsChanged,
   provideNotificationService,
+  registerSettingsPage,
   searchEndpoints,
   type NotificationService,
 } from "@/workbench/contributions";
@@ -22,6 +23,7 @@ import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbenc
 import { createMemoryPluginsBackend, sampleCatalog, setPluginsBackend, type PluginsBackend } from "../backend";
 import {
   applyPluginTheme,
+  expireInstalledUpdates,
   followThemeSetting,
   PLUGIN_THEME_STYLE_ID,
   handlePluginEvent,
@@ -32,6 +34,7 @@ import {
 } from "../bridge";
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
+import { IconThemesDetails } from "../corePoints";
 import { SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { evaluateWhen, getContext } from "@/platform/context";
@@ -53,6 +56,7 @@ import {
   setAllInstalledEnabled,
   setConsentPrompt,
   setPluginEnabled,
+  syncPluginsAcrossWindows,
   usePlugins,
   type ConsentRequest,
 } from "../store";
@@ -1630,6 +1634,37 @@ describe("marketplace", () => {
       stop();
     });
 
+    it("shows a plugin's own reason below the IDE's description of a permission", async () => {
+      updatesBackend({
+        b: preview("b", "2.0.0", {
+          needsConsent: true,
+          capabilities: [
+            {
+              id: "net:api.example",
+              description: "Connect to api.example",
+              risk: "medium",
+              optional: true,
+              granted: false,
+              reason: "Fetches the schema you pick.",
+              reasonLocales: {},
+            },
+            { id: "storage", description: "Store data", risk: "low", optional: true, granted: false },
+          ],
+        }),
+      });
+      const stop = provideConsentDialog();
+      render(<ConsentDialogHost />);
+      const done = installFromDisk("b");
+      const reason = await screen.findByText("Fetches the schema you pick.");
+      expect(reason.closest("p")).toHaveTextContent("The plugin says: Fetches the schema you pick.");
+      expect(screen.getByText("Connect to api.example")).toBeInTheDocument();
+      // Only the capability that has one shows a reason.
+      expect(screen.getAllByText("The plugin says:")).toHaveLength(1);
+      await userEvent.setup().click(screen.getByRole("button", { name: "Cancel" }));
+      await done.catch(() => {});
+      stop();
+    });
+
     it("lets the install consent dialog select and clear all optional permissions at once", async () => {
       const consents = updatesBackend({
         b: preview("b", "2.0.0", {
@@ -1738,6 +1773,26 @@ describe("marketplace", () => {
       await user.click(within(list).getAllByRole("button", { name: /^b/i })[0]!);
       await user.click(await screen.findByRole("button", { name: "Update to 2.0.0" }));
       await waitFor(() => expect(consents.map(([id]) => id)).toEqual(["b"]));
+    });
+
+    it("hides the update notice once another window installed the updates (#7742)", async () => {
+      const expire = vi.fn();
+      provideNotificationService({ notify: (n) => void notes.push(n), expire });
+      const base = createMemoryPluginsBackend([plugin({ id: "a", version: "1.0.0" })]);
+      setPluginsBackend(base);
+      const stops = [expireInstalledUpdates(), syncPluginsAcrossWindows()];
+      await refreshPlugins();
+      handlePluginEvent({ type: "updatesAvailable", updates: [{ id: "a", name: "A", version: "1.1.0" }] });
+      expect(notes.at(-1)).toMatchObject({ key: "plugins.updates" });
+      // The other window updated A and announced it; this one reads the plugins again.
+      const list = vi.spyOn(base, "list").mockResolvedValue({
+        ...(await base.list()),
+        plugins: [plugin({ id: "a", version: "1.1.0" })],
+      });
+      window.dispatchEvent(new StorageEvent("storage", { key: "openidea.plugins.changed.v1" }));
+      await waitFor(() => expect(expire).toHaveBeenCalledWith("plugins.updates"));
+      expect(list).toHaveBeenCalled();
+      stops.forEach((stop) => stop());
     });
 
     it("announces updates with actions to install them or show the plugins", async () => {
@@ -2087,6 +2142,51 @@ describe("icon themes", () => {
     } finally {
       clearUiContributions();
     }
+  });
+
+  describe("details pane", () => {
+    const items = [iconThemeUi("acme.icons", "atom.dark"), iconThemeUi("acme.icons", "plain")];
+    const PAGE = "plugins.acme-icons.atom-dark";
+    const settingsButton = (label: string) =>
+      screen.queryByRole("button", { name: `Settings for icon theme ${label}` });
+    const renderDetails = () => render(<IconThemesDetails plugin={plugin({ id: "acme.icons" })} items={items} />);
+    const registerPage = (id: string) => registerSettingsPage({ id, title: id, component: () => null });
+
+    it("links a theme to its settings page once that page is registered", async () => {
+      renderDetails();
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+      let unregister = () => {};
+      act(() => {
+        unregister = registerPage(PAGE);
+      });
+      expect(settingsButton("ATOM.DARK")).not.toBeNull();
+      expect(settingsButton("PLAIN")).toBeNull();
+      act(() => unregister());
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+    });
+
+    it("opens Settings at the theme's page", async () => {
+      const run = vi.fn();
+      const offAction = registerAction({ id: "file.settings", title: "Settings…", run });
+      const offPage = registerPage(PAGE);
+      try {
+        renderDetails();
+        await userEvent.setup().click(settingsButton("ATOM.DARK")!);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0]?.[0].arg).toBe(PAGE);
+      } finally {
+        offPage();
+        offAction();
+      }
+    });
+
+    it("leaves themes without a settings page as before", () => {
+      renderDetails();
+      expect(screen.queryAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+        "Apply icon theme ATOM.DARK",
+        "Apply icon theme PLAIN",
+      ]);
+    });
   });
 
   it("adopts nothing for plugins without icon themes", async () => {

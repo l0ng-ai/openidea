@@ -69,6 +69,9 @@ pub struct MavenProject {
     pub aggregated: bool,
     pub plugins: Vec<MavenPlugin>,
     pub dependencies: Vec<MavenDependency>,
+    /// Local classpath entries from the POM. The synced dependency tree has coordinates only.
+    #[serde(skip)]
+    pub system_paths: Vec<PathBuf>,
     /// Profile ids declared in this POM.
     pub profiles: Vec<String>,
     /// Java feature version the project compiles for (`maven.compiler.release`, `java.version`…).
@@ -86,6 +89,100 @@ pub struct MavenProject {
 impl MavenProject {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
+    }
+}
+
+/// All projects belonging to the Maven reactor rooted at `top`, traversed through `<modules>`.
+pub(crate) fn reactor_projects<'a>(m: &'a MavenModel, top: &'a MavenProject) -> Vec<&'a MavenProject> {
+    let mut projects = Vec::new();
+    let mut pending = vec![top];
+    let mut seen = HashSet::new();
+    while let Some(p) = pending.pop() {
+        if !seen.insert(&p.pom) {
+            continue;
+        }
+        projects.push(p);
+        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
+    }
+    projects
+}
+
+fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProject {
+    if !target.aggregated {
+        return target;
+    }
+    let mut matches =
+        m.projects.iter().filter(|top| !top.aggregated && reactor_projects(m, top).iter().any(|p| p.pom == target.pom));
+    let first = matches.next();
+    let ancestor = first
+        .into_iter()
+        .chain(matches)
+        .filter(|top| top.dir.is_empty() || target.dir == top.dir || target.dir.starts_with(&format!("{}/", top.dir)))
+        .max_by_key(|top| top.dir.len());
+    ancestor.or(first).unwrap_or(target)
+}
+
+/// The linked reactor root owning the project at `pom` (project-relative).
+pub(crate) fn reactor_for_pom<'a>(m: &'a MavenModel, pom: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.pom == pom).map(|target| reactor_for(m, target))
+}
+
+/// The linked reactor root owning the project at `dir` (project-relative).
+pub(crate) fn reactor_for_dir<'a>(m: &'a MavenModel, dir: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.dir == dir).map(|target| reactor_for(m, target))
+}
+
+/// `/`-separated relative path from `from` to `to`, supporting sibling (`../app`) and parent (`..`)
+/// module layouts. Returns `None` when the paths do not share a root/drive.
+pub(crate) fn relative_module_path(from: &Path, to: &Path) -> Option<String> {
+    use std::path::Component;
+    let from = crate::gradle::normalize(from);
+    let to = crate::gradle::normalize(to);
+    let from_comps: Vec<_> = from.components().collect();
+    let to_comps: Vec<_> = to.components().collect();
+    let common = from_comps.iter().zip(&to_comps).take_while(|(a, b)| a == b).count();
+    let mut parts = Vec::new();
+    for comp in &from_comps[common..] {
+        match comp {
+            Component::Normal(_) => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    for comp in &to_comps[common..] {
+        match comp {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Maven `-pl` selector for `module` when invoked from reactor `top` (`None` when `module` is `top`).
+pub(crate) fn module_selector(root: &Path, top: &MavenProject, module: &MavenProject) -> Option<String> {
+    if top.pom == module.pom {
+        return None;
+    }
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolve_dir = |dir: &str| {
+        let raw = if dir.is_empty() { base.clone() } else { base.join(dir) };
+        dunce::canonicalize(&raw).unwrap_or(raw)
+    };
+    let from = resolve_dir(&top.dir);
+    let to = resolve_dir(&module.dir);
+    if let Some(rel) = relative_module_path(&from, &to)
+        && !rel.is_empty()
+    {
+        return Some(rel);
+    }
+    if !module.group_id.is_empty() && !module.artifact_id.is_empty() {
+        Some(format!("{}:{}", module.group_id, module.artifact_id))
+    } else if !module.artifact_id.is_empty() {
+        Some(format!(":{}", module.artifact_id))
+    } else {
+        None
     }
 }
 
@@ -176,6 +273,7 @@ struct RawDep {
     kind: Option<String>,
     classifier: Option<String>,
     scope: Option<String>,
+    system_path: Option<String>,
     optional: bool,
 }
 
@@ -248,6 +346,7 @@ fn read_dep(e: &Element) -> Option<RawDep> {
         kind: e.text_of("type"),
         classifier: e.text_of("classifier"),
         scope: e.text_of("scope"),
+        system_path: e.text_of("systemPath"),
         optional: e.text_of("optional").is_some_and(|o| o == "true"),
     })
 }
@@ -1519,7 +1618,13 @@ pub fn load_with_linked_jdk(
         let packaging = i(pom.packaging.as_deref().unwrap_or("jar"));
         let managed: HashMap<String, &RawDep> = ctx.managed.iter().map(|m| (m.key(), m)).collect();
         let managed_version = |d: &RawDep| managed.get(&d.key()).and_then(|m| m.version.clone());
-        let managed_scope = |d: &RawDep| managed.get(&d.key()).and_then(|m| m.scope.clone());
+        let scope = |d: &RawDep| {
+            d.scope
+                .as_deref()
+                .or_else(|| managed.get(&d.key()).and_then(|m| m.scope.as_deref()))
+                .map(i)
+                .unwrap_or_else(|| "compile".into())
+        };
         let dependencies = ctx
             .deps
             .iter()
@@ -1529,9 +1634,24 @@ pub fn load_with_linked_jdk(
                 version: d.version.clone().or_else(|| managed_version(d)).map(|v| i(&v)),
                 kind: d.kind.clone().unwrap_or_else(|| "jar".into()),
                 classifier: d.classifier.clone(),
-                scope: d.scope.clone().or_else(|| managed_scope(d)).unwrap_or_else(|| "compile".into()),
+                scope: scope(d),
                 optional: d.optional,
                 ..MavenDependency::default()
+            })
+            .collect();
+        let system_paths = ctx
+            .deps
+            .iter()
+            .filter(|d| scope(d) == "system")
+            .filter_map(|d| {
+                let path = d
+                    .system_path
+                    .as_deref()
+                    .or_else(|| managed.get(&d.key()).and_then(|m| m.system_path.as_deref()))?;
+                let path = i(path);
+                // Rebuilt from its components: `${pom.basedir}/lib/x.jar` on Windows mixes `\\` and `/`.
+                (!path.contains("${") && Path::new(&path).is_absolute())
+                    .then(|| Path::new(&path).components().collect::<PathBuf>())
             })
             .collect();
 
@@ -1592,6 +1712,7 @@ pub fn load_with_linked_jdk(
             aggregated,
             plugins,
             dependencies,
+            system_paths,
             profiles: ctx.profiles.iter().map(|(id, _)| id.clone()).collect(),
             java_version: jv,
             command: wrapper(&canonical_root, &dir_canon),
@@ -4459,6 +4580,60 @@ mod linkage_tests {
                 poms.sort();
             }
             assert_eq!(poms, expected.map(|e| e.iter().map(|s| s.to_string()).collect::<Vec<_>>()), "{unlinked:?}");
+        }
+    }
+
+    #[test]
+    fn child_module_inherits_parent_declared_plugin_prefix_and_coordinates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.example</groupId>
+  <artifactId>parent</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <modules><module>child</module></modules>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>io.spring.javaformat</groupId>
+        <artifactId>spring-javaformat-maven-plugin</artifactId>
+        <version>0.0.38</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            r#"<project>
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.example</groupId>
+    <artifactId>parent</artifactId>
+    <version>1.0.0-SNAPSHOT</version>
+  </parent>
+  <artifactId>child</artifactId>
+</project>"#,
+        )
+        .unwrap();
+
+        let model = load_with_repo(root, None);
+        for pom in ["pom.xml", "child/pom.xml"] {
+            let proj = model.projects.iter().find(|p| p.pom == pom).expect(pom);
+            let plugin = proj
+                .plugins
+                .iter()
+                .find(|p| p.prefix == "spring-javaformat")
+                .unwrap_or_else(|| panic!("spring-javaformat plugin missing on {pom}: {:?}", proj.plugins));
+            assert_eq!(plugin.group_id, "io.spring.javaformat");
+            assert_eq!(plugin.artifact_id, "spring-javaformat-maven-plugin");
+            assert_eq!(plugin.version.as_deref(), Some("0.0.38"));
         }
     }
 }

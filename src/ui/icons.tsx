@@ -69,8 +69,11 @@ const ICONS = {
   "project-spring-boot": "brands/spring-boot",
   "project-sveltekit": "brands/sveltekit",
   "project-swift": "brands/swift",
+  "project-apple-app": "openidea/projects/appleApp",
+  "project-apple-framework": "openidea/projects/appleFramework",
   "project-symfony": "brands/symfony",
   "project-vue": "brands/vue",
+  "project-xcode": "brands/xcode",
   "project-zig": "brands/zig",
   // Files & folders
   folder: "nodes/folder",
@@ -96,6 +99,8 @@ const ICONS = {
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
+  "spring-config-yaml": "openidea/runConfigurations/springBoot",
+  "spring-config-properties": "openidea/runConfigurations/springBoot",
   "gradle-project": "gradle/gradle",
   "gradle-module": "gradle/gradleSubproject",
   "spring-boot": "openidea/runConfigurations/springBoot",
@@ -107,7 +112,6 @@ const ICONS = {
   "file-code": "fileTypes/anyType",
   "file-text": "fileTypes/text",
   "file-json": "fileTypes/json",
-  "language-services": "json/object",
   "file-md": "fileTypes/markdown",
   "file-word": "openidea/fileTypes/word",
   "file-pdf": "openidea/fileTypes/pdf",
@@ -129,6 +133,7 @@ const ICONS = {
   "file-vue": "fileTypes/vue",
   "file-svelte": "openidea/fileTypes/svelte",
   "file-jsp": "openidea/fileTypes/jsp",
+  "file-razor": "openidea/fileTypes/razor",
   "file-freemarker": "openidea/fileTypes/freemarker",
   "file-astro": "fileTypes/astro",
   "file-yaml": "fileTypes/yaml",
@@ -346,6 +351,7 @@ const ICONS = {
   refresh: "general/refresh",
   quote: "openidea/general/quote",
   settings: "general/settings",
+  "project-structure": "openidea/general/projectStructure",
   help: "openidea/general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",
@@ -409,6 +415,7 @@ const ICONS = {
   keyboard: "general/keyboard",
   bulb: "codeInsight/intentionBulb",
   "bulb-fix": "codeInsight/quickfixBulb",
+  skills: "openidea/agents/skills",
   package: "nodes/package",
   plugin: "nodes/plugin",
   "soft-wrap": "general/softWrap",
@@ -515,6 +522,8 @@ const ICONS = {
   "gutter-overriding": "gutter/overridingMethod",
   "gutter-javadoc-read": "gutter/javadocRead",
   "gutter-javadoc-edit": "gutter/javadocEdit",
+  "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
+  "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
@@ -524,6 +533,7 @@ const ICONS = {
   "restart-debug-filled": "run/restartDebug_stroke",
   "stop-filled": "run/stop_stroke",
   resume: "run/resume",
+  "agent-resume": "openidea/agents/resume",
   pause: "run/pause",
   "thread-running": "openidea/debugger/threadRunning",
   "thread-suspended": "openidea/debugger/threadSuspended",
@@ -607,6 +617,8 @@ const ICONS = {
   "star-outline": "openidea/vcs/notFavorite",
   tag: "openidea/vcs/tag",
   "current-branch": "openidea/vcs/currentBranch",
+  // A Subversion root: a central repository with two working copies (OpenIDEA's own drawing).
+  subversion: "openidea/vcs/subversion",
   // Code review / GitHub pull requests (collaboration-tools, GitHub plugin, DVCS)
   "branch-label": "vcs/branchLabel",
   "current-branch-label": "vcs/currentBranchLabel",
@@ -722,8 +734,23 @@ export type IconName = BaseName | `symbol-${SymbolKind}`;
 
 export const ICON_NAMES = Object.keys(ICONS) as BaseName[];
 
-function iconPath(name: string): string | undefined {
+/**
+ * Specific icon names that fall back to a more general one: they look the same by default, and a
+ * theme that overrides only the general name still restyles both. Overriding the specific name wins.
+ */
+const ICON_FALLBACKS = {
+  "spring-config-yaml": "spring-config",
+  "spring-config-properties": "spring-config",
+} as const satisfies Partial<Record<BaseName, BaseName>>;
+
+function themedIcon(name: string): string | null | undefined {
   const themed = fileIconTheme?.icon?.(name);
+  if (themed || !Object.hasOwn(ICON_FALLBACKS, name)) return themed;
+  return fileIconTheme?.icon?.(ICON_FALLBACKS[name as keyof typeof ICON_FALLBACKS]);
+}
+
+function iconPath(name: string): string | undefined {
+  const themed = themedIcon(name);
   if (themed && EXTERNAL.has(themed)) return themed;
   if (name.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.has(name) ? name : undefined;
   if (name.startsWith("symbol-")) {
@@ -762,12 +789,28 @@ export function registerExternalIcons(icons: ReadonlyArray<readonly [name: strin
 /** A file icon theme (plugin `iconThemes`). Each method returns an icon name, or null for the built-in one. */
 export interface FileIconTheme {
   file(fileName: string, path?: string | null): string | null;
-  /** Plain folders only: folders with a role (source root, excluded, …) keep their built-in icons. */
-  folder(folderName: string, expanded: boolean, holdsOpenFile?: boolean, path?: string | null): string | null;
+  /**
+   * A folder's icon. `role` is the role icon (`package`, `folder-source`, …) of a folder with a role:
+   * the theme returns a name or pattern match only for the roles it lists, and null otherwise.
+   */
+  folder(
+    folderName: string,
+    expanded: boolean,
+    holdsOpenFile?: boolean,
+    path?: string | null,
+    role?: string | null,
+  ): string | null;
   icon?(name: string): string | null;
+  /** The user's choice: Java and Kotlin files show the theme's file icon instead of their code element icon. */
+  fileIconsForCode?: boolean;
 }
 
 let fileIconTheme: FileIconTheme | null = null;
+
+/** True while an icon theme is applied and its user asked for file icons on JVM source files. */
+export function fileIconsForCode(): boolean {
+  return !!fileIconTheme?.fileIconsForCode;
+}
 
 /** Bumped when the file icon theme changes; file lists subscribe to redraw their icons. */
 export const useFileIconRevision = create<number>(() => 0);
@@ -782,13 +825,18 @@ export function setFileIconTheme(theme: FileIconTheme | null) {
   useFileIconRevision.setState((n) => n + 1, true);
 }
 
-/** The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one. */
+/**
+ * The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one.
+ * With `role` (the folder's role icon), only the icon theme's name match for that role.
+ */
 export function themedFolderIconName(
   folderName: string,
   expanded = false,
   holdsOpenFile = false,
   path: string | null = null,
+  role: IconName | null = null,
 ): IconName | null {
+  if (role) return (fileIconTheme?.folder(folderName, expanded, holdsOpenFile, path, role) ?? null) as IconName | null;
   if (path) {
     const normalized = path.replace(/\\/g, "/");
     for (const provide of pathIconProviders) {
@@ -1178,10 +1226,11 @@ const EXT_ICONS = table({
   "file-vue": "vue",
   "file-svelte": "svelte",
   "file-jsp": "jsp jspx jspf jsph tag tagf tagx",
+  "file-razor": "cshtml razor",
   "file-freemarker": "ftl ftlh ftlx",
   "file-astro": "astro",
   "file-json":
-    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin",
+    "json jsonc json5 jsonl ndjson geojson topojson webmanifest har avsc code-workspace code-snippets map uproject uplugin xcstrings",
   "file-md": "md mdx markdown mdown mkd mkdn mdwn ronn workbook",
   "file-word": "doc docx rtf odt",
   "file-pdf": "pdf",
@@ -1191,14 +1240,14 @@ const EXT_ICONS = table({
   "file-text": "txt text",
   "file-log": "log",
   "file-csv": "csv tsv",
-  "file-html": "html htm shtml html.tmpl djhtml",
+  "file-html": "html htm shtml html.tmpl djhtml jinja jinja2 j2 twig",
   "file-xhtml": "xhtml",
   "file-css": "css pcss postcss",
   "file-less": "less",
   "file-sass": "sass",
   "file-scss": "scss",
   "file-xml":
-    "xml xsl xslt plist csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
+    "xml xsl xslt plist entitlements xcprivacy csproj fsproj vbproj props targets nuspec xaml axaml resx wsdl fxml iml jnlp rss atom " +
     "xliff xlf storyboard xib tld pom",
   "file-xsd": "xsd",
   "file-shell": "sh bash zsh ksh ash dash bats fish command",
@@ -1209,11 +1258,11 @@ const EXT_ICONS = table({
   "file-proto": "proto",
   "file-image": "png jpg jpeg gif svg webp ico icns bmp tif tiff avif",
   "file-archive": "zip tar gz tgz bz2 xz zst 7z rar jar war whl egg",
-  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config",
+  "file-config": "ini cfg conf cnf inf reg url desktop service socket timer config xcconfig",
   "file-dotenv": "env",
   "file-lock": "lock lockb",
   "file-ignored": "dockerignore gitignore",
-  "file-properties": "properties prefs",
+  "file-properties": "properties prefs strings",
   "file-font": "ttf otf woff woff2",
   "file-patch": "patch diff rej",
   "file-java": "java",
@@ -1271,6 +1320,8 @@ const EXT_ICONS = table({
 
 /** Source files for languages without a file-type icon. */
 const CODE_EXT = new Set(["nim", "wit", "wat", "sol", "v", "sv"]);
+const JINJA_EXT = new Set(["jinja", "jinja2", "j2"]);
+const GENERIC_ICONS: ReadonlySet<IconName> = new Set(["file-text", "file-unknown", "file-code"]);
 
 let iconOverride: ((fileName: string) => IconName | null) | null = null;
 
@@ -1335,6 +1386,11 @@ export function fileIconName(fileName: string, path: string | null = null): Icon
   const dot = lower.lastIndexOf(".");
   if (dot <= 0) return "file-text";
   const ext = lower.slice(dot + 1);
+  // A Jinja2 template has the icon of what it renders (`nginx.conf.j2`); HTML when the name doesn't tell.
+  if (JINJA_EXT.has(ext)) {
+    const inner = fileIconName(fileName.slice(0, dot));
+    if (!GENERIC_ICONS.has(inner)) return inner;
+  }
   const prev = lower.lastIndexOf(".", dot - 1);
   const ext2 = prev > 0 ? lower.slice(prev + 1) : undefined;
   const icon = (ext2 && EXT_ICONS[ext2]) || EXT_ICONS[ext];

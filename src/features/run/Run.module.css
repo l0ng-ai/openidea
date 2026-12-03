@@ -736,6 +736,16 @@
 .formHeader > .field {
   grid-column: 1 / -1;
 }
+/* WebKitGTK shifts the tracks of a scrolling subgrid as the dialog resizes (#7469): on Linux the
+   header and the options share a fixed label column instead. */
+html[data-os="linux"] .configFields {
+  --run-config-columns: 150px minmax(0, 1fr);
+  grid-template-columns: var(--run-config-columns);
+}
+html[data-os="linux"] .formSettings {
+  grid-template-columns: var(--run-config-columns);
+  column-gap: var(--space-3);
+}
 .editFormTomcat {
   overflow: hidden;
 }
@@ -933,6 +943,14 @@
   inset-block-start: var(--space-1);
   inset-inline-end: var(--space-1);
 }
+.compactTextarea > textarea {
+  height: var(--h-field, 28px);
+  min-height: 0;
+  line-height: calc(var(--h-field, 28px) - 2px);
+  padding-block: 1px;
+  resize: none;
+  overflow: hidden;
+}
 .expandedEditor {
   width: 512px;
   height: 272px;
@@ -988,6 +1006,11 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1);
+}
+.taskDialogFields {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
 }
 .taskTag {
   display: inline-flex;
@@ -1162,6 +1185,9 @@
 }
 
 @container run-config-content (max-width: 360px) {
+  html[data-os="linux"] .configFields {
+    --run-config-columns: minmax(0, 1fr);
+  }
   .configFields,
   .editForm > .field {
     grid-template-columns: minmax(0, 1fr);
@@ -1176,8 +1202,8 @@
   justify-content: flex-end;
 }
 .runMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1282,6 +1308,24 @@
 .console:focus .inputCaret {
   background: var(--fg);
   animation: caretBlink 1s steps(1) infinite;
+}
+/* The output's caret (IDEA's console is a read-only editor); one caret blinks at a time. */
+.caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 1px;
+  pointer-events: none;
+  background: transparent;
+}
+.console:focus .caret {
+  background: var(--caret);
+  animation: caretBlink 1s steps(1) infinite;
+}
+.caret:not([hidden]) ~ * .inputCaret {
+  background: transparent;
+  animation: none;
 }
 @keyframes caretBlink {
   50% {
@@ -1609,9 +1653,6 @@
 }
 .tomcatEnvPanel {
   min-height: 130px;
-}
-.tomcatBoxSmall {
-  min-height: 76px;
 }
 .tomcatBoxEmpty {
   flex: 1;

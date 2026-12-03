@@ -6,6 +6,7 @@ import { getContext } from "@/platform/context";
 import { loadSettings, useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
+import { whileVcsEnabled } from "@/platform/gitEnabled";
 import { activeEditor, editorsFor } from "@/editor/api";
 import { Menu, type MenuItem } from "@/ui";
 import {
@@ -57,10 +58,12 @@ import { commitDialogTreeSelection } from "./commitDialogSelection";
 import { amendPreviewNode } from "./amendPreview";
 import { SELECT_AMEND_TARGET, type EarlierAmend } from "./amendTargets";
 import { TOGGLE_IGNORED_FILES } from "./ignoredFiles";
-import { currentPlan } from "./commitSelection";
+import { commitTargetsGit, currentPlan } from "./commitSelection";
 import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showConflictsDialog } from "./conflictsUi";
 import { focusedDiffNavigator } from "./diffNavigator";
+import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import { closeOpenDiffDialog } from "./diffDialog";
 import {
   changeNodeDiff,
   changeNodeDiffData,
@@ -88,7 +91,7 @@ import { openLocalHistory } from "./localHistoryKind";
 import { showSelectionHistory } from "./selectionHistoryKind";
 import { openLogTab, revealCommit, selectGitTab, useGitLog } from "./logStore";
 import { commitFromContext, isModalCommit, openCommit, pushAfterCommit, showLocalChanges } from "./commitUi";
-import { allRepos, errorMessage, runRemote, saveAll } from "./ops";
+import { errorMessage, gitRepos, runRemote, saveAll } from "./ops";
 import { showWorktreeComparison } from "./compareTool";
 import {
   fetchAndReviewPush,
@@ -111,10 +114,11 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, statusOf, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind, statusOf, useVcs } from "./store";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
+  hasIndex,
   ROLLBACK_UNSTAGED,
   STAGE_ALL_TRACKED,
   STAGE_WITHOUT_CONTENT,
@@ -133,6 +137,10 @@ import { showSyncCommitsForCurrent } from "./SyncCommitsPopup";
 import { tx } from "@/platform/i18n";
 
 import { addToIgnore } from "./ignore";
+import { gateByVcsKind, SUBVERSION } from "./vcsKind";
+import { commitArg } from "./historyActions";
+import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
+import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -160,6 +168,8 @@ function argPath(arg: unknown): string | undefined {
 function hasNoCommits(status: { staged: string | null; unstaged: string | null }): boolean {
   return (
     status.staged === "added" ||
+    // Subversion schedules an addition in the working copy (no staging area).
+    status.unstaged === "added" ||
     status.unstaged === "untracked" ||
     status.unstaged === "ignored" ||
     status.staged === "ignored"
@@ -196,6 +206,8 @@ export function currentChangeTree(): ChangeNode[] {
     [],
     currentChangeModules(),
     commit.groupByModule,
+    // A working copy without an index lists its rows under Changes, as the Commit window does.
+    (path) => hasIndex(path),
   );
 }
 
@@ -313,14 +325,19 @@ async function showSourceDiff(source: DiffSource) {
   else notifySelectChangedFile();
 }
 
-/** Show Diff in New Window in the focused view; a view without a plain diff shows its own. */
+/** Show Diff in New Window in the focused view; a view without a plain diff shows its own.
+ * A diff dialog still open in front (the modal commit interface) closes: the diff moved. */
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
-  if (data) showDiffWindow(data, () => void openDiff(data, { preview: true }));
+  if (data) await movedToDiffWindow(data);
   else if (source.show) await source.show();
   else notifySelectChangedFile();
 }
 
+/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
+async function movedToDiffWindow(data: DiffData) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+}
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
  * focus or owns the context: over the editor the active file wins.
@@ -332,6 +349,13 @@ function focusedSelection(arg: unknown, ctx: { projectViewFocus?: unknown }): st
 /** Uses the Project view's selection while the tree has focus or owns the context. */
 function focusedPaths(arg: unknown, ctx: { projectViewFocus?: unknown }): string[] {
   return ctx.projectViewFocus || projectViewContextLead() ? selectedPaths(arg) : contextPaths(arg);
+}
+
+/** The chosen repository, or every repository (only those with uninitialized submodules when `missing`). */
+function submoduleRepos(arg: unknown, missing: boolean): string[] {
+  const chosen = arg && typeof arg === "object" && "repo" in arg ? operationRepo(arg) : null;
+  const { heads, roots } = useVcs.getState();
+  return (chosen ? [chosen] : roots).filter((root) => !missing || !!heads[root]?.uninitializedSubmodules?.length);
 }
 
 /**
@@ -355,6 +379,11 @@ function showGitWindow() {
 
 async function annotate(arg: unknown) {
   const path = argPath(arg);
+  if (!path && getContext().diffEditorFocus) {
+    const pane = focusedBlamePane();
+    if (pane) await toggleDiffBlame(pane);
+    return;
+  }
   let handle = activeEditor();
   if (path && handle?.ctx.path !== path) {
     await editorService().openFile(path, { focus: true });
@@ -365,6 +394,11 @@ async function annotate(arg: unknown) {
     return;
   }
   await toggleAnnotations(handle.view, handle.ctx.path);
+}
+
+function focusedBlamePane() {
+  const viewer = focusedDiffNavigator()?.viewer?.();
+  return viewer ? diffBlamePane(viewer, viewer.focusedPane()) : null;
 }
 
 /** VCS Operations popup: the change and file entries, then Git's own, then Local History. */
@@ -407,6 +441,9 @@ interface TagTarget {
   tag: string;
   repo: string | null;
 }
+
+/** Actions that do not run git, registered while Git integration is off too. */
+const KEPT_WITHOUT_GIT = new Set(["vcs.localHistory"]);
 
 export function registerVcsActions(): () => void {
   const actions: Action[] = [
@@ -460,7 +497,12 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: IN_COMMIT_WINDOW,
       toggled: () => useCommit.getState().amend,
-      run: () => void setAmend(!useCommit.getState().amend),
+      // Amend is Git's: with only a working copy's files checked there is no commit to amend.
+      run: () => {
+        const on = !useCommit.getState().amend;
+        if (on && !commitTargetsGit()) return;
+        void setAmend(on);
+      },
     },
     {
       id: SELECT_AMEND_TARGET,
@@ -543,7 +585,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "git-pull",
       when: VCS,
-      run: ({ arg }) => showPullDialog(operationRepo(arg)),
+      run: ({ arg }) => showPullDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.pullRemoteBranch",
@@ -563,7 +605,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["merge branch"],
-      run: ({ arg }) => showMergeDialog(operationRepo(arg)),
+      run: ({ arg }) => showMergeDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.rebase",
@@ -571,7 +613,7 @@ export function registerVcsActions(): () => void {
       category: "Git",
       when: VCS,
       keywords: ["rebase branch"],
-      run: ({ arg }) => showRebaseDialog(operationRepo(arg)),
+      run: ({ arg }) => showRebaseDialog(rootOfKind(operationRepo(arg))),
     },
     {
       id: "vcs.manageRemotes",
@@ -596,7 +638,7 @@ export function registerVcsActions(): () => void {
       keywords: ["worktree"],
       run: ({ arg }) =>
         showNewWorktree({
-          repo: operationRepo(arg),
+          repo: rootOfKind(operationRepo(arg)),
           source:
             arg && typeof arg === "object" && "source" in arg && typeof arg.source === "string"
               ? arg.source
@@ -635,7 +677,7 @@ export function registerVcsActions(): () => void {
         if (arg && typeof arg === "object" && "remote" in arg && typeof arg.remote === "string") {
           await runRemote({ op: "fetchRemote", remote: arg.remote }, arg.remote, [operationRepo(arg)]);
         } else {
-          await runRemote({ op: "fetch" }, undefined, allRepos());
+          await runRemote({ op: "fetch" }, undefined, gitRepos());
         }
       },
     },
@@ -651,6 +693,38 @@ export function registerVcsActions(): () => void {
         const repo = operationRepo(arg) ?? currentRepoRoot();
         if (repo) await runRemote({ op: "unshallow" }, repoName(repo), [repo]);
       },
+    },
+    {
+      id: "vcs.lfsPull",
+      title: "Pull LFS Objects",
+      category: "Git",
+      icon: "git-pull",
+      when: "vcsAvailable && vcsLfsRepositories",
+      keywords: ["git lfs pull", "large file storage"],
+      run: async ({ arg }) => {
+        const chosen = arg && typeof arg === "object" && "repo" in arg ? operationRepo(arg) : null;
+        const { heads, roots } = useVcs.getState();
+        const repos = chosen ? [chosen] : roots.filter((root) => heads[root]?.lfs);
+        if (await runRemote({ op: "pullLfs" }, undefined, repos))
+          for (const repo of repos) notifications().expire?.(`vcs.lfs:${repo}`);
+      },
+    },
+    {
+      id: "vcs.initSubmodules",
+      title: "Initialize Submodules",
+      category: "Git",
+      when: "vcsAvailable && vcsUninitializedSubmodules",
+      keywords: ["submodule update --init", "recurse submodules"],
+      enabled: ({ arg }) => submoduleRepos(arg, true).length > 0,
+      run: ({ arg }) => void runRemote({ op: "initSubmodules" }, undefined, submoduleRepos(arg, true)),
+    },
+    {
+      id: "vcs.syncSubmodules",
+      title: "Sync Submodule URLs",
+      category: "Git",
+      when: VCS,
+      keywords: ["submodule sync", "gitmodules"],
+      run: ({ arg }) => void runRemote({ op: "syncSubmodules" }, undefined, submoduleRepos(arg, false)),
     },
     {
       id: "vcs.refresh",
@@ -787,7 +861,11 @@ export function registerVcsActions(): () => void {
         // instead — as IDEA's toolbar Rollback acts on the checked changes there.
         const focused = commitWindowFocused();
         if (focused && stagingAreaOn() && !explicit?.length) {
-          void executeAction(ROLLBACK_UNSTAGED, useCommit.getState().unstagedSelection);
+          const { unstagedSelection, selection } = useCommit.getState();
+          // A working copy's rows (no index, no unstaged side) roll back whole, as the toolbar's.
+          const others = unstagedSelection.length ? [] : selection.filter((path) => !hasIndex(path));
+          if (others.length) return showRollbackDialog(rollbackCandidates(others));
+          void executeAction(ROLLBACK_UNSTAGED, unstagedSelection);
           return;
         }
         const sel = useCommit.getState().selection;
@@ -882,7 +960,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
-        showDiffWindow(data, () => void openDiff(data, { preview: true }));
+        return movedToDiffWindow(data);
       },
     },
     {
@@ -1011,12 +1089,17 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keywords: ["blame", "annotations"],
       toggled: () => {
+        if (getContext().diffEditorFocus) {
+          const pane = focusedBlamePane();
+          return !!pane && annotationsShown(pane.view);
+        }
         const ed = activeEditor();
         return !!ed && annotationsShown(ed.view);
       },
       // As in IDEA, a file Git has no commit of (unversioned, ignored, or added and not yet
       // committed) has nothing to annotate; shown annotations can always be closed.
-      enabled: ({ arg }) => {
+      enabled: ({ arg, ctx }) => {
+        if (!argPath(arg) && ctx.diffEditorFocus) return !!focusedBlamePane();
         const ed = activeEditor();
         const path = argPath(arg) ?? ed?.ctx.path;
         if (!path || (ed?.ctx.path === path && annotationsShown(ed.view))) return true;
@@ -1190,8 +1273,9 @@ export function registerVcsActions(): () => void {
         const commit = arg && typeof arg === "object" && "id" in arg ? (arg as import("@/bindings").Commit) : null;
         const id = typeof arg === "string" ? arg : commit?.id;
         if (!id) return;
-        const active = maybeEditorService()?.activePath();
-        const repo = commit ? commitRepo(commit) : ((active ? repoOf(active) : null) ?? currentRepo());
+        const path = typeof arg === "object" ? argPath(arg) : undefined;
+        const active = path ?? maybeEditorService()?.activePath();
+        const repo = commit && !path ? commitRepo(commit) : ((active ? repoOf(active) : null) ?? currentRepo());
         showGitWindow();
         void revealCommit(id, repo);
       },
@@ -1213,6 +1297,90 @@ export function registerVcsActions(): () => void {
       keywords: ["ignore", "unversioned", "exclude"],
       run: ({ arg, ctx }) => addToIgnore(focusedPaths(arg, ctx), destination),
     })),
+    {
+      id: "svn.merge",
+      title: "Merge From…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "reintegrate", "eligible"],
+      run: ({ arg }) => openSvnMergeDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.revertRevision",
+      title: "Reverse Merge Revision",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "undo commit", "revert revision"],
+      run: ({ arg }) => {
+        const raw =
+          arg && typeof arg === "object" && "kind" in arg && arg.kind === "file-history-commit" && "commit" in arg
+            ? (arg as { commit: unknown }).commit
+            : arg;
+        const c = commitArg(raw);
+        if (!c) return;
+        const repo = rootOfKind(commitRepo(c) ?? operationRepo(arg), "subversion");
+        void svnRevertRevision(repo, c.id);
+      },
+    },
+    {
+      id: "svn.updateFiles",
+      title: "Update Files",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn update", "file", "directory", "folder"],
+      run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.cleanup",
+      title: "Cleanup",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "working copy locked"],
+      run: ({ arg }) => void svnCleanup(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.lock",
+      title: "Lock…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "needs-lock"],
+      run: ({ arg, ctx }) => void svnLock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.unlock",
+      title: "Unlock",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn"],
+      run: ({ arg, ctx }) => void svnUnlock(focusedPaths(arg, ctx)),
+    },
+    {
+      id: "svn.relocate",
+      title: "Relocate…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "repository url"],
+      run: ({ arg }) => void svnRelocate(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.properties",
+      title: "Properties…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "svn:needs-lock", "propset"],
+      run: ({ arg, ctx }) => {
+        const [path] = focusedPaths(arg, ctx);
+        if (path) showSvnProperties(path);
+      },
+    },
     {
       id: "vcs.addToVcs",
       title: "Add to VCS",
@@ -1386,8 +1554,13 @@ export function registerVcsActions(): () => void {
     },
   ];
   const stopTracking = trackFileHistory();
-  const unregister = registerActions(actions);
+  // What only Git has is disabled and hidden for a root of another system (`vcsKind`).
+  const gated = gateByVcsKind(actions);
+  const unregister = registerActions(gated.filter((a) => KEPT_WITHOUT_GIT.has(a.id)));
+  // Off with Git integration, unless the project has a working copy of another system (gated by `vcsKind`).
+  const unregisterGit = whileVcsEnabled(() => registerActions(gated.filter((a) => !KEPT_WITHOUT_GIT.has(a.id))));
   return () => {
+    unregisterGit();
     unregister();
     stopTracking();
   };

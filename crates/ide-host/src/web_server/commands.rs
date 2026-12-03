@@ -370,7 +370,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
         ("window_toggle_zoom", Always),
         ("window_start_drag", Always),
         ("window_drag_files", Always),
-        ("file_dialog_needs_gtk", Trusted),
+        ("file_dialog_needs_gtk", Always),
         ("clipboard_has_files", Always),
         ("clipboard_has_image", Always),
     ] {
@@ -387,7 +387,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     for (empty_list, trust) in [
         ("window_group_current", Always),
         ("system_font_families", Always),
-        ("system_probe_hotkeys", Trusted),
+        ("system_probe_hotkeys", Always),
         ("wsl_distros", Always),
         ("web_browsers", Always),
         ("plugin_catalog", Always),
@@ -414,7 +414,7 @@ pub fn register(dispatcher: &mut Dispatcher, shell: Arc<WebShellState>) {
     });
 
     // Caches & LSP & Web & Workspace & HTTP helpers already available through ide-host dependencies.
-    dispatcher.add("caches_local_data_info", TrustClass::Trusted, |c| async move {
+    dispatcher.add("caches_local_data_info", TrustClass::Always, |c| async move {
         let current = c.host.local_data_dir.to_string_lossy().into_owned();
         Ok(LocalDataInfo {
             default_dir: current.clone(),

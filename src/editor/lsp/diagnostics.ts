@@ -12,7 +12,8 @@ import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
-import { intentionsChanged, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
+import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
+import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
 import { showHint } from "./hint";
@@ -54,6 +55,9 @@ export function setFileDiagnostics(path: string, source: string, items: Diagnost
 }
 
 function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+  // A library source opens read-only: errors a server reports in it (an SDK interface it
+  // generated, a dependency's code) are not the user's to fix.
+  if (isLibraryPath(path)) items = [];
   let sources = byPath.get(path);
   if (!items.length) {
     if (!sources?.delete(source) && !published) return;
@@ -308,31 +312,39 @@ const diagnosticsSync = ViewPlugin.fromClass(
 // a yellow background (light, via --editor-warning-*); weak warnings dotted; typos wavy green.
 // WebKit drops a `text-decoration` with a style or colour; `-webkit-text-decoration`, set after
 // it, takes the whole value there.
+const errorEffect = {
+  textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+  WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
+  fontWeight: "var(--wave-error-bold, inherit)",
+  fontStyle: "var(--wave-error-italic, inherit)",
+  textDecorationSkipInk: "none",
+  textUnderlineOffset: "3px",
+};
+
+const warningEffect = {
+  textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+  WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
+  fontWeight: "var(--wave-warning-bold, inherit)",
+  fontStyle: "var(--wave-warning-italic, inherit)",
+  // Light schemes paint the warning as a background: fill the whole row like the selection
+  // (inlineBg grows the mark's box to the row and centres a 1lh-capped fill in it).
+  ...inlineBackground("var(--editor-warning-background, transparent)"),
+  textDecorationSkipInk: "none",
+  textUnderlineOffset: "3px",
+};
+
+const infoEffect = {
+  textDecoration: "underline dotted color-mix(in srgb, var(--fg-muted) 80%, transparent)",
+  WebkitTextDecoration: "underline dotted color-mix(in srgb, var(--fg-muted) 80%, transparent)",
+  textDecorationSkipInk: "none",
+  textUnderlineOffset: "3px",
+};
+
 const lintTheme = EditorView.theme({
-  ".cm-lintRange": { backgroundImage: "none", paddingBottom: "0" },
-  ".cm-lintRange-error": {
-    textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
-    WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
-    fontWeight: "var(--wave-error-bold, inherit)",
-    fontStyle: "var(--wave-error-italic, inherit)",
-    textDecorationSkipInk: "none",
-    textUnderlineOffset: "3px",
-  },
-  ".cm-lintRange-warning": {
-    textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
-    WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
-    fontWeight: "var(--wave-warning-bold, inherit)",
-    fontStyle: "var(--wave-warning-italic, inherit)",
-    backgroundColor: "var(--editor-warning-background, transparent)",
-    textDecorationSkipInk: "none",
-    textUnderlineOffset: "3px",
-  },
-  ".cm-lintRange-info": {
-    textDecoration: "underline dotted color-mix(in srgb, var(--fg-muted) 80%, transparent)",
-    WebkitTextDecoration: "underline dotted color-mix(in srgb, var(--fg-muted) 80%, transparent)",
-    textDecorationSkipInk: "none",
-    textUnderlineOffset: "3px",
-  },
+  ".cm-lintRange": { backgroundImage: "none", paddingBlock: "0" },
+  ".cm-lintRange-error": errorEffect,
+  ".cm-lintRange-warning": warningEffect,
+  ".cm-lintRange-info": infoEffect,
   ".cm-lintRange-hint": { textDecoration: "none" },
   // Typo level: IDEA's green wavy underline.
   ".cm-lintRange.cm-lsp-typo": {
@@ -345,7 +357,7 @@ const lintTheme = EditorView.theme({
   },
   ".cm-lintRange.cm-lsp-unnecessary": {
     textDecoration: "none",
-    backgroundColor: "transparent",
+    background: "none",
     color: "var(--fg-unused, var(--fg-faint))",
     fontWeight: "var(--fg-unused-bold, inherit)",
     fontStyle: "var(--fg-unused-italic, inherit)",
@@ -366,9 +378,25 @@ const lintTheme = EditorView.theme({
     textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
   },
+  // The active warning keeps its fill: it is an image now, which the transparent colour below
+  // does not touch.
   ".cm-lintRange-active": { backgroundColor: "transparent" },
-  ".cm-lintRange-warning.cm-lintRange-active": { backgroundColor: "var(--editor-warning-background, transparent)" },
-  ".cm-lintPoint:after": { display: "none" },
+  // A problem with no text of its own (on an empty line, on a line break) gets a mark one
+  // column wide that takes no room in the line. An inline block, because WebKit does not
+  // paint an inline box on a line that is 0 wide.
+  ".cm-lintPoint": { position: "static" },
+  ".cm-lintPoint-error:after": errorEffect,
+  ".cm-lintPoint-warning:after": warningEffect,
+  ".cm-lintPoint-info:after": infoEffect,
+  ".cm-lintPoint:after": {
+    content: '"\\00a0"',
+    position: "static",
+    display: "inline-block",
+    border: "none",
+    paddingBlock: "0",
+    marginRight: "-1ch",
+  },
+  ".cm-lintPoint-hint:after": { display: "none" },
 });
 
 export function diagnosticsExtension() {

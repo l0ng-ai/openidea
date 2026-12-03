@@ -21,11 +21,11 @@ export function partialCommitProjection(
     if (whole.delete(id)) continue;
     const partial = lines.get(id);
     if (!partial) {
-      edits.push(rollbackEdit(text, hunk));
+      edits.push(rollbackEdit(text, hunk, starts));
       continue;
     }
     lines.delete(id);
-    if (partial.oldText !== hunk.oldText || partial.newText !== currentHunkText(text, hunk)) return null;
+    if (partial.oldText !== hunk.oldText || partial.newText !== currentHunkText(text, hunk, starts)) return null;
     const additions = new Set(partial.additions);
     const deletions = new Set(partial.deletions);
     const oldLines = hunk.oldText.match(/[^\n]*\n|[^\n]+$/g) ?? [];

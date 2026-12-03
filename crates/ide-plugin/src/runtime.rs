@@ -8,9 +8,9 @@ use crate::types::{
     PluginHover, PluginInlayHint, ProviderDocument, SemanticToken,
 };
 use crate::types::{
-    EventKind, HostError, HttpRequest, HttpResponse, Invocation, Limits, NotificationLevel, ProcessChunk,
-    ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol, SyntaxToken,
-    WorkbenchEvent,
+    EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
+    ProcessChunk, ProcessCommand, ProcessOutput, Prompt, RepositoryStatus, StatusItem, SyntaxFold, SyntaxSymbol,
+    SyntaxToken, WorkbenchEvent,
 };
 use crate::types::{
     FieldValue, ServiceLog, ServiceLogToggle, ServicePane, ServiceTab, TableSort, View, ViewBody, ViewButton,
@@ -26,7 +26,8 @@ use crate::wit_host::run_target_validation_bindings::exports::openidea::plugin::
 use crate::wit_host::search_bindings::exports::openidea::plugin::search_provider as wit_search;
 use crate::wit_host::{
     bindings, commit_checks_bindings, details_bindings, endpoints_bindings, file_actions_bindings, hover_bindings,
-    indexing_bindings, inlay_bindings, providers_bindings, semantic_bindings, syntax_bindings, views_bindings,
+    indexing_bindings, inlay_bindings, providers_bindings, semantic_bindings, syntax_bindings,
+    syntax_decoration_bindings, views_bindings,
 };
 use ide_core::CancellationToken;
 use ide_core::ipc_path::to_ipc;
@@ -60,11 +61,12 @@ use inlay_bindings::exports::openidea::plugin::inlay_hints_provider as wit_inlay
 use providers_bindings::exports::openidea::plugin::providers as wit_prov;
 use semantic_bindings::exports::openidea::plugin::semantic_tokens_provider as wit_sem;
 use syntax_bindings::exports::openidea::plugin::syntax_provider as wit_syntax;
+use syntax_decoration_bindings::exports::openidea::plugin::syntax_decorations_provider as wit_syn;
 use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.18";
+pub const API_VERSION: &str = "1.21";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -77,7 +79,27 @@ pub const CANCELLED: &str = "was cancelled";
 /// What plugin code may ask of the IDE, per plugin. Implemented by the host,
 /// which routes notifications and status items to windows and edits to open
 /// documents. Capabilities are already checked when these are called.
+/// Where `settings.open` / `settings.open-permissions` take the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsTarget {
+    /// The plugin's settings node, or the declared sub-page with this id.
+    Page(Option<String>),
+    /// Settings › Plugins with the plugin's permissions in view.
+    Permissions,
+}
+
 pub trait HostApi: Send + Sync {
+    /// Read only the schema of a connected project table; database.schema was checked.
+    fn database_table_schema(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _table: &crate::PluginDatabaseTableRef,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.
@@ -139,6 +161,36 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError>;
+    /// Stops an active run started from one of this plugin's configurations (API 1.21).
+    fn stop_run(
+        &self,
+        _client: &str,
+        _id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
+    /// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
+    fn upsert_run_configuration(
+        &self,
+        _client: &str,
+        _draft: crate::RunConfigDraft,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<String, HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
+    /// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    fn open_edit_configurations(
+        &self,
+        _client: &str,
+        _config_id: Option<String>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<(), HostError> {
+        Err(HostError::NotFound("run configuration unavailable".into()))
+    }
     /// Opens/reuses a keyed terminal, retained across idle instance reclamation; `cwd`
     /// (API 1.18) is a directory relative to the window's project root.
     #[allow(clippy::too_many_arguments)]
@@ -175,8 +227,14 @@ pub trait HostApi: Send + Sync {
     fn reply_content_tab(&self, client: &str, request: &str, reply: crate::ContentTabReply) -> Result<(), HostError>;
     /// The invoking window's editors.
     fn open_editors(&self, client: &str) -> Result<Vec<crate::OpenEditor>, HostError>;
-    /// Opens a validated file and optionally selects a range.
-    fn editor_open(&self, client: &str, path: &Path, selection: Option<ide_core::Range>) -> Result<(), HostError>;
+    /// Opens a validated file and optionally selects a range; `as_text` skips custom editors.
+    fn editor_open(
+        &self,
+        client: &str,
+        path: &Path,
+        selection: Option<ide_core::Range>,
+        as_text: bool,
+    ) -> Result<(), HostError>;
     /// Changes the selections, or reveals a range, only in an editor of this window.
     fn editor_ranges(
         &self,
@@ -267,6 +325,9 @@ pub trait HostApi: Send + Sync {
     ) -> Result<Option<Vec<String>>, HostError>;
     /// Brings the plugin's declared view to the front in `client`'s window.
     fn reveal_view(&self, client: Option<&str>, view: &str) -> Result<(), HostError>;
+    /// Opens Settings in `client`'s window at one of the plugin's own pages
+    /// (`settings.open`, `settings.open-permissions`).
+    fn open_settings(&self, client: Option<&str>, target: SettingsTarget) -> Result<(), HostError>;
     /// Whether this stable id is a command declared by this plugin.
     fn owns_command(&self, id: &str) -> bool;
     /// Executes a stable command in the invoking window and waits for its result.
@@ -353,6 +414,20 @@ pub trait HostApi: Send + Sync {
     fn publish_diagnostics(&self, path: &Path, items: Vec<ide_core::Diagnostic>) -> Result<(), HostError>;
     /// Performs `request` (its host is granted), filling in secret placeholders.
     fn fetch(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpResponse, HostError>;
+    /// As [`HostApi::fetch`], returning once the headers arrive (`request.timeout`
+    /// bounds only that wait); the body is read with [`HostApi::http_stream_read`].
+    fn fetch_stream(&self, request: HttpRequest, cancel: &CancellationToken) -> Result<HttpStreamHead, HostError>;
+    /// The next body bytes of an owned stream, at most `max`: empty and not done
+    /// when nothing arrived within `timeout`; `true` once the body has ended.
+    fn http_stream_read(
+        &self,
+        id: u64,
+        max: usize,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<u8>, bool), HostError>;
+    /// Closes an owned stream, including when its resource is dropped.
+    fn http_stream_close(&self, id: u64);
 
     fn websocket_connect(
         &self,
@@ -581,11 +656,14 @@ impl PluginEngine {
     pub fn compile_cached(&self, wasm: &Path, cache_dir: &Path) -> Result<Component, String> {
         let bytes = std::fs::read(wasm).map_err(|e| format!("{}: {e}", wasm.display()))?;
         let file = cache_dir.join(format!("{}.cwasm", self.cache_key(&bytes)));
-        if file.is_file() {
+        // Read into memory rather than `deserialize_file`: that maps the file and makes its pages
+        // executable, which the hardened runtime of the signed macOS app refuses ("failed to make
+        // memory executable"), so the cache never hit and every activation compiled again.
+        if let Ok(precompiled) = std::fs::read(&file) {
             // SAFETY: the cache directory belongs to the IDE (inside its plugins
             // directory) and is written only by `store_precompiled` below from
             // components this engine compiled; a corrupt file fails validation.
-            match unsafe { Component::deserialize_file(&self.engine, &file) } {
+            match unsafe { Component::deserialize(&self.engine, &precompiled) } {
                 Ok(component) => return Ok(component),
                 Err(e) => {
                     tracing::info!("discarding precompiled {}: {e}", file.display());
@@ -927,6 +1005,7 @@ struct Exports {
     hover: Option<wit_hover::Guest>,
     commit_checks: Option<wit_cc::Guest>,
     inlay: Option<wit_inlay::Guest>,
+    syntax_decorations: Option<wit_syn::Guest>,
     endpoints: Option<wit_endpoints::Guest>,
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
@@ -952,6 +1031,10 @@ fn event_to_wit(e: WorkbenchEvent) -> wit_events::Event {
         WorkbenchEvent::WebsocketReady(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "websocket-ready".into(),
             data: serde_json::to_string(&value).expect("WebSocket ready event serializes"),
+        }),
+        WorkbenchEvent::RunStarted(value) => wit_events::Event::Other(wit_types::Extension {
+            kind: "run-started".into(),
+            data: serde_json::to_string(&value).unwrap(),
         }),
         WorkbenchEvent::RunExited(value) => wit_events::Event::Other(wit_types::Extension {
             kind: "run-exited".into(),
@@ -1089,6 +1172,7 @@ impl Runtime {
         let hover_indices = wit_hover::GuestIndices::new(&pre).ok();
         let commit_check_indices = wit_cc::GuestIndices::new(&pre).ok();
         let inlay_indices = wit_inlay::GuestIndices::new(&pre).ok();
+        let syntax_decoration_indices = wit_syn::GuestIndices::new(&pre).ok();
         let endpoint_indices = wit_endpoints::GuestIndices::new(&pre).ok();
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
@@ -1165,6 +1249,10 @@ impl Runtime {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
             None => None,
         };
+        let syntax_decorations = match syntax_decoration_indices {
+            Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
+            None => None,
+        };
         let search = search_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let hover_actions =
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
@@ -1193,6 +1281,7 @@ impl Runtime {
                 hover,
                 commit_checks,
                 inlay,
+                syntax_decorations,
                 endpoints,
                 search,
                 hover_actions,
@@ -1833,6 +1922,45 @@ impl Runtime {
                 padding_left: h.padding_left,
                 padding_right: h.padding_right,
             })
+            .collect())
+    }
+
+    pub fn provide_syntax_decorations(
+        &mut self,
+        doc: &ProviderDocument,
+        ranges: &[ide_core::Range],
+        nodes: &[crate::SyntaxNodeSnapshot],
+        timeout: Duration,
+    ) -> Result<Vec<crate::PluginSyntaxMark>, CallError> {
+        if self.exports.syntax_decorations.is_none() {
+            return Err(CallError::missing_export("syntax-decorations-provider"));
+        }
+        let request = wit_syn::DecorationRequest {
+            document: wit_syn::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+            },
+            ranges: ranges.iter().copied().map(range_to_wit).collect(),
+            nodes: nodes
+                .iter()
+                .map(|n| wit_syn::SyntaxNode { name: n.name.clone(), range: range_to_wit(n.range), parent: n.parent })
+                .collect(),
+        };
+        let marks = self.call(Invocation::default(), timeout, |e, store| {
+            e.syntax_decorations.as_ref().expect("checked").call_syntax_decorations(store, &request)
+        })?;
+        Ok(marks
+            .into_iter()
+            .filter_map(|m| {
+                let foreground = match &m.foreground {
+                    Some(f) => Some(crate::syntax_foreground(&f.dark, &f.light)?),
+                    None if crate::syntax_token_allowed(&m.token) => None,
+                    None => return None,
+                };
+                Some(crate::PluginSyntaxMark { range: range_from_wit(m.range), token: m.token, foreground })
+            })
+            .take(MAX_PROVIDER_ITEMS)
             .collect())
     }
 
@@ -3002,6 +3130,26 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The second compile of the same component loads the cached one instead of compiling and
+    /// writing it again (a failed load deletes and rewrites the file).
+    #[test]
+    fn a_precompiled_component_is_loaded_from_the_cache() {
+        let engine = PluginEngine::new().unwrap();
+        let wasm = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hello/dist/plugin.wasm");
+        let cache = tempfile::tempdir().unwrap();
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        let cached = || {
+            let entries: Vec<_> = std::fs::read_dir(cache.path()).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            let file = entries[0].clone();
+            (std::fs::metadata(&file).unwrap().modified().unwrap(), file)
+        };
+        let before = cached();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        engine.compile_cached(&wasm, cache.path()).unwrap();
+        assert_eq!(cached(), before, "loaded, not compiled and stored again");
+    }
 
     #[test]
     fn readonly_field_extensions_are_parsed_and_unknown_or_malformed_fields_are_skipped() {

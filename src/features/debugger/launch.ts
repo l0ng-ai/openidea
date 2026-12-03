@@ -163,6 +163,16 @@ function debugpyLaunch(rc: RunConfig, cwd: string, templates: TemplateBreakpoint
     out.args = args.slice(1);
     if (args[0].endsWith("manage.py")) extra.django = true;
   }
+  // Werkzeug's in-browser debugger would catch exceptions before debugpy does. A reloader serves requests from
+  // a child process, which stops at breakpoints only when subprocesses are attached: without that, no reload.
+  const served = out.args ?? [];
+  const run = served.indexOf("run");
+  if (extra.module === "flask" && run >= 0) {
+    const off = ["--no-debugger", ...(dbg.python.attachSubprocess ? [] : ["--no-reload"])];
+    out.args = [...served.slice(0, run + 1), ...off.filter((a) => !served.includes(a)), ...served.slice(run + 1)];
+  } else if (extra.module === "uvicorn" && !dbg.python.attachSubprocess) {
+    out.args = served.filter((a) => a !== "--reload");
+  }
   // A Django Template's breakpoint needs `django` however Django starts (uvicorn, gunicorn, pytest-django).
   if (extra.module === "django" || templates.django) extra.django = true;
   // Jinja2 templates' breakpoints: Flask, or one already in a template (`python app.py`). Not on for every
@@ -388,12 +398,25 @@ function godotLaunch(rc: RunConfig, cwd: string): LaunchConfig {
 /** A native program under CodeLLDB, lldb-dap or GDB: program, args, cwd, env. */
 function nativeLaunch(rc: RunConfig, cwd: string, adapter: string): LaunchConfig {
   const out: LaunchConfig = { ...base(rc, adapter, cwd), program: resolveCommand(rc.command, cwd), args: [...rc.args] };
+  // `swift run [flags] <product> <args…>`: debug the product its before launch build left behind,
+  // found by the backend with `swift build [flags] --show-bin-path`.
+  let swiftpm: { product: string; buildArgs: string[] } | undefined;
+  const product = rc.kind === "swiftpm" ? rc.params?.product : undefined;
+  if (product && rc.args.includes(product)) {
+    const at = rc.args.indexOf(product);
+    out.program = join(cwd, rc.params?.program || product);
+    out.args = rc.args.slice(at + 1);
+    swiftpm = { product, buildArgs: rc.args.slice(1, at).filter((a) => a !== "--skip-build") };
+  }
   // lldb-dap takes the environment as `KEY=VALUE` strings.
   if (adapter === "lldb-dap") {
     const from = rc.params?.cmakeSourceRoot;
     const to = rc.params?.cmakeCanonicalSourceRoot;
     out.extraJson = JSON.stringify({
       env: Object.entries(rc.env).map(([k, v]) => `${k}=${v}`),
+      ...(swiftpm ? { swiftpm } : {}),
+      // The debugger of the CMake profile's toolchain (a MinGW gdb): the backend runs it.
+      ...(rc.params?.debugger ? { __adapterCommand: rc.params.debugger } : {}),
       ...(from && to && from !== to ? { sourceMap: [[from, to]] } : {}),
     });
   } else if (rc.kind === "zig-application" || rc.params?.language === "zig") {
@@ -461,6 +484,19 @@ function flutterAttach(rc: RunConfig, cwd: string, adapter: string): LaunchConfi
 
 const PHP_NAME = /^php(\d+(\.\d+)*)?(\.exe)?$/i;
 
+/** PHP's options whose value is the next argument (`-S 127.0.0.1:8000`, `-t public`). */
+const PHP_VALUE_OPTIONS = new Set(["-S", "-t", "-c", "-d", "-z"]);
+
+/** Where the script is among `php`'s arguments, after its options and their values; -1 without one. */
+function phpScriptIndex(args: string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (PHP_VALUE_OPTIONS.has(arg)) i++;
+    else if (!arg.startsWith("-")) return i;
+  }
+  return -1;
+}
+
 /**
  * php-debug runs `runtimeExecutable runtimeArgs program args` and doesn't enable Xdebug: debug mode and
  * the connection back come from `-d` options, to the free port php-debug picks for `port: 0` (another
@@ -474,8 +510,9 @@ function phpDebugLaunch(rc: RunConfig, cwd: string, php: string | null): LaunchC
   let args: string[];
   if (PHP_NAME.test(name)) {
     // `php [options] script args`: the options stay with PHP; the script is a file (`artisan`).
+    // Its own web server (`php -S … -t public`) has none: every request is a session.
     if (name !== rc.command) runtime = resolveCommand(rc.command, cwd);
-    const at = rc.args.findIndex((a) => !a.startsWith("-"));
+    const at = phpScriptIndex(rc.args);
     runtimeArgs.push(...(at < 0 ? rc.args : rc.args.slice(0, at)));
     program = at < 0 ? "" : join(cwd, rc.args[at]!);
     args = at < 0 ? [] : rc.args.slice(at + 1);

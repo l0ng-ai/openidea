@@ -87,3 +87,46 @@ fn detached_close_returns_while_runtime_workers_wait_for_the_closing_thread() {
     host.shutdown_notebooks_on_exit();
     assert!(started.elapsed() < Duration::from_secs(5), "exit joined the finished close instead of timing out");
 }
+
+/// `Documents` keeps the language manager alive through its observers and the manager once held the
+/// documents back, so a closed project's documents (and everything they reference) were never freed.
+/// Checked for the synchronous close and for the detached close that a window uses.
+#[test]
+fn closing_a_project_frees_its_documents() {
+    for detached in [false, true] {
+        assert_close_frees_documents(detached);
+    }
+}
+
+fn assert_close_frees_documents(detached: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let _guard = runtime.enter();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let (documents, languages) = {
+        let project = host.project("main").unwrap();
+        (Arc::downgrade(&project.documents), Arc::downgrade(&project.languages))
+    };
+    assert!(documents.upgrade().is_some(), "the open project owns its documents");
+
+    if detached {
+        host.close_project_detached("main");
+    } else {
+        host.close_project("main");
+    }
+    // The detached close drops the project on its own thread.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while documents.upgrade().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(documents.upgrade().is_none(), "detached={detached}: the documents of a closed project are still alive");
+    assert!(
+        languages.upgrade().is_none(),
+        "detached={detached}: the language registry of a closed project is still alive"
+    );
+}

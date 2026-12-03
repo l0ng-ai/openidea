@@ -5,6 +5,7 @@ import { FIT_SETTLE_MS, PROCESS_RESIZE_DELAY_MS } from "./fit";
 const layout = vi.hoisted(() => ({ cols: 80, rows: 24, resize: () => {} }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    unicode = { activeVersion: "6" };
     cols = 80;
     rows = 24;
     resized = (_size: { cols: number; rows: number }) => {};

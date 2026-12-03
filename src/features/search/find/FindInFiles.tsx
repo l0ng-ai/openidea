@@ -94,6 +94,7 @@ import {
   type NamedScope,
   type ScopeTab,
 } from "./store";
+import { useReplacementError } from "./useReplacementError";
 import { ipcFindDeps, openInFindWindow } from "./windowStore";
 import styles from "./FindInFiles.module.css";
 
@@ -240,6 +241,11 @@ function FindInFilesDialog() {
   const queryKey = JSON.stringify(query);
 
   const stale = !!query && (state.stale || (state.query ? JSON.stringify(state.query) !== queryKey : !!s.pattern));
+  // An invalid pattern is reported at the pattern only, so the replacement waits for a checked one.
+  const replacementError = useReplacementError(
+    s.replace && !stale && state.status !== "invalid" ? query : null,
+    s.replacement,
+  );
   const currentQuery = useRef(queryKey);
   const [rerun, setRerun] = useState(0);
   useEffect(
@@ -314,6 +320,7 @@ function FindInFilesDialog() {
   const canReplace = () =>
     !!query &&
     !stale &&
+    !replacementError &&
     !session.current.stale &&
     currentQuery.current === queryKey &&
     session.current.files === state.files;
@@ -359,7 +366,7 @@ function FindInFilesDialog() {
       const summary = await run.result;
       notifications().notify({
         group: "search",
-        level: summary.failed ? "warning" : "info",
+        level: summary.failed || summary.unsaved ? "warning" : "info",
         title: summaryText(summary),
         body: summary.files === 1 ? basename(usages[0]!.path) : undefined,
         key: "search.replace",
@@ -743,6 +750,7 @@ function FindInFilesDialog() {
                 leadingIcon="replace"
                 placeholder="Replace"
                 aria-label="Replace with"
+                invalid={!!replacementError}
                 className={styles.field}
                 multiline
                 maxRows={3}
@@ -760,6 +768,7 @@ function FindInFilesDialog() {
               />
             </div>
           )}
+          {replacementError && <div className={styles.error}>{txt(replacementError)}</div>}
         </div>
         <div className={styles.scopeRow}>
           <Tabs
@@ -876,7 +885,7 @@ function FindInFilesDialog() {
                   </div>
                 )}
                 <div className={styles.previewBox}>
-                  {!stale && previewMode && s.replace && selected ? (
+                  {!stale && previewMode && s.replace && selected && !replacementError ? (
                     <ReplaceDiffPreview
                       lines={diffPreview?.key === diffPreviewKey ? diffPreview.lines : null}
                       line={selected.line}
@@ -930,12 +939,16 @@ function FindInFilesDialog() {
             <div className={styles.footerGroup}>
               <Button
                 title={formatBinding("Shift+Alt+Enter")}
-                disabled={stale || !rows.length || busy || state.status === "searching"}
+                disabled={stale || !rows.length || busy || !!replacementError || state.status === "searching"}
                 onClick={() => void confirmReplaceAll()}
               >
                 <Mnemonic text={tx("Replace All")} char="A" />
               </Button>
-              <Button variant="primary" disabled={stale || !selected || busy} onClick={() => void replaceSelected()}>
+              <Button
+                variant="primary"
+                disabled={stale || !selected || busy || !!replacementError}
+                onClick={() => void replaceSelected()}
+              >
                 {pendingSelected > 1 ? txt(`Replace ${pendingSelected} Occurrences`) : <T>Replace</T>}
               </Button>
             </div>

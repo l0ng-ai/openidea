@@ -7,6 +7,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
+import { MAX_CODE_INSIGHT_FILE_SIZE_MB } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -204,6 +205,20 @@ const GENERAL = editorPage({
               label: "Highlight modified lines in error stripe on the scrollbar",
             },
           ],
+        },
+      ],
+    },
+    {
+      title: "Large Files",
+      items: [
+        {
+          t: "number",
+          key: `${P}.maxCodeInsightFileSizeMb`,
+          label: "Maximum file size for code insight",
+          min: 1,
+          max: MAX_CODE_INSIGHT_FILE_SIZE_MB,
+          unit: "MiB",
+          hint: "Reopen files to apply the new limit.",
         },
       ],
     },
@@ -806,7 +821,23 @@ const SMART_KEYS = editorPage({
   id: "editor.general.smartKeys",
   title: "Smart Keys",
   order: 9,
-  keywords: ["brackets", "quotes", "home", "camel humps", "paste", "indent", "semicolon"],
+  keywords: [
+    "brackets",
+    "quotes",
+    "home",
+    "camel humps",
+    "copy",
+    "cut",
+    "clipboard",
+    "line",
+    "paste",
+    "whitespace",
+    "indent",
+    "semicolon",
+    "case",
+    "snake case",
+    "camel case",
+  ],
   sections: [
     {
       items: [
@@ -833,6 +864,35 @@ const SMART_KEYS = editorPage({
           hint: "In foo(bar|), typing ; gives foo(bar);|. Only when nothing but ) follows the caret; not in for headers, strings or comments.",
         },
         { t: "check", key: `${P}.smartKeys.simultaneousTagEditing`, label: "Simultaneous <tag></tag> editing" },
+      ],
+    },
+    {
+      title: "Line Copy and Paste",
+      items: [
+        {
+          t: "check",
+          key: `${P}.smartKeys.copyLineWhenNoSelection`,
+          label: "Don't copy/cut the current line when invoking Copy or Cut with no selection",
+          invert: true,
+          children: [
+            {
+              t: "check",
+              key: `${P}.smartKeys.selectCopiedLine`,
+              label: "Don't select the copied line after invoking Copy with no selection",
+              invert: true,
+            },
+          ],
+        },
+        {
+          t: "select",
+          key: `${P}.smartKeys.linePasteMode`,
+          label: "When pasting a line copied with no selection",
+          options: [
+            { value: "above", label: "Paste above the caret line" },
+            { value: "caret", label: "Paste at the caret line" },
+            { value: "trim", label: "Trim if pasted in the middle of a line" },
+          ],
+        },
       ],
     },
     {
@@ -869,6 +929,16 @@ const SMART_KEYS = editorPage({
           key: `${P}.smartKeys.escapeOnPaste`,
           label: "Escape text on paste in string literals",
         },
+      ],
+    },
+    {
+      title: "Cycle Identifier Case",
+      items: [
+        { t: "check", key: `${P}.smartKeys.cycleCase.snake`, label: "snake_case" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.screaming`, label: "SCREAMING_SNAKE_CASE" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.kebab`, label: "kebab-case" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.camel`, label: "camelCase" },
+        { t: "check", key: `${P}.smartKeys.cycleCase.pascal`, label: "PascalCase" },
       ],
     },
   ],

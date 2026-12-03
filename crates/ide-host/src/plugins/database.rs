@@ -189,6 +189,70 @@ pub(super) fn error(e: IdeError) -> HostError {
     }
 }
 
+/// Schema inspection is deliberately separate from ownership/credential management.
+pub(super) async fn table_schema(
+    db: &ide_db::DbManager,
+    table: &ide_plugin::PluginDatabaseTableRef,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<ide_plugin::PluginDatabaseTableSchema, HostError> {
+    if table.source_id.is_empty()
+        || table.table.is_empty()
+        || [&table.source_id, &table.schema, &table.table]
+            .into_iter()
+            .chain(table.catalog.iter())
+            .any(|v| v.len() > 4096 || v.contains('\0'))
+    {
+        return Err(HostError::Invalid("invalid database table reference".into()));
+    }
+    if cancel.is_cancelled() {
+        return Err(HostError::Cancelled);
+    }
+    let read = db.connected_table_details(&table.source_id, table.catalog.as_deref(), &table.schema, &table.table);
+    let details = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(HostError::Cancelled),
+        result = tokio::time::timeout(timeout, read) => result
+            .map_err(|_| HostError::Failed("Database schema request timed out".into()))?.map_err(error)?,
+    };
+    if details.columns.is_empty() {
+        return Err(HostError::NotFound("table has no visible columns".into()));
+    }
+    if details.columns.len() > 4096 || details.indexes.len() > 4096 || details.foreign_keys.len() > 4096 {
+        return Err(HostError::Invalid("table schema exceeds 4096 columns, indexes or foreign keys".into()));
+    }
+    Ok(ide_plugin::PluginDatabaseTableSchema {
+        comment: details.comment,
+        columns: details
+            .columns
+            .into_iter()
+            .map(|c| ide_plugin::PluginDatabaseColumn {
+                name: c.name,
+                data_type: c.data_type,
+                nullable: c.nullable,
+                default_value: c.default,
+                primary_key: c.primary_key,
+                comment: c.comment,
+            })
+            .collect(),
+        indexes: details
+            .indexes
+            .into_iter()
+            .map(|i| ide_plugin::PluginDatabaseIndex { name: i.name, unique: i.unique, columns: i.columns })
+            .collect(),
+        foreign_keys: details
+            .foreign_keys
+            .into_iter()
+            .map(|f| ide_plugin::PluginDatabaseForeignKey {
+                columns: f.columns,
+                referenced_schema: f.ref_schema,
+                referenced_table: f.ref_table,
+                referenced_columns: f.ref_columns,
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

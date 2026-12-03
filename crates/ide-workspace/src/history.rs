@@ -81,6 +81,13 @@ pub struct DeletionUndo {
     skipped: Vec<ide_core::IpcPath>,
 }
 
+impl DeletionUndo {
+    /// The folders and files an Undo restores.
+    pub fn paths(&self) -> Vec<std::path::PathBuf> {
+        self.directories.iter().map(|d| d.0.clone()).chain(self.files.iter().map(|f| f.path.0.clone())).collect()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DeletedFile {

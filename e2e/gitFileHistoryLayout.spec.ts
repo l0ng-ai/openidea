@@ -92,4 +92,31 @@ test("file history puts commit details below the revisions and keeps directory h
   await expect(earlier).toHaveAttribute("aria-selected", "true");
   await expect.poll(async () => (await revisions.boundingBox())!.height).toBeCloseTo(resized, 0);
   await expect(details).toContainText("Add the weekly total");
+
+  await page.evaluate(async () => {
+    const servicesModule = "/src/workbench/contributions.ts";
+    const { editorService } = await import(/* @vite-ignore */ servicesModule);
+    const service = editorService();
+    service.openFile = async (path: string) => {
+      (window as unknown as { __revisionOpen: string }).__revisionOpen = path;
+      return null;
+    };
+  });
+  const changedFile = page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", {
+    name: "build.gradle.kts",
+  });
+  await changedFile.click({ button: "right" });
+  const openRevision = page.getByRole("menuitem", { name: "Open Repository Version" });
+  await expect(openRevision).toBeEnabled();
+  await openRevision.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(async () => {
+        const virtualDocsModule = "/src/platform/virtualDocs.ts";
+        const { gitRevisionOf } = await import(/* @vite-ignore */ virtualDocsModule);
+        const uri = (window as unknown as { __revisionOpen?: string }).__revisionOpen;
+        return uri ? gitRevisionOf(uri) : null;
+      }),
+    )
+    .toEqual({ repo: "/dev/acme-api", revision: "2".padStart(40, "0"), path: "build.gradle.kts" });
 });

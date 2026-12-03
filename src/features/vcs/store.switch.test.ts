@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Branch, BranchInfo, FileStatus, ProjectInfo, VcsRoot } from "@/bindings";
 import { commands, isTauri } from "@/platform/ipc";
+import { getContext } from "@/platform/context";
 import { useProject } from "@/platform/project";
 import { deferred } from "@/test/deferred";
 import { getFileDecoration } from "@/workbench/contributions";
@@ -12,8 +13,11 @@ import {
   onConflictsCleared,
   refreshNow,
   refreshPathsNow,
+  selectRepo,
   useVcs,
+  useVcsKind,
 } from "./store";
+import { renderHook } from "@testing-library/react";
 
 vi.mock(import("@/platform/ipc"), async (original) => ({
   ...(await original()),
@@ -34,6 +38,7 @@ const roots: VcsRoot[] = [
   {
     root: git.root,
     branchRoot: git.root,
+    kind: "git",
     head: branch.head,
     headCommit: branch.headCommit,
     operation: "merge",
@@ -93,6 +98,75 @@ it("updates the notification as conflicts are resolved and reopened", () => {
 
   expect(appeared.mock.calls).toEqual([[[conflicted, sibling]], [[conflicted]], [[conflicted, sibling]]]);
   expect(cleared).toHaveBeenCalledOnce();
+});
+
+it("tells each root's version control system and keys the selected one", async () => {
+  const depot: VcsRoot = {
+    root: "/a/depot",
+    branchRoot: "/a/depot",
+    kind: "perforce",
+    head: "//depot/main",
+    headCommit: null,
+    operation: null,
+    shallow: false,
+  };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([{ ...roots[0]!, operation: null }, depot]));
+  useProject.setState({ project: git });
+  await refreshNow();
+  const { result } = renderHook(() => useVcsKind());
+
+  expect(useVcs.getState().kinds).toEqual({ [git.root]: "git", [depot.root]: "perforce" });
+  expect(getContext()).toMatchObject({ vcsKind: "git", vcsAnyGit: true });
+  expect(result.current).toBe("git");
+  expect(renderHook(() => useVcsKind(depot.root)).result.current).toBe("perforce");
+  await selectRepo(depot.root);
+  expect(getContext().vcsKind).toBe("perforce");
+  await vi.waitFor(() => expect(result.current).toBe("perforce"));
+
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([depot]));
+  await refreshNow();
+  expect(getContext()).toMatchObject({ vcsKind: "perforce", vcsAnyGit: false });
+});
+
+it("serves a Subversion-only project with a working copy's default root fields", async () => {
+  // What the host sends for a non-Git root: `VcsRoot::default()` plus kind, root and head.
+  const wc: VcsRoot = {
+    root: nonGit.root,
+    branchRoot: nonGit.root,
+    kind: "subversion",
+    operation: null,
+    interactiveRebase: false,
+    head: "trunk",
+    headCommit: null,
+    shallow: false,
+    lfs: false,
+    uninitializedSubmodules: [],
+    hasRemotes: null,
+    resolvedConflicts: [],
+  };
+  const edited: FileStatus = { ...modified, path: "/b/src/edited.ts" };
+  const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([wc]));
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([edited]));
+  vi.mocked(commands.vcsBranchInfo).mockResolvedValue(ok(trunk));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: nonGit });
+
+  await vi.waitFor(() => expect(useVcs.getState().statusLoaded).toBe(true));
+  expect(useVcs.getState()).toMatchObject({
+    available: true,
+    roots: [nonGit.root],
+    repo: nonGit.root,
+    kinds: { [nonGit.root]: "subversion" },
+    heads: { [nonGit.root]: { head: "trunk", headCommit: null, shallow: false } },
+    operations: {},
+    hasRemotes: null,
+    branch: trunk,
+    error: null,
+  });
+  expect(useVcs.getState().byPath.get(edited.path)).toEqual(edited);
+  expect(getContext()).toMatchObject({ vcsAvailable: true, vcsKind: "subversion", vcsAnyGit: false });
+  expect(getContext()).toMatchObject({ vcsShallowRepositories: "", vcsLfsRepositories: false });
 });
 
 describe("VCS status ownership", () => {
@@ -200,6 +274,7 @@ describe("VCS status ownership", () => {
           {
             root: nonGit.root,
             branchRoot: nonGit.root,
+            kind: "git",
             head: nextBranch.head,
             headCommit: nextBranch.headCommit,
             operation: null,
@@ -278,7 +353,9 @@ describe("VCS status ownership", () => {
     };
     const remainingStatus = { ...modified, path: remaining + "/src/edited.ts" };
     vi.mocked(commands.vcsRoots).mockResolvedValue(
-      ok([{ root: remaining, branchRoot: remaining, head: "main", headCommit: "def1234", operation: null }]),
+      ok([
+        { root: remaining, branchRoot: remaining, kind: "git", head: "main", headCommit: "def1234", operation: null },
+      ]),
     );
     vi.mocked(commands.vcsStatus).mockResolvedValue(ok([remainingStatus]));
     vi.mocked(commands.vcsBranchInfo).mockImplementation(async (repo) => {
@@ -304,4 +381,295 @@ describe("VCS status ownership", () => {
     expect(getFileDecoration(modified.path)).toBeUndefined();
     expect(getFileDecoration(remainingStatus.path)?.color).toBe("var(--vcs-modified)");
   });
+
+  it("marks a single unavailable repository without dropping VCS availability and recovers when it returns", async () => {
+    useProject.setState({ project: git });
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({
+      available: true,
+      roots: [git.root],
+      unavailableRoots: [],
+      status,
+      branch,
+    });
+    expect(getFileDecoration(modified.path)?.color).toBe("var(--vcs-modified)");
+
+    vi.mocked(commands.vcsRoots).mockResolvedValueOnce(
+      ok([
+        {
+          root: git.root,
+          branchRoot: git.root,
+          kind: "git",
+          head: null,
+          headCommit: null,
+          operation: null,
+          unavailable: true,
+        },
+      ]),
+    );
+    vi.mocked(commands.vcsStatus).mockRejectedValueOnce(new Error("git repository is no longer valid: /a"));
+    vi.mocked(commands.vcsBranchInfo).mockRejectedValueOnce(new Error("git repository is no longer valid: /a"));
+
+    await refreshNow();
+
+    expect(useVcs.getState()).toMatchObject({
+      available: true,
+      root: git.root,
+      roots: [],
+      unavailableRoots: [git.root],
+      repo: null,
+      status: [],
+      statusLoaded: true,
+      branch: null,
+      branchRoot: null,
+      branches: [],
+      stashes: [],
+      heads: {},
+      operations: {},
+      error: null,
+    });
+    expect(getFileDecoration(modified.path)).toBeUndefined();
+    expect(getFileDecoration(conflicted.path)).toBeUndefined();
+    expect(cleared).toHaveBeenCalledOnce();
+
+    vi.mocked(commands.vcsRoots).mockResolvedValueOnce(ok(roots));
+    vi.mocked(commands.vcsStatus).mockResolvedValueOnce(ok([modified]));
+    vi.mocked(commands.vcsBranchInfo).mockResolvedValueOnce(ok(branch));
+
+    await refreshNow();
+
+    expect(useVcs.getState()).toMatchObject({
+      available: true,
+      roots: [git.root],
+      unavailableRoots: [],
+      repo: git.root,
+      status: [modified],
+      branch,
+      error: null,
+    });
+    expect(getFileDecoration(modified.path)?.color).toBe("var(--vcs-modified)");
+  });
+
+  it("switches to a healthy sibling repository when the primary or selected repository becomes unavailable", async () => {
+    const healthy = "/a/healthy";
+    const healthyBranch: Branch = {
+      name: "main",
+      remote: false,
+      current: true,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      lastCommitMs: 0,
+      commit: "def1234",
+    };
+    const healthyInfo: BranchInfo = { ...branch, head: "main", headCommit: "def1234", operation: null };
+    const healthyStatus: FileStatus = { ...modified, path: `${healthy}/src/edited.ts` };
+
+    vi.mocked(commands.vcsRoots).mockResolvedValueOnce(
+      ok([
+        ...roots,
+        {
+          root: healthy,
+          branchRoot: healthy,
+          kind: "git",
+          head: "main",
+          headCommit: "def1234",
+          operation: null,
+          unavailable: false,
+        },
+      ]),
+    );
+    vi.mocked(commands.vcsStatus).mockResolvedValueOnce(ok([modified, healthyStatus]));
+    vi.mocked(commands.vcsBranchInfo).mockResolvedValueOnce(ok(branch));
+
+    useProject.setState({ project: git });
+    await refreshNow();
+    // Simulate repo === null (primary queried) when the primary root drops offline.
+    useVcs.setState({ repo: null, branchesLoaded: true });
+
+    vi.mocked(commands.vcsRoots).mockResolvedValue(
+      ok([
+        {
+          root: git.root,
+          branchRoot: git.root,
+          kind: "git",
+          head: null,
+          headCommit: null,
+          operation: null,
+          unavailable: true,
+        },
+        {
+          root: healthy,
+          branchRoot: healthy,
+          kind: "git",
+          head: "main",
+          headCommit: "def1234",
+          operation: null,
+          unavailable: false,
+        },
+      ]),
+    );
+    vi.mocked(commands.vcsStatus).mockResolvedValue(ok([healthyStatus]));
+    vi.mocked(commands.vcsBranchInfo).mockImplementation(async (repo) => {
+      if (!repo || repo === git.root) throw new Error("git repository is no longer valid");
+      return ok(healthyInfo);
+    });
+    const listBranches = vi.spyOn(commands, "vcsBranches").mockImplementation(async (repo) => {
+      if (!repo || repo === git.root) throw new Error("git repository is no longer valid");
+      return ok([healthyBranch]);
+    });
+
+    await refreshNow();
+    await vi.waitFor(() =>
+      expect(useVcs.getState()).toMatchObject({
+        available: true,
+        roots: [healthy],
+        unavailableRoots: [git.root],
+        repo: healthy,
+        status: [healthyStatus],
+        branch: healthyInfo,
+        branches: [healthyBranch],
+        error: null,
+      }),
+    );
+    expect(listBranches).toHaveBeenLastCalledWith(healthy);
+  });
+
+  it("preserves empty roots reference across repeated all-unavailable refreshes", async () => {
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValue(
+      ok([
+        {
+          root: git.root,
+          branchRoot: git.root,
+          kind: "git",
+          head: null,
+          headCommit: null,
+          operation: null,
+          unavailable: true,
+        },
+      ]),
+    );
+    vi.mocked(commands.vcsStatus).mockRejectedValue(new Error("git repository is no longer valid"));
+    vi.mocked(commands.vcsBranchInfo).mockRejectedValue(new Error("git repository is no longer valid"));
+
+    await refreshNow();
+    const first = useVcs.getState();
+    expect(first.roots).toEqual([]);
+    expect(first.unavailableRoots).toEqual([git.root]);
+
+    await refreshNow();
+    const second = useVcs.getState();
+    expect(second.roots).toBe(first.roots);
+    expect(second.unavailableRoots).toBe(first.unavailableRoots);
+    expect(second.heads).toBe(first.heads);
+    expect(second.operations).toBe(first.operations);
+  });
+
+  it("recovers an unavailable sibling repository when refreshPathsNow receives an fsChanged batch", async () => {
+    const sibling = "/a/sibling";
+    const siblingStatus: FileStatus = { ...modified, path: `${sibling}/src/edited.ts` };
+    useProject.setState({ project: git });
+    vi.mocked(commands.vcsRoots).mockResolvedValueOnce(
+      ok([
+        ...roots,
+        {
+          root: sibling,
+          branchRoot: sibling,
+          kind: "git",
+          head: null,
+          headCommit: null,
+          operation: null,
+          unavailable: true,
+        },
+      ]),
+    );
+    await refreshNow();
+    expect(useVcs.getState()).toMatchObject({ roots: [git.root], unavailableRoots: [sibling] });
+
+    vi.mocked(commands.vcsRoots).mockResolvedValueOnce(
+      ok([
+        ...roots,
+        {
+          root: sibling,
+          branchRoot: sibling,
+          kind: "git",
+          head: "main",
+          headCommit: "def1234",
+          operation: null,
+          unavailable: false,
+        },
+      ]),
+    );
+    vi.mocked(commands.vcsStatus).mockResolvedValueOnce(ok([modified, siblingStatus]));
+
+    await refreshPathsNow([`${sibling}/src/edited.ts`]);
+    expect(useVcs.getState()).toMatchObject({
+      roots: [git.root, sibling],
+      unavailableRoots: [],
+      status: [modified, siblingStatus],
+    });
+  });
+});
+
+it("never lists a Subversion root's lines from its server in a background refresh", async () => {
+  const wc: VcsRoot = {
+    ...roots[0]!,
+    root: nonGit.root,
+    branchRoot: nonGit.root,
+    kind: "subversion",
+    head: "trunk",
+    headCommit: null,
+    operation: null,
+  };
+  const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([wc]));
+  vi.mocked(commands.vcsStatus).mockResolvedValue(ok([]));
+  vi.mocked(commands.vcsBranchInfo).mockResolvedValue(ok(trunk));
+  const lines = vi.spyOn(commands, "vcsBranches").mockResolvedValue(ok([]));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: nonGit });
+  await vi.waitFor(() => expect(useVcs.getState().statusLoaded).toBe(true));
+  // The branches popup listed them once; refreshes after that do not ask the server again.
+  useVcs.setState({ branchesLoaded: true });
+  lines.mockClear();
+  await refreshNow();
+  await refreshNow();
+  expect(lines).not.toHaveBeenCalled();
+
+  // A Git repository's branches are local: refreshed as before.
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok(roots));
+  useProject.setState({ project: git });
+  await vi.waitFor(() => expect(useVcs.getState().kinds[git.root]).toBe("git"));
+  useVcs.setState({ branchesLoaded: true });
+  lines.mockClear();
+  await refreshNow();
+  expect(lines).toHaveBeenCalled();
+});
+
+it("keeps the kind of the root selected while a refresh was running", async () => {
+  const wc: VcsRoot = {
+    ...roots[0]!,
+    root: "/a/wc",
+    branchRoot: "/a/wc",
+    kind: "subversion",
+    head: "trunk",
+    headCommit: null,
+    operation: null,
+  };
+  vi.mocked(commands.vcsRoots).mockResolvedValue(ok([roots[0]!, wc]));
+  vi.mocked(isTauri).mockReturnValue(true);
+  useProject.setState({ project: git });
+  await vi.waitFor(() => expect(useVcs.getState().kinds["/a/wc"]).toBe("subversion"));
+  useVcs.setState({ repo: git.root });
+  const slow = deferred<Ok<FileStatus[]>>();
+  vi.mocked(commands.vcsStatus).mockReturnValueOnce(slow.promise);
+  const running = refreshNow();
+  // The user picks the working copy while the refresh waits for its status.
+  const selecting = selectRepo("/a/wc");
+  expect(getContext().vcsKind).toBe("subversion");
+  slow.resolve(ok(status));
+  await running;
+  expect(getContext().vcsKind).toBe("subversion");
+  await selecting;
 });

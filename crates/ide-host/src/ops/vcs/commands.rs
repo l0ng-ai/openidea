@@ -94,13 +94,14 @@ async fn revision_text(
             project: &Option<std::sync::Arc<Project>>,
             external: &Option<std::sync::Arc<ide_vcs::Repo>>,
             path: &Path,
-            f: impl FnOnce(&ide_vcs::Repo) -> IdeResult<T>,
+            f: impl FnOnce(&dyn Backend) -> IdeResult<T>,
         ) -> IdeResult<T> {
             match project {
-                Some(project) => project.with_log_repo_of(path, f),
+                Some(project) => project.with_log_backend_of(path, f),
                 None => f(external
                     .as_ref()
-                    .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?),
+                    .ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?
+                    .as_ref()),
             }
         }
         let (text_encoding, charset) = match &encoding {
@@ -148,20 +149,46 @@ impl LogAccess {
             .with_log_repo_at(at, f)
     }
 
+    /// The non-Git working copy `at` names (see [`Project::backend_at`]).
+    fn backend(&self, at: Option<&Path>) -> Option<std::sync::Arc<dyn Backend>> {
+        if self.external.is_some() {
+            return None;
+        }
+        self.project.as_ref().and_then(|p| p.backend_at(at))
+    }
+
     /// `with_log_repo_at` through the backend-agnostic Changes-view surface.
     fn with_log_backend_at<T>(&self, at: Option<&Path>, f: impl FnOnce(&dyn Backend) -> IdeResult<T>) -> IdeResult<T> {
+        if let Some(backend) = self.backend(at) {
+            return f(backend.as_ref());
+        }
         self.with_log_repo_at(at, |r| f(r as &dyn Backend))
+    }
+
+    /// `with_log_repo_at` for a Git-only read: a non-Git working copy answers `T::default()`
+    /// (no refs, users, branches) so its log and branch widget still work.
+    fn with_git_log_or_default<T: Default>(
+        &self,
+        at: Option<&Path>,
+        f: impl FnOnce(&Repo) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        if self.backend(at).is_some() {
+            return Ok(T::default());
+        }
+        self.with_log_repo_at(at, f)
     }
 }
 
 /// A repository of the project (IDEA's VCS root).
-#[derive(Serialize, Deserialize, Type)]
+#[derive(Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VcsRoot {
     /// Worktree root.
     pub root: ide_core::IpcPath,
     /// Root representing all mapped worktrees of the same Git repository in branch lists.
     pub branch_root: ide_core::IpcPath,
+    /// The version control system holding it.
+    pub kind: VcsKind,
     /// Merge / rebase / cherry-pick / revert in progress.
     pub operation: Option<String>,
     /// The current rebase uses Git's interactive mode.
@@ -175,6 +202,14 @@ pub struct VcsRoot {
     /// The history ends at a shallow boundary rather than at the initial commit.
     #[serde(default)]
     pub shallow: bool,
+    /// The root `.gitattributes` tracks files with Git LFS.
+    #[serde(default)]
+    #[specta(optional)]
+    pub lfs: bool,
+    /// Submodules (repository-relative) whose checkout was never initialized.
+    #[serde(default)]
+    #[specta(optional)]
+    pub uninitialized_submodules: Vec<String>,
     /// Remote availability is unknown in Restricted Mode or when config cannot be read.
     #[serde(default)]
     #[specta(optional)]
@@ -182,6 +217,10 @@ pub struct VcsRoot {
     /// Conflicts staged during the current operation that can be reopened.
     #[serde(default)]
     pub resolved_conflicts: Vec<ide_core::IpcPath>,
+    /// The repository's worktree or git directory is missing or on an unmounted volume.
+    #[serde(default)]
+    #[specta(optional)]
+    pub unavailable: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -217,9 +256,20 @@ pub enum RemoteOp {
     UpdateProjectBranch {
         rebase: bool,
     },
+    /// Subversion › Update File / Update Directory: `svn update` of these paths of the
+    /// working copy only.
+    UpdateFiles {
+        paths: Vec<PathBuf>,
+    },
     UpdateSubmodule {
         parent: PathBuf,
     },
+    /// Git › Pull LFS Objects.
+    PullLfs,
+    /// Git › Submodules › Initialize Submodules.
+    InitSubmodules,
+    /// Git › Submodules › Sync Submodule URLs.
+    SyncSubmodules,
     /// Update Project › Reset to the Remote Branch.
     ResetToUpstream,
     Push {
@@ -300,6 +350,15 @@ pub enum RemoteOp {
 pub enum RemoteOpReport {
     Push(PushReport),
     Fetch(FetchReport),
+    Update(UpdateReport),
+}
+
+/// What an update of a non-Git working copy (`svn update`) changed.
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateReport {
+    /// Files and folders added, deleted, changed or merged.
+    pub updated_files: u32,
 }
 
 #[derive(Serialize, Deserialize, Type)]
@@ -408,14 +467,32 @@ fn per_repo(
     Ok(())
 }
 
-/// `per_repo` through the backend-agnostic Changes-view surface.
+/// `per_repo` through the backend-agnostic Changes-view surface: the paths of a non-Git
+/// working copy go to it, the rest to the Git repositories as before.
 fn per_backend(
     project: &Project,
     paths: &[PathBuf],
     recorded: Option<&str>,
     f: impl Fn(&dyn Backend, &[PathBuf]) -> IdeResult<()>,
 ) -> IdeResult<()> {
-    per_repo(project, paths, recorded, |r, paths| f(r as &dyn Backend, paths))
+    let mut git: Vec<PathBuf> = Vec::new();
+    let mut groups: Vec<(std::sync::Arc<dyn Backend>, Vec<PathBuf>)> = Vec::new();
+    for path in paths {
+        match project.backend_of(path) {
+            Some(backend) => match groups.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, mine)) => mine.push(path.clone()),
+                None => groups.push((backend, vec![path.clone()])),
+            },
+            None => git.push(path.clone()),
+        }
+    }
+    for (backend, mine) in &groups {
+        project.backend_recorded(backend.as_ref(), recorded, |b| f(b, mine))?;
+    }
+    if git.is_empty() && !groups.is_empty() {
+        return Ok(());
+    }
+    per_repo(project, &git, recorded, |r, paths| f(r as &dyn Backend, paths))
 }
 
 fn with_shelf_batch<T>(project: &Project, batch: Option<String>, operation: impl FnOnce() -> T) -> T {
@@ -517,29 +594,59 @@ pub async fn vcs_detected_roots(host: &Host, window: &str) -> IdeResult<Vec<Path
     blocking(move || project.detected_repository_roots()).await
 }
 
+fn unavailable_vcs_root(root: &Path) -> VcsRoot {
+    VcsRoot {
+        root: root.into(),
+        branch_root: root.into(),
+        // Only Git repositories are mapped (Directory Mappings).
+        kind: VcsKind::Git,
+        operation: None,
+        interactive_rebase: false,
+        head: None,
+        head_commit: None,
+        shallow: false,
+        lfs: false,
+        uninitialized_submodules: Vec::new(),
+        has_remotes: None,
+        resolved_conflicts: Vec::new(),
+        unavailable: true,
+    }
+}
+
 /// The project's repositories, the primary one first.
 #[command(trust = always)]
 pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
     let project = host.project(window)?;
     let repos = project.repos();
+    let backends = project.backends();
     let trusted = project.is_trusted();
     blocking(move || {
         let primary = repos.primary().map(|r| r.root().to_path_buf());
         let mut all: Vec<_> = repos.all().iter().collect();
         all.sort_by_key(|r| Some(r.root()) != primary.as_deref());
-        let roots: Vec<_> = all.into_iter().map(|repo| (repo, repo.metadata_dirs().ok())).collect();
+        let roots: Vec<_> = all
+            .into_iter()
+            .map(|repo| {
+                let dirs = repo.check_valid().ok().and_then(|()| repo.metadata_dirs().ok());
+                let available = dirs.is_some() && !repo.is_stale();
+                (repo, available, dirs)
+            })
+            .collect();
         let mut branch_roots = std::collections::HashMap::new();
-        for (repo, dirs) in &roots {
-            if let Some([git_dir, common_dir]) = dirs {
+        for (repo, available, dirs) in &roots {
+            if *available && let Some([git_dir, common_dir]) = dirs {
                 let first = branch_roots.entry(common_dir).or_insert(repo.root());
                 if git_dir == common_dir {
                     *first = repo.root();
                 }
             }
         }
-        Ok(roots
+        let mut roots: Vec<VcsRoot> = roots
             .iter()
-            .map(|(r, dirs)| {
+            .map(|(r, available, dirs)| {
+                if !available {
+                    return unavailable_vcs_root(r.root());
+                }
                 let branch_root = dirs.as_ref().and_then(|[_, common_dir]| branch_roots.get(common_dir));
                 let (head, head_commit) = r.head().unwrap_or_default();
                 let operation = r.operation().ok().flatten();
@@ -551,19 +658,42 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
                     .into_iter()
                     .map(Into::into)
                     .collect();
+                let has_remotes = trusted.then(|| r.has_remotes().ok()).flatten();
+                let shallow = r.is_shallow().unwrap_or(false);
+                if r.is_stale() {
+                    return unavailable_vcs_root(r.root());
+                }
                 VcsRoot {
                     root: r.root().into(),
                     branch_root: branch_root.copied().unwrap_or_else(|| r.root()).into(),
+                    kind: VcsKind::Git,
                     operation,
                     interactive_rebase,
                     head,
                     head_commit,
-                    shallow: r.is_shallow().unwrap_or(false),
-                    has_remotes: trusted.then(|| r.has_remotes().ok()).flatten(),
+                    shallow,
+                    lfs: r.uses_lfs(),
+                    uninitialized_submodules: r
+                        .uninitialized_submodules()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|path| ide_core::ipc_path::to_ipc(path))
+                        .collect(),
+                    has_remotes,
                     resolved_conflicts,
+                    unavailable: false,
                 }
             })
-            .collect())
+            .collect();
+        // A non-Git working copy shows its own head (a stream, `trunk`) where Git shows the branch.
+        roots.extend(backends.iter().map(|b| VcsRoot {
+            root: b.root().into(),
+            branch_root: b.root().into(),
+            kind: b.kind(),
+            head: b.head_label(),
+            ..VcsRoot::default()
+        }));
+        Ok(roots)
     })
     .await
 }
@@ -571,7 +701,13 @@ pub async fn vcs_roots(host: &Host, window: &str) -> IdeResult<Vec<VcsRoot>> {
 #[command(trust = always)]
 pub async fn vcs_branch_info(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<BranchInfo> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.branch_info())).await
+    blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return Ok(BranchInfo { head: backend.head_label(), ..BranchInfo::default() });
+        }
+        project.with_log_repo_at(repo.as_deref(), |r| r.branch_info())
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -658,7 +794,22 @@ pub async fn vcs_image_at(host: &Host, window: &str, path: PathBuf, rev: String)
             {
                 return Err(ide_core::IdeError::invalid("image is not on a local drive or an opened share"));
             }
-            project.with_log_repo_of(&path, read)?
+            match project.backend_of(&path) {
+                // Another system's working copy (Subversion): its own reading at that revision.
+                Some(backend) => {
+                    // Its size first: an image too large to preview is never read into memory.
+                    let size = backend.file_size_at(&path, Some(&rev))?;
+                    if size.is_some_and(|n| n > ide_vfs::MAX_IMAGE_SIZE) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    let bytes = backend.file_bytes_at(&path, Some(&rev))?;
+                    if bytes.as_ref().is_some_and(|b| b.len() > ide_vfs::MAX_IMAGE_SIZE as usize) {
+                        return Err(ide_core::IdeError::invalid(format!("{} is too large to preview", path.display())));
+                    }
+                    bytes
+                }
+                None => project.with_log_repo_of(&path, read)?,
+            }
         } else {
             read(external.as_deref().ok_or_else(|| ide_core::IdeError::unavailable("external Git log is not open"))?)?
         };
@@ -768,6 +919,73 @@ pub async fn vcs_block_history(
     result
 }
 
+/// History for Selection summary: revision headers plus the initial diff batch
+/// (or all diffs for small selections/histories). Cancellable with `cancel_request(request)`.
+#[command(trust = always)]
+pub async fn vcs_block_history_summary(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: PathBuf,
+    text: Option<String>,
+    lines: (u32, u32),
+) -> IdeResult<BlockHistorySummary> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        let text = text.or_else(|| project.documents.text_of(&path));
+        project.with_repo_of(&path, |r| {
+            r.block_history_summary(&path, text.as_deref(), lines, project.vcs_encoding(&path, None)?, &cancel)
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Diffs for up to four revisions of a selection history, walking from `anchor` with `--skip`.
+#[command(trust = always)]
+pub async fn vcs_block_history_revisions(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: PathBuf,
+    anchor: BlockHistoryAnchor,
+    index: u32,
+    commits: Vec<String>,
+) -> IdeResult<Vec<BlockRevision>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        project.with_repo_of(&path, |r| {
+            r.block_history_revisions(&path, &anchor, index, &commits, project.vcs_encoding(&path, None)?, &cancel)
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The diffs of up to four revisions read from their spots ([`Repo::block_history_revisions_at`]).
+#[command(trust = always)]
+pub async fn vcs_block_history_revisions_at(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    path: PathBuf,
+    spots: Vec<BlockRevisionSpot>,
+) -> IdeResult<Vec<BlockRevision>> {
+    let project = host.project(window)?;
+    let cancel = host.begin_project_read_request(window, request);
+    let result = blocking(move || {
+        project
+            .with_repo_of(&path, |r| r.block_history_revisions_at(&spots, project.vcs_encoding(&path, None)?, &cancel))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 #[command(trust = always)]
 pub async fn vcs_log(host: &Host, window: &str, repo: Option<PathBuf>, query: LogQuery) -> IdeResult<Vec<Commit>> {
     let project = LogAccess::new(host, window, repo.as_deref());
@@ -775,6 +993,9 @@ pub async fn vcs_log(host: &Host, window: &str, repo: Option<PathBuf>, query: Lo
     let cancel =
         request.map_or_else(ide_core::CancellationToken::new, |id| host.begin_project_read_request(window, id));
     let result = blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return backend.log(&query, &cancel);
+        }
         project.with_log_repo_at(repo.as_deref(), |r| {
             r.enable_log_index(&project.cache);
             (r as &dyn Backend).log(&query, &cancel)
@@ -812,17 +1033,18 @@ pub async fn vcs_log_refs(
     repo: Option<PathBuf>,
 ) -> IdeResult<std::collections::BTreeMap<String, String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_refs())).await
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_refs())).await
 }
 
 #[command(trust = always)]
 pub async fn vcs_log_users(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<String>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_users())).await
+    blocking(move || project.with_git_log_or_default(repo.as_deref(), |r| r.log_users())).await
 }
 
 #[command(trust = always)]
 pub async fn vcs_open_external_log(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_core::IpcPath> {
+    host.ensure_git_enabled(window)?;
     let path = dunce::canonicalize(path)?;
     let repo = Repo::discover(&path)?.ok_or_else(|| ide_core::IdeError::unavailable("folder is not a Git worktree"))?;
     let root = repo.root().to_path_buf();
@@ -847,7 +1069,7 @@ pub async fn vcs_log_details(
     revision: String,
 ) -> IdeResult<LogDetails> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.log_details(&revision))).await
+    blocking(move || project.with_log_backend_at(repo.as_deref(), |b| b.log_details(&revision))).await
 }
 
 #[command(trust = always)]
@@ -861,6 +1083,9 @@ pub async fn vcs_log_details_batch(
     let project = LogAccess::new(host, window, repo.as_deref());
     let cancel = host.begin_project_read_request(window, request);
     let result = blocking(move || {
+        if let Some(backend) = project.backend(repo.as_deref()) {
+            return revisions.iter().map(|revision| backend.log_details(revision)).collect();
+        }
         project.with_log_repo_at(repo.as_deref(), |r| {
             r.enable_log_index(&project.cache);
             r.log_details_batch_cancellable(&revisions, &cancel)
@@ -916,6 +1141,20 @@ pub async fn vcs_commit_files(
 ) -> IdeResult<Vec<ChangedFile>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     blocking(move || project.with_log_backend_at(repo.as_deref(), |r| r.commit_files(&commit))).await
+}
+
+/// What `commit` did to one file (`path`, relative to the repository), without listing the
+/// commit's other changes; `None` when it left the file as it was.
+#[command(trust = always)]
+pub async fn vcs_commit_file_change(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    commit: String,
+    path: String,
+) -> IdeResult<Option<ChangedFile>> {
+    let project = LogAccess::new(host, window, repo.as_deref());
+    blocking(move || project.with_log_backend_at(repo.as_deref(), |r| r.commit_file_change(&commit, &path))).await
 }
 
 #[command(trust = trusted)]
@@ -994,9 +1233,12 @@ pub async fn vcs_commit_selection_changes(
 ) -> IdeResult<Vec<RevisionChange>> {
     let project = LogAccess::new(host, window, repo.as_deref());
     let cancel = host.begin_project_read_request(window, request);
-    let result =
-        blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)))
-            .await;
+    let result = blocking(move || match project.backend(repo.as_deref()) {
+        // Post-commit checks read what a commit changed, in a working copy of another system too.
+        Some(backend) => backend.commits_changes(&commits),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.commit_selection_changes(&commits, &cancel)),
+    })
+    .await;
     host.end_request(request);
     result
 }
@@ -1004,13 +1246,23 @@ pub async fn vcs_commit_selection_changes(
 #[command(trust = always)]
 pub async fn vcs_branches(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Branch>> {
     let project = LogAccess::new(host, window, repo.as_deref());
-    blocking(move || project.with_log_repo_at(repo.as_deref(), |r| r.branches())).await
+    blocking(move || match project.backend(repo.as_deref()) {
+        Some(backend) => backend.branches(),
+        None => project.with_log_repo_at(repo.as_deref(), |r| r.branches()),
+    })
+    .await
 }
 
 #[command(trust = always)]
 pub async fn vcs_stashes(host: &Host, window: &str, repo: Option<PathBuf>) -> IdeResult<Vec<Stash>> {
     let project = host.project(window)?;
-    blocking(move || project.with_repo_at(repo.as_deref(), |r| r.stashes())).await
+    blocking(move || {
+        if project.backend_at(repo.as_deref()).is_some() {
+            return Ok(Vec::new());
+        }
+        project.with_repo_at(repo.as_deref(), |r| r.stashes())
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -1214,6 +1466,30 @@ pub async fn vcs_checkout(
     let options = options.unwrap_or_default();
     blocking(move || {
         with_shelf_batch(&project, shelf_batch, || {
+            // A non-Git working copy switches to another line of development (`svn switch`).
+            if project.backend_at(repo.as_deref()).is_some() {
+                return project.with_backend_recorded(repo.as_deref(), Some("Switch"), |b| {
+                    if create {
+                        // New Branch in a Subversion working copy: Create Branch or Tag (`svn copy` on
+                        // the server) to `branches/<name>`, or `tags/<name>` as typed, then switch to it.
+                        let wc = crate::ops::svn::as_svn(b).ok_or_else(|| {
+                            ide_core::IdeError::unavailable("creating a branch is not supported here")
+                        })?;
+                        let line = if branch.starts_with("branches/") || branch.starts_with("tags/") {
+                            branch.clone()
+                        } else {
+                            format!("branches/{branch}")
+                        };
+                        wc.create_line(&line, &format!("Create {line}"), &ide_core::CancellationToken::new())?;
+                        // A tag is a snapshot to keep, not a line to work on: the working copy stays.
+                        if line.starts_with("tags/") {
+                            return Ok(CheckoutOutcome::Done);
+                        }
+                        return b.switch_to(&line).map(|()| CheckoutOutcome::Done);
+                    }
+                    b.switch_to(&branch).map(|()| CheckoutOutcome::Done)
+                });
+            }
             project.with_repo_recorded(repo.as_deref(), Some("Git checkout"), |r| {
                 r.checkout_with(&branch, create, &options)
             })
@@ -1708,9 +1984,34 @@ pub async fn vcs_remote(
             | RemoteOp::PullFrom { .. }
             | RemoteOp::UpdateProjectBranch { .. }
             | RemoteOp::ResetToUpstream => Some("Git pull"),
-            RemoteOp::UpdateSubmodule { .. } => Some("Git submodule update"),
+            RemoteOp::UpdateSubmodule { .. } | RemoteOp::InitSubmodules => Some("Git submodule update"),
+            RemoteOp::SyncSubmodules => Some("Git submodule sync"),
+            RemoteOp::PullLfs => Some("Git LFS pull"),
             _ => None,
         };
+        // Update Project on a non-Git working copy is its own update (`svn update`, `p4 sync`).
+        let paths = match &op {
+            RemoteOp::UpdateFiles { paths } => Some(paths.as_slice()),
+            RemoteOp::Pull { .. } | RemoteOp::UpdateProjectBranch { .. } => Some(&[][..]),
+            _ => None,
+        };
+        if let Some(paths) = paths
+            && project.backend_at(repo.as_deref()).is_some()
+        {
+            let result = with_shelf_batch(&project, shelf_batch, || {
+                project.with_backend_recorded(repo.as_deref(), Some("Update"), |b| {
+                    b.update(paths, &cancel, &out).map(|changed| {
+                        Some(RemoteOpReport::Update(UpdateReport {
+                            updated_files: u32::try_from(changed).unwrap_or(u32::MAX),
+                        }))
+                    })
+                })
+            });
+            // An update brings or takes away externals (working copies of their own): the roots
+            // are known when it returns, not only once a later scan runs.
+            project.refresh_backends();
+            return result;
+        }
         with_shelf_batch(&project, shelf_batch, || {
             project.with_repo_recorded(repo.as_deref(), recorded, |r| match op {
                 RemoteOp::Fetch { background: true, report, skip_remotes } => {
@@ -1744,7 +2045,13 @@ pub async fn vcs_remote(
                 RemoteOp::UpdateSubmodule { parent } => project.with_repo_at(Some(&parent), |parent| {
                     r.update_from_superproject(parent, &cancel, &out).map(|()| None)
                 }),
+                RemoteOp::PullLfs => r.pull_lfs(&cancel, &out).map(|()| None),
+                RemoteOp::InitSubmodules => r.init_submodules(&cancel, &out).map(|()| None),
+                RemoteOp::SyncSubmodules => r.sync_submodules(&cancel, &out).map(|()| None),
                 RemoteOp::ResetToUpstream => r.reset_to_upstream_with_tags(tags_mode, &cancel, &out).map(|()| None),
+                RemoteOp::UpdateFiles { .. } => Err(ide_core::IdeError::invalid(
+                    "Update File is for working copies of other version control systems",
+                )),
                 RemoteOp::Push { force_with_lease, set_upstream, tags, force, no_verify } => r
                     .push_with(PushOptions { force_with_lease, force, set_upstream, tags, no_verify }, &cancel, &out)
                     .map(|report| Some(RemoteOpReport::Push(report))),
@@ -1838,8 +2145,14 @@ pub async fn vcs_update_branches(
 #[command(trust = always)]
 pub async fn vcs_conflict_versions(host: &Host, window: &str, path: PathBuf) -> IdeResult<ide_vcs::MergeVersions> {
     let project = host.project(window)?;
-    blocking(move || project.with_repo_of(&path, |r| r.merge_versions(&path, project.vcs_encoding(&path, Some(":2"))?)))
-        .await
+    blocking(move || {
+        project.with_backend_of(&path, |b| {
+            // Git reads the user's side from the index; a working copy without one, from the file.
+            let rev = if b.as_git().is_some() { ":2" } else { "WT" };
+            b.conflict_versions(&path, project.vcs_encoding(&path, Some(rev))?)
+        })
+    })
+    .await
 }
 
 #[command(trust = trusted)]
@@ -1855,8 +2168,7 @@ pub async fn vcs_accept_conflict_side(
         ide_vcs::ConflictSide::Ours => "Accept yours",
         ide_vcs::ConflictSide::Theirs => "Accept theirs",
     };
-    blocking(move || per_repo(&project, &paths, Some(label), |repo, paths| repo.accept_conflict_side(paths, side)))
-        .await
+    blocking(move || per_backend(&project, &paths, Some(label), |b, paths| b.accept_conflict_side(paths, side))).await
 }
 
 #[command(trust = trusted)]
@@ -1865,6 +2177,23 @@ pub async fn vcs_revert_resolved(host: &Host, window: &str, paths: Vec<PathBuf>)
     let project = host.project(window)?;
     blocking(move || per_repo(&project, &paths, Some("Revert resolved conflicts"), Repo::revert_resolved_conflicts))
         .await
+}
+
+/// Marks the conflicts of `paths` resolved with the files as they are (the merge editor
+/// saved its result): `git add`, `svn resolve --accept working`.
+#[command(trust = trusted)]
+pub async fn vcs_mark_resolved(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || per_backend(&project, &paths, Some("Mark resolved"), |b, paths| b.mark_resolved(paths))).await
+}
+
+/// The conflicts of `path` the merge editor does not show (property and tree conflicts of
+/// a Subversion working copy); none for a Git repository.
+#[command(trust = always)]
+pub async fn vcs_conflict_details(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<ide_vcs::ConflictDetail>> {
+    let project = host.project(window)?;
+    blocking(move || project.with_backend_of(&path, |b| b.conflict_details(&path))).await
 }
 
 #[command(trust = always)]
@@ -1909,6 +2238,9 @@ pub async fn vcs_clone(
     on_output: Channel<String>,
 ) -> IdeResult<()> {
     let settings = host.global_settings.effective();
+    if !settings.vcs.git.enabled {
+        return Err(ide_core::IdeError::unavailable("Git integration is disabled in Settings › Version Control › Git"));
+    }
     let recurse_submodules = settings.vcs.git.clone_submodules;
     let cancel = host.begin_request(request);
     let result = tokio::task::spawn_blocking(move || {
@@ -1923,11 +2255,21 @@ pub async fn vcs_clone(
 }
 
 /// `git init` in `dir` (VCS › Create Git Repository…): with the git of the window's project when
-/// it is trusted, the default one in a window without a project.
+/// it is trusted, the default one in a window without a project. The project's repositories are
+/// detected again before it returns, so the new one is known to the next command.
 #[command(trust = always)]
 pub async fn vcs_init(host: &Host, window: &str, dir: PathBuf) -> IdeResult<()> {
-    let git = host.project(window).ok().and_then(|p| p.git_executable());
-    blocking(move || ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))).await
+    host.ensure_git_enabled(window)?;
+    let project = host.project(window).ok();
+    let git = project.as_ref().and_then(|p| p.git_executable());
+    blocking(move || {
+        ide_vcs::with_git_executable(git.as_deref(), || ide_vcs::init(&dir))?;
+        if let Some(p) = project {
+            p.refresh_repositories();
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Settings › Git › Test: runs `git --version` on `path`, or on the auto-detected
@@ -1998,6 +2340,33 @@ pub async fn vcs_gpg_signing_keys(
     let project = host.project(window)?;
     let cancel = host.begin_project_request(window, request);
     let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.gpg_signing_keys(&cancel))).await;
+    host.end_request(request);
+    result
+}
+
+/// Lists SSH public keys from ssh-agent and `~/.ssh` for SSH commit signing.
+#[command(trust = trusted)]
+pub async fn vcs_ssh_signing_keys(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    request: RequestId,
+) -> IdeResult<Vec<SshSigningKey>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.ssh_signing_keys(&cancel))).await;
+    host.end_request(request);
+    result
+}
+
+/// Git LFS files of the repository still checked out as pointer files, and whether git-lfs runs.
+#[command(trust = trusted)]
+pub async fn vcs_lfs_status(host: &Host, window: &str, repo: PathBuf, request: RequestId) -> IdeResult<LfsStatus> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let cancel = host.begin_project_request(window, request);
+    let result = blocking(move || project.with_repo_at(Some(&repo), |repo| repo.lfs_status(&cancel))).await;
     host.end_request(request);
     result
 }
@@ -2953,11 +3322,14 @@ pub async fn vcs_shelve(host: &Host, window: &str, name: String, paths: Vec<Path
     host.require_trust(window)?;
     let project = host.project(window)?;
     blocking(move || {
+        let shelf = shelf_dir(&project.root);
+        if let Some(backend) = paths.iter().find_map(|path| project.backend_of(path)) {
+            return shelve_working_copy(&project, backend.as_ref(), &shelf, &name, &paths);
+        }
         let groups = project.repos().group(&paths);
         if groups.is_empty() || groups.iter().map(|(_, selected)| selected.len()).sum::<usize>() != paths.len() {
             return Err(ide_core::IdeError::invalid("select files in a git repository to shelve"));
         }
-        let shelf = shelf_dir(&project.root);
         if let [(repo, selected)] = groups.as_slice() {
             keep_private(&project.root);
             return project
@@ -2981,6 +3353,40 @@ pub async fn vcs_shelve(host: &Host, window: &str, name: String, paths: Vec<Path
         Ok(entry)
     })
     .await
+}
+
+/// Shelve Changes in a Subversion working copy: the patch goes on the shelf, then the files
+/// are rolled back. Files of other working copies or Git repositories are shelved on their own.
+fn shelve_working_copy(
+    project: &Project,
+    backend: &dyn Backend,
+    shelf: &Path,
+    name: &str,
+    paths: &[PathBuf],
+) -> IdeResult<ShelvedChangeList> {
+    let wc = crate::ops::svn::as_svn(backend)
+        .ok_or_else(|| ide_core::IdeError::invalid("Shelve Changes is available for Git and Subversion only"))?;
+    if paths.iter().any(|path| project.backend_of(path).is_none_or(|other| other.root() != wc.root())) {
+        return Err(ide_core::IdeError::invalid(
+            "select files of one Subversion working copy to shelve; shelve the others separately",
+        ));
+    }
+    let patch = wc.shelf_patch(paths)?;
+    keep_private(&project.root);
+    let entry = ide_vcs::shelf::save(shelf, name, wc.root(), backend.head_label(), &patch)?;
+    project.backend_recorded(backend, Some("Shelve"), |_| wc.shelf_revert(paths, &patch))?;
+    project.vcs_changed();
+    Ok(entry)
+}
+
+/// The Subversion working copy a shelved selection was made in, if it was.
+fn shelved_working_copy(
+    project: &Project,
+    selection: &ide_vcs::shelf::ShelfSelection,
+) -> Option<std::sync::Arc<dyn Backend>> {
+    project
+        .backend_at(Some(selection.repo.as_deref()?))
+        .filter(|backend| crate::ops::svn::as_svn(backend.as_ref()).is_some())
 }
 
 #[command(trust = always)]
@@ -3014,13 +3420,25 @@ pub async fn vcs_unshelve(
     blocking(move || {
         let shelf = shelf_dir(&project.root);
         let selections = ide_vcs::shelf::selections(&shelf, &id, path.as_deref())?;
-        for selection in &selections {
-            project.with_repo_at(selection.repo.as_deref(), |_| Ok(()))?;
+        let working_copies: Vec<_> =
+            selections.iter().map(|selection| shelved_working_copy(&project, selection)).collect();
+        for (selection, wc) in selections.iter().zip(&working_copies) {
+            if wc.is_none() {
+                project.with_repo_at(selection.repo.as_deref(), |_| Ok(()))?;
+            }
         }
         let mut result = ApplyOutcome { applied: Vec::new(), conflicts: Vec::new() };
-        for selection in &selections {
-            let outcome =
-                project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?;
+        for (selection, wc) in selections.iter().zip(&working_copies) {
+            let outcome = match wc {
+                Some(backend) => project.backend_recorded(backend.as_ref(), Some("Unshelve"), |b| {
+                    let wc = crate::ops::svn::as_svn(b)
+                        .ok_or_else(|| ide_core::IdeError::invalid("not a Subversion working copy"))?;
+                    wc.unshelve(selection.patch())
+                })?,
+                None => {
+                    project.with_repo_recorded(selection.repo.as_deref(), Some("Unshelve"), |r| selection.apply(r))?
+                }
+            };
             if remove && outcome.conflicts.is_empty() {
                 ide_vcs::shelf::delete_paths(&shelf, &id, &outcome.applied)?;
             }
@@ -3075,6 +3493,16 @@ pub async fn vcs_shelf_diff(host: &Host, window: &str, id: String) -> IdeResult<
         let shelf = shelf_dir(&project.root);
         let mut files = Vec::new();
         for selection in ide_vcs::shelf::selections(&shelf, &id, None)? {
+            if let Some(backend) = shelved_working_copy(&project, &selection) {
+                // The base each file had: the shelved hunks were made against it. A folder's
+                // change is its properties, which the patch shows.
+                let root = backend.root().to_path_buf();
+                files.extend(selection.diff_files_on(|path| match root.join(path) {
+                    path if path.is_dir() => Ok(None),
+                    path => backend.file_bytes_at(&path, Some("BASE")),
+                }));
+                continue;
+            }
             files.extend(project.with_repo_at(selection.repo.as_deref(), |r| selection.diff_files(r))?);
         }
         Ok(files)
@@ -3098,6 +3526,103 @@ pub async fn vcs_shelf_import(
         project.with_repo_at(repo.as_deref(), |r| {
             ide_vcs::shelf::import_patch(&shelf_dir(&project.root), &name, &patch, Some(r.root()))
         })
+    })
+    .await
+}
+
+/// The changelists the non-Git working copy at `repo` keeps itself; `None` when the root
+/// (Git) leaves them to the IDE's lists ([`vcs_changelists_load`]).
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelists(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+) -> IdeResult<Option<Vec<BackendChangelist>>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || match project.backend_at(repo.as_deref()) {
+        Some(backend) => backend.changelists(),
+        None => Ok(None),
+    })
+    .await
+}
+
+/// Creates a changelist of the working copy at `repo`; returns its id.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_create(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    name: String,
+    comment: String,
+) -> IdeResult<String> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let id = project.with_backend_at(repo.as_deref(), |b| b.create_changelist(&name, &comment))?;
+        project.vcs_changed();
+        Ok(id)
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_edit(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+    name: String,
+    comment: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.edit_changelist(&id, &name, &comment))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_delete(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    id: String,
+) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        project.with_backend_at(repo.as_deref(), |b| b.delete_changelist(&id))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// Moves `paths` to changelist `id` of the working copy each belongs to.
+#[command(trust = trusted)]
+pub async fn vcs_backend_changelist_move(host: &Host, window: &str, paths: Vec<PathBuf>, id: String) -> IdeResult<()> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    blocking(move || {
+        let mut groups: Vec<(std::sync::Arc<dyn Backend>, Vec<PathBuf>)> = Vec::new();
+        for path in paths {
+            let backend = project.backend_of(&path).ok_or_else(|| {
+                ide_core::IdeError::invalid(format!("{} is not in a working copy with changelists", path.display()))
+            })?;
+            match groups.iter_mut().find(|(b, _)| b.root() == backend.root()) {
+                Some((_, mine)) => mine.push(path),
+                None => groups.push((backend, vec![path])),
+            }
+        }
+        for (backend, mine) in &groups {
+            backend.move_to_changelist(mine, &id)?;
+        }
+        project.vcs_changed();
+        Ok(())
     })
     .await
 }
@@ -3179,9 +3704,17 @@ ide_command::domain!(
     vcs_apply_mapped_patch,
     vcs_blame,
     vcs_block_history,
+    vcs_block_history_summary,
+    vcs_block_history_revisions,
+    vcs_block_history_revisions_at,
     vcs_branch_info,
     vcs_check_incoming,
     vcs_branches,
+    vcs_backend_changelists,
+    vcs_backend_changelist_create,
+    vcs_backend_changelist_edit,
+    vcs_backend_changelist_delete,
+    vcs_backend_changelist_move,
     vcs_changelists_load,
     vcs_changelists_save,
     vcs_checkout,
@@ -3190,6 +3723,7 @@ ide_command::domain!(
     vcs_commit,
     vcs_keep_amend_commit,
     vcs_commit_crlf_paths,
+    vcs_commit_file_change,
     vcs_commit_files,
     vcs_commit_large_files,
     vcs_preview_partial_commit,
@@ -3200,13 +3734,17 @@ ide_command::domain!(
     vcs_config_get,
     vcs_config_get_bool,
     vcs_signing_config,
+    vcs_lfs_status,
     vcs_gpg_signing_keys,
+    vcs_ssh_signing_keys,
     vcs_edit_signing,
     vcs_watch_commit_messages,
     vcs_set_user_identity,
     vcs_conflict_versions,
     vcs_accept_conflict_side,
     vcs_revert_resolved,
+    vcs_mark_resolved,
+    vcs_conflict_details,
     vcs_create_branch,
     vcs_undo_branch_creation,
     vcs_create_patch,

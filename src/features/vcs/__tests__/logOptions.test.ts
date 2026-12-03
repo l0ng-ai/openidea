@@ -145,10 +145,19 @@ describe("log options", () => {
     expect(setLogOptions({ diffPreview: false })).toBe(false);
   });
 
-  it("reloads only for options that change the query", () => {
+  it("reloads only for options that change the query and persists only application-level properties", () => {
     expect(setLogOptions({ compactRefs: false })).toBe(false);
-    expect(setLogOptions({ noMerges: true })).toBe(true);
-    expect(JSON.parse(localStorage.getItem("openidea.vcs.logOptions")!).noMerges).toBe(true);
+    expect(setLogOptions({ noMerges: true, showHash: true })).toBe(true);
+    const stored = JSON.parse(localStorage.getItem("openidea.vcs.logOptions")!);
+    expect(stored).toMatchObject({ compactRefs: false, showHash: true });
+    expect(stored).not.toHaveProperty("noMerges");
+  });
+
+  it("applies application settings from another window without replacing the active tab's options", () => {
+    setLogOptions({ noMerges: true });
+    localStorage.setItem("openidea.vcs.logOptions", JSON.stringify({ compactRefs: false }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "openidea.vcs.logOptions" }));
+    expect(useLogOptions.getState()).toMatchObject({ noMerges: true, compactRefs: false });
   });
 
   it("sends the graph options and the date range to the backend", async () => {

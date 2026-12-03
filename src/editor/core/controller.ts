@@ -21,7 +21,10 @@ import {
   _provideOpenEditorPaths,
   _setActiveEditor,
   focusedCellEditor,
+  isLibraryPath,
+  markLibraryFile,
   shownLine,
+  type DocumentAttachmentOptions,
   type NavigationLocation,
 } from "@/editor/api";
 import {
@@ -34,6 +37,7 @@ import {
   opensExternally,
   resolveFileEditor,
   textEditorWrapperFor,
+  vcsMenuLabel,
   uriOpenerFor,
   useContributions,
   useEditorDocuments,
@@ -41,12 +45,14 @@ import {
   useTextEditorWrappers,
   type EditorCloseSession,
   type EditorInput,
+  type EditorKindContribution,
   type OpenOptions,
   type FileEditorResolution,
   type OpenEditorTab,
   type TextEditorWrapperContribution,
 } from "@/workbench/contributions";
 import { useDistractionFree } from "@/workbench/distractionFree";
+import { useLineNumberOptions } from "./cm/lineNumberOptions";
 import { restoreMaximizedToolWindow } from "@/workbench/toolwindows/store";
 import { ask, confirm } from "@/workbench/messages";
 import { t, tx } from "@/platform/i18n";
@@ -99,6 +105,7 @@ import {
   type TabsState,
 } from "./model/tabs";
 import { DocumentManager, useDocMeta } from "./model/document";
+import { attachDocument } from "./model/attachment";
 import { installDiskSync } from "./diskSync";
 import {
   closedDocuments,
@@ -114,13 +121,22 @@ import {
 import { EditorSlot, type SlotHost } from "./model/slot";
 import { NavigationHistory } from "./model/navHistory";
 import { EditHistory } from "./model/editHistory";
-import { loadSession, restoreTabsState, serializeSession, storeSession, type FileViewState } from "./model/session";
+import {
+  loadSession,
+  restoreTabsState,
+  serializeSession,
+  sessionLibraryFiles,
+  storeSession,
+  type FileViewState,
+} from "./model/session";
 import { docBackend, type DocBackend } from "./backend";
 import { isClassFile } from "@/platform/classFiles";
 import { isVirtualUri, virtualDocument } from "@/platform/virtualDocs";
 import type { VirtualDocument } from "@/platform/ipc";
 import type { Scheduler } from "./sync/DocSync";
 import { selectedLineContext, selectedLines } from "./selectedLines";
+import { clearBreadcrumbOverrides, pruneBreadcrumbOverrides } from "./breadcrumbs";
+import { isMaximizedInSplit, toggleMaximizedInSplit } from "./splitSizes";
 
 export const fileKey = (path: string) => `file:${path}`;
 export const fileInput = (path: string): EditorInput => ({ kind: "file", key: fileKey(path), path });
@@ -227,6 +243,9 @@ function isTextTab(tab: Tab | null | undefined): tab is Tab & { input: { path: s
   return !!tab && isTextInput(tab.input);
 }
 
+/** Remembered view states of closed files, least-recently-used evicted past this. */
+const CLOSED_VIEWS_CAP = 200;
+
 /** Keys of untitled buffers whose last tab the transition `before` → `after` closes. */
 function closedUntitledKeys(before: TabsState, after: TabsState): string[] {
   const open = openKeys(after);
@@ -282,12 +301,27 @@ export function tabTrailing(input: EditorInput, kinds: EditorKinds): ReactNode {
   }
 }
 
+/** A kind's tab tint; `undefined` when it has none (the tab falls back to file colours). */
+export function tabTint(input: EditorInput, kinds: EditorKinds): string | undefined {
+  const kind = kinds.get(input.kind);
+  try {
+    return kind?.tabTint?.(input);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Unsaved changes or a VCS status: what Close Unmodified Tabs and the tab limit's policy keep. */
 function tabModified(tab: Tab): boolean {
   return (
     (inputDirty(tab.input, useContributions.getState().editorKinds) ?? false) ||
     !!(tab.input.path && (useDocMeta.getState()[tab.input.path]?.dirty || getFileDecoration(tab.input.path)?.color))
   );
+}
+
+/** Whether `input` opens in the preview tab when asked: always for kinds that reuse one, else per the setting. */
+function previewTabsFor(input: EditorInput, kinds: ReadonlyMap<string, EditorKindContribution>): boolean {
+  return editorPrefs().tabs.previewTab || !!kinds.get(input.kind)?.reusesPreviewTab;
 }
 
 export class EditorController implements SlotHost {
@@ -307,6 +341,8 @@ export class EditorController implements SlotHost {
   private sessionTimer: ReturnType<typeof setTimeout> | undefined;
   /** Restored caret / scroll per path, applied when the file's first slot is created. */
   private restoredViews = new Map<string, FileViewState>();
+  /** Last caret / scroll of files whose tab is no longer open (LRU-bounded), restored once on reopen. */
+  private closedViews = new Map<string, FileViewState>();
   /** Tabs created by session restore; dropped silently if their file is gone. */
   private restoredTabs = new Set<string>();
   /** When each input key was last the active tab (a counter, across panes). */
@@ -462,6 +498,7 @@ export class EditorController implements SlotHost {
           this.edits.clear();
           this.restoredTabs.clear();
           this.restoredViews.clear();
+          this.closedViews.clear();
           this.projectTransition = this.releaseDocuments(documents.values())
             .catch((e) => this.documentError(e))
             .then(() => {
@@ -477,6 +514,8 @@ export class EditorController implements SlotHost {
     );
     // Gutter, centred column and sticky lines follow Distraction Free Mode.
     this.disposers.push(useDistractionFree.subscribe(() => this.manager.applySettings()));
+    // Vim's `number` / `relativenumber` change every editor's line numbers.
+    this.disposers.push(useLineNumberOptions.subscribe(() => this.manager.applySettings()));
     this.disposers.push(
       useTextEditorWrappers.subscribe(({ wrappers }) => {
         this.upgradeWrappedImageTabs(wrappers);
@@ -486,7 +525,7 @@ export class EditorController implements SlotHost {
     if (this.manager.backend.onFsChanged)
       this.disposers.push(this.manager.backend.onFsChanged((e) => this.onFilesRemoved(e.removed)));
     if (this.manager.backend.onDiskConflict)
-      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path)));
+      this.disposers.push(this.manager.backend.onDiskConflict((e) => this.onDiskConflict(e.path, e.deleted)));
     const onWindowBlur = () => {
       if (this.autoSave() && !this.closeSession) {
         void this.manager.saveAll("auto");
@@ -528,6 +567,7 @@ export class EditorController implements SlotHost {
     this.preparedDocuments.clear();
     for (const slot of this.slots.values()) slot.dispose();
     this.slots.clear();
+    clearBreadcrumbOverrides();
     this.selectionRequests.clear();
     this.manager.stop();
     useTabs.setState(initialTabsState(), true);
@@ -544,12 +584,26 @@ export class EditorController implements SlotHost {
   private onTabsChanged(prev: TabsState, next: TabsState) {
     const live = new Set<string>();
     for (const p of Object.values(next.panes)) for (const t of p.tabs) live.add(t.id);
+    pruneBreadcrumbOverrides(live);
     for (const id of this.selectionRequests.keys()) if (!live.has(id)) this.selectionRequests.delete(id);
 
     for (const [id, slot] of this.slots) {
       if (!live.has(id)) {
         this.slots.delete(id);
         if (this.activeSlot === slot) this.setActiveSlot(null);
+        // Remember the view state of a file that loses its last tab, so
+        // reopening it can come back where it was (IDEA's editor history).
+        const path = slot.model.path;
+        if (path && !isUntitledUri(path)) {
+          const state = slot.viewState();
+          this.closedViews.delete(path);
+          this.closedViews.set(path, state);
+          while (this.closedViews.size > CLOSED_VIEWS_CAP) {
+            const oldest = this.closedViews.keys().next().value;
+            if (oldest === undefined) break;
+            this.closedViews.delete(oldest);
+          }
+        }
         slot.dispose();
       }
     }
@@ -650,10 +704,13 @@ export class EditorController implements SlotHost {
       if (files[path] && slot.model.lastFocused !== slot && !this.restoredViews.has(path)) continue;
       files[path] = slot.viewState();
     }
+    // Files without an open tab: their last state is remembered, but an open
+    // tab's live view state wins (serializeSession splits `files` by layout).
+    for (const [path, state] of this.closedViews) if (!files[path]) files[path] = state;
     const kinds = useContributions.getState().editorKinds;
     storeSession(
       root,
-      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable),
+      serializeSession(useTabs.getState(), files, (input) => !!kinds.get(input.kind)?.restorable, isLibraryPath),
     );
   }
 
@@ -690,6 +747,8 @@ export class EditorController implements SlotHost {
     if (this.forgottenSessions.delete(root)) return;
     const session = loadSession(root);
     if (!session) return;
+    // Before the documents open: a library source opens read-only.
+    for (const path of sessionLibraryFiles(session)) markLibraryFile(path);
     const state = restoreTabsState(session, fileKey);
     const kinds = useContributions.getState().editorKinds;
     for (const pane of Object.values(state.panes))
@@ -700,6 +759,7 @@ export class EditorController implements SlotHost {
     const current = useTabs.getState();
     const liveKeys = openKeys(current);
     this.restoredViews = new Map(Object.entries(session.files).filter(([path]) => !liveKeys.has(fileKey(path))));
+    this.closedViews = new Map(Object.entries(session.closed ?? {}).filter(([path]) => !liveKeys.has(fileKey(path))));
     this.restoredTabs = new Set(Object.values(state.panes).flatMap((p) => p.tabs.map((t) => t.id)));
     this.restoring = true;
     try {
@@ -743,6 +803,23 @@ export class EditorController implements SlotHost {
     return this.slots.get(tabId) ?? null;
   }
 
+  /** Attach to a file for an edit without selecting its tab or creating a new one. */
+  async attachDocument(path: string, options?: DocumentAttachmentOptions) {
+    const doc = await attachDocument(this.manager, path, options);
+    if (options?.preserveTabHistory) {
+      const existing = findTab(useTabs.getState(), fileKey(path));
+      if (existing) {
+        try {
+          await this.ensureSlot(existing.tab.id);
+        } catch (e) {
+          doc.release();
+          throw e;
+        }
+      }
+    }
+    return doc;
+  }
+
   /** Creates the slot of a file tab (opening its document) if needed. */
   ensureSlot(tabId: string, init?: { from?: EditorSlot }): Promise<EditorSlot | null> {
     const existing = this.slots.get(tabId);
@@ -768,6 +845,7 @@ export class EditorController implements SlotHost {
           // A file from the saved session no longer exists: drop its tab quietly.
           this.restoredTabs.delete(tabId);
           this.restoredViews.delete(path);
+          this.closedViews.delete(path);
           const loc = this.locateTab(tabId);
           if (loc) this.apply((st) => (st.panes[loc.paneId] ? closeTab(st, loc.paneId, tabId) : st));
           return null;
@@ -790,6 +868,14 @@ export class EditorController implements SlotHost {
     if (restored && !from) {
       this.restoredViews.delete(model.path);
       slot.restoreView(restored);
+    } else if (!from) {
+      // A file that lost its tab comes back where it was; the entry is spent,
+      // so a second reopen starts at the top.
+      const closed = this.closedViews.get(model.path);
+      if (closed) {
+        this.closedViews.delete(model.path);
+        slot.restoreView(closed);
+      }
     }
     this.restoredTabs.delete(tabId);
     const active = this.activeTabOf();
@@ -986,6 +1072,9 @@ export class EditorController implements SlotHost {
           { kind: "action", action: "navigate.declaration", label: "Declaration or Usages" },
           { kind: "action", action: "navigate.implementation", label: "Implementation(s)" },
           { kind: "action", action: "navigate.typeDeclaration", label: "Type Declaration" },
+          ...(/^(java|type)script(react)?$/.test(slot.model.getMeta()?.language ?? "")
+            ? [{ kind: "action" as const, action: "navigate.sourceDefinition", label: "Source Definition" }]
+            : []),
           { kind: "action", action: "navigate.superMethod", label: "Super Method" },
           { kind: "action", action: "navigate.relatedSymbol", label: "Related Symbol…" },
           { kind: "action", action: "navigate.gotoTest", label: "Test" },
@@ -1047,7 +1136,7 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(slot.model.path),
             {
-              label: "Git",
+              label: vcsMenuLabel([slot.model.path]),
               submenu: gitMenuItems({ paths: [slot.model.path], file: true, ignore: true, editorSelection: true }),
             },
             { kind: "separator" },
@@ -1355,17 +1444,20 @@ export class EditorController implements SlotHost {
     await this.projectTransition;
     this.checkOpening(generation);
     // Files opened with another application, then images/binary/huge files in a
-    // contributed viewer, unless already open as text.
+    // contributed viewer, unless already open as text: in a tab, or kept without one for its
+    // unsaved changes, which a viewer without its own document would hide while Save writes them.
     if (!o.asText && !findTab(useTabs.getState(), fileKey(path))) {
-      if (o.external === false ? opensExternally(path) : await openFileExternally(path)) return;
+      const kept = this.manager.get(path)?.getMeta().dirty;
+      if (!kept && (o.external === false ? opensExternally(path) : await openFileExternally(path))) return;
       const viewer = await resolveFileEditor(path);
       if (viewer) {
+        const hides = kept && !documentLifecycle(viewer.input, useContributions.getState().editorKinds);
         try {
-          await this.admitInput(viewer.input, o, generation, viewer);
+          if (!hides) await this.admitInput(viewer.input, o, generation, viewer);
         } finally {
           await viewer.rollback();
         }
-        return;
+        if (!hides) return;
       }
     }
     await this.admitInput(fileInput(path), o, generation);
@@ -1499,7 +1591,7 @@ export class EditorController implements SlotHost {
       const kinds = useContributions.getState().editorKinds;
       const lifecycle = documentLifecycle(input, kinds);
       const canPreview = !lifecycle || (lifecycle.allowPreview && !documentDirty({ input, lifecycle }));
-      const preview = !!o.preview && editorPrefs().tabs.previewTab && canPreview;
+      const preview = !!o.preview && previewTabsFor(input, kinds) && canPreview;
       if (!activate && preview) return;
       const kind = kinds.get(input.kind);
       let paneId = s.panes[generation.pane] ? generation.pane : activate ? s.activePane : null;
@@ -1991,19 +2083,38 @@ export class EditorController implements SlotHost {
   }
   /** Reload from Disk: re-reads the open, unmodified documents of `paths`. */
   /**
-   * A file changed on disk while its buffer had unsaved changes: the buffer keeps them (autosave
-   * leaves the file alone) until the user loads the disk version or saves over it.
+   * A file changed on disk while its buffer had unsaved changes, or turned binary under a clean
+   * one: the buffer keeps its text (autosave leaves the file alone) until the user loads the disk
+   * version or saves over it. A deleted file has nothing to load: saving recreates it.
    */
-  private onDiskConflict(path: string) {
+  private onDiskConflict(path: string, deleted: boolean) {
     const key = `disk-conflict:${path}`;
+    if (deleted) {
+      // Nothing on disk to load: saving recreates the file.
+      notifications().notify({
+        level: "warning",
+        key,
+        sticky: true,
+        title: tx`${basename(path)} was deleted on disk`,
+        body: tx(
+          "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+        ),
+        actions: [{ label: tx("Keep Editor Changes"), run: () => {} }],
+      });
+      return;
+    }
     notifications().notify({
       level: "warning",
       key,
       sticky: true,
       title: tx`${basename(path)} changed on disk`,
-      body: tx(
-        "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
-      ),
+      body: this.manager.get(path)?.getMeta().dirty
+        ? tx(
+            "The file was changed outside the IDE while it has unsaved changes in the editor. Saving keeps the editor's version and overwrites the file.",
+          )
+        : tx(
+            "The file was replaced outside the IDE with content that can't be shown as text. Saving keeps the editor's version and overwrites the file.",
+          ),
       actions: [
         {
           label: tx("Load Changes from Disk"),
@@ -2165,6 +2276,10 @@ export class EditorController implements SlotHost {
   changeSplitOrientation(paneId: string) {
     this.apply((s) => changeSplitOrientation(s, paneId));
   }
+  /** IDEA's Maximize Editor / Normalize Splits. */
+  maximizeInSplit(paneId: string) {
+    toggleMaximizedInSplit(useTabs.getState().layout, paneId);
+  }
   /** Open a lightweight aux editor (or a full window outside the project), then remove the original tab. */
   async detachTab(paneId: string, tabId: string): Promise<boolean> {
     const tab = useTabs.getState().panes[paneId]?.tabs.find((t) => t.id === tabId);
@@ -2296,6 +2411,10 @@ export class EditorController implements SlotHost {
 
   private onFilesRemoved(removed: string[]) {
     if (!removed.length) return;
+    // A deleted (or renamed-away) file has no state worth remembering.
+    for (const root of removed)
+      for (const path of [...this.closedViews.keys()])
+        if (path === root || path.startsWith(`${root}/`)) this.closedViews.delete(path);
     const kinds = useContributions.getState().editorKinds;
     const inputs = new Map<string, EditorInput>();
     for (const pane of Object.values(useTabs.getState().panes))
@@ -2398,7 +2517,8 @@ export class EditorController implements SlotHost {
 
   activeInput(options?: { previewOnly?: boolean }): EditorInput | null {
     const tab = this.activeTabOf();
-    if (options?.previewOnly && (!tab?.preview || !editorPrefs().tabs.previewTab)) return null;
+    const kinds = useContributions.getState().editorKinds;
+    if (options?.previewOnly && (!tab?.preview || !previewTabsFor(tab.input, kinds))) return null;
     return tab?.input ?? null;
   }
 
@@ -2414,6 +2534,14 @@ export class EditorController implements SlotHost {
 
   activePath(): string | null {
     return this.activeSlot?.model.path ?? this.activeTabOf()?.input.path ?? null;
+  }
+
+  /** Copies an open file's current buffer without saving it; null when no editor document owns `path`. */
+  async copyAs(path: string, target: string): Promise<boolean | null> {
+    const model = this.manager.get(path);
+    if (!model || model.closed || model.virtual || isUntitledUri(path)) return null;
+    await model.sync.whenIdle();
+    return this.manager.backend.copyAs(model.doc, target);
   }
 
   activeCursor() {
@@ -2604,6 +2732,10 @@ export class EditorController implements SlotHost {
             { label: "Move to Opposite Group", run: () => this.moveToOpposite(paneId, tab.id) },
             { label: "Open in Opposite Group", run: () => this.openInOpposite(paneId, tab.id) },
             { label: "Change Splitter Orientation", run: () => this.changeSplitOrientation(paneId) },
+            {
+              label: isMaximizedInSplit(useTabs.getState().layout, paneId) ? "Normalize Splits" : "Maximize Editor",
+              run: () => this.maximizeInSplit(paneId),
+            },
             { label: "Unsplit", run: () => void this.unsplit(paneId) },
             { label: "Unsplit All", run: () => void this.unsplitAll(paneId) },
           ] as MenuItem[])
@@ -2618,6 +2750,8 @@ export class EditorController implements SlotHost {
         : []),
       { kind: "action", action: "file.settings", arg: "editor.general.editorTabs", label: "Configure Editor Tabs…" },
       { kind: "separator" },
+      { kind: "action", action: "editor.reopenClosedTab", disabled: !reopenClosed(useTabs.getState()) },
+      { kind: "separator" },
       ...(path
         ? ([
             // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
@@ -2626,7 +2760,9 @@ export class EditorController implements SlotHost {
             { kind: "separator" },
             localHistoryMenu(path),
             ...(inProject
-              ? ([{ label: "Git", submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) }] as MenuItem[])
+              ? ([
+                  { label: vcsMenuLabel([path]), submenu: gitMenuItems({ paths: [path], file: true, ignore: true }) },
+                ] as MenuItem[])
               : []),
             { kind: "separator" },
             { kind: "action", action: "diff.compareWith", arg: path, label: "Compare With…" },

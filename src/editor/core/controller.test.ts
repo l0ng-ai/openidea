@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { EditorSelection } from "@codemirror/state";
 import { EditorController, openFilePaths, useEditorStatus, useTabErrors, useTabs } from "./controller";
 import { createMemoryBackend } from "./backend";
@@ -119,6 +119,42 @@ describe("restoring an editor session", () => {
   });
 });
 
+describe("EditorController disk conflict notification", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function conflict(deleted: boolean) {
+    const notify = vi.fn();
+    vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+    const backend = createMemoryBackend({ "/p/a.ts": "one\n" });
+    let handler: ((e: { doc: number; path: string; deleted: boolean }) => void) | undefined;
+    backend.onDiskConflict = (h) => {
+      handler = h;
+      return () => {};
+    };
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    handler!({ doc: 1, path: "/p/a.ts", deleted });
+    return notify.mock.calls[0]![0] as { title: string; body: string; actions: { label: string }[] };
+  }
+
+  it("offers Load Changes from Disk for a changed file", () => {
+    const n = conflict(false);
+    expect(n.title).toBe("a.ts changed on disk");
+    expect(n.actions.map((a) => a.label)).toContain("Load Changes from Disk");
+  });
+
+  it("reports a deleted file without a load action", () => {
+    const n = conflict(true);
+    expect(n.title).toBe("a.ts was deleted on disk");
+    expect(n.body).toBe(
+      "The file was deleted while it has unsaved changes in the editor. Saving recreates it with the editor's version.",
+    );
+    expect(n.actions.map((a) => a.label)).toEqual(["Keep Editor Changes"]);
+  });
+});
+
 describe("EditorController", () => {
   it("returns navigation context to the editor when activating a non-text tab", async () => {
     ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
@@ -127,6 +163,31 @@ describe("EditorController", () => {
     setProjectViewLead({ path: "/p/src", dir: true });
     await ctrl.openInput({ kind: "agent-session", key: "task" });
     expect(useProjectViewLead.getState().lead).toBeNull();
+  });
+
+  it("copies an open file's unsaved buffer without saving or retargeting its source", async () => {
+    const backend = createMemoryBackend({ "/p/source.txt": "saved\n" });
+    ctrl = new EditorController(backend);
+    ctrl.start();
+    expect(await ctrl.copyAs("/p/not-open.txt", "/p/not-open-copy.txt")).toBeNull();
+
+    await ctrl.openFile("/p/source.txt", { focus: false });
+    const sourceTab = useTabs.getState().panes[useTabs.getState().activePane]!.active!;
+    const slot = ctrl.slotFor(sourceTab)!;
+    slot.dispatchLocal({
+      changes: { from: 0, to: slot.currentState().doc.length, insert: "dirty\n" },
+      userEvent: "input.type",
+    });
+    await vi.waitFor(() => expect(slot.model.getMeta().dirty).toBe(true));
+    const save = vi.spyOn(backend, "save");
+
+    expect(await ctrl.copyAs("/p/source.txt", "/p/copy.txt")).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    expect(backend.files.get("/p/source.txt")).toBe("saved\n");
+    expect(backend.files.get("/p/copy.txt")).toBe("dirty\n");
+    expect(ctrl.manager.get("/p/source.txt")?.getMeta()).toMatchObject({ path: "/p/source.txt", dirty: true });
+    expect(ctrl.manager.get("/p/copy.txt")).toBeUndefined();
+    await expect(ctrl.copyAs("/p/source.txt", "/p/copy.txt")).rejects.toMatchObject({ kind: "alreadyExists" });
   });
 
   it("goes back to the line a stand-in view shows (Markdown Preview only), not the hidden caret", async () => {
@@ -438,6 +499,40 @@ describe("EditorController", () => {
     expect(pane().tabs.map((t) => t.input.path)).toEqual(["/p/a.ts", "/p/c.ts"]);
   });
 
+  it("reopens the last closed tab from the tab menu, disabled when there is none to reopen", async () => {
+    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "", "/p/b.ts": "" }));
+    ctrl.start();
+    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    const dispose = registerActions([
+      { id: "editor.reopenClosedTab", title: "Reopen Closed Tab", run: () => ctrl!.reopenClosed() },
+    ]);
+    onTestFinished(dispose);
+    const pane = () => useTabs.getState().panes[useTabs.getState().activePane]!;
+    const items = () => resolveMenuItems(ctrl!.tabMenu(pane().id, pane().tabs[0]!));
+    const reopen = () => items().find((i) => i.label === "Reopen Closed Tab");
+    expect(reopen()?.disabled).toBe(true);
+    // IDEA's EditorTabPopupMenu: after Configure Editor Tabs…, in its own group.
+    const raw = ctrl.tabMenu(pane().id, pane().tabs[0]!);
+    const at = raw.findIndex((i) => "label" in i && i.label === "Configure Editor Tabs…");
+    expect(raw.slice(at + 1, at + 4).map((i) => ("action" in i ? i.action : i.kind))).toEqual([
+      "separator",
+      "editor.reopenClosedTab",
+      "separator",
+    ]);
+
+    await ctrl.closeTab(pane().id, pane().tabs[1]!.id);
+    expect(reopen()?.disabled).toBe(false);
+    reopen()!.run!();
+    await vi.waitFor(() => expect(pane().tabs.map((t) => t.input.path)).toEqual(["/p/a.ts", "/p/b.ts"]));
+    expect(reopen()?.disabled).toBe(true);
+
+    // The closed file was opened again by other means: nothing left to reopen.
+    await ctrl.closeTab(pane().id, pane().tabs[1]!.id);
+    await ctrl.openFile("/p/b.ts", { focus: false });
+    expect(reopen()?.disabled).toBe(true);
+  });
+
   it("offers the project view's File Color submenu through actions", async () => {
     useProject.setState({
       project: { name: "p", root: "/p", trusted: true, isGit: false, settings: {} } as never,
@@ -567,10 +662,14 @@ describe("EditorController", () => {
     expect(openFilePaths(useTabs.getState())).toEqual(["/p/a.ts"]);
   });
 
-  it("offers Find Usages immediately before Go To in the editor context menu", async () => {
-    ctrl = new EditorController(createMemoryBackend({ "/p/a.ts": "one\n" }));
+  // Go to Source Definition is vtsls': only in JavaScript and TypeScript files.
+  it.each([
+    ["/p/a.ts", ["navigate.sourceDefinition"]],
+    ["/p/a.py", []],
+  ])("offers Find Usages immediately before Go To in the editor context menu (%s)", async (path, typescript) => {
+    ctrl = new EditorController(createMemoryBackend({ [path]: "one\n" }));
     ctrl.start();
-    await ctrl.openFile("/p/a.ts", { focus: false });
+    await ctrl.openFile(path, { focus: false });
     const slot = ctrl.activeSlot!;
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -586,6 +685,7 @@ describe("EditorController", () => {
         "navigate.declaration",
         "navigate.implementation",
         "navigate.typeDeclaration",
+        ...typescript,
         "navigate.superMethod",
         "navigate.relatedSymbol",
         "navigate.gotoTest",

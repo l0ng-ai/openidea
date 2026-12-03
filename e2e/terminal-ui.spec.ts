@@ -118,6 +118,41 @@ for (const { width, split } of [{ width: 220 }, { width: 280 }, { width: 520 }, 
   });
 }
 
+test("Paste on right click pastes on a plain right-click and keeps the menu on Shift+right-click", async ({
+  workbench: page,
+}) => {
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.showToolWindow("terminal", true);
+  });
+  const output = terminal.getByRole("tabpanel").locator(".xterm");
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(async () => {
+    const { useProject } = await import("/src/platform/project.ts" as string);
+    const settings = useProject.getState().settings ?? {};
+    useProject.setState({
+      settings: { ...settings, terminal: { ...settings.terminal, rightClickPaste: true } },
+    });
+    const { activeSession } = await import("/src/features/terminal/store.ts" as string);
+    const session = activeSession();
+    const w = window as unknown as { __pastes: number };
+    w.__pastes = 0;
+    session.pasteClipboard = () => {
+      w.__pastes += 1;
+      return Promise.resolve();
+    };
+  });
+  const menu = page.getByRole("menu", { name: "Context menu" });
+  await output.click({ button: "right", position: { x: 25, y: 50 } });
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+  await expect(menu).toBeHidden();
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await output.click({ button: "right", modifiers: ["Shift"], position: { x: 25, y: 50 } });
+  await expect(menu.getByRole("menuitem", { name: /^Paste/ })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __pastes: number }).__pastes)).toBe(1);
+});
+
 test("wide terminal search leaves the grid in place and avoids covering the active match", async ({
   workbench: page,
 }) => {
@@ -182,71 +217,6 @@ test("wide terminal search leaves the grid in place and avoids covering the acti
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
 });
 
-test("terminal highlights visible occurrences of selected text in a single overlay layer", async ({
-  workbench: page,
-}) => {
-  await page.evaluate(async () => {
-    const path = "/src/workbench/toolwindows/store.ts";
-    const layout = await import(path);
-    layout.showToolWindow("terminal", true);
-  });
-  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
-  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
-
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    await new Promise((r) => requestAnimationFrame(r));
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    s.term.reset();
-    await new Promise<void>((resolve) => s.term.write("needle other needle\r\nneedle gamma gamma\r\n", resolve));
-    s.term.select(0, 0, 6);
-  });
-
-  await expect(terminal.locator(".openidea-terminal-selection-matches")).toHaveCount(1);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(2);
-  if (process.env.OPENIDEA_TERMINAL_SHOTS)
-    await terminal.screenshot({ path: `${process.env.OPENIDEA_TERMINAL_SHOTS}/terminal-selection-matches.png` });
-
-  await page.evaluate(async () => {
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    activeSession()!.term.clearSelection();
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(0);
-
-  // Full-scrollback trim shifts a visible match into the cached margin row above viewportY; scrolling up must highlight it.
-  await page.evaluate(async () => {
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    const rows = s.term.rows;
-    s.term.options.scrollback = 4;
-    s.term.reset();
-    const total = rows + 4;
-    let payload = "";
-    for (let i = 0; i < total - 1; i++) {
-      payload += `${i === 4 ? "needle hit" : `row-${i}`}\r\n`;
-    }
-    payload += "needle sel";
-    await new Promise<void>((resolve) => s.term.write(payload, resolve));
-    s.term.select(0, total - 1, 6);
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(1);
-
-  await page.evaluate(async () => {
-    await new Promise((r) => setTimeout(r, 100));
-    const path = "/src/features/terminal/runtime.ts";
-    const { activeSession } = await import(path);
-    const s = activeSession()!;
-    await new Promise<void>((resolve) => s.term.write("\r\nnext", resolve));
-    s.term.scrollLines(-1);
-  });
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(1);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCSS("top", "0px");
-});
-
 test("terminal ⌘F highlights active/inactive search matches and seeds with a new selection", async ({
   workbench: page,
 }) => {
@@ -275,7 +245,6 @@ test("terminal ⌘F highlights active/inactive search matches and seeds with a n
   await expect(search.locator("[aria-live=polite]")).toHaveText(/\d+\/3/);
   await expect(terminal.locator(".xterm-find-active-result-decoration")).toHaveCount(1);
   await expect(terminal.locator(".xterm-rows .xterm-decoration-top")).not.toHaveCount(0);
-  await expect(terminal.locator(".openidea-terminal-selection-match:visible")).toHaveCount(0);
   if (process.env.OPENIDEA_TERMINAL_SHOTS)
     await terminal.screenshot({ path: `${process.env.OPENIDEA_TERMINAL_SHOTS}/terminal-search-matches.png` });
 

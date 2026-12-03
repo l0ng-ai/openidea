@@ -13,6 +13,7 @@
 //! | Ruby (rspec, minitest, rake, scripts) | SimpleCov (`coverage/.resultset.json`) | SimpleCov resultset |
 //! | Go (`go test`) | `-coverprofile` | Go cover profile |
 //! | Maven / Gradle tests | JaCoCo (plugin goals / an init script) | JaCoCo XML |
+//! | Xcode tests (`xcodebuild test`) | `-enableCodeCoverage YES` | the result bundle, read with `xccov` |
 //!
 //! Lines in the model are 0-based, like every IPC coordinate.
 
@@ -24,6 +25,7 @@ mod jacoco;
 mod lcov;
 mod plan;
 mod simplecov;
+mod xccov;
 
 pub use coveragepy::is_data_file;
 pub use import::{import, import_data};
@@ -94,6 +96,8 @@ pub enum CoverageReportSpec {
     Jacoco { dir: IpcPath },
     /// The tool's raw data is exported to lcov by `argv` first (coverage.py: `… -m coverage lcov -o <lcov>`).
     Exported { runner: String, argv: Vec<String>, cwd: IpcPath, env: BTreeMap<String, String>, lcov: IpcPath },
+    /// An Xcode result bundle, read with `xcrun xccov`; only files under `root` are kept.
+    Xccov { bundle: IpcPath, root: IpcPath },
 }
 
 /// A command line that installs a missing tool (run in the Run tool window).
@@ -234,7 +238,29 @@ pub fn collect(spec: &CoverageReportSpec) -> IdeResult<CoverageSuite> {
             let text = read_report(lcov)?;
             Ok(lcov::parse(&text, cwd).finish(runner))
         }
+        CoverageReportSpec::Xccov { bundle, root } => {
+            if !bundle.exists() {
+                return Err(IdeError::not_found(format!("the run produced no result bundle ({})", bundle.display())));
+            }
+            let report = xccov_json(&["--report", "--json"], bundle)?;
+            let archive = xccov_json(&["--archive", "--json"], bundle)?;
+            Ok(xccov::parse(&report, &archive, root)
+                .map_err(|e| IdeError::invalid(format!("unexpected xccov output: {e}")))?
+                .finish("xccov"))
+        }
     }
+}
+
+/// `xcrun xccov view <args> <bundle>`'s output.
+fn xccov_json(args: &[&str], bundle: &Path) -> IdeResult<String> {
+    let out = ide_core::process::prepare(Command::new("xcrun").args(["xccov", "view"]).args(args).arg(bundle))
+        .output()
+        .map_err(|e| IdeError::unavailable(format!("cannot run xcrun xccov: {e}")))?;
+    if !out.status.success() {
+        let text = ide_core::output_encoding::decode_tool_output(&out.stderr).trim().to_owned();
+        return Err(IdeError::not_found(format!("the result bundle has no coverage data: {text}")));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn read_report(path: &Path) -> IdeResult<String> {

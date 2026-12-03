@@ -93,7 +93,7 @@ beforeEach(() => {
 describe("Tomcat application updates", () => {
   it("builds and copies the deployment before requesting scoped HotSwap", async () => {
     await updateTomcat(session, "classes");
-    expect(mocks.build).toHaveBeenCalledWith(session.config);
+    expect(mocks.build).toHaveBeenCalledWith(session.config, { fullWar: true });
     expect(mocks.update).toHaveBeenCalledWith(session.config, "classes");
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "tomcat:one" });
     expect(mocks.build.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]!);
@@ -107,7 +107,7 @@ describe("Tomcat application updates", () => {
     expect(mocks.update).not.toHaveBeenCalled();
     expect(mocks.action).toHaveBeenCalledWith("debug.reloadChangedClasses", { configId: "tomcat:one" });
     await updateTomcat(session, "redeploy");
-    expect(mocks.build).toHaveBeenCalledWith(session.config);
+    expect(mocks.build).toHaveBeenCalledWith(session.config, { fullWar: true });
     expect(mocks.update).toHaveBeenCalledWith(session.config, "redeploy");
   });
   it("does not replace classes when updating only resources", async () => {
@@ -136,6 +136,22 @@ describe("Tomcat application updates", () => {
     mocks.action.mockResolvedValue(false);
     await updateTomcat(session, "classes");
     expect(mocks.update).toHaveBeenLastCalledWith(session.config, "redeploy");
+  });
+  // The redeploy explodes the WAR again; the copied outputs are newer than the WAR the
+  // deployment came from, so redeploying that WAR would drop the change (and a new class).
+  it("rebuilds the WAR before redeploying after a copied update HotSwap could not apply", async () => {
+    mocks.sync.mockResolvedValue(true);
+    mocks.action.mockResolvedValue(false);
+    await updateTomcat(session, "classes");
+    expect(mocks.build).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledWith(session.config, "redeploy");
+    expect(mocks.build.mock.invocationCallOrder[0]).toBeLessThan(mocks.update.mock.invocationCallOrder[0]!);
+  });
+  it("builds the WAR once when it was already rebuilt for the update", async () => {
+    mocks.action.mockResolvedValue(false);
+    await updateTomcat(session, "classes");
+    expect(mocks.build).toHaveBeenCalledTimes(1);
   });
 });
 

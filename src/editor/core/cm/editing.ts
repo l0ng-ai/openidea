@@ -36,7 +36,7 @@ import {
 } from "@codemirror/commands";
 import { SearchCursor } from "@codemirror/search";
 import { humpLeft, humpRight, wordStartLeft } from "../model/camelHumps";
-import { cycleIdentifierCase, wordSpan } from "../model/identifierCase";
+import { cycleIdentifierCase, wordSpan, type IdentifierCase } from "../model/identifierCase";
 import { restartSticky } from "./stickySelection";
 
 type Node = ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]>;
@@ -401,13 +401,16 @@ function statementAround(state: EditorState, pos: number): Node | null {
   return null;
 }
 
-/** The statement ending on a line (at its last token). */
+/** The statement ending on a line (at its last token); where a function / class body ends, the whole declaration. */
 function statementEndingOn(state: EditorState, lineNo: number): Node | null {
   const line = state.doc.line(lineNo);
   const end = line.from + line.text.trimEnd().length;
   if (end === line.from) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(end, -1); n && n.parent; n = n.parent) {
-    if (isContainer(n.parent)) return state.doc.lineAt(n.to).number === lineNo ? n : null;
+    if (!isContainer(n.parent)) continue;
+    const owner = n.parent.parent;
+    if (n.to === n.parent.to && owner && isGuard(owner)) continue;
+    return state.doc.lineAt(n.to).number === lineNo ? n : null;
   }
   return null;
 }
@@ -673,6 +676,7 @@ export const KEYWORD_BLOCK_LANGS = new Set([
   "julia",
   "erlang",
   "fsharp",
+  "fsharp.signature",
   "ocaml",
   "ocaml.interface",
   "yaml",
@@ -1087,7 +1091,10 @@ const NAME_CHAR = /[\p{L}\p{N}_$-]/u;
  * or of each selection, from the style it is written in: snake_case →
  * SCREAMING_SNAKE_CASE → kebab-case → camelCase → PascalCase.
  */
-export const cycleCase: Command = (view) => {
+export const cycleCase = (
+  view: EditorView,
+  enabled: Readonly<Partial<Record<IdentifierCase, boolean>>> = {},
+): boolean => {
   const { state } = view;
   if (state.readOnly) return false;
   /** The `-`-joined name at or right before `pos`. */
@@ -1107,7 +1114,7 @@ export const cycleCase: Command = (view) => {
     const span = wordSpan(state.sliceDoc(name.from, name.to));
     if (!span) return { range: r };
     const from = name.from + span.from;
-    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to));
+    const insert = cycleIdentifierCase(state.sliceDoc(from, name.from + span.to), enabled);
     if (insert === null) return { range: r };
     changed = true;
     const set = state.changes({ from, to: name.from + span.to, insert });
@@ -1248,10 +1255,9 @@ export const swapSelectionBoundaries: Command = (view) => {
 export const selectLineAtCaret: Command = (view) => {
   const { state } = view;
   const ranges = state.selection.ranges.map((r) => {
-    const end = r.to > r.from && state.doc.lineAt(r.to).from === r.to ? r.to - 1 : r.to;
-    const span = visualLineSpan(state, r.from, end);
+    const span = visualLineSpan(state, r.from, r.to);
     const to = Math.min(span.to + 1, state.doc.length);
-    return r.head < r.anchor ? EditorSelection.range(to, span.from) : EditorSelection.range(span.from, to);
+    return EditorSelection.range(span.from, to);
   });
   view.dispatch({
     selection: EditorSelection.create(ranges, state.selection.mainIndex),

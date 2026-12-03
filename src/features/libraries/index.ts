@@ -20,7 +20,8 @@ import {
   useEditorRegistry,
 } from "@/editor/api";
 import { call, isCancelled, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
-import { useProject } from "@/platform/project";
+import { libraryClassEntry, normalizeFolder, validateProjectStructure } from "@/platform/languageSettings";
+import { relativePath, useProject } from "@/platform/project";
 import { libraryArchiveRoot } from "@/platform/virtualDocs";
 import { registerProjectViewRoot, type ProjectViewRootContribution } from "@/workbench/contributions";
 import { goModNavigationExtension } from "./goModNavigation";
@@ -110,6 +111,24 @@ const MANIFESTS = new Set([
   "mise.toml",
 ]);
 
+/** Whether an `fsChanged` event adds or removes a `.jar` inside a configured Project Structure library. */
+export function touchesConfiguredLibrary(paths: readonly string[]): boolean {
+  const { project, settings } = useProject.getState();
+  if (!project || !paths.length) return false;
+  const libraries = validateProjectStructure(settings?.projectStructure).libraries;
+  if (!libraries.length) return false;
+  const jarPaths = paths.filter((p) => /\.jar$/i.test(p));
+  if (!jarPaths.length) return false;
+  const bases = libraries.flatMap((lib) =>
+    lib.classes.map((raw) => libraryClassEntry(raw, project.root)?.path ?? "").filter(Boolean),
+  );
+  if (!bases.length) return false;
+  return jarPaths.some((p) => {
+    const rel = normalizeFolder(relativePath(project.root, p));
+    return bases.some((b) => rel === b || rel.startsWith(`${b}/`));
+  });
+}
+
 /** Whether an `fsChanged` event touches a library manifest. */
 export function touchesManifest(paths: readonly string[]): boolean {
   return paths.some(
@@ -125,6 +144,26 @@ function sortedGroups(groups: readonly LibraryGroup[]): LibraryGroup[] {
   return [...groups].sort(
     (a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }),
   );
+}
+
+/** Last folder name of the directory holding `path` (`/a/.venv/Lib` or `E:\a\.venv\Lib` → `.venv`). */
+function parentName(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 2] ?? "";
+}
+
+/**
+ * "library root", or for a folder sharing its name with a sibling (a venv's `Lib` beside the
+ * base interpreter's, #7444) also the parent folder (`note`), as IDEA shows a root's location.
+ */
+export function rootDetail(
+  roots: readonly { name: string; path: string }[],
+  root: { name: string; path: string },
+): { detail: string; note?: string } {
+  const same = roots.filter((r) => r.name === root.name);
+  if (same.length < 2) return { detail: "library root" };
+  const parent = parentName(root.path);
+  return parent ? { detail: "library root", note: parent } : { detail: "library root" };
 }
 
 /** The "External Libraries" node for `groups` (`< Python 3.12 (.venv) >` › `python3.12`, `site-packages`). */
@@ -144,7 +183,7 @@ export function librariesRoot(groups: readonly LibraryGroup[]): ProjectViewRootC
         label: r.name,
         icon: isArchiveRoot(r.path) ? "file-archive" : "folder-library",
         path: r.path,
-        detail: "library root",
+        ...rootDetail(g.roots, r),
       })),
     })),
   };
@@ -306,7 +345,8 @@ export function activate(): () => void {
   showOpenedLibrary(useEditorRegistry.getState().active?.ctx.path ?? null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const unsubFs = onIdeEvent("fsChanged", (e) => {
-    if (!touchesManifest([...e.created, ...e.modified, ...e.removed])) return;
+    const changed = [...e.created, ...e.modified, ...e.removed];
+    if (!touchesManifest(changed) && !touchesConfiguredLibrary([...e.created, ...e.removed])) return;
     clearTimeout(timer);
     timer = setTimeout(refresh, MANIFEST_REFRESH_DELAY);
   });

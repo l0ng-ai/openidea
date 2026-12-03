@@ -54,6 +54,7 @@ fn method() -> SymbolTag {
         kind: SymbolKind::Method,
         container: None,
         range: Range::new(Pos::new(0, 4), Pos::new(0, 8)),
+        definition: true,
         bases: Vec::new(),
     }
 }

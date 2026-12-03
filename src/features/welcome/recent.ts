@@ -62,7 +62,12 @@ const SAMPLE: RecentProject[] = [
 
 export async function loadRecent() {
   if (!isTauri()) {
-    useRecent.setState({ projects: SAMPLE, loaded: true, home: "/Users/dev", version: "0.1.0-dev" });
+    useRecent.setState({
+      projects: SAMPLE,
+      loaded: true,
+      home: "/Users/dev",
+      version: "0.1.0-dev",
+    });
     return;
   }
   const [projects, groups, info, home] = await Promise.all([
@@ -353,8 +358,9 @@ export type RecentRow =
   | { kind: "project"; m: RecentMatch; group: string | null };
 
 /**
- * The rows of the list: without a query, groups first (their projects under the expanded
- * ones, most recent first), then the ungrouped projects; while searching, the matches only.
+ * The rows of the list: without a query, custom groups first (their projects under the expanded
+ * ones, most recent first), then all remaining local and remote projects in recency order.
+ * While searching, the matches only.
  */
 export function recentRows(
   projects: readonly RecentProject[],
@@ -363,15 +369,19 @@ export function recentRows(
   home?: string | null,
 ): RecentRow[] {
   const matches = filterRecent(projects, query, home);
-  if (query.trim() || groupList.length === 0) return matches.map((m) => ({ kind: "project", m, group: null }));
+  if (query.trim()) return matches.map((m) => ({ kind: "project", m, group: null }));
   const rows: RecentRow[] = [];
   const grouped = new Set<string>();
   for (const group of groupList) {
     const members = matches.filter((m) => group.paths.includes(m.project.path));
     members.forEach((m) => grouped.add(m.project.path));
     rows.push({ kind: "group", group, count: members.length });
-    if (group.expanded) rows.push(...members.map((m): RecentRow => ({ kind: "project", m, group: group.name })));
+    if (group.expanded) {
+      rows.push(...members.map((m): RecentRow => ({ kind: "project", m, group: group.name })));
+    }
   }
-  for (const m of matches) if (!grouped.has(m.project.path)) rows.push({ kind: "project", m, group: null });
+  for (const m of matches) {
+    if (!grouped.has(m.project.path)) rows.push({ kind: "project", m, group: null });
+  }
   return rows;
 }

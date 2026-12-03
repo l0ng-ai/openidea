@@ -1,7 +1,7 @@
 /** Repository identity for log rows and shared repository queries. */
 import type { Branch, Commit } from "@/bindings";
-import { call, commands } from "@/platform/ipc";
 import type { GraphCommit } from "./graph";
+import { branchLines } from "./store";
 
 export type RepoCommit = Commit & {
   repo?: string | null;
@@ -54,8 +54,6 @@ export function mergeRepoLogs(streams: readonly RepoCommit[][], limit: number): 
 
 export async function branchesByRepo(roots: readonly string[]): Promise<Record<string, Branch[]>> {
   return Object.fromEntries(
-    await Promise.all(
-      roots.map(async (root) => [root, await call(commands.vcsBranches(root)).catch(() => [] as Branch[])] as const),
-    ),
+    await Promise.all(roots.map(async (root) => [root, await branchLines(root).catch(() => [])] as const)),
   );
 }

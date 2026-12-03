@@ -64,12 +64,21 @@ describe("languages settings", () => {
       threads: "2C",
       activeProfiles: "",
       delegateBuild: false,
+      ignoredCompileGoals: [],
       downloadSources: false,
       updateSnapshots: false,
       runTestsUsing: "ide",
     });
     expect(validateSettings({}).languages).toEqual(DEFAULT_LANGUAGES);
     expect(validateLanguages({ java: { maven: { threads: 4 } } }).java.maven.threads).toBe("");
+  });
+
+  it("preserves explicit Maven compile-goal overrides without enabling delegation", () => {
+    const goal = "org.apache.maven.plugins:maven-jar-plugin:jar";
+    const settings = validateSettings({ languages: { java: { maven: { ignoredCompileGoals: [goal] } } } });
+    expect(settings.languages.java.maven).toMatchObject({ ignoredCompileGoals: [goal], delegateBuild: false });
+    expect(validateSettings(settings).languages.java.maven.ignoredCompileGoals).toEqual([goal]);
+    expect(validateSettings({}).languages.java.maven.ignoredCompileGoals).toEqual([]);
   });
 
   it("defaults the Maven runner JRE to the project JDK and preserves a chosen JDK", () => {
@@ -260,6 +269,13 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { commandDirectory: "elsewhere" } }).markdown.commandDirectory).toBeNull();
   });
 
+  it("defaults MDX component execution to ask and accepts trusted or off", () => {
+    expect(validateLanguages({}).markdown.mdxExecution).toBe("ask");
+    expect(validateLanguages({ markdown: { mdxExecution: "trusted" } }).markdown.mdxExecution).toBe("trusted");
+    expect(validateLanguages({ markdown: { mdxExecution: "off" } }).markdown.mdxExecution).toBe("off");
+    expect(validateLanguages({ markdown: { mdxExecution: "always" } }).markdown.mdxExecution).toBe("ask");
+  });
+
   it("keeps the Markdown page global, like IDEA's application-level setting", () => {
     expect(LANGUAGE_PAGES.find((p) => p.id === "languages.markdown")).not.toHaveProperty("projectScope");
   });
@@ -395,6 +411,7 @@ describe("language pages", () => {
       "Java",
       "JavaScript Runtime",
       "Markdown",
+      "JSON Schema Mappings",
       "Python",
       "PHP",
       "Prettier",
@@ -403,6 +420,7 @@ describe("language pages", () => {
       "dprint",
       "Ruby",
       "Rust",
+      "Swift",
       "TypeScript",
       "Zig",
     ]);

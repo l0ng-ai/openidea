@@ -28,3 +28,15 @@ describe("versioned <script> types", () => {
     expect(vue).toContain("TypeAnnotation");
   });
 });
+
+describe("HTML script templates", () => {
+  it.each(['<script type="text/template">', "<script type=text/html>", '<SCRIPT TYPE="TEXT/HTML; charset=utf-8">'])(
+    "parses %s as HTML",
+    async (open) => {
+      const tree = await parse("HTML", "/p/template.html", `${open}{{# if (row) { }}<b class="name">Row</b></script>`);
+      expect(tree).toContain("TagName,Attribute(AttributeName,Is,AttributeValue)");
+      expect(tree).toContain("CloseTag(StartCloseTag,TagName,EndTag)");
+      expect(tree).not.toContain("Script(");
+    },
+  );
+});

@@ -151,6 +151,7 @@ export function InstallSkillDialog({
           owner: preview.owner,
           repo: preview.repo,
           gitRef: preview.gitRef,
+          treeSha: preview.treeSha,
           subpath: preview.subpath,
           scope,
           confirmWarnings: confirmedWarnings,

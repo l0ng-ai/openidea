@@ -99,6 +99,84 @@ describe("the .NET solution tree", () => {
       ["App", "/repo/src/App/App.csproj", true],
       ["App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", true],
     ]);
+    // The group node's context menu is its `.sln`'s (#7421).
+    expect(solution.menuPath).toBe("/repo/App.sln");
+  });
+
+  it("lists a project's packages, projects, frameworks and analyzers under Dependencies", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [
+        {
+          ...project("/repo/App/App.csproj", "App"),
+          packages: [{ id: "Newtonsoft.Json", version: "13.0.3" }],
+          references: ["/repo/Lib/Lib.csproj"],
+          frameworkReferences: ["Microsoft.NETCore.App"],
+          analyzers: ["Analyzers.dll"],
+        },
+        project("/repo/Lib/Lib.csproj", "Lib"),
+      ],
+      solutions: [{ path: "/repo/App.sln", projects: ["/repo/App/App.csproj", "/repo/Lib/Lib.csproj"] }],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    const [app, lib] = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.children!;
+    expect(lib!.children).toBeUndefined();
+    const deps = app!.children!;
+    expect(deps.map((d) => d.label)).toEqual(["Dependencies"]);
+    expect(deps[0]!.children!.map((g) => [g.label, g.children!.map((c) => [c.label, c.detail ?? ""])])).toEqual([
+      ["Packages", [["Newtonsoft.Json", "13.0.3"]]],
+      ["Projects", [["Lib", ""]]],
+      ["Frameworks", [["Microsoft.NETCore.App", ""]]],
+      ["Analyzers", [["Analyzers.dll", ""]]],
+    ]);
+  });
+
+  it("nests solution folders with their projects and solution items under the solution", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/repo/src/libs/Core/Core.csproj", "Core"), project("/repo/App/App.csproj", "App")],
+      solutions: [
+        {
+          path: "/repo/App.sln",
+          projects: ["/repo/src/libs/Core/Core.csproj", "/repo/App/App.csproj"],
+          folders: [
+            { path: ["src"], files: ["/repo/README.md"], projects: [] },
+            { path: ["src", "libs"], files: [], projects: ["/repo/src/libs/Core/Core.csproj"] },
+            { path: ["empty"], files: [], projects: [] },
+          ],
+        },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
+    type Shape = { label: string; file?: boolean; children?: readonly Shape[] };
+    const shape = (e: Shape): unknown =>
+      e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : "node"];
+    const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
+    expect(solution.children!.map(shape)).toEqual([
+      [
+        "src",
+        [
+          ["libs", [["Core", "file"]]],
+          ["README.md", "file"],
+        ],
+      ],
+      ["empty", []],
+      ["App", "file"],
+    ]);
+  });
+
+  it("lists a solution that only has folders", async () => {
+    indexed(["/repo/App.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [],
+      solutions: [
+        { path: "/repo/App.sln", projects: [], folders: [{ path: ["Items"], files: ["/repo/a.txt"], projects: [] }] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
   });
 
   it("shows the solution label through the tx template", async () => {
@@ -114,21 +192,50 @@ describe("the .NET solution tree", () => {
   });
 
   it("registers standalone projects as file roots of their own", async () => {
-    indexed(["/repo/App/App.csproj"]);
+    indexed(["/repo/App.csproj"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
-      projects: [project("/repo/App/App.csproj", "App")],
+      projects: [project("/repo/App.csproj", "App")],
       solutions: [],
     });
     dispose = activateTree();
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App/App.csproj"));
-    const alone = useProjectViewRoots.getState().roots.get("dotnetProject:/repo/App/App.csproj")!;
-    expect([alone.label, alone.path, alone.file, alone.beforeProject]).toEqual([
-      "App",
-      "/repo/App/App.csproj",
-      true,
-      true,
-    ]);
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
+    const alone = useProjectViewRoots.getState().roots.get("dotnetProject:/repo/App.csproj")!;
+    expect([alone.label, alone.path, alone.file, alone.beforeProject]).toEqual(["App", "/repo/App.csproj", true, true]);
     expect(alone.children).toBeUndefined();
+  });
+
+  it("leaves solutions and projects in subfolders to their folders", async () => {
+    indexed(["/repo/App.sln", "/repo/services/Billing/Billing.sln", "/repo/tools/Gen/Gen.csproj"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [
+        project("/repo/src/App/App.csproj", "App"),
+        project("/repo/services/Billing/Api/Api.csproj", "Api"),
+        project("/repo/tools/Gen/Gen.csproj", "Gen"),
+      ],
+      solutions: [
+        { path: "/repo/App.sln", projects: ["/repo/src/App/App.csproj"] },
+        { path: "/repo/services/Billing/Billing.sln", projects: ["/repo/services/Billing/Api/Api.csproj"] },
+      ],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/repo/App.sln"));
+    expect(dotnetRoots()).toEqual(["dotnetSolution:/repo/App.sln"]);
+  });
+
+  it("treats each workspace member folder as a content root", async () => {
+    useProject.setState({
+      project: { root: "/ws/.state", workspace: { projects: ["/ws/api", "/ws/web"] } } as unknown as NonNullable<
+        typeof previousProject
+      >,
+    });
+    indexed(["/ws/api/Api.sln"]);
+    vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
+      projects: [project("/ws/api/src/Api.csproj", "Api"), project("/ws/web/legacy/Legacy.csproj", "Legacy")],
+      solutions: [{ path: "/ws/api/Api.sln", projects: ["/ws/api/src/Api.csproj"] }],
+    });
+    dispose = activateTree();
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetSolution:/ws/api/Api.sln"));
+    expect(dotnetRoots()).toEqual(["dotnetSolution:/ws/api/Api.sln"]);
   });
 
   it("registers nothing while the workspace model is empty", async () => {
@@ -175,11 +282,11 @@ describe("the .NET solution tree", () => {
     expect(useDotnet.getState().busy).toBe(false);
     // A retry (a context action or the NuGet window calling the shared scan) replaces it.
     scan.mockResolvedValue({
-      projects: [project("/repo/App/App.csproj", "App")],
+      projects: [project("/repo/App.csproj", "App")],
       solutions: [],
     });
     await reloadDotnet();
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App/App.csproj"));
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
     expect(useProjectViewRoots.getState().roots.get("dotnetDiscovery")).toBeUndefined();
   });
 
@@ -216,7 +323,7 @@ describe("the .NET solution tree", () => {
 
   it("retries the gate once when indexing finishes", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
-      projects: [project("/repo/App/App.csproj", "App")],
+      projects: [project("/repo/App.csproj", "App")],
       solutions: [],
     });
     // Fresh open: the index is still building and has no .NET files yet.
@@ -226,10 +333,10 @@ describe("the .NET solution tree", () => {
     await gateChecked();
     expect(scan).not.toHaveBeenCalled();
     // Indexing finished, and now the projects are there: the one retry scans.
-    indexed(["/repo/App/App.csproj"]);
+    indexed(["/repo/App.csproj"]);
     indexing(false);
     indexSettled();
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App/App.csproj"));
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
     expect(scan).toHaveBeenCalledTimes(1);
     // A further settle after the retry must not scan again.
     indexSettled();
@@ -238,7 +345,7 @@ describe("the .NET solution tree", () => {
 
   it("retries the gate when the project opened before its first index pass started", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
-      projects: [project("/repo/App/App.csproj", "App")],
+      projects: [project("/repo/App.csproj", "App")],
       solutions: [],
     });
     indexed([]);
@@ -246,10 +353,10 @@ describe("the .NET solution tree", () => {
     dispose = activateTree();
     await gateChecked();
     expect(scan).not.toHaveBeenCalled();
-    indexed(["/repo/App/App.csproj"]);
+    indexed(["/repo/App.csproj"]);
     indexing(false);
     indexSettled();
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App/App.csproj"));
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
     expect(scan).toHaveBeenCalledTimes(1);
   });
 
@@ -273,18 +380,18 @@ describe("the .NET solution tree", () => {
 
   it("clears the roots and gates each project open once", async () => {
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockImplementation(async (root: string) => ({
-      projects: [project(`${root}/App/App.csproj`, "App")],
+      projects: [project(`${root}/App.csproj`, "App")],
       solutions: [],
     }));
-    indexed(["/repo/App/App.csproj", "/other/App/App.csproj"]);
+    indexed(["/repo/App.csproj", "/other/App.csproj"]);
     dispose = activateTree();
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App/App.csproj"));
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
     expect(scan).toHaveBeenCalledTimes(1);
     // As the feature does on a project switch: reset the model, then the tree follows.
     resetDotnet();
     useProject.setState({ project: { root: "/other" } as NonNullable<typeof previousProject> });
     expect(dotnetRoots()).toEqual([]);
-    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/other/App/App.csproj"));
+    await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/other/App.csproj"));
     expect(scan).toHaveBeenCalledTimes(2);
   });
 });

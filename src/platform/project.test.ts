@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getContext } from "./context";
 import { executeAction, isActionKeyEnabled, registerAction } from "./actions";
 import { commands } from "./ipc";
-import { openProject, relativeDir, useProject } from "./project";
+import { dirname, openProject, relativeDir, useProject } from "./project";
 import { confirmProjectTrust } from "./projectTrust";
 
 vi.mock("./projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
@@ -76,5 +76,19 @@ describe("relativeDir", () => {
   });
   it("keeps the absolute directory outside the project", () => {
     expect(relativeDir("/p/app", "/other/x.ts")).toBe("/other");
+  });
+});
+
+describe("dirname", () => {
+  it("splits POSIX paths on / only", () => {
+    expect(dirname("/p/src/util.ts")).toBe("/p/src");
+    expect(dirname("/p/a\\b.ts")).toBe("/p");
+    expect(dirname("/util.ts")).toBe("/");
+  });
+
+  it("splits Windows paths on \\ and /", () => {
+    expect(dirname("C:\\p\\src\\util.ts")).toBe("C:\\p\\src");
+    expect(dirname("C:/p/src/util.ts")).toBe("C:/p/src");
+    expect(dirname("\\\\server\\share\\util.ts")).toBe("\\\\server\\share");
   });
 });

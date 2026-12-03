@@ -98,6 +98,8 @@ struct Editor {
     selections: Vec<Range>,
 }
 
+type DatabaseSchemaKey = (String, String, Option<String>, String, String);
+
 #[derive(Default)]
 struct State {
     capabilities: Vec<String>,
@@ -125,6 +127,9 @@ struct State {
     console_rules: Vec<ConsoleRule>,
     ipc: BTreeMap<u64, VecDeque<u8>>,
     next_ipc: u64,
+    /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
+    streams: BTreeMap<u64, VecDeque<u8>>,
+    next_stream: u64,
     loopbacks: BTreeSet<u64>,
     next_loopback: u64,
     output: BTreeMap<String, String>,
@@ -150,6 +155,9 @@ struct State {
     opened_projects: Vec<(String, bool)>,
     answers: VecDeque<Option<Vec<String>>>,
     revealed_views: Vec<String>,
+    opened_settings: Vec<Option<String>>,
+    opened_permissions: usize,
+    opened_as_text: Vec<String>,
     diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     provider_diagnostics: BTreeMap<String, Vec<Diagnostic>>,
     secrets: BTreeMap<String, String>,
@@ -193,6 +201,7 @@ struct State {
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
     database_connections: Vec<(String, String)>,
+    database_schemas: BTreeMap<DatabaseSchemaKey, DatabaseTableSchema>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -206,6 +215,9 @@ struct State {
     run_remote_targets: BTreeSet<String>,
     configuration_runs: Vec<(String, String, Vec<String>, bool)>,
     configuration_run_options: Vec<(String, String, Vec<String>, crate::RunStartOptions, crate::OutputMode)>,
+    stopped_runs: Vec<String>,
+    saved_run_configs: BTreeMap<String, crate::RunConfigDraft>,
+    opened_edit_configs: Vec<Option<String>>,
     /// `(agent, session_id, cwd)` of each `fork_agent_session` call.
     agent_forks: Vec<(String, String, String)>,
     log_tabs: Vec<MockLogTab>,
@@ -313,6 +325,13 @@ impl MockHost {
         self.state.borrow_mut().owned_commands.insert(stable);
     }
 
+    /// Supplies metadata of an already connected table, without any credentials or row data.
+    pub fn set_database_table_schema(&self, root: &str, table: &DatabaseTableRef, schema: DatabaseTableSchema) {
+        self.state.borrow_mut().database_schemas.insert(
+            (root.into(), table.source_id.clone(), table.catalog.clone(), table.schema.clone(), table.table.clone()),
+            schema,
+        );
+    }
     /// Supplies search responses without duplicating the IDE search engine.
     pub fn on_search(&self, handler: impl Fn(&TextQuery, u32) -> Result<TextSearch, Error> + 'static) {
         self.state.borrow_mut().search = Some(Box::new(handler));
@@ -589,6 +608,21 @@ impl MockHost {
         self.state.borrow().revealed_views.clone()
     }
 
+    /// Settings pages opened with [`crate::host::open_settings`], in order.
+    pub fn opened_settings(&self) -> Vec<Option<String>> {
+        self.state.borrow().opened_settings.clone()
+    }
+
+    /// How often [`crate::host::open_permissions`] was called.
+    pub fn opened_permissions(&self) -> usize {
+        self.state.borrow().opened_permissions
+    }
+
+    /// Paths opened with [`crate::host::open_editor_as_text`], in order.
+    pub fn opened_as_text(&self) -> Vec<String> {
+        self.state.borrow().opened_as_text.clone()
+    }
+
     /// The commit being prepared that [`crate::host::pending_commit`] returns
     /// (`None`: no repository).
     pub fn set_commit_draft(&self, draft: Option<CommitDraft>) {
@@ -748,6 +782,18 @@ impl MockHost {
         &self,
     ) -> Vec<(String, String, Vec<String>, crate::RunStartOptions, crate::OutputMode)> {
         self.state.borrow().configuration_run_options.clone()
+    }
+    /// Run ids stopped via `host::stop_run` (API 1.21).
+    pub fn stopped_runs(&self) -> Vec<String> {
+        self.state.borrow().stopped_runs.clone()
+    }
+    /// Saved configurations created/updated via `host::upsert_run_configuration` (API 1.21).
+    pub fn saved_run_configs(&self) -> BTreeMap<String, crate::RunConfigDraft> {
+        self.state.borrow().saved_run_configs.clone()
+    }
+    /// Calls recorded to `host::open_edit_configurations` (API 1.21).
+    pub fn opened_edit_configurations(&self) -> Vec<Option<String>> {
+        self.state.borrow().opened_edit_configs.clone()
     }
     /// Recorded `fork_agent_session` calls as `(agent, session_id, cwd)` (API 1.18).
     pub fn agent_forks(&self) -> Vec<(String, String, String)> {
@@ -1834,6 +1880,12 @@ pub mod current {
         });
         Ok(())
     }
+    /// The mock has no custom editors: the text editor opens as with [`editor_open`].
+    pub fn editor_open_as_text(path: &str, selection: Option<Range>) -> Result<(), Error> {
+        editor_open(path, selection)?;
+        with(|s| s.opened_as_text.push(path.to_owned()));
+        Ok(())
+    }
     fn valid_ranges(text: &str, ranges: &[Range]) -> bool {
         ranges.iter().all(|r| matches!((crate::text::offset(text, r.start), crate::text::offset(text, r.end)), (Some(a), Some(b)) if a <= b))
     }
@@ -2337,6 +2389,7 @@ pub mod current {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
                 EventKind::Scheduled
+                | EventKind::RunStarted
                 | EventKind::RunExited
                 | EventKind::TerminalExited
                 | EventKind::ContentTabAction => None,
@@ -2442,6 +2495,47 @@ pub mod current {
                 None => Err(Error::Failed("no network in the mock (MockHost::on_fetch)".into())),
             }
         })
+    }
+
+    pub struct ResponseStreamRes {
+        id: u64,
+        status: u16,
+        headers: Vec<(String, String)>,
+        owner: Rc<RefCell<State>>,
+    }
+    impl Drop for ResponseStreamRes {
+        fn drop(&mut self) {
+            self.owner.borrow_mut().streams.remove(&self.id);
+        }
+    }
+    /// Answered by the `MockHost::on_fetch` handler, like `fetch`.
+    pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
+        if with(|s| s.streams.len()) >= 8 {
+            return Err(Error::Invalid("at most eight response streams per plugin".into()));
+        }
+        let response = fetch(req)?;
+        with(|s| {
+            s.next_stream += 1;
+            s.streams.insert(s.next_stream, response.body.into());
+            let owner = CURRENT.with(|c| c.borrow().as_ref().unwrap().clone());
+            Ok(ResponseStreamRes { id: s.next_stream, status: response.status, headers: response.headers, owner })
+        })
+    }
+    pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
+        r.status
+    }
+    pub fn response_stream_headers(r: &ResponseStreamRes) -> Vec<(String, String)> {
+        r.headers.clone()
+    }
+    pub fn response_stream_read(r: &ResponseStreamRes, max: u32, _timeout: u32) -> Result<(Vec<u8>, bool), Error> {
+        let mut s = r.owner.borrow_mut();
+        let body = s.streams.get_mut(&r.id).ok_or_else(|| Error::NotFound("response stream".into()))?;
+        let count = body.len().min(max as usize).min(1 << 20);
+        let bytes: Vec<u8> = body.drain(..count).collect();
+        Ok((bytes, body.is_empty()))
+    }
+    pub fn response_stream_close(r: &ResponseStreamRes) {
+        r.owner.borrow_mut().streams.remove(&r.id);
     }
 
     pub fn websocket_connect(project: &ProjectRes, req: &WebSocketRequest) -> Result<WebSocketRes, Error> {
@@ -2625,6 +2719,24 @@ pub mod current {
         Ok(())
     }
 
+    pub fn database_table_schema(project: &ProjectRes, table: &DatabaseTableRef) -> Result<DatabaseTableSchema, Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.database_schemas
+                .get(&(
+                    project.root.clone(),
+                    table.source_id.clone(),
+                    table.catalog.clone(),
+                    table.schema.clone(),
+                    table.table.clone(),
+                ))
+                .cloned()
+                .ok_or_else(|| Error::NotFound("no connected table".into()))
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         with(|s| {
             require(s, "database.sources")?;
@@ -2897,6 +3009,34 @@ pub mod current {
             Ok(id)
         })
     }
+    pub fn stop_run(id: &str) -> Result<(), Error> {
+        with(|s| {
+            if !s.configuration_runs.iter().any(|(run_id, ..)| run_id == id) {
+                return Err(Error::NotFound(format!("no active run `{id}`")));
+            }
+            s.stopped_runs.push(id.to_owned());
+            Ok(())
+        })
+    }
+    pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+        with(|s| {
+            if draft.name.trim().is_empty() || draft.type_id.trim().is_empty() {
+                return Err(Error::Invalid("configuration name and type_id are required".into()));
+            }
+            let id = draft
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("plugin:mock:{}:{}", draft.type_id, s.saved_run_configs.len() + 1));
+            s.saved_run_configs.insert(id.clone(), draft.clone());
+            Ok(id)
+        })
+    }
+    pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+        with(|s| {
+            s.opened_edit_configs.push(config_id.map(str::to_owned));
+            Ok(())
+        })
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &crate::host::Command) -> Result<String, Error> {
         command_env(cmd)?;
         with(|s| {
@@ -2996,6 +3136,16 @@ pub mod current {
 
     pub fn setting(key: &str) -> Option<String> {
         with(|s| s.settings.get(key).cloned())
+    }
+
+    pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
+        with(|s| s.opened_settings.push(page.map(str::to_owned)));
+        Ok(())
+    }
+
+    pub fn open_permissions() -> Result<(), Error> {
+        with(|s| s.opened_permissions += 1);
+        Ok(())
     }
 
     pub fn run_process(
@@ -3612,6 +3762,37 @@ mod tests {
         host::publish_diagnostics("/project/a.java", &[Diagnostic::new(Range::default(), Severity::Warning, "m")])
             .unwrap();
         assert_eq!(mock.diagnostics()["/project/a.java"].len(), 1);
+    }
+
+    #[test]
+    fn streamed_responses_read_in_pieces_and_as_events() {
+        let mock = MockHost::install().with_capabilities(&["net:api.x.io"]);
+        assert!(matches!(host::fetch_stream(&HttpRequest::get("https://other.io")), Err(Error::Denied(_))));
+        mock.on_fetch(|_| {
+            Ok(HttpResponse {
+                status: 200,
+                headers: vec![("content-type".into(), "text/event-stream".into())],
+                body: b"data: one\n\nevent: end\ndata: two\n\n".to_vec(),
+            })
+        });
+        let stream = host::fetch_stream(&HttpRequest::get("https://api.x.io/v1")).unwrap();
+        assert_eq!((stream.status(), stream.headers()[0].1.as_str()), (200, "text/event-stream"));
+        assert_eq!(stream.read(4, 0).unwrap(), host::BodyChunk { bytes: b"data".to_vec(), done: false });
+        stream.close();
+        assert!(matches!(stream.read(4, 0), Err(Error::NotFound(_))));
+
+        let mut events = host::fetch_stream(&HttpRequest::get("https://api.x.io/v1")).unwrap().events();
+        assert_eq!(events.next(0).unwrap().unwrap().data, "one");
+        let last = events.next(0).unwrap().unwrap();
+        assert_eq!((last.event.as_str(), last.data.as_str()), ("end", "two"));
+        assert_eq!(events.next(0).unwrap(), None);
+        assert!(events.is_done());
+        drop(events);
+
+        let open: Vec<_> = (0..8).map(|_| host::fetch_stream(&HttpRequest::get("https://api.x.io")).unwrap()).collect();
+        assert!(matches!(host::fetch_stream(&HttpRequest::get("https://api.x.io")), Err(Error::Invalid(_))));
+        drop(open);
+        assert!(host::fetch_stream(&HttpRequest::get("https://api.x.io")).is_ok());
     }
 
     #[test]

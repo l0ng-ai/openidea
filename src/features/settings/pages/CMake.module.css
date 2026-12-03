@@ -2,3 +2,38 @@
   width: 100%;
   text-align: left;
 }
+
+/* CLion greys out the profiles that are not enabled. */
+.disabled {
+  color: var(--fg-subtle);
+}
+
+.badge {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: var(--fs-small);
+  color: var(--fg-subtle);
+  border: 1px solid var(--border);
+}
+
+.cache {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.cache td {
+  padding: 2px 6px 2px 0;
+  vertical-align: middle;
+}
+
+.cacheName {
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+
+/* CLion shows the values the profile sets in bold. */
+.overridden .cacheName {
+  font-weight: 600;
+}

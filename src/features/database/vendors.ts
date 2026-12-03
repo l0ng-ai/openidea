@@ -126,6 +126,7 @@ export const vendorById = (id: string): DbVendor | undefined => BY_ID.get(id);
 export function vendorPreset(v: DbVendor): Partial<DataSource> {
   const preset: Partial<DataSource> = { driver: v.driver, vendor: v.id === v.driver ? "" : v.id, port: v.port };
   if (v.ssl) preset.ssl = v.ssl;
+  if (v.id === "postgres") preset.database = "postgres";
   if (v.driver === "clickhouse") {
     preset.user = "default";
     preset.database = "default";

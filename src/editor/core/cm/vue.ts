@@ -9,7 +9,8 @@ import { html } from "@codemirror/lang-html";
 import { lessLanguage } from "@codemirror/lang-less";
 import { sassLanguage } from "@codemirror/lang-sass";
 import { vue } from "@codemirror/lang-vue";
-import { VERSIONED_SCRIPT_TYPES } from "./htmlScripts";
+import { customTagNames } from "./customTags";
+import { HTML_SCRIPT_TYPES } from "./htmlScripts";
 
 /**
  * WebStorm's Vue code style indents the children of the top-level `<template>` only: code in
@@ -31,7 +32,7 @@ export function vueLanguage(): LanguageSupport {
     // `<style>` without `lang` (or with `lang="css"`) keeps HTML's own CSS
     // nesting; only an explicit SCSS/Sass/Less dialect re-parses it.
     nestedLanguages: [
-      ...VERSIONED_SCRIPT_TYPES,
+      ...HTML_SCRIPT_TYPES,
       {
         tag: "style",
         attrs: (a) => a.lang === "scss" || a.lang === "sass",
@@ -41,5 +42,6 @@ export function vueLanguage(): LanguageSupport {
     ],
   });
   const language = (base.language as LRLanguage).configure({ props: [indentNodeProp.add({ Element: elementIndent })] });
-  return vue({ base: new LanguageSupport(language, base.support) });
+  const support = vue({ base: new LanguageSupport(language, base.support) });
+  return new LanguageSupport(support.language, [support.support, customTagNames]);
 }
