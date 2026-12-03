@@ -331,7 +331,7 @@ impl TerminalManager {
             env.insert("CHERE_INVOKING".to_owned(), "1".to_owned());
         }
         if options.shell_integration && !exact {
-            integration::apply(&shell_title(&shell), &mut args, &mut env);
+            integration::apply(&shell_kind(&shell), &mut args, &mut env);
         }
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
@@ -1058,7 +1058,7 @@ pub fn resolve_shell(shell: Option<&str>, args: &[String]) -> (String, Vec<Strin
         return (shell, args.to_vec());
     }
     let login = std::env::var_os("OPENIDEA_SKIP_SHELL_ENV").is_none()
-        && matches!(shell_title(&shell).as_str(), "zsh" | "bash" | "sh" | "fish" | "ksh" | "dash" | "tcsh" | "csh");
+        && matches!(shell_kind(&shell).as_str(), "zsh" | "bash" | "sh" | "fish" | "ksh" | "dash" | "tcsh" | "csh");
     let args = if login { vec!["-l".to_owned()] } else { Vec::new() };
     (shell, args)
 }
@@ -1109,8 +1109,18 @@ fn find_in_path(exe: &str) -> Option<PathBuf> {
 /// Shell basename without extension, e.g. `zsh`, `pwsh`.
 fn shell_title(shell: &str) -> String {
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
-    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    let name = match name.len().checked_sub(4) {
+        Some(stem) if name.is_char_boundary(stem) && name[stem..].eq_ignore_ascii_case(".exe") => &name[..stem],
+        _ => name,
+    };
     if name.is_empty() { shell.to_owned() } else { name.to_owned() }
+}
+
+/// `shell_title` to compare with a known shell's name: Windows file names ignore case
+/// (`Bash.exe` is bash).
+fn shell_kind(shell: &str) -> String {
+    let title = shell_title(shell);
+    if cfg!(windows) { title.to_ascii_lowercase() } else { title }
 }
 
 /// Variables layered over the inherited process environment.
@@ -1148,7 +1158,7 @@ fn apply_powershell_env(shell: &str, cmd: &mut CommandBuilder) {
 /// `None` for other shells and on Unix, or when the user or the launching
 /// process already set `MSYSTEM`.
 fn default_msystem(shell: &str, user: &BTreeMap<String, String>, inherited: Option<&str>) -> Option<&'static str> {
-    if !cfg!(windows) || !matches!(shell_title(shell).as_str(), "bash" | "sh") {
+    if !cfg!(windows) || !matches!(shell_kind(shell).as_str(), "bash" | "sh") {
         return None;
     }
     let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
@@ -1164,7 +1174,7 @@ fn default_msystem(shell: &str, user: &BTreeMap<String, String>, inherited: Opti
 /// instead of the project. `false` for other shells and on Unix, or when the
 /// user or the launching process already set it.
 fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherited: Option<&str>) -> bool {
-    if !cfg!(windows) || !matches!(shell_title(shell).as_str(), "bash" | "sh") {
+    if !cfg!(windows) || !matches!(shell_kind(shell).as_str(), "bash" | "sh") {
         return false;
     }
     let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
@@ -1833,5 +1843,18 @@ mod shell_start_on_every_platform {
         // On Unix there is no MSYS2 login cd: never defaulted.
         let (inherited, want) = if cfg!(windows) { (None, true) } else { (Some("1"), false) };
         assert_eq!(default_chere_invoking("bash.exe", &none, inherited), want);
+    }
+
+    /// Windows file names ignore case: a shell path typed as `Bash.EXE` is still bash.
+    #[test]
+    #[cfg(windows)]
+    fn windows_shell_names_ignore_case() {
+        let none: BTreeMap<String, String> = BTreeMap::new();
+        for shell in [r"C:\Program Files\Git\bin\Bash.EXE", "BASH.exe", r"D:\msys64\usr\bin\SH.Exe"] {
+            assert_eq!(resolve_shell(Some(shell), &[]).1, vec!["-l".to_owned()], "{shell}");
+            assert_eq!(default_msystem(shell, &none, None), Some("MINGW64"), "{shell}");
+            assert!(default_chere_invoking(shell, &none, None), "{shell}");
+        }
+        assert_eq!(shell_title(r"C:\Program Files\PowerShell\7\PwSh.Exe"), "PwSh");
     }
 }
