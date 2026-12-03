@@ -406,6 +406,8 @@ describe("catalogs", () => {
     "proj",
     "proj.tasks",
     "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

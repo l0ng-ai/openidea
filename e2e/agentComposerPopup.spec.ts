@@ -177,7 +177,9 @@ test("slash command arguments autocomplete subcommands, skills, and inline hints
   await expect(editor.locator('span[aria-hidden="true"]')).toHaveCount(0);
 });
 
-test("/memory opens Session Memory and navigates to Settings › Agents › Memory", async ({ workbench: page }) => {
+test("/memory opens Session Memory and navigates to Settings › Agents › Rules & Memory", async ({
+  workbench: page,
+}) => {
   await page.evaluate(async () => {
     const memModelPath = "/src/features/agents/memoryModel.ts";
     const { useMemoryCatalog } = await import(memModelPath);
@@ -252,5 +254,6 @@ test("/memory opens Session Memory and navigates to Settings › Agents › Memo
   await expect(page.getByText("MEMORY.md")).toBeVisible();
 
   await page.getByRole("button", { name: "Memory…" }).click();
-  await expect(page.getByText("Cross-Session Auto-Memory")).toBeVisible();
+  await expect(page.getByRole("tablist", { name: "Rules and memory views" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AGENTS.md" })).toBeVisible();
 });
