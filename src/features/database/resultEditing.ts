@@ -10,6 +10,7 @@ import type { DbCellValue, DbCompletion, DbDriver, DbRowEdit } from "@/platform/
 import { quoteIdent } from "./sql/complete";
 import { CLAUSE_WORDS, functions } from "./sql/dialect";
 import { identName, lex, type Token } from "./sql/lexer";
+import { sqlLiteral } from "./sqlLiteral";
 
 const sqlName = (token: Token, driver: DbDriver): string => {
   const name = identName(token);
@@ -290,19 +291,12 @@ export function pkResultColumns(
   return out;
 }
 
-const literalOf = (driver: DbDriver, v: string | null): string => {
-  if (v === null) return "NULL";
-  let s = v.replace(/'/g, "''");
-  if (driver === "mysql" || driver === "clickhouse" || driver === "snowflake") s = s.replace(/\\/g, "\\\\");
-  return `'${s}'`;
-};
-
 const conditionOf = (driver: DbDriver, key: readonly DbCellValue[]): string =>
   key
     .map((c) =>
       c.value === null
         ? `${quoteIdent(c.column, driver)} IS NULL`
-        : `${quoteIdent(c.column, driver)} = ${literalOf(driver, c.value)}`,
+        : `${quoteIdent(c.column, driver)} = ${sqlLiteral(c.value, driver)}`,
     )
     .join(" AND ");
 
@@ -314,7 +308,7 @@ export function editStatements(driver: DbDriver, schema: string, table: string, 
   const quoted = (name: string) => quoteIdent(name, driver);
   const target = schema ? `${quoted(schema)}.${quoted(table)}` : quoted(table);
   return edits.map((e) => {
-    const literal = (c: DbCellValue) => `${quoted(c.column)} = ${literalOf(driver, c.value)}`;
+    const literal = (c: DbCellValue) => `${quoted(c.column)} = ${sqlLiteral(c.value, driver)}`;
     switch (e.kind) {
       case "update":
         return `UPDATE ${target} SET ${e.values.map(literal).join(", ")} WHERE ${conditionOf(driver, e.key)}`;
@@ -323,7 +317,7 @@ export function editStatements(driver: DbDriver, schema: string, table: string, 
       default:
         return e.values.length
           ? `INSERT INTO ${target} (${e.values.map((c) => quoted(c.column)).join(", ")}) VALUES (${e.values
-              .map((c) => literalOf(driver, c.value))
+              .map((c) => sqlLiteral(c.value, driver))
               .join(", ")})`
           : driver === "mysql"
             ? `INSERT INTO ${target} () VALUES ()`

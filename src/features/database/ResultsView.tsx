@@ -28,7 +28,7 @@ import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { cellOf, cutLength, hasCutCells, loadCells, loadPage, rowsOf, useCutCells } from "./cutCells";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
-import type { ExportData, ExportFormat } from "./export";
+import { queryTable, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
   emptyEdits,
@@ -49,7 +49,6 @@ import {
 } from "./resultEditing";
 import { formatElapsed, pageWindow } from "./resultView";
 import { resultTabMenu } from "./resultTabActions";
-import { analyze } from "./sql/analyze";
 import { nameMatcher } from "./sql/dialect";
 import {
   OUTPUT_TAB,
@@ -77,6 +76,7 @@ import {
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx } from "@/platform/i18n";
+import { discardingEdits } from "./unsubmittedEdits";
 
 function time(t: number): string {
   const d = new Date(t);
@@ -119,12 +119,6 @@ function Output({ path }: { path?: string }) {
   );
 }
 
-/** The table a query reads (target of exported SQL inserts), else IDEA's placeholder. */
-function queryTable(text: string, data: Pick<ExportData, "driver">): string {
-  const a = analyze(text, text.length, data.driver);
-  return a.refs.find((r) => r.depth === 0 && r.kind === "table")?.name ?? "MY_TABLE";
-}
-
 const PAGE_SIZES = [10, 100, 500, 1000];
 
 /** Why a result's grid is read-only, as the issue's examples put it. */
@@ -150,7 +144,8 @@ function pagerOf(tab: ResultTab) {
   const state = { page, pageSize, rows: r.rows.length, hasMore: r.hasMore, total: tab.total ?? null };
   const w = pageWindow(state);
   const canPage = pageable(tab) && !tab.busy;
-  const go = (p: number, size = pageSize) => void loadResultPage(tab.id, p, size);
+  const go = (p: number, size = pageSize) =>
+    discardingEdits(keptEdits.get(r), () => void loadResultPage(tab.id, p, size));
   const goLast = async () => {
     let lastPage = w.lastPage;
     if (lastPage === null) {
@@ -433,6 +428,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const dirty = hasEdits(edits);
   const submitting = useSyncExternalStore(subscribeResults, () => !!r && submittingResults.has(r));
   const busy = submitting || !!tab.busy;
+  const rerun = () => discardingEdits(edits, () => void rerunResult(tab.id));
 
   const submit = async () => {
     if (!r || !target || !pk || !editable || busy || submittingResults.has(r)) return;
@@ -488,12 +484,12 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
       rows: rowsOf(r),
       driver,
-      table: queryTable(text, { driver }),
+      ...queryTable(text, driver, tab.schema, model),
     };
   };
   const showExport = async (at: { x: number; y: number }) => {
     const data = await exportSource();
-    if (data) showContextMenu(at, exportMenu(data, queryTable(text, { driver }), extractor));
+    if (data) showContextMenu(at, exportMenu(data, data.table, extractor));
   };
 
   // Submit / Revert / Go to Column (⌘↩ / ⌥⌘Z / ⌘F12) reach the latest state through the handle, as in the table editor.
@@ -524,7 +520,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     const rowsEditable = editable && !busy && view === "table";
     handle.commands = pager
       ? {
-          reload: { enabled: () => !busy, run: () => void rerunResult(tab.id) },
+          reload: { enabled: () => !busy, run: rerun },
           firstPage: { enabled: () => pager.canPrevious, run: () => pager.go(0) },
           previousPage: { enabled: () => pager.canPrevious, run: () => pager.go(pager.page - 1) },
           nextPage: { enabled: () => pager.canNext, run: () => pager.go(pager.page + 1) },
@@ -583,7 +579,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           title="Rerun Query"
           shortcut={shortcutLabel("db.reloadPage")}
           disabled={busy}
-          onClick={() => void rerunResult(tab.id)}
+          onClick={rerun}
         />
         {!onClose && <PinButton tab={tab} />}
         {view === "table" && (

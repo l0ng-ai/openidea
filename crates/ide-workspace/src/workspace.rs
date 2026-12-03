@@ -320,15 +320,18 @@ mod tests {
         write(&root, &[&root, &local.join("member")]);
         assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, [root.clone(), local.join("member")]);
 
-        write(&root, &[&root, &share.join("member")]);
-        let error = Workspace::load(&root).unwrap_err();
-        assert!(error.message.starts_with(REFUSED), "{}", error.message);
+        // Opening skips a refused folder; the error says it was refused before being looked up.
+        let refused = |projects: Vec<PathBuf>| {
+            write(&root, &projects.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+            let error = normalize_projects(&root, projects).unwrap_err();
+            assert!(error.message.starts_with(REFUSED), "{}", error.message);
+            assert_eq!(Workspace::load(&root).unwrap().unwrap().projects, std::slice::from_ref(&root));
+        };
+        refused(vec![root.clone(), share.join("member")]);
 
         // A linked folder's own workspace file names its primary folder.
         write(&root.join("sub"), &[&share.join("member")]);
-        write(&root, &[&root, Path::new("sub")]);
-        let error = Workspace::load(&root).unwrap_err();
-        assert!(error.message.starts_with(REFUSED), "{}", error.message);
+        refused(vec![root.clone(), PathBuf::from("sub")]);
 
         // A workspace that is on the share links that share's folders.
         std::fs::remove_file(root.join("sub").join(FILE)).unwrap();

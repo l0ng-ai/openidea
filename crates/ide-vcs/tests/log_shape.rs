@@ -272,22 +272,30 @@ fn a_user_filter_links_shown_commits_past_hidden_ones() {
 /// back as `M_k = merge(M_k-1, F_k)`, written with `git fast-import`. Returns the feature commits
 /// newest first.
 fn pull_request_history(dir: &Path, merges: usize) -> Vec<String> {
+    pull_request_history_from(dir, merges, 1)
+}
+
+/// `merges` merged pull requests, each feature branched off `behind` merges before the one that merges it.
+fn pull_request_history_from(dir: &Path, merges: usize, behind: usize) -> Vec<String> {
     git(dir, &["init", "-q"], None);
     let mut stream =
         String::from("commit refs/heads/main\nmark :1\ncommitter T <t@example.com> 1000 +0000\ndata 4\nroot\n");
     let mut prev = 1;
     let mut mark = 1;
+    let mut mains = vec![1];
     for k in 0..merges {
         let t = 1001 + 2 * k as i64;
         let feature = mark + 1;
         let merge = mark + 2;
+        let base = mains[mains.len().saturating_sub(behind)];
         stream += &format!(
-            "commit refs/heads/main\nmark :{feature}\ncommitter T <t@example.com> {t} +0000\ndata 1\nf\nfrom :{prev}\n\
+            "commit refs/heads/main\nmark :{feature}\ncommitter T <t@example.com> {t} +0000\ndata 1\nf\nfrom :{base}\n\
              commit refs/heads/main\nmark :{merge}\ncommitter T <t@example.com> {} +0000\ndata 1\nm\nfrom :{prev}\nmerge :{feature}\n",
             t + 1
         );
         prev = merge;
         mark = merge;
+        mains.push(merge);
     }
     let mut child = Command::new("git")
         .current_dir(dir)
@@ -303,6 +311,23 @@ fn pull_request_history(dir: &Path, merges: usize) -> Vec<String> {
         .filter_map(|l| l.strip_prefix(':')?.split_once(' ').map(|(m, id)| (m.parse().unwrap(), id.to_string())))
         .collect();
     (0..merges).rev().map(|k| marks[&(2 + 2 * k)].clone()).collect()
+}
+
+#[test]
+fn no_merges_on_concurrent_pull_requests_loads_its_first_page_quickly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let features = pull_request_history_from(tmp.path(), 3000, 5);
+    let repo = Repo::discover(tmp.path()).unwrap().unwrap();
+    let started = std::time::Instant::now();
+    let out = repo
+        .log(&LogQuery { branches: vec!["main".into()], no_merges: true, limit: 100, ..Default::default() })
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(ids(&out)[..3], features[..3]);
+    // A feature branched off five merges back reaches the features merged before it only
+    // through the five merged since: those are its graph parents, the main line's first.
+    assert_eq!(parents_of(&out, &features[0]), features[5..10].iter().rev().cloned().collect::<Vec<_>>());
+    assert!(elapsed < std::time::Duration::from_secs(5), "took {elapsed:?}");
 }
 
 #[test]
