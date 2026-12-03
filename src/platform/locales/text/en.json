@@ -143,6 +143,7 @@
   "Could not load ignored files": "Could not load ignored files",
   "{folders} folder": "{folders} folder",
   "{folders} folders": "{folders} folders",
+  "{title} – {project}": "{title} – {project}",
   "Stage All Tracked": "Stage All Tracked",
   "Commit All when Nothing Is Staged": "Commit All when Nothing Is Staged",
   "Could not save settings": "Could not save settings",
