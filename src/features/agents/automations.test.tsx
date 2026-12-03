@@ -13,6 +13,7 @@ import {
   EMPTY_AUTOMATION_SNAPSHOT,
   automatedTaskVisible,
   closeAutomationDialog,
+  compareAutomationsBySchedule,
   describeTrigger,
   formatLoopInterval,
   latestAutomatedTaskIds,
@@ -526,5 +527,74 @@ describe("Agent Automations model & UI", () => {
         }),
       ),
     );
+  });
+
+  it("sorts Schedules by soonest upcoming nextRunMs first, then enabled idle, then paused", async () => {
+    const now = Date.now();
+    const base: AgentAutomation_Serialize = {
+      id: "base",
+      name: "Base",
+      enabled: true,
+      prompt: { text: "run", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "UTC" },
+      allowAgentSchedule: false,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 10_000,
+    };
+    const pausedRecent: AgentAutomation_Serialize = {
+      ...base,
+      id: "paused",
+      name: "Paused Recent",
+      enabled: false,
+      nextRunMs: null,
+      updatedMs: now,
+    };
+    const laterActive: AgentAutomation_Serialize = {
+      ...base,
+      id: "later",
+      name: "Evening Check-in",
+      enabled: true,
+      nextRunMs: now + 5 * 3_600_000,
+      updatedMs: now - 1_000,
+    };
+    const enabledIdle: AgentAutomation_Serialize = {
+      ...base,
+      id: "idle",
+      name: "Manual Idle",
+      enabled: true,
+      trigger: { kind: "manual" },
+      nextRunMs: null,
+      updatedMs: now - 2_000,
+    };
+    const soonestOverride: AgentAutomation_Serialize = {
+      ...base,
+      id: "soonest",
+      name: "Daily Farm Override",
+      enabled: true,
+      allowAgentSchedule: true,
+      nextRunMs: now + 30 * 60_000,
+      nextRunOverrideMs: now + 30 * 60_000,
+      updatedMs: now - 50_000,
+    };
+
+    const sorted = [pausedRecent, laterActive, enabledIdle, soonestOverride].sort(compareAutomationsBySchedule);
+    expect(sorted.map((a) => a.id)).toEqual(["soonest", "later", "idle", "paused"]);
+
+    const { backend } = makeMockBackend({
+      automations: [pausedRecent, laterActive, enabledIdle, soonestOverride],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Farm Override")).toBeTruthy());
+    const renderedIds = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="automation-row-"]')).map(
+      (el) => el.dataset.testid?.replace("automation-row-", ""),
+    );
+    expect(renderedIds).toEqual(["soonest", "later", "idle", "paused"]);
   });
 });

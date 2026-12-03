@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
+import { Dialog } from "@/ui/Dialog";
 import * as ipc from "@/platform/ipc";
 import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
@@ -338,6 +341,29 @@ describe("quitting from outside the window", () => {
       expect(document.body.hasAttribute("inert")).toBe(false);
       expect(resumeKeys).toHaveBeenCalledOnce();
       expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a dialog left open from acting on Enter while the window waits", async () => {
+      const onDelete = vi.fn();
+      const dialog = render(
+        createElement(Dialog, {
+          open: true,
+          onClose: () => {},
+          title: "Delete",
+          buttons: [{ label: "Delete", role: "default", onClick: onDelete }],
+          children: "Delete the selected files?",
+        }),
+      );
+      waitAt(async () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        return false;
+      });
+      await close({});
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      dialog.unmount();
+      expect(frozenWhileWaiting).toBe(true);
+      // Only the Enter pressed after the batch was cancelled reaches the dialog.
+      expect(onDelete).toHaveBeenCalledOnce();
     });
   });
 

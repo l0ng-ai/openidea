@@ -55,6 +55,7 @@
   width: calc(var(--worktree-name-width) + var(--space-4) * 2);
   max-width: 35%;
   min-width: 0;
+  padding-inline-end: var(--space-4);
 }
 
 .name > svg {
@@ -65,12 +66,21 @@
   flex: none;
   width: calc(var(--worktree-branch-width) + var(--space-4) * 2);
   max-width: 30%;
+  padding-inline-end: var(--space-4);
   color: var(--fg-muted);
 }
 
 .path {
   flex: 1 1 0;
   color: var(--fg-muted);
+}
+
+/* When any row has an open review, keep path to a fixed column so review titles line up. */
+.hasReviews .path {
+  flex: 0 1 auto;
+  width: calc(var(--worktree-path-width) + var(--space-4) * 2);
+  max-width: 35%;
+  padding-inline-end: var(--space-4);
 }
 
 .truncated {
@@ -92,8 +102,13 @@
 
 .review {
   display: flex;
+  flex: 1 1 0;
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
   color: var(--fg-secondary);
+}
+
+.review > svg {
+  flex: none;
 }
