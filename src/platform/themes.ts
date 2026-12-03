@@ -147,6 +147,7 @@ export function baseTheme(id: ThemeChoiceId, fallback: BuiltinThemeId = "light")
 
 // --- file icon themes (plugins) -------------------------------------------------
 
+/** A pack of patterns the user turns on or off. Groups a choice turns on are left out: the choice owns them. */
 export interface IconThemePack {
   id: string;
   name: string;
@@ -178,6 +179,9 @@ export type IconThemeSettingOption =
   | "iconSize"
   | "rowHeight";
 
+/** How a `choice` item is drawn: a dropdown (the default), radio buttons or a segmented control. */
+export type IconThemeChoicePresentation = "select" | "radio" | "segmented";
+
 export interface IconThemeSettingItem {
   option: IconThemeSettingOption;
   label?: string | null;
@@ -185,6 +189,7 @@ export interface IconThemeSettingItem {
   invert?: boolean;
   choice?: string | null;
   columns?: number | null;
+  presentation?: IconThemeChoicePresentation | null;
   default?: number | string | null;
 }
 

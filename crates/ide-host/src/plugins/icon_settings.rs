@@ -9,6 +9,14 @@ const MAX_COLUMNS: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) enum Presentation {
+    Select,
+    Radio,
+    Segmented,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) enum SettingOption {
     HideFiles,
     HideFolders,
@@ -47,6 +55,9 @@ pub(super) struct SettingItem {
     choice: Option<String>,
     #[serde(default)]
     columns: Option<u8>,
+    /// How a `choice` item is drawn: a dropdown (`select`, the default), radio buttons or a segmented control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presentation: Option<Presentation>,
     #[serde(default)]
     default: Option<SettingDefault>,
 }
@@ -126,6 +137,9 @@ impl SettingItem {
         {
             return Err(format!("settings: columns are 1 to {MAX_COLUMNS}, for groups only"));
         }
+        if self.presentation.is_some() && self.option != SettingOption::Choice {
+            return Err("settings: presentation is only for choice items".into());
+        }
         match (self.option, &self.choice) {
             (SettingOption::Choice, Some(id)) if !ext.choices.iter().any(|c| &c.id == id) => {
                 return Err(format!("settings: unknown choice {id:?}"));
@@ -170,6 +184,8 @@ pub(super) fn validate(sections: &[SettingsSection], ext: &Extensions) -> Result
 }
 
 pub(super) fn summary(sections: &[SettingsSection], ext: &Extensions) -> serde_json::Value {
+    let owned = ext.owned_groups();
+    let groups: Vec<_> = ext.groups.iter().filter(|g| !owned.contains(g.id.as_str())).collect();
     let choices: Vec<ChoiceSummary> = ext
         .choices
         .iter()
@@ -185,7 +201,7 @@ pub(super) fn summary(sections: &[SettingsSection], ext: &Extensions) -> serde_j
         })
         .collect();
     serde_json::json!({
-        "groups": ext.groups,
+        "groups": groups,
         "choices": choices,
         "accent": ext.accent,
         "settings": sections,
