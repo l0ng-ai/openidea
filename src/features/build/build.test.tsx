@@ -127,6 +127,14 @@ class FakeBackend implements BuildBackend {
       this.fail = reject;
     });
   }
+  dotnetFormat(file: string, verify: boolean, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: verify ? "formatVerify" : "format", file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
   cancel(request: number) {
     this.cancelled.push(request);
   }
@@ -188,6 +196,45 @@ describe("build feature", () => {
     setContext("build.maven", false);
     setContext("build.gradle", false);
     clearContext("editorPath");
+  });
+
+  it("shows dotnet format in the Build window, reruns it and publishes no build completion", async () => {
+    const completed = vi.fn();
+    const off = onBuildCompleted(completed);
+    try {
+      void executeAction("build.dotnetFormat", { file: "/p/App.sln", verify: true });
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toEqual({ kind: "formatVerify", file: "/p/App.sln", clear: [] });
+      await act(async () => {
+        fake.resolve(result([err("/p/A.cs", 0, "Fix whitespace formatting.")], false));
+      });
+      expect(notes.at(-1)).toMatchObject({ title: "dotnet format failed", level: "error" });
+      expect(openFile).toHaveBeenCalledWith("/p/A.cs", expect.anything());
+
+      void rerunBuild();
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toMatchObject({ kind: "formatVerify", file: "/p/App.sln", clear: ["/p/A.cs"] });
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      expect(notes.at(-1)).toMatchObject({ title: "dotnet format completed", level: "info" });
+      expect(completed).not.toHaveBeenCalled();
+
+      // A later ordinary build is not rerun as a format.
+      void startBuild("build");
+      await act(async () => {});
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+      void rerunBuild();
+      await act(async () => {});
+      expect(fake.calls.at(-1)).toMatchObject({ kind: "build" });
+      await act(async () => {
+        fake.resolve(result([], true));
+      });
+    } finally {
+      off();
+    }
   });
 
   it("shows the CMake hammer and builds the selected target through the shared action", async () => {

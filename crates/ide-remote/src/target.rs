@@ -131,6 +131,10 @@ pub fn argv_command(config: &RunConfig, target: &RunTarget, root: &Path, remote_
 /// starts under debugpy and waits for the debugger.
 pub const DEBUG_PARAM: &str = "targetDebug";
 
+/// With [`DEBUG_PARAM`], for a PHP run in a container: the port on this machine where the
+/// debugger already listens for Xdebug.
+pub const XDEBUG_PORT_PARAM: &str = "targetDebugPort";
+
 /// `command` (an SSH target's) under the debug bootstrap at `bootstrap`: debugpy listens on the
 /// host's loopback `port`, which the IDE reaches through an SSH forward. `debugpy_lib` is the
 /// IDE's uploaded copy, for an interpreter without debugpy.

@@ -16,7 +16,7 @@ import styles from "./common.module.css";
 const DiffEditor = lazyComponent(() => import("./DiffEditor").then((module) => module.DiffEditor));
 
 function showChangeDiff(diff: DiffData) {
-  showDiffWindow(diff, () =>
+  void showDiffWindow(diff, () =>
     openDialog((close) => (
       <Dialog open title={diffTitle(diff)} width={960} onClose={close} className={styles.rebaseDialog} resizable="both">
         <DiffEditor input={diffInput(diff)} />
