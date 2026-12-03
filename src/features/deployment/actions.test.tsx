@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
 import type { SyncEntry } from "@/platform/ipc";
+import { hasIcon } from "@/ui/icons";
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as { id: string; run: (context: { arg: string[] }) => unknown }[],
+  actions: [] as { id: string; icon?: string; hidden?: boolean; run: (context: { arg: string[] }) => unknown }[],
   servers: [] as DeploymentServerValid[],
   groups: [] as { id: string; name: string; servers: string[] }[],
   defaultServer: "one",
@@ -355,5 +356,42 @@ describe("Compare with Deployed Version", () => {
     await compare("deployment.compareWith");
     expect(mocks.compare).not.toHaveBeenCalled();
     expect(mocks.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe("toolbar customization eligibility", () => {
+  const byId = (id: string) => mocks.actions.find((action) => action.id === id);
+
+  it.each([
+    ["deployment.uploadToDefault", "export"],
+    ["deployment.uploadTo", "export"],
+    ["deployment.downloadFromDefault", "download"],
+    ["deployment.downloadFrom", "download"],
+    ["deployment.compareWithDefault", "diff"],
+    ["deployment.compareWith", "diff"],
+    ["deployment.syncWith", "refresh"],
+    ["deployment.syncWithDefault", "refresh"],
+  ])("exposes %s with a valid icon (%s) for Customize Main Toolbar", (id, icon) => {
+    const action = byId(id);
+    expect(action).toBeDefined();
+    expect(action?.hidden).toBeFalsy();
+    expect(action?.icon).toBe(icon);
+    expect(hasIcon(action!.icon!)).toBe(true);
+  });
+
+  it("keeps internal actions hidden and Automatic Upload iconless", () => {
+    for (const id of [
+      "deployment.uploadLocalInto",
+      "deployment.uploadFiles",
+      "deployment.uploadFolder",
+      "deployment.downloadRemoteInto",
+    ]) {
+      expect(byId(id)?.hidden).toBe(true);
+    }
+    expect(byId("deployment.toggleAutoUpload")?.icon).toBeUndefined();
+    expect(byId("deployment.deleteFromServer")?.icon).toBe("trash");
+    expect(byId("deployment.browseRemoteHost")?.icon).toBe("web");
+    expect(byId("deployment.openInBrowser")?.icon).toBe("web");
+    expect(byId("deployment.configure")?.icon).toBe("settings");
   });
 });
