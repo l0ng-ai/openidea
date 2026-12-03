@@ -20,6 +20,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import styles from "../GitLog.module.css";
+import { useDiffSource } from "../diffSource";
 import { reachableFrom } from "../graph";
 import { LogIdContext } from "../logContext";
 import { loadLogDetails } from "../logDetails";
@@ -27,6 +28,7 @@ import { useLogOptions } from "../logOptions";
 import { presentLogGraph } from "../logPresentation";
 import { survivingRowShift } from "../logScrollAnchor";
 import { nextSpeedMatch } from "../logSearch";
+import { changesDiffData, showChangesDiff, useLogChanges } from "../logChanges";
 import {
   PAGE,
   extendCommitSelection,
@@ -240,6 +242,24 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
   const selectedSet = useMemo(() => new Set(selection), [selection]);
   const revealTick = useGitLog((s) => s.revealTick);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Show Diff with focus in the list diffs the selected commit's changes (#7810): the changes
+  // pane's file selection when it has one, else the commit's first file with every file in the
+  // chain (F7). A file-history list keeps its own diff: its context routes Show Diff to the
+  // target file's history (vcsLogRevisionFocus).
+  const commitListDiff = useMemo(
+    () => ({
+      diff: () => {
+        const changes = useLogChanges.getState();
+        return changesDiffData(changes.selected.length ? changes.selected : changes.all, changes.all);
+      },
+      show: () => {
+        const changes = useLogChanges.getState();
+        void showChangesDiff(changes.selected.length ? changes.selected : changes.all, false, changes.all);
+      },
+    }),
+    [],
+  );
+  useDiffSource(scrollRef, fileHistoryTarget ? null : commitListDiff);
   // While a speed search is active, F3 moves between its matches instead of toggling a bookmark.
   const speedSearchRef = useRef(speedSearch);
   speedSearchRef.current = speedSearch;
