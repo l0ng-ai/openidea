@@ -143,9 +143,15 @@ export function installDraftRevision(): () => void {
   };
 }
 
-interface PlannedCommit extends CommitPlan {
+export interface PlannedCommit extends CommitPlan {
   repositories: Array<string | null>;
   stagedRepositorySelection: boolean;
+  /** Nothing is checked and a merge is in progress: the commit takes the merge as the index holds it. */
+  concludesMerge: boolean;
+}
+
+export function mergeInProgress(repo: string | null): boolean {
+  return repo !== null && useVcs.getState().operations[repo] === "merge";
 }
 
 /**
@@ -177,7 +183,7 @@ export function commitTargetsGit(): boolean {
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
-  const { checks: overrides, groupByRepo, excludedStagedRepos } = useCommit.getState();
+  const { amend, checks: overrides, groupByRepo, excludedStagedRepos } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
@@ -187,14 +193,18 @@ export function currentPlan(): PlannedCommit {
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
       ? []
       : commitRepos(plan.included, roots, currentRepo());
+  const concludesMerge = !plan.included.length && !amend && repositories.some(mergeInProgress);
   return {
     ...plan,
+    // Excluded files are committed as HEAD has them: the merge would be recorded without its changes.
+    exclude: concludesMerge ? [] : plan.exclude,
     // A root of another system commits only the files checked in it: with none, it is no target
     // (Subversion has no staging area or Amend to commit without files).
     repositories: repositories.filter(
       (repo) => vcsKindOf(repo) === "git" || plan.included.some((f) => rootOf(f.path, roots) === repo),
     ),
     stagedRepositorySelection: scope !== null,
+    concludesMerge,
   };
 }
 
@@ -203,7 +213,9 @@ export function currentPlan(): PlannedCommit {
  * text on disk (saved just before). A file whose blocks are all included again (e.g. it
  * was edited since) is committed whole.
  */
-async function partialCommitFiles(paths: readonly string[]): Promise<{ files: PartialCommitFile[]; whole: string[] }> {
+export async function partialCommitFiles(
+  paths: readonly string[],
+): Promise<{ files: PartialCommitFile[]; whole: string[] }> {
   const files: PartialCommitFile[] = [];
   const whole: string[] = [];
   const { excludedHunks, excludedHunkLines } = useCommit.getState();
@@ -314,7 +326,7 @@ async function pendingChanges(): Promise<CommitChanges | null> {
   if (!useVcs.getState().root) return null;
   const rev = revision;
   const plan = currentPlan();
-  if (!plan.included.length) return { revision: rev, roots: [], patch: "" };
+  if (!plan.included.length && !plan.concludesMerge) return { revision: rev, roots: [], patch: "" };
   const selection = await selectionOf(plan);
   const patches = (
     await Promise.all(

@@ -116,7 +116,10 @@ fn solution_paths_support_windows_separators_folders_and_entities() {
         [PathBuf::from("src/App/App.csproj"), PathBuf::from("../other/Other.csproj")]
     );
     let slnx = r#"<Solution><Folder Name="/src/"><Project Path="src\A&amp;B\App.csproj" /></Folder><Project Path="other.vbproj" /></Solution>"#;
-    assert_eq!(solution_projects(slnx, true), [PathBuf::from("src/A&B/App.csproj")]);
+    assert_eq!(solution_projects(slnx, true), [PathBuf::from("src/A&B/App.csproj"), PathBuf::from("other.vbproj")]);
+    // F# and Visual Basic projects next to C#; other project kinds are left out.
+    let mixed = "Project(\"{cs}\") = \"A\", \"A\\A.csproj\", \"{1}\"\nEndProject\nProject(\"{fs}\") = \"B\", \"B\\B.FSPROJ\", \"{2}\"\nEndProject\nProject(\"{vb}\") = \"C\", \"C\\C.vbproj\", \"{3}\"\nEndProject\nProject(\"{cpp}\") = \"D\", \"D\\D.vcxproj\", \"{4}\"";
+    assert_eq!(solution_projects(mixed, false), ["A/A.csproj", "B/B.FSPROJ", "C/C.vbproj"].map(PathBuf::from));
     assert!(solution_projects("<Solution><Project", true).is_empty());
 }
 
@@ -190,4 +193,94 @@ fn an_xunit_v3_testing_platform_project_gets_a_test_configuration() {
     assert!(configs[0].is_test);
     assert_eq!(configs[0].extras.params["project"], "tests/App.Tests/App.Tests.csproj");
     assert_eq!(configs[0].args, ["test", "tests/App.Tests/App.Tests.csproj", "--framework", "net11.0"]);
+}
+
+/// The project files `dotnet new` writes for F# and Visual Basic (SDK 11), by kind.
+fn templates(lang: &str) -> [(&'static str, String, bool, bool); 5] {
+    let exe = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"#;
+    let winexe = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>WinExe</OutputType><TargetFrameworks>net11.0;net10.0</TargetFrameworks></PropertyGroup></Project>"#;
+    let library = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"#;
+    let web = r#"<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"#;
+    let test = format!(
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net11.0</TargetFramework><IsPackable>false</IsPackable></PropertyGroup><ItemGroup><Compile Include="{lang}"/></ItemGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1"/><PackageReference Include="xunit" Version="2.9.3"/></ItemGroup></Project>"#
+    );
+    [
+        ("Exe", exe.into(), true, false),
+        ("WinExe", winexe.into(), true, false),
+        ("Library", library.into(), false, false),
+        ("Web", web.into(), true, false),
+        ("Test", test, false, true),
+    ]
+}
+
+#[test]
+fn fsharp_and_vb_projects_follow_the_csharp_rules() {
+    for ext in ["fsproj", "vbproj"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (kind, xml, _, _) in templates(ext) {
+            write(root, &format!("{kind}/{kind}.{ext}"), &xml);
+        }
+        // Not a project file.
+        write(root, &format!("Exe/Exe.{ext}.user"), "<Project/>");
+        let configs = detect(root);
+        for (kind, _, run, test) in templates(ext) {
+            let own: Vec<_> =
+                configs.iter().filter(|c| c.extras.params["project"] == format!("{kind}/{kind}.{ext}")).collect();
+            assert_eq!(own.len(), usize::from(run || test), "{ext} {kind}");
+            for c in own {
+                assert_eq!(c.kind, if test { "dotnet-test" } else { "dotnet" }, "{ext} {kind}");
+                assert_eq!(c.debug_adapter.is_some(), run, "{ext} {kind}");
+            }
+        }
+        let multi = configs.iter().find(|c| c.name == "WinExe (.NET Project)").unwrap();
+        assert_eq!(multi.extras.params["frameworks"], "net11.0;net10.0");
+        assert_eq!(multi.args[3..5], ["--framework", "net11.0"]);
+    }
+}
+
+#[test]
+fn launch_profiles_are_read_where_dotnet_run_reads_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let exe = templates("x")[0].1.clone();
+    for (project, folder) in [("f/F.fsproj", "f/Properties"), ("v/V.vbproj", "v/My Project")] {
+        write(root, project, &exe);
+        write(root, &format!("{folder}/launchSettings.json"), PROFILES);
+    }
+    // `dotnet run` ignores a Visual Basic project's `Properties` folder.
+    write(root, "w/W.vbproj", &exe);
+    write(root, "w/Properties/launchSettings.json", PROFILES);
+    let configs = detect(root);
+    let names: Vec<_> = configs.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names.iter().filter(|n| !n.starts_with("W")).count(), 6, "the default and two profiles each: {names:?}");
+    assert_eq!(names.iter().filter(|n| n.starts_with("W")).count(), 1, "{names:?}");
+    for project in ["f/F.fsproj", "v/V.vbproj"] {
+        let config = configs
+            .iter()
+            .find(|c| c.extras.params["project"] == project && c.extras.params["launchProfile"] == "http")
+            .unwrap();
+        let resolved = resolve(root, config.clone()).unwrap();
+        assert_eq!(resolved.env["DEMO"], "profile", "{project}");
+    }
+}
+
+#[test]
+fn mixed_solutions_with_spaces_and_non_ascii_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("open");
+    let exe = templates("x")[0].1.clone();
+    for project in ["我的 应用/应用.fsproj", "Ünï code/Vb App.vbproj", "cs/Cs.csproj"] {
+        write(temp.path(), &format!("outside/{project}"), &exe);
+    }
+    write(
+        &root,
+        "all.slnx",
+        r#"<Solution><Folder Name="/src/"><Project Path="../outside/我的 应用/应用.fsproj"/></Folder><Project Path="..\outside\cs\Cs.csproj"/></Solution>"#,
+    );
+    write(&root, "vb.sln", "Project(\"{vb}\") = \"Vb App\", \"..\\outside\\Ünï code\\Vb App.vbproj\", \"{1}\"");
+    let configs = detect(&root);
+    let mut names: Vec<_> = configs.iter().map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Cs (.NET Project)", "Vb App (.NET Project)", "应用 (.NET Project)"]);
 }
