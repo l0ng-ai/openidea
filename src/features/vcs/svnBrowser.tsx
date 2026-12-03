@@ -26,6 +26,7 @@ import { notifications } from "@/workbench/contributions";
 import { confirmDialog, openDialog, promptText } from "./dialogs";
 import { formatSize, formatTime } from "./model";
 import { errorMessage, logConsole, runOp } from "./ops";
+import clsx from "clsx";
 import commonStyles from "./common.module.css";
 import styles from "./svn.module.css";
 
@@ -873,7 +874,7 @@ export function SvnExportDialog({
       width={540}
     >
       <div className={commonStyles.form}>
-        <div className={commonStyles.inlinePrompt}>
+        <div className={clsx(commonStyles.inlinePrompt, styles.fieldRows)}>
           <span className={commonStyles.fieldLabel}>
             <T>From URL / Path</T>
           </span>
@@ -891,8 +892,6 @@ export function SvnExportDialog({
               <T>Browse…</T>
             </Button>
           </div>
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>To directory</T>
           </span>
@@ -910,8 +909,6 @@ export function SvnExportDialog({
               <T>Browse…</T>
             </Button>
           </div>
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Revision</T>
           </span>
@@ -923,8 +920,6 @@ export function SvnExportDialog({
             onChange={(e) => setRevision(e.target.value)}
             placeholder="HEAD"
           />
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Depth</T>
           </span>
