@@ -3547,6 +3547,7 @@
   "Search for references": "搜索引用",
   "Search frames": "搜索帧",
   "Search in comments and strings": "在注释和字符串中搜索",
+  "Non-code usages": "非代码用法",
   "Search packages": "搜索软件包",
   "Search plugins": "搜索插件",
   "Search installed plugins": "搜索已安装的插件",

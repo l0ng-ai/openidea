@@ -715,6 +715,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
   const root = useProject((s) => s.project?.root ?? "");
   const { summary } = popup;
   const [initialSize] = useState(loadPreviewSize);
+  const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set<number>());
   return (
     <Dialog
       open
@@ -736,7 +737,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onConfirm();
+            popup.onConfirm(excluded);
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -805,6 +806,41 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
             );
           })}
         </ul>
+      )}
+      {popup.textMatches && (
+        <>
+          <div className={styles.previewSummary}>
+            <T>Non-code usages</T>
+          </div>
+          <ul className={clsx(styles.previewMatches, popup.renameThemeClasses)} aria-label={tx("Non-code usages")}>
+            {popup.textMatches.map((m, i) => (
+              <li key={`${m.path}:${m.line}:${m.from}`} className={styles.previewRow}>
+                <Checkbox
+                  className={styles.previewMatchRow}
+                  checked={!excluded.has(i)}
+                  onChange={(on) => {
+                    const next = new Set(excluded);
+                    if (on) next.delete(i);
+                    else next.add(i);
+                    setExcluded(next);
+                  }}
+                  label={
+                    <>
+                      <span className={styles.previewLocation} title={relativePath(root, m.path)}>
+                        {basename(m.path)}:{m.line + 1}
+                      </span>
+                      <span className={styles.previewCode}>
+                        {m.text.slice(0, m.from).trimStart()}
+                        <mark className={styles.previewMatch}>{m.text.slice(m.from, m.to)}</mark>
+                        {m.text.slice(m.to)}
+                      </span>
+                    </>
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </Dialog>
   );

@@ -12,7 +12,9 @@ const cmd = {
   lspPrepareRename: vi.fn(() => ok({ start: { line: 0, col: 0 }, end: { line: 0, col: 1 } })),
   lspRename: vi.fn(() => ok({ edit: server, incomplete: null })),
   lspDocumentHighlights: vi.fn(() => ok([])),
-  refactorPythonMentionEdits: vi.fn(() => ok(withMentions)),
+  refactorPythonMentionEdits: vi.fn(() =>
+    ok({ edit: withMentions, mentions: [{ path: "/p/a.py", range: at(1).range, line: "# a" }] }),
+  ),
   applyWorkspaceEdit: vi.fn(() => ok(null)),
 };
 
@@ -64,6 +66,16 @@ describe("Search in comments and strings", () => {
     expect(cmd.refactorPythonMentionEdits).toHaveBeenCalledWith(expect.anything(), "a", "b", server);
     expect(cmd.applyWorkspaceEdit).not.toHaveBeenCalled();
     expect(useLspPopup.getState().popup).toMatchObject({ kind: "preview", summary: { occurrences: 2 } });
+  });
+
+  it("shows each match and leaves out the unchecked ones", async () => {
+    options.setSearchInComments(true);
+    await rename("/p/a.py");
+    const popup = useLspPopup.getState().popup;
+    if (popup?.kind !== "preview") throw new Error("no preview");
+    expect(popup.textMatches).toEqual([{ path: "/p/a.py", line: 1, text: "# a", from: 0, to: 1 }]);
+    popup.onConfirm(new Set([0]));
+    await vi.waitFor(() => expect(cmd.applyWorkspaceEdit).toHaveBeenCalledWith(server));
   });
 
   it("leaves other languages alone when on", async () => {

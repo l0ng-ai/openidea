@@ -1881,7 +1881,7 @@ export const commands = {
 	 *  `old_name` to the server's rename `edit`, so they preview, apply and undo with it. A local
 	 *  symbol or parameter is searched in its function, anything else in the project's Python files.
 	 */
-	refactorPythonMentionEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<WorkspaceEdit, IdeError>(__TAURI_INVOKE("refactor_python_mention_edits", { request, oldName, newName, edit })),
+	refactorPythonMentionEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<PythonMentionEdits, IdeError>(__TAURI_INVOKE("refactor_python_mention_edits", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
@@ -15042,6 +15042,20 @@ export type PythonFacts = {
 export type PythonImportCandidate = {
 	module: string,
 	name: string | null,
+};
+
+/**  A comment or string match added to a rename, with its line for the preview. */
+export type PythonMention = {
+	path: IpcPath,
+	range: Range,
+	line: string,
+};
+
+export type PythonMentionEdits = {
+	/**  The server's edit with the mentions merged in. */
+	edit: WorkspaceEdit,
+	/**  What was merged in, so the preview can show and drop each one. */
+	mentions: PythonMention[],
 };
 
 /**  A method definition the inspections can reason about. */

@@ -1,5 +1,6 @@
 //! Python 重命名的 "Search in comments and strings"：注释和字符串里的整词匹配，
-//! 以及局部符号（参数、局部变量）只在所在函数内查找。
+//! 以及局部符号（参数、局部变量）只在所在函数内查找。紧邻中日文字符的名字（`调用load_user函数`）
+//! 不算整词，与按标识符字符分词一致。
 
 use super::lines::LineIndex;
 use crate::{LanguageId, Syntax};
@@ -9,8 +10,8 @@ use tree_sitter::Node;
 impl Syntax {
     /// Whole-word, case-sensitive occurrences of `name` in the comments and string literals of a
     /// Python `text`; f-string interpolations are code and are left to the language server.
-    /// With `within`, only those inside it.
-    pub fn python_mentions(&self, text: &str, name: &str, within: Option<Range>) -> Vec<Range> {
+    /// With `within` not empty, only those inside one of them.
+    pub fn python_mentions(&self, text: &str, name: &str, within: &[Range]) -> Vec<Range> {
         self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
             let idx = LineIndex::new(text);
             let mut out = Vec::new();
@@ -23,7 +24,13 @@ impl Syntax {
                     .filter(|c| c.kind() == "escape_sequence")
                     .map(|c| (c.start_byte(), c.end_byte()))
                     .collect();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
+                // 组合符号（NFD 的 `é`）是单词的一部分。
+                let word = |c: char| {
+                    c.is_alphanumeric()
+                        || c == '_'
+                        || matches!(c, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}'
+                            | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+                };
                 for (at, _) in text[node.start_byte()..node.end_byte()].match_indices(name) {
                     let (start, end) = (node.start_byte() + at, node.start_byte() + at + name.len());
                     // `"\n" + name`：转义序列算分隔符，落在转义序列里面的匹配不算。
@@ -36,7 +43,7 @@ impl Syntax {
                         continue;
                     }
                     let range = Range::new(idx.pos(start), idx.pos(end));
-                    if within.is_none_or(|w| w.start <= range.start && range.end <= w.end) {
+                    if within.is_empty() || within.iter().any(|w| w.start <= range.start && range.end <= w.end) {
                         out.push(range);
                     }
                 }
@@ -46,26 +53,30 @@ impl Syntax {
         .unwrap_or_default()
     }
 
-    /// The function (or lambda) a renamed symbol is local to, judging by the rename's `edits` of
-    /// this `text`; `None` when it is visible outside one. `only_file`: no other file is edited.
-    /// A parameter belongs to its function even when callers name it as a keyword elsewhere.
-    pub fn python_rename_scope(&self, text: &str, name: &str, edits: &[Range], only_file: bool) -> Option<Range> {
+    /// The functions (or lambdas) a renamed symbol is local to, judging by the rename's `edits`
+    /// of this `text`; empty when it is visible outside one. `only_file`: no other file is edited.
+    /// A parameter belongs to its function even when callers name it as a keyword elsewhere; a
+    /// method's parameter renamed with its overrides belongs to each of them.
+    pub fn python_rename_scope(&self, text: &str, name: &str, edits: &[Range], only_file: bool) -> Vec<Range> {
         self.analyze(&LanguageId::new("python"), text, |_, tree, text| {
             let idx = LineIndex::new(text);
             let mut nodes = Vec::new();
             let mut global = false;
             walk(tree.root_node(), &mut |node| {
                 if node.kind() == "identifier" && text[node.start_byte()..node.end_byte()] == *name {
-                    global |= node.parent().is_some_and(|p| p.kind() == "global_statement");
                     let start = idx.pos(node.start_byte());
                     if edits.iter().any(|e| e.start == start) {
+                        // 只有服务器一起改了的 `global v` 才说明改的是模块级变量。
+                        global |= node.parent().is_some_and(|p| p.kind() == "global_statement");
                         nodes.push(node);
                     }
                 }
             });
             let range = |f: Node| Range::new(idx.pos(f.start_byte()), idx.pos(f.end_byte()));
-            if let Some(f) = nodes.iter().find(|n| is_parameter(**n)).and_then(|n| enclosing_function(*n)) {
-                return Some(range(f));
+            let owners: Vec<Range> =
+                nodes.iter().filter(|n| is_parameter(**n)).filter_map(|n| enclosing_function(*n)).map(range).collect();
+            if !owners.is_empty() {
+                return Some(owners);
             }
             // 属性（`self.x`）在函数外可见；`global x` 指向模块级变量。
             if !only_file || global || nodes.len() != edits.len() || nodes.iter().any(|n| is_attribute(*n)) {
@@ -79,12 +90,13 @@ impl Syntax {
                         && f.child_by_field_name("name") != Some(*n)
                 };
                 if nodes.iter().all(inside) {
-                    return Some(range(f));
+                    return Some(vec![range(f)]);
                 }
                 scope = enclosing_function(f);
             }
             None
         })
+        .unwrap_or_default()
     }
 }
 
@@ -131,7 +143,7 @@ mod tests {
     use ide_core::Pos;
 
     /// 匹配处用 `[[…]]` 标出。
-    fn marked(text: &str, name: &str, within: Option<Range>) -> String {
+    fn marked(text: &str, name: &str, within: &[Range]) -> String {
         let mut lines: Vec<Vec<u16>> = text.split('\n').map(|l| l.encode_utf16().collect()).collect();
         for r in Syntax::new().python_mentions(text, name, within).into_iter().rev() {
             let line = &mut lines[r.start.line as usize];
@@ -143,7 +155,7 @@ mod tests {
 
     fn check(name: &str, expected: &str) {
         let text = expected.replace("[[", "").replace("]]", "");
-        assert_eq!(marked(&text, name, None), expected);
+        assert_eq!(marked(&text, name, &[]), expected);
     }
 
     #[test]
@@ -183,7 +195,7 @@ mod tests {
         check("a", "def f(:\n    # [[a]]\n");
         check("a", "a = 1\nprint(a.a)\n");
         let within = Range::new(Pos::new(1, 0), Pos::new(1, 10));
-        assert_eq!(marked("# a\n# a\n# a", "a", Some(within)), "# a\n# [[a]]\n# a");
+        assert_eq!(marked("# a\n# a\n# a", "a", &[within]), "# a\n# [[a]]\n# a");
     }
 
     /// `^` 标出服务器改名的位置。
@@ -201,7 +213,7 @@ mod tests {
             text.push_str(&out);
             text.push('\n');
         }
-        Syntax::new().python_rename_scope(&text, name, &edits, only_file).map(|r| r.start.line)
+        Syntax::new().python_rename_scope(&text, name, &edits, only_file).first().map(|r| r.start.line)
     }
 
     #[test]
@@ -217,11 +229,23 @@ mod tests {
     }
 
     #[test]
+    fn review_repros() {
+        // #5：别处的 `global v` 不影响无关的局部变量。
+        assert_eq!(scope("def f():\n    ^v = 1\n    return ^v\ndef g():\n    global v\n", "v", true), Some(0));
+        // #6：参数在多个函数里一起改名时每个函数都算。
+        let two = "def f(v):\n    pass\ndef g(v):\n    pass\n";
+        let edit = |line| Range::new(Pos::new(line, 6), Pos::new(line, 7));
+        assert_eq!(Syntax::new().python_rename_scope(two, "v", &[edit(0), edit(2)], true).len(), 2);
+        // NFD 的 café 不是 cafe。
+        check("cafe", "# cafe\u{301} [[cafe]]\n");
+    }
+
+    #[test]
     fn module_level_names_attributes_and_globals_are_project_wide() {
         assert_eq!(scope("def ^f():\n    ^f()\n", "f", true), None);
         assert_eq!(scope("^v = 1\ndef f():\n    return ^v\n", "v", true), None);
         assert_eq!(scope("def f(self):\n    self.^v = 1\n", "v", true), None);
-        assert_eq!(scope("def f():\n    global v\n    ^v = 1\n", "v", true), None);
+        assert_eq!(scope("def f():\n    global ^v\n    ^v = 1\n", "v", true), None);
         assert_eq!(scope("def f():\n    ^v()\n", "v", false), None);
         assert_eq!(scope("class C:\n    def ^m(self):\n        pass\n", "m", true), None);
         // 参数默认值不是参数名。

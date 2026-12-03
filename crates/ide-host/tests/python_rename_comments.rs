@@ -60,7 +60,8 @@ async fn rename(host: &Host, doc: ide_core::DocId, pos: Pos, old: &str, new: &st
                 renamed.edit,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .edit;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
@@ -138,4 +139,34 @@ async fn python_rename_searches_comments_and_strings() {
     ops::lsp::undo_workspace_edit(&host, "main", undo(&events).unwrap()).await.unwrap();
     assert_eq!(ops::doc::doc_snapshot(&host, "main", doc.id).await.unwrap().text, LIB);
     assert_eq!(read(&closed), "\u{feff}# load_user\r\nload_user = 1\r\n");
+
+    // 从另一个文件的关键字实参改参数名：注释在定义它的函数里改，调用方的不改。
+    let (base, caller) = (root.join("base.py"), root.join("caller.py"));
+    std::fs::write(&base, "class Base:\n    def run(self, speed):\n        return speed  # base speed\n").unwrap();
+    let call = "from base import Base\n\n# outside speed\nBase().run(speed=1)\n";
+    std::fs::write(&caller, call).unwrap();
+    let caller_doc = ops::doc::doc_open(&host, "main", caller.clone()).await.unwrap();
+    let edit = rename(&host, caller_doc.id, at(call, "speed=1"), "speed", "pace", 2).await;
+    ops::lsp::apply_workspace_edit(&host, "main", edit).await.unwrap();
+    assert!(read(&base).contains("return pace  # base pace"), "{}", read(&base));
+    assert!(read(&caller).contains("# outside speed"));
+    ops::lsp::undo_workspace_edit(&host, "main", undo(&events).unwrap()).await.unwrap();
+
+    // 项目内指向项目外文件的符号链接不改。
+    #[cfg(unix)]
+    {
+        let outside = tmp.path().join("outside.py");
+        std::fs::write(&outside, "# load_user\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.py")).unwrap();
+        let edit = rename(&host, doc.id, at(LIB, "load_user(user_id):"), "load_user", "get_user", 2).await;
+        let text = format!("{:?}", edit.files);
+        assert!(!text.contains("outside.py") && !text.contains("link.py"), "{text}");
+    }
+
+    // 预览之后只含注释匹配的文件变了：应用必须失败，不能按旧行列覆盖。
+    let edit = rename(&host, doc.id, at(LIB, "load_user(user_id):"), "load_user", "get_user", 2).await;
+    std::fs::write(&closed, "keep = 'untouched line'\n# load_user\n").unwrap();
+    ops::lsp::apply_workspace_edit(&host, "main", edit).await.unwrap_err();
+    assert_eq!(read(&closed), "keep = 'untouched line'\n# load_user\n");
+    assert_eq!(read(&lib), LIB);
 }

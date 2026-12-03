@@ -12,6 +12,7 @@
  * symbols — is left to the server. Ambiguous cases ask first.
  */
 import type { EditorView } from "@codemirror/view";
+import type { PythonMention } from "@/bindings";
 import {
   commands,
   IpcError,
@@ -287,6 +288,7 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   let renamed;
   let edit;
   let preview;
+  let mentions: PythonMention[] = [];
   const before = view.state.doc;
   try {
     await synchronizeDocumentIndexes(doc.path, "refactor");
@@ -296,12 +298,17 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
     ({ edit } = renamed);
     preview = !!renamed.preview;
     if (searchInCommentsAvailable(doc.path) && searchInComments() && edit.files.length) {
-      const found = summarizeWorkspaceEdit(edit).occurrences;
       const server = edit;
-      edit = await lspRequest(() => commands.refactorPythonMentionEdits(request, oldName, newName, server));
-      if (renameRequest !== request || view.state.doc !== before) return;
+      ({ edit, mentions } = await lspRequest(() =>
+        commands.refactorPythonMentionEdits(request, oldName, newName, server),
+      ));
+      if (renameRequest !== request) return;
+      if (view.state.doc !== before) {
+        showHint(view, "The file changed; rename cancelled", { tone: "warning" });
+        return;
+      }
       // Text matches are guesses: never applied unseen.
-      preview ||= summarizeWorkspaceEdit(edit).occurrences > found;
+      preview ||= mentions.length > 0;
     }
   } catch (e) {
     if (renameRequest !== request) return;
@@ -312,13 +319,22 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   }
   const { incomplete } = renamed;
   const note = incomplete && incompleteNote(incomplete, oldName);
-  await presentRename(view, edit, oldName, newName, note || null, preview, async () => {
-    if (!(await hasSyntaxErrors(doc.doc))) return false;
-    const plan = await syntaxPlan(view, doc, pos);
-    if (!plan || plan.symbol.name !== oldName) return false;
-    await commitSyntaxRename(view, doc, plan, newName);
-    return true;
-  });
+  await presentRename(
+    view,
+    edit,
+    oldName,
+    newName,
+    note || null,
+    preview,
+    async () => {
+      if (!(await hasSyntaxErrors(doc.doc))) return false;
+      const plan = await syntaxPlan(view, doc, pos);
+      if (!plan || plan.symbol.name !== oldName) return false;
+      await commitSyntaxRename(view, doc, plan, newName);
+      return true;
+    },
+    mentions,
+  );
 }
 
 async function finishContributedRename(view: EditorView, own: ContributedRename, oldName: string, newName: string) {
@@ -353,6 +369,7 @@ async function presentRename(
   note: string | null,
   preview: boolean,
   fallback: () => Promise<boolean>,
+  mentions: PythonMention[] = [],
 ) {
   const summary = summarizeWorkspaceEdit(edit);
   if (!summary.files) {
@@ -373,8 +390,40 @@ async function presentRename(
     renameThemeClasses: view.themeClasses,
     ...(note ? { warnings: [note] } : {}),
     confirmLabel: note ? "Rename Anyway" : "Do Refactor",
-    onConfirm: () => void applyEdit(view, edit),
+    ...(mentions.length
+      ? {
+          textMatches: mentions.map((m) => ({
+            path: m.path,
+            line: m.range.start.line,
+            text: m.line,
+            from: m.range.start.col,
+            to: m.range.end.col,
+          })),
+        }
+      : {}),
+    onConfirm: (excluded) =>
+      void applyEdit(
+        view,
+        excluded?.size
+          ? withoutMatches(
+              edit,
+              mentions.filter((_, i) => excluded.has(i)),
+            )
+          : edit,
+      ),
   });
+}
+
+/** `edit` without the replacements at `dropped`; its preconditions stay. */
+function withoutMatches(edit: WorkspaceEdit, dropped: PythonMention[]): WorkspaceEdit {
+  const key = (path: string, at: Pos) => `${path}:${at.line}:${at.col}`;
+  const keys = new Set(dropped.map((m) => key(m.path, m.range.start)));
+  const files = edit.files.flatMap<WorkspaceEdit["files"][number]>((f) => {
+    if (f.kind !== "edit") return [f];
+    const edits = f.edits.filter((e) => !keys.has(key(f.path, e.range.start)));
+    return edits.length ? [{ ...f, edits }] : [];
+  });
+  return { ...edit, files };
 }
 
 // ---------------------------------------------------------------------------
