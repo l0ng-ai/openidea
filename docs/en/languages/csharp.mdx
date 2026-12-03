@@ -18,6 +18,8 @@ With Roslyn, the editor shows inlay hints: parameter names before literals, `new
 
 The server loads the solution or project it finds from these markers. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
 
+With Roslyn, `⌥↵` / `Alt+Enter` on a diagnostic offers **Suppress or configure issues**. Its entries are grouped: suppress the diagnostic, or set its severity (None, Silent, Suggestion, Warning, Error), that of its category or of all analyzers. A severity is written to the nearest `.editorconfig`; without one, the server creates it beside the solution (or the project, when there is none). The change is undoable and the diagnostics update without restarting the server.
+
 When you go to the definition of a library type, the server returns decompiled source. It opens as a read-only document, and so does source-generated code.
 
 `ProjectSettings/ProjectVersion.txt` is there so that Unity projects work too. See [Unity](/en/languages/unity) for using OpenIDEA as Unity's external editor.

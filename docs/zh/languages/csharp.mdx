@@ -18,6 +18,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
 
+使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。
+
 跳转到类库类型的定义时，语言服务器返回反编译后的源码，以只读文档打开；源生成器生成的代码同样以只读方式打开。
 
 `ProjectSettings/ProjectVersion.txt` 这个标记是为 Unity 项目准备的。把 OpenIDEA 设为 Unity 外部编辑器的方法见 [Unity](/zh/languages/unity)。
