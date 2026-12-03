@@ -647,6 +647,14 @@ test("supports SameTask rolling continuity, NeedsInput approval flow, and sideba
   await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(1);
   await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" }).first()).toContainText("#2");
 
+  // Always-visible Manage link on Automations header opens the dashboard without collapsing the group
+  const manageBtn = taskTree.getByTestId("agents-automations-manage");
+  await expect(manageBtn).toBeVisible();
+  await expect(manageBtn).toContainText("Manage");
+  await manageBtn.click();
+  await expect(editor).toBeVisible();
+  await expect(taskTree.locator('[role="treeitem"]', { hasText: "Quiet Clean Sweep" })).toHaveCount(1);
+
   // Switch filter to Show All -> older Quiet Clean Sweep #1 also appears inside Automations
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
@@ -1579,4 +1587,46 @@ test("displays, preserves, and clears agent schedule overrides in Edit dialog, e
   });
 
   await expect(page.getByTestId("automation-provenance-next")).toContainText("Next (by agent):");
+});
+
+test("opens agent configuration surfaces from the collapsed Customizations footer while keeping the gear button 1-click", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const actionsModule = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+    await executeAction("agents.showToolWindow");
+  });
+
+  // Footer starts collapsed by default so task list keeps full height
+  const toggle = page.getByTestId("agents-customizations-toggle");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByTestId("agents-customizations-list")).toHaveCount(0);
+
+  // Expand Customizations footer -> open Skills settings directly
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const list = page.getByTestId("agents-customizations-list");
+  await expect(list).toBeVisible();
+  await list.getByTestId("agents-customization-skills").click();
+  const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(settingsDialog).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(settingsDialog).toHaveCount(0);
+
+  // Open Agent Automations dashboard directly from Customizations footer
+  await list.getByTestId("agents-customization-automations").click();
+  await expect(page.getByTestId("automations-editor")).toBeVisible();
+
+  // Collapse footer and confirm header gear button still opens Settings > Agent Setup in 1 click
+  await toggle.click();
+  await expect(page.getByTestId("agents-customizations-list")).toHaveCount(0);
+  const agentsHeader = page.locator('[data-toolwindow="agents"] header');
+  await agentsHeader.getByRole("button", { name: "Agent Settings", exact: true }).click();
+  await expect(settingsDialog).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Cancel" }).click();
 });

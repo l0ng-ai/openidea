@@ -8,21 +8,40 @@ import { confirm, confirmChecked, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
+import {
+  AGENT_PLUGINS_PAGE,
+  GROUP_DRAG,
+  MCP_PAGE,
+  MEMORY_PAGE,
+  POLICY_PAGE,
+  REGISTRY_PAGE,
+  SESSION_KIND,
+  SKILLS_PAGE,
+  TASK_DRAG,
+} from "./model";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
 import { EMPTY_AUTOMATION_SNAPSHOT, useAutomations } from "./automationsModel";
+import { useMcpCatalog } from "./mcpModel";
+import { EMPTY_MEMORY_CATALOG, useMemoryCatalog } from "./memoryModel";
+import { EMPTY_PLUGIN_CATALOG, usePluginsCatalog } from "./pluginsModel";
+import { useSkillsCatalog } from "./skillsModel";
 import styles from "./Agents.module.css";
 
 const editor = vi.hoisted(() => ({
   active: undefined as EditorInput | undefined,
   listener: undefined as ((input: EditorInput) => void) | undefined,
   tabInput: undefined as ((paneId: string, tabId: string) => EditorInput | null) | undefined,
+  openInput: vi.fn(),
 }));
 
 vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<typeof import("@/workbench/contributions")>()),
+  editorService: () => ({
+    openInput: editor.openInput,
+  }),
   maybeEditorService: () => ({
     activeInput: () => editor.active,
     onActiveInputChange: (listener: typeof editor.listener) => {
@@ -153,7 +172,7 @@ it("removes the redundant Automations header button and opens Agent Settings fro
     const gear = screen.getByRole("button", { name: "Agent Settings" });
     expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
     fireEvent.click(gear);
-    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+    expect(settings).toHaveBeenCalledWith(expect.objectContaining({ arg: REGISTRY_PAGE }));
   } finally {
     unregister();
   }
@@ -1008,5 +1027,124 @@ describe("Agents Automations group", () => {
     expect(farmMenu).toContainEqual(expect.objectContaining({ id: "automation:toggle", label: "Pause Schedule" }));
     const detachedMenu = taskMenu([autoDetached]);
     expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
+
+    // Persistent Manage button on the Automations header opens the Automations dashboard without collapsing the group.
+    editor.openInput.mockClear();
+    const manageBtn = screen.getByTestId("agents-automations-manage");
+    expect(manageBtn).toHaveAttribute("aria-label", "Manage Automations");
+    expect(manageBtn.textContent).toContain("Manage");
+    fireEvent.click(manageBtn);
+    expect(editor.openInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "agent-automations" }));
+    expect(document.querySelector('[data-tree-key="a-farm"]')).toBeTruthy();
+  });
+});
+
+describe("Agents Customizations footer", () => {
+  afterEach(() => {
+    window.localStorage.removeItem("openidea.agents.customizationsOpen");
+    useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
+    usePluginsCatalog.setState({ catalog: EMPTY_PLUGIN_CATALOG, loaded: false });
+    useMcpCatalog.setState({ servers: [], sources: [], loaded: false });
+    useSkillsCatalog.setState({ skills: [], loaded: false });
+    useMemoryCatalog.setState({ catalog: EMPTY_MEMORY_CATALOG, loaded: false });
+  });
+
+  it("starts collapsed by default, expands with live counts and keyboard navigation, and routes each link", () => {
+    const settings = vi.fn();
+    const openAuto = vi.fn();
+    const unregister = registerActions([
+      { id: "file.settings", title: "Settings…", run: settings },
+      { id: "agents.automations", title: "Agent Automations", run: openAuto },
+    ]);
+    try {
+      useProject.setState({
+        settings: { mcpServer: { enabled: true } } as never,
+      });
+      useAgents.setState({
+        providers: [
+          { id: "claude", name: "Claude Code", installed: true } as never,
+          { id: "copilot", name: "GitHub Copilot", installed: true } as never,
+          { id: "codex", name: "Codex", installed: false } as never,
+        ],
+      });
+      useAutomations.setState({
+        loaded: true,
+        snapshot: {
+          ...structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+          automations: [{ id: "a1" } as never, { id: "a2" } as never],
+          host: { ...EMPTY_AUTOMATION_SNAPSHOT.host, activeSchedules: 2 },
+        },
+      });
+      usePluginsCatalog.setState({
+        loaded: true,
+        catalog: { ...EMPTY_PLUGIN_CATALOG, plugins: [{ plugin: { id: "p1" } } as never] },
+      });
+      useMcpCatalog.setState({
+        loaded: true,
+        servers: [{ id: "m1" } as never, { id: "m2" } as never],
+      });
+      useSkillsCatalog.setState({
+        loaded: true,
+        skills: [
+          { skill: { name: "s1" } } as never,
+          { skill: { name: "s2" } } as never,
+          { skill: { name: "s3" } } as never,
+        ],
+      });
+      useMemoryCatalog.setState({
+        loaded: true,
+        catalog: { ...EMPTY_MEMORY_CATALOG, entries: [{ entry: { id: "e1" } } as never] },
+      });
+
+      setup();
+      const toggle = screen.getByTestId("agents-customizations-toggle");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByTestId("agents-customizations-list")).toBeNull();
+
+      // Expand footer -> persists preference and renders counts
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(window.localStorage.getItem("openidea.agents.customizationsOpen")).toBe("true");
+
+      expect(screen.getByTestId("agents-customization-automations").textContent).toContain("2");
+      expect(screen.getByTestId("agents-customization-agents").textContent).toContain("2");
+      expect(screen.getByTestId("agents-customization-plugins").textContent).toContain("1");
+      // 2 configured MCP servers + 1 enabled built-in IDE MCP server = 3
+      expect(screen.getByTestId("agents-customization-mcp").textContent).toContain("3");
+      expect(screen.getByTestId("agents-customization-skills").textContent).toContain("3");
+      expect(screen.getByTestId("agents-customization-memory").textContent).toContain("1");
+
+      // Arrow keyboard navigation moves focus between rows
+      const autoBtn = screen.getByTestId("agents-customization-automations");
+      autoBtn.focus();
+      fireEvent.keyDown(autoBtn, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(screen.getByTestId("agents-customization-agents"));
+      fireEvent.keyDown(document.activeElement!, { key: "End" });
+      expect(document.activeElement).toBe(screen.getByTestId("agents-customization-policy"));
+
+      // Clicking rows routes to their respective settings pages / Automations dashboard
+      fireEvent.click(screen.getByTestId("agents-customization-automations"));
+      expect(openAuto).toHaveBeenCalledOnce();
+      fireEvent.click(screen.getByTestId("agents-customization-agents"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+      fireEvent.click(screen.getByTestId("agents-customization-plugins"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", AGENT_PLUGINS_PAGE);
+      fireEvent.click(screen.getByTestId("agents-customization-mcp"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", MCP_PAGE);
+      fireEvent.click(screen.getByTestId("agents-customization-skills"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", SKILLS_PAGE);
+      fireEvent.click(screen.getByTestId("agents-customization-memory"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", MEMORY_PAGE);
+      fireEvent.click(screen.getByTestId("agents-customization-policy"));
+      expect(actions.executeAction).toHaveBeenCalledWith("file.settings", POLICY_PAGE);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("hides the Customizations footer when a conversation is docked inline", () => {
+    useAgents.setState({ docked: "one" });
+    setup();
+    expect(screen.queryByTestId("agents-customizations")).toBeNull();
   });
 });

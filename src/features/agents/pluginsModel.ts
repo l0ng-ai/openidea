@@ -2,6 +2,7 @@
  * Shared agent-plugins model behind Settings › Agents › Plugins: native harness-owned
  * bundle discovery, marketplace browsing, capability consent, and projection labels.
  */
+import { useEffect } from "react";
 import { create } from "zustand";
 import type {
   AgentMarketplaceBrowseResult,
@@ -12,7 +13,8 @@ import type {
   InstallAgentPluginRequest,
   McpScope,
 } from "@/bindings";
-import { call, commands, isTauri, nextRequestId } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 
 export const EMPTY_PLUGIN_CATALOG: AgentPluginCatalog = {
   plugins: [],
@@ -142,3 +144,36 @@ export const usePluginsCatalog = create<PluginsCatalogState>(() => ({
   catalog: EMPTY_PLUGIN_CATALOG,
   loaded: false,
 }));
+
+let pluginsListenerAttached = false;
+
+export async function refreshPluginsCatalog(backend: PluginsBackend = defaultPluginsBackend): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    const catalog = await backend.list();
+    usePluginsCatalog.setState({ catalog, loaded: true });
+  } catch {
+    /* keep last known catalog when backend is unavailable */
+  }
+}
+
+export function usePluginsCatalogSync(eager: boolean, backend: PluginsBackend = defaultPluginsBackend): void {
+  const root = useProject((s) => s.project?.root);
+  useEffect(() => {
+    if (!isTauri()) return;
+    const onFocus = () => void refreshPluginsCatalog(backend);
+    if (eager) {
+      onFocus();
+      window.addEventListener("focus", onFocus);
+    }
+    if (!pluginsListenerAttached && typeof onIdeEvent === "function") {
+      pluginsListenerAttached = true;
+      onIdeEvent("settingsChanged", (e) => {
+        if (!e.key || e.key.startsWith("agents.plugins")) {
+          void refreshPluginsCatalog(backend);
+        }
+      });
+    }
+    return () => window.removeEventListener("focus", onFocus);
+  }, [eager, root, backend]);
+}

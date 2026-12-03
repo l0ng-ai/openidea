@@ -64,6 +64,7 @@ import { setFocusedTaskList } from "./taskListFocus";
 import { matchTask } from "./taskSearch";
 import { SessionEditor } from "./SessionEditor";
 import { HomeEditor } from "./HomeEditor";
+import { AgentCustomizationsFooter } from "./AgentCustomizations";
 import {
   automatedTaskVisible,
   formatShortTimestamp,
@@ -125,19 +126,19 @@ function GroupRow({
   icon,
   label,
   count,
-  actions,
+  action,
 }: {
   icon?: string;
   label: ReactNode;
   count: number;
-  actions?: ReactNode;
+  action?: ReactNode;
 }) {
   return (
     <span className={styles.row}>
       {icon && <Icon name={icon} size={14} className={styles.groupIcon} />}
       <span className={styles.groupLabel}>{label}</span>
       <span className={styles.count}>{count}</span>
-      {actions && <span className={styles.rowActions}>{actions}</span>}
+      {action}
     </span>
   );
 }
@@ -488,7 +489,7 @@ export function AgentsView() {
     }
     return [];
   };
-  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume" | "external-link", run: () => void) => (
+  const rowButton = (label: string, icon: "pin" | "archive" | "agent-resume", run: () => void) => (
     <button
       type="button"
       className={styles.rowAction}
@@ -655,10 +656,25 @@ export function AgentsView() {
                   icon={n.group.status === "automated" ? "clock" : undefined}
                   label={<T>{n.group.label}</T>}
                   count={n.group.tasks.length}
-                  actions={
-                    n.group.status === "automated"
-                      ? rowButton("Open Automations", "external-link", () => openAutomations())
-                      : undefined
+                  action={
+                    n.group.status === "automated" ? (
+                      <button
+                        type="button"
+                        className={styles.groupLink}
+                        data-testid="agents-automations-manage"
+                        aria-label={tx("Manage Automations")}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openAutomations();
+                        }}
+                      >
+                        <T>Manage</T>
+                        <Icon name="chevron-right" size={11} className={styles.groupLinkChevron} />
+                      </button>
+                    ) : undefined
                   }
                 />
               );
@@ -811,7 +827,12 @@ export function AgentsView() {
             </div>
           </div>
         )}
-        {!inline && taskList}
+        {!inline && (
+          <div className={styles.listPane}>
+            {taskList}
+            <AgentCustomizationsFooter />
+          </div>
+        )}
         {inline && (
           <Popup
             open={historyOpen}
