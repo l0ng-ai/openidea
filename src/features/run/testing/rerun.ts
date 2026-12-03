@@ -14,6 +14,8 @@ import { goTestParts, withoutGoSelection } from "../goArguments";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
 import { cargoRerunArgs, cargoRunOf, isCargoDoctest } from "./cargoRerun";
+import { vitestProject } from "./js";
+import { runnerOf } from "./watch";
 import { dotnetFilter } from "./dotnet";
 import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId } from "./pytest";
@@ -73,16 +75,37 @@ function dotnetArgs(base: string[], filter: string): string[] {
   return [...dropFlag(before, ["--filter"]), "--filter", filter, ...(after ? ["--", ...after] : [])];
 }
 
+/** A file as the runner's argument: Vitest looks for the text, Jest takes a pattern; a script may run either. */
+function jsFileArgs(config: RunConfig, file: string): string[] {
+  if (!/[()[\]{}+*?^$|]/.test(file)) return [file];
+  const runner = [config.command, ...config.args].map(runnerOf).find((r) => r !== null);
+  if (runner === "vitest") return [file];
+  return runner === "jest" ? [escapeRegExp(file)] : [file, escapeRegExp(file)];
+}
+
 function jsArgs(config: RunConfig, paths: string[][]): string[] | null {
   const base = config.args;
   const files = unique(paths.map((p) => p[0]!).filter(Boolean));
-  const names = unique(paths.filter((p) => p.length > 1).map((p) => p.slice(1).join(" ")));
+  const project = vitestProject(paths[0]!);
+  // The runners match suites and test joined by a space. A title with the reporters' own separator
+  // may have been split at it (`js.ts`): the separator is optional between names.
+  const pattern = (names: string[]) => names.map(escapeRegExp).join(" (?:[>\\u203a] )?");
+  const names = unique(
+    paths
+      .map((p) => p.slice(project === null ? 1 : 2))
+      .filter((p) => p.length)
+      .map(pattern),
+  );
   if (!files.length) return null;
   const { before, after } = splitDashDash(base);
-  const flags = ["-t", "--testNamePattern"];
+  const flags = ["-t", "--testNamePattern", ...(project === null ? [] : ["--project"])];
   const args = after === null ? dropFlag(before, flags) : [...before, "--", ...dropFlag(after, flags)];
-  const filter = names.length ? ["-t", `^(?:${names.map(escapeRegExp).join("|")})$`] : [];
-  return appendScriptArgs(config.command, args, [...files, ...filter]);
+  const filter = names.length ? ["-t", `^(?:${names.join("|")})$`] : [];
+  return appendScriptArgs(config.command, args, [
+    ...files.flatMap((f) => jsFileArgs(config, f)),
+    ...filter,
+    ...(project === null ? [] : ["--project", project]),
+  ]);
 }
 
 /**
@@ -192,8 +215,8 @@ export function rerunFailedConfigs(config: RunConfig, paths: string[][]): RunCon
 }
 
 /**
- * Go filters apply to every package of an invocation, Cargo's to every test binary, Playwright's to
- * every project: each keeps its own selection.
+ * Go filters apply to every package of an invocation, Cargo's to every test binary, Playwright's and
+ * Vitest's to every project: each keeps its own selection.
  */
 export function testsConfigs(config: RunConfig, paths: string[][], name: string): RunConfig[] | Promise<RunConfig[]> {
   if (!paths.length) return [];
@@ -207,6 +230,7 @@ export function testsConfigs(config: RunConfig, paths: string[][], name: string)
   const keyOf = (path: string[]) => {
     if (framework === "go") return path[0] ?? "";
     if (framework === "cargo") return cargoRunOf(config.args, path);
+    if (framework === "js") return vitestProject(path) ?? "";
     return framework === "playwright" ? (playwrightProject(path) ?? "") : "";
   };
   for (const path of paths) {
