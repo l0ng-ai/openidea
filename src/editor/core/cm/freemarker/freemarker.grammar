@@ -1,0 +1,101 @@
+// FreeMarker templates: the template layer. Directives (`<#if …>`), user-defined
+// directive calls (`<@badge …/>`), interpolations (`${…}`) and comments are parsed
+// here; the text between them is HTML, mounted by `./index.ts`. The first directive
+// fixes the tag syntax, angle (`<#if>`) or square (`[#if]`), as FreeMarker does.
+// Block directives nest (`<#if>…<#elseif>…<#else>…</#if>`); others stand alone.
+// Regenerate with `pnpm gen:freemarker-grammar`.
+
+@context blocks from "./tokens"
+
+@top Template { node* }
+
+node {
+  Text |
+  Comment |
+  Interpolation |
+  Tag |
+  Element |
+  RawElement |
+  StrayEndTag
+}
+
+// A block directive or user-defined directive call, its middle tags
+// (`elseif`, `else`, `recover`, `case`…) and its end tag.
+Element { OpenTag node* (MidTag node*)* EndTag }
+
+// `<#noparse>…</#noparse>`, `<#comment>…</#comment>`: the content is not parsed.
+RawElement { RawTag RawBody? EndTag }
+
+@skip { space } {
+  OpenTag { OpenTagStart tagName argument* TagEnd }
+  RawTag { RawTagStart tagName argument* TagEnd }
+  MidTag { MidTagStart tagName argument* (TagEnd | SelfCloseEnd) }
+  EndTag { EndTagStart tagName? TagEnd }
+  // An end tag without its start tag, or of a directive that may or may not be a block (`</#sep>`).
+  StrayEndTag { StrayEndTagStart tagName? TagEnd }
+  Tag { TagStart tagName argument* (TagEnd | SelfCloseEnd) }
+
+  Interpolation { InterpolationStart argument* InterpolationEnd }
+
+  argument {
+    VariableName |
+    Member { "." PropertyName } |
+    BuiltIn { "?" BuiltInName } |
+    String |
+    Number |
+    Operator |
+    CompareOp |
+    kw<"as"> | kw<"in"> | kw<"using"> |
+    kw<"gt"> | kw<"gte"> | kw<"lt"> | kw<"lte"> |
+    @specialize[@name=BooleanLiteral]<identifier, "true" | "false"> |
+    ParenGroup { "(" argument* ")" } |
+    BracketGroup { "[" argument* "]" } |
+    HashGroup { "{" argument* "}" }
+  }
+}
+
+tagName { DirectiveName | MacroName }
+
+VariableName { identifier }
+
+PropertyName { identifier }
+
+BuiltInName { identifier }
+
+kw<term> { @specialize[@name={term}]<identifier, term> }
+
+// Tried in this order, before the tokens below.
+@external tokens comment from "./tokens" { Comment }
+@external tokens rawBody from "./tokens" { RawBody }
+@external tokens text from "./tokens" { Text }
+@external tokens tagStart from "./tokens" {
+  OpenTagStart, RawTagStart, MidTagStart, EndTagStart, StrayEndTagStart, TagStart, InterpolationStart
+}
+@external tokens tagName from "./tokens" { DirectiveName, MacroName }
+@external tokens tagEnd from "./tokens" { TagEnd, SelfCloseEnd, InterpolationEnd }
+
+@tokens {
+  space { $[ \t\n\r]+ }
+
+  identifier { $[a-zA-Z_$\u{a1}-\u{10ffff}] $[a-zA-Z0-9_$\u{a1}-\u{10ffff}]* }
+
+  Number { @digit+ ("." @digit+)? }
+
+  String {
+    "r"? '"' (!["\\] | "\\" _)* '"'? |
+    "r"? "'" (!['\\] | "\\" _)* "'"?
+  }
+
+  Operator {
+    "+" | "-" | "*" | "/" | "%" | "!" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "++" | "--" |
+    "&&" | "||" | "&" | "|" | "??" | ".." | "..<" | "..!" | "..*" | "," | ":" | ";" | "->"
+  }
+
+  CompareOp { "==" | "!=" | "<" | "<=" | ">=" | ">" }
+
+  @precedence { String, identifier }
+
+  "." "?" "(" ")" "[" "]" "{" "}"
+}
+
+@detectDelim

@@ -179,6 +179,27 @@ describe("mouse shortcuts", () => {
       expect(back).toHaveBeenCalledTimes(2);
     });
 
+    it("keeps the global wheel listener passive until a wheel shortcut is bound", () => {
+      const target = new EventTarget() as unknown as Window;
+      const addSpy = vi.spyOn(target, "addEventListener");
+      const remove = installKeyboardDispatcher(target);
+      try {
+        const wheelOptions = () =>
+          addSpy.mock.calls
+            .filter(([type]) => type === "wheel")
+            .map(([, , opts]) => (typeof opts === "object" && opts ? opts.passive : undefined));
+        expect(wheelOptions()).toEqual([true]);
+
+        useKeymap.setState({ overrides: { "navigate.back": ["Ctrl+WheelUp"] } });
+        expect(wheelOptions()).toEqual([true, false]);
+
+        useKeymap.setState({ overrides: {} });
+        expect(wheelOptions()).toEqual([true, false, true]);
+      } finally {
+        remove();
+      }
+    });
+
     it("does not prepare the editor for a disabled mouse action", () => {
       const run = vi.fn();
       const prepare = vi.fn(() => true);

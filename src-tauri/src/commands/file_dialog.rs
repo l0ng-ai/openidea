@@ -33,8 +33,9 @@ pub struct GtkPickOptions {
 }
 
 /// True when the plugin's dialogs can't be shown here: Linux with no portal service on the session
-/// bus (running or activatable) and no `zenity`.
-#[desktop_command(trust = trusted)]
+/// bus (running or activatable) and no `zenity`. Every window picks files (the welcome
+/// window opens projects with it), so no trust check.
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn file_dialog_needs_gtk() -> bool {
@@ -51,7 +52,7 @@ pub async fn file_dialog_needs_gtk() -> bool {
 }
 
 /// Shows a GTK file chooser attached to `window`. `None` when the user cancels.
-#[desktop_command(trust = trusted)]
+#[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn gtk_pick_paths(window: tauri::Window, options: GtkPickOptions) -> IdeResult<Option<Vec<IpcPath>>> {

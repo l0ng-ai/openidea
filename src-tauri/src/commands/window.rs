@@ -233,6 +233,7 @@ pub fn window_flash_taskbar(window: WebviewWindow, flash: bool) -> IdeResult<()>
 #[specta::specta]
 pub fn window_set_smooth_scrolling(window: WebviewWindow, enabled: bool) -> IdeResult<()> {
     #[cfg(target_os = "linux")]
+    #[allow(clippy::disallowed_methods)]
     window
         .with_webview(move |platform| crate::linux_webkit::set_smooth_scrolling(&platform, enabled))
         .map_err(|e| IdeError::internal(e.to_string()))?;
@@ -392,8 +393,9 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     };
     let quitting = windows.quitting();
     let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
-    let hidden_tab = windows.groups.lock().group(window.label()).is_some_and(|g| g.selected != window.label());
-    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || hidden_tab;
+    // AppKit can deliver the selected tab's close before its siblings have registered theirs.
+    let grouped = windows.groups.lock().group(window.label()).is_some();
+    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;
     CloseContext { quitting, windows: count as u32, has_document_windows, batch }
 }
 
@@ -499,6 +501,7 @@ pub fn menu_model(app: AppHandle, state: State<'_, AppState>, menu_state: State<
     }
     let home = dirs::home_dir();
     let config = menu_state.config.lock().clone();
+    let spec = menu::without_hidden(spec, &config);
     let remote = menu_state.remote_recent.lock().clone();
     menu::model(&spec, &menu::recent_items(&state.recent.list(), &remote, home.as_deref()), &config)
 }
@@ -635,11 +638,18 @@ fn config_endpoints<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Nightly builds (`x.y.z-nightly.…`, nightly.yml) update from the nightly channel's manifest
+/// only: the CNB mirror carries stable releases.
+fn is_nightly(version: &str) -> bool {
+    version.contains("-nightly.")
+}
+
 /// The endpoints tried in order: `source` first, the other source when it fails or has
 /// no manifest. Bundles are signed, so either source's manifest and downloads verify.
-/// No official endpoint (a build without updates) means no mirror either.
-fn source_endpoints(official: Vec<String>, source: UpdateSource) -> Vec<String> {
-    if official.is_empty() {
+/// No official endpoint (a build without updates) means no mirror either, and a nightly
+/// build of `version` has no mirror.
+fn source_endpoints(official: Vec<String>, source: UpdateSource, version: &str) -> Vec<String> {
+    if official.is_empty() || is_nightly(version) {
         return official;
     }
     let mirror = vec![CNB_ENDPOINT.to_string()];
@@ -668,7 +678,7 @@ pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option
     }
     let endpoints = match update_endpoint_env() {
         Some(url) => vec![url],
-        None => source_endpoints(config_endpoints(app), source),
+        None => source_endpoints(config_endpoints(app), source, env!("CARGO_PKG_VERSION")),
     };
     let endpoints = endpoints
         .iter()
@@ -866,7 +876,7 @@ pub async fn app_release_notes(
 ) -> IdeResult<Option<BTreeMap<String, String>>> {
     let endpoints = match update_endpoint_env() {
         Some(url) => vec![url],
-        None => source_endpoints(config_endpoints(&app), source),
+        None => source_endpoints(config_endpoints(&app), source, env!("CARGO_PKG_VERSION")),
     };
     let client = ide_http::client::shared()?;
     for endpoint in endpoints {
@@ -1004,10 +1014,24 @@ mod tests {
     #[test]
     fn chosen_source_is_tried_first_and_the_other_after_it() {
         let github = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json".to_string();
-        assert_eq!(source_endpoints(vec![github.clone()], UpdateSource::Github), [github.clone(), CNB_ENDPOINT.into()]);
-        assert_eq!(source_endpoints(vec![github.clone()], UpdateSource::Cnb), [CNB_ENDPOINT.into(), github]);
+        assert_eq!(
+            source_endpoints(vec![github.clone()], UpdateSource::Github, "0.1.55"),
+            [github.clone(), CNB_ENDPOINT.into()]
+        );
+        assert_eq!(source_endpoints(vec![github.clone()], UpdateSource::Cnb, "0.1.55"), [CNB_ENDPOINT.into(), github]);
         // A build without an update endpoint stays without one.
-        assert!(source_endpoints(Vec::new(), UpdateSource::Cnb).is_empty());
+        assert!(source_endpoints(Vec::new(), UpdateSource::Cnb, "0.1.55").is_empty());
+    }
+
+    #[test]
+    fn nightly_builds_update_from_the_nightly_manifest_only() {
+        let nightly = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json".to_string();
+        for source in [UpdateSource::Github, UpdateSource::Cnb] {
+            assert_eq!(
+                source_endpoints(vec![nightly.clone()], source, "0.1.56-nightly.20261130"),
+                std::slice::from_ref(&nightly)
+            );
+        }
     }
 
     #[test]

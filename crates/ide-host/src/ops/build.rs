@@ -201,6 +201,169 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     blocking(move || workspace::load_project(&project, &config)).await
 }
 
+/// Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
+/// whether each is enabled), and why the presets file cannot be read, if it cannot.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CMakeProfileList {
+    pub profiles: Vec<ide_core::settings::CMakeProfile>,
+    pub presets_error: Option<String>,
+}
+
+/// Reading the profiles runs nothing, so an untrusted project lists them too.
+#[command(trust = always)]
+pub async fn cmake_profiles(host: &Host, window: &str) -> IdeResult<CMakeProfileList> {
+    let project = host.project(window)?;
+    let (root, settings) = (project.root.clone(), project.settings.effective());
+    blocking(move || {
+        let presets_error = if settings.cmake.ignore_presets { None } else { ide_run::cmake_presets(&root).err() };
+        Ok(CMakeProfileList { profiles: ide_run::cmake_listed_profiles(&root, &settings.cmake), presets_error })
+    })
+    .await
+}
+
+/// Settings › CMake › Cache variables: the `CMakeCache.txt` of `build_dir` (relative to the
+/// project, or absolute), empty while that directory is not configured. Reading runs nothing.
+#[command(trust = always)]
+pub async fn cmake_cache(
+    host: &Host,
+    window: &str,
+    build_dir: String,
+) -> IdeResult<Vec<ide_run::cmake_cache::CacheEntry>> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || {
+        let cache = root.join(build_dir.trim()).join("CMakeCache.txt");
+        Ok(std::fs::read_to_string(cache).map(|text| ide_run::cmake_cache::parse(&text)).unwrap_or_default())
+    })
+    .await
+}
+
+/// Build › CMake › Reset Cache and Reload: deletes `CMakeCache.txt` and `CMakeFiles` of `build_dir`
+/// (relative to the project, or absolute) for good — they are build output, so neither the Trash
+/// nor Local History keeps them — and returns the build type the cache held (empty when none), for
+/// the configure that follows to keep it. Nothing else in the directory is touched.
+#[command(trust = trusted)]
+pub async fn cmake_reset_cache(host: &Host, window: &str, build_dir: String) -> IdeResult<String> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || reset_cmake_cache(&root.join(build_dir.trim()))).await
+}
+
+fn reset_cmake_cache(build: &std::path::Path) -> IdeResult<String> {
+    let cache = build.join("CMakeCache.txt");
+    let build_type = std::fs::read_to_string(&cache)
+        .ok()
+        .and_then(|text| ide_run::cmake_cache::parse(&text).into_iter().find(|e| e.name == "CMAKE_BUILD_TYPE"))
+        .map(|e| e.value)
+        .unwrap_or_default();
+    let gone = |r: std::io::Result<()>| match r {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ide_core::IdeError::from(e)),
+        _ => Ok(()),
+    };
+    gone(std::fs::remove_file(&cache))?;
+    gone(std::fs::remove_dir_all(build.join("CMakeFiles")))?;
+    Ok(build_type)
+}
+
+/// One tool of a toolchain as Settings › Toolchains shows it: the executable used (chosen, from the
+/// MinGW directory, else found on `PATH`) and its version, or why it cannot be used.
+#[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCheck {
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub problem: Option<String>,
+}
+
+/// Each tool of a toolchain, keyed as the toolchain's fields (`cmake`, `buildTool`, `cCompiler`,
+/// `cxxCompiler`, `debugger`).
+pub type ToolchainCheck = std::collections::BTreeMap<String, ToolCheck>;
+
+async fn check_tool(path: Option<std::path::PathBuf>) -> ToolCheck {
+    let Some(path) = path else {
+        return ToolCheck { problem: Some("Not found".into()), ..Default::default() };
+    };
+    let shown = Some(path.to_string_lossy().into_owned());
+    if !path.is_file() {
+        return ToolCheck { path: shown, problem: Some("Not found".into()), ..Default::default() };
+    }
+    let mut command = tokio::process::Command::new(&path);
+    command.arg("--version").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    ide_core::process::prepare(command.as_std_mut());
+    match tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await {
+        Ok(Ok(output)) => {
+            let text = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+            let version = text.lines().map(str::trim).find(|l| !l.is_empty()).map(String::from);
+            ToolCheck { path: shown, version, problem: None }
+        }
+        Ok(Err(e)) => ToolCheck { path: shown, problem: Some(e.to_string()), ..Default::default() },
+        Err(_) => ToolCheck { path: shown, problem: Some("No answer to --version".into()), ..Default::default() },
+    }
+}
+
+/// Settings › Toolchains: which executable each tool of `toolchain` resolves to, and its version.
+/// Only `--version` runs; the settings are IDE-wide, so no project needs to be trusted.
+#[command(trust = always)]
+pub async fn toolchain_check(toolchain: ide_core::settings::Toolchain) -> IdeResult<ToolchainCheck> {
+    let tools = ide_run::cmake_toolchain::tools(&toolchain);
+    let chosen = |key: &str| -> Option<std::path::PathBuf> {
+        match key {
+            "cmake" => tools.cmake.clone(),
+            "buildTool" => tools.build_tool.clone().map(Into::into),
+            "cCompiler" => tools.c_compiler.clone().map(Into::into),
+            "cxxCompiler" => tools.cxx_compiler.clone().map(Into::into),
+            _ => tools.debugger.clone(),
+        }
+    };
+    let search = match &tools.path {
+        Some(bin) => std::env::join_paths(
+            std::iter::once(bin.clone()).chain(std::env::split_paths(&ide_core::tool_path::search_path())),
+        )
+        .unwrap_or_else(|_| ide_core::tool_path::search_path()),
+        None => ide_core::tool_path::search_path(),
+    };
+    let mut out = ToolchainCheck::new();
+    for (key, names) in ide_run::cmake_toolchain::FALLBACKS {
+        let path = chosen(key)
+            .map(|p| {
+                // A bare name ("clang++") is looked up like CMake would.
+                if p.components().count() == 1 {
+                    ide_core::process::find_executable(&p.to_string_lossy(), &search).unwrap_or(p)
+                } else {
+                    p
+                }
+            })
+            .or_else(|| names.iter().find_map(|n| ide_core::process::find_executable(n, &search)));
+        out.insert(key.into(), check_tool(path).await);
+    }
+    Ok(out)
+}
+
+/// Settings › Toolchains: a toolchain for each MinGW / MSYS2 install found (Windows).
+#[command(trust = always)]
+pub async fn toolchains_detect() -> IdeResult<Vec<ide_core::settings::Toolchain>> {
+    blocking(|| {
+        Ok(ide_run::cmake_toolchain::detect_mingw()
+            .into_iter()
+            .map(|dir| {
+                let name = match dir.parent().and_then(|p| p.file_name()) {
+                    // MSYS2 environments: "MSYS2 ucrt64".
+                    Some(parent) if parent.to_string_lossy().starts_with("msys") => {
+                        format!("MSYS2 {}", dir.file_name().unwrap_or_default().to_string_lossy())
+                    }
+                    _ => format!("MinGW ({})", dir.display()),
+                };
+                ide_core::settings::Toolchain {
+                    name,
+                    kind: ide_core::settings::ToolchainKind::MinGw,
+                    path: dir.to_string_lossy().into_owned(),
+                    ..Default::default()
+                }
+            })
+            .collect())
+    })
+    .await
+}
+
 fn linked_gradle_paths(
     root: &Path,
     settings: &ide_core::settings::GradleSettings,
@@ -865,19 +1028,6 @@ pub async fn maven_exclude_dependency(
     .await
 }
 
-/// Build / Rebuild / Build Artifacts of a Java project without a build tool, from its
-/// Project Structure; `None` when it has no Java sources under its source roots.
-fn structure_plan(
-    root: &Path,
-    settings: &Settings,
-    detected: &[ide_workspace::roots::SourceFolder],
-    kind: BuildKind,
-    cache: &Path,
-) -> IdeResult<Option<compile::BuildPlan>> {
-    let (ps, roots, jdk) = structure_inputs(root, settings, detected);
-    compile::structure_plan(root, &ps, &roots, jdk.as_ref(), &settings.languages.java.language_level, kind, cache)
-}
-
 /// The Project Structure, roots and JDK a build of a project without a build tool uses.
 /// An Eclipse project's `.classpath` libraries and its web content folder count as if they
 /// were configured, and a web project with no artifacts gets IDEA's `<name>:war exploded`.
@@ -1023,7 +1173,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        settings.cmake.profiles.as_deref(),
+                        ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1071,7 +1221,7 @@ pub async fn build_run(
                         &model,
                         kind,
                         file.as_deref(),
-                        settings.cmake.profiles.as_deref(),
+                        ide_run::cmake_profiles(member, &settings.cmake, &settings.toolchains).as_deref(),
                         None,
                         &token,
                     )?,
@@ -1094,14 +1244,72 @@ pub async fn build_run(
                 &model,
                 kind,
                 file.as_deref(),
-                settings.cmake.profiles.as_deref(),
+                ide_run::cmake_profiles(&root, &settings.cmake, &settings.toolchains).as_deref(),
                 Some(&cache),
                 &token,
             ) {
                 Ok(plan) => prepare_plan(plan, &root, &settings),
                 // No build tool: a Java project builds from its Project Structure.
                 Err(e) if e.kind == ide_core::error::ErrorKind::NotFound => {
-                    structure_plan(&root, &settings, &detected, kind, &cache)?.ok_or(e)?
+                    let (ps, roots, jdk) = structure_inputs(&root, &settings, &detected);
+                    if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(&data_dir)) {
+                        let ctx = compile::StructureBuildContext {
+                            root: &root,
+                            ps: &ps,
+                            roots: &roots,
+                            jdk,
+                            language_level: &settings.languages.java.language_level,
+                            cache: &cache,
+                            jar: &jar,
+                            service: &service,
+                        };
+                        match compile::structure_build(&ctx, kind, &token, &|ev| {
+                            let _ = on_event.send(ev);
+                        }) {
+                            Ok(Some(res)) => {
+                                if kind == BuildKind::Rebuild {
+                                    for cache in launch_caches {
+                                        launch_project
+                                            .java_launches
+                                            .for_cache(&cache)
+                                            .snapshots
+                                            .lock()
+                                            .forget_reusable_snapshots();
+                                    }
+                                }
+                                for (path, items) in compile::diagnostics(&res.messages) {
+                                    sink.emit(IdeEvent::Diagnostics {
+                                        path: path.into(),
+                                        source: compile::DIAGNOSTICS_SOURCE.into(),
+                                        items,
+                                    });
+                                }
+                                return Ok(res);
+                            }
+                            Ok(None) => return Err(e),
+                            Err(err) if err.kind == ide_core::error::ErrorKind::Cancelled => return Err(err),
+                            Err(err) => {
+                                tracing::warn!(
+                                    "Incremental Project Structure build failed, falling back to javac: {}",
+                                    err.message
+                                );
+                                let _ = on_event.send(BuildEvent::Output {
+                                    text: format!("Incremental build failed, falling back to javac: {}\n", err.message),
+                                    stderr: true,
+                                });
+                            }
+                        }
+                    }
+                    compile::structure_plan(
+                        &root,
+                        &ps,
+                        &roots,
+                        jdk.as_ref(),
+                        &settings.languages.java.language_level,
+                        kind,
+                        &cache,
+                    )?
+                    .ok_or(e)?
                 }
                 Err(e) => return Err(e),
             }
@@ -1314,7 +1522,11 @@ mod build_tool_settings_tests {
         let configure = config("configure", &["-S", ".", "-B", "release", "-G", "Ninja"]);
         let mut build =
             config("target", &["--build", "release", "--target", "hello", "--config", "Release", "-j", "8"]);
-        build.extras.before_launch.push(ide_run::BeforeLaunchTask { kind: "build".into(), target: "configure".into() });
+        build.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "build".into(),
+            target: "configure".into(),
+            ..Default::default()
+        });
         let configs = [configure, build];
         for kind in [BuildKind::Build, BuildKind::Rebuild] {
             let plan = cmake_plan(root.path(), kind, &configs, "target").unwrap();
@@ -1683,6 +1895,9 @@ ide_command::domain!(
     build_model,
     build_run,
     build_sync,
+    cmake_cache,
+    cmake_profiles,
+    cmake_reset_cache,
     gradle_dependencies,
     gradle_link_projects,
     gradle_published_catalog,
@@ -1692,4 +1907,28 @@ ide_command::domain!(
     maven_exclude_dependency,
     maven_goto_declaration,
     maven_managed_declarations,
+    toolchain_check,
+    toolchains_detect,
 );
+
+#[cfg(test)]
+mod cmake_reset_tests {
+    use super::reset_cmake_cache;
+
+    #[test]
+    fn resetting_deletes_the_cache_and_returns_its_build_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path();
+        std::fs::write(build.join("CMakeCache.txt"), "CMAKE_BUILD_TYPE:STRING=Release\nFOO:BOOL=ON\n").unwrap();
+        std::fs::create_dir_all(build.join("CMakeFiles/app.dir")).unwrap();
+        std::fs::write(build.join("CMakeFiles/app.dir/main.o"), b"o").unwrap();
+        std::fs::write(build.join("app"), b"bin").unwrap();
+        assert_eq!(reset_cmake_cache(build).unwrap(), "Release");
+        assert!(!build.join("CMakeCache.txt").exists());
+        assert!(!build.join("CMakeFiles").exists());
+        assert!(build.join("app").exists(), "other build output stays");
+        // Nothing left to delete: not an error, and no build type.
+        assert_eq!(reset_cmake_cache(build).unwrap(), "");
+        assert_eq!(reset_cmake_cache(&build.join("never-configured")).unwrap(), "");
+    }
+}

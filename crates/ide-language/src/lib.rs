@@ -25,8 +25,8 @@ pub use syntax::{
     CSS_CLASS, CSS_ID, CSS_VARIABLE, ClassBases, ConfigurationKey, ExternalFold, ExternalSymbol, ExternalSyntax,
     ExternalToken, FileReference, Literal, LiteralKind, MAX_CACHED_TREES, MAX_PARSE_BYTES, ParsedTree, SpellingKind,
     SpellingRegion, Syntax, SyntaxCache, SyntaxCacheStats, SyntaxHighlightKind, SyntaxHighlights, TreeError,
-    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_kinds, merge_visibility,
-    set_external_syntax, shift_pos, shift_range,
+    VueComponentImport, VueRefAccess, VueRefElement, WebReference, WebReferenceKind, merge_impl_traits, merge_kinds,
+    merge_visibility, set_external_syntax, shift_pos, shift_range,
 };
 pub use syntax::{
     MethodBody, PhpAlignment, PytestFixture, PytestFixtureSlot, PytestFixtureUse, PytestFixtureUseKind, PytestImport,
@@ -198,6 +198,24 @@ pub struct LanguageServerConfig {
     /// this one serves the file.
     #[serde(default)]
     pub replaces: Vec<String>,
+    /// The server registers for the documents of other languages it reads (a framework's
+    /// configuration files), by document selector: it is sent those too, wherever it runs.
+    #[serde(default)]
+    pub dynamic_documents: bool,
+    /// The `languageId` this server is told for the language's documents, when it
+    /// knows them under another one (`php` for a PHP server on a Blade view).
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Another language whose server of this name also reads this language's files
+    /// (the PHP server on the project's Twig templates and `.env`). The server is
+    /// used only below one of its root markers, and only while it is the one that
+    /// language uses there. Joins use the other language's direct server definitions.
+    #[serde(default)]
+    pub joins: Option<String>,
+    /// Glob patterns of the files of the language the server reads (`**/lang/**/*.json`);
+    /// empty means every one. `*` stays within a path segment.
+    #[serde(default)]
+    pub files: Vec<String>,
     /// What the server is used for (`completion`, `code-action`, `diagnostics`,
     /// … `FEATURES` in `ide-lsp/src/caps.rs`); empty means everything. The other
     /// capabilities it announces are ignored, so a refactoring-only server next
@@ -227,6 +245,10 @@ pub struct LanguageServerConfig {
     /// it parses a document.
     #[serde(default)]
     pub resync_on_configuration: bool,
+    /// Server-created work-done tokens to ignore, including slash-delimited suffixes.
+    /// Client-created request tokens are handled independently.
+    #[serde(default)]
+    pub ignored_progress_token_prefixes: Vec<String>,
     /// Set by the settings hook: what the user sees as the server when another program serves
     /// in its place (TypeScript 7's own `tsc --lsp` for vtsls).
     #[serde(skip)]

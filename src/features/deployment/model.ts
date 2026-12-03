@@ -110,7 +110,11 @@ export function defaultGroup(
 }
 
 /** Transfer entries of the Deployment menu: named after the default server, choosers when there are several. */
-export function transferMenuEntries(settings: DeploymentSettingsValid): { action: string; label?: string }[] {
+export function transferMenuEntries(
+  settings: DeploymentSettingsValid,
+  singleFile = false,
+): { action: string; label?: string }[] {
+  const compare = singleFile ? [{ action: "deployment.compareWith" }] : [];
   // A default group uploads to each of its servers; downloads and syncs pick one server.
   const group = defaultGroup(settings);
   if (group)
@@ -119,6 +123,7 @@ export function transferMenuEntries(settings: DeploymentSettingsValid): { action
       { action: "deployment.uploadTo" },
       { action: "deployment.downloadFrom" },
       { action: "deployment.syncWith" },
+      ...compare,
     ];
   const target = resolveServer(settings, null);
   const name = target && serverLabel(target);
@@ -133,7 +138,8 @@ export function transferMenuEntries(settings: DeploymentSettingsValid): { action
     settings.servers.length > 1 || !target
       ? [{ action: "deployment.uploadTo" }, { action: "deployment.downloadFrom" }, { action: "deployment.syncWith" }]
       : [];
-  return [...named, ...choosers];
+  const compareDefault = singleFile && target ? [{ action: "deployment.compareWithDefault" }] : [];
+  return [...named, ...choosers, ...compareDefault, ...compare];
 }
 
 export interface ReportSummary {

@@ -5,10 +5,11 @@ import { effectiveValues, fieldError, isVisible, projectFolder, render } from ".
 const text = (id: string, defaultValue: string, pattern: string | null = null): Field => ({
   id,
   label: id,
-  kind: { type: "text", pattern, placeholder: "" },
+  kind: { type: "text", pattern, placeholder: "", readonly: false },
   default: defaultValue,
   visible: {},
   hint: "",
+  remember: false,
 });
 
 describe("new project field templates", () => {
@@ -21,6 +22,8 @@ describe("new project field templates", () => {
     expect(render("{{name|ident}}", { name: "1app" })).toBe("_1app");
     expect(render("{{name|kebab}}", { name: "myApp2" })).toBe("my-app2");
     expect(render("{{ns|json}}", { ns: "Acme\\Shop" })).toBe("Acme\\\\Shop");
+    expect(render("{{name|c99}} {{name|bundle}}", { name: "My App+2" })).toBe("My_App_2 My-App-2");
+    expect(render("{{name|c99}}", { name: "1st" })).toBe("_1st");
   });
 
   it("fills defaults in field order and keeps edited values", () => {

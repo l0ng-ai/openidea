@@ -1,4 +1,8 @@
 .view {
+  /* A tree row's detail gives way before its label: the label is what the row is. The
+     factor is this large so the label's share of the shrinking stays under a layout unit:
+     losing a fraction of a pixel is enough to end a label that fits with an ellipsis. */
+  --tree-detail-flex-shrink: 1000000000;
   display: flex;
   flex-direction: column;
   height: 100%;

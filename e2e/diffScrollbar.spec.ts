@@ -68,3 +68,47 @@ for (const [name, options] of [
     expect(geometry.scrollerBottom).toBeCloseTo(geometry.viewportBottom, 0);
   });
 }
+
+for (const mode of ["split", "unified"] as const) {
+  test(`the end of the longest line clears the overview lane at the full horizontal scroll (${mode})`, async ({
+    workbench: page,
+  }) => {
+    const line = (word: string) => `// ${"lorem ipsum dolor sit amet ".repeat(12)}${word} line end`;
+    await page.evaluate(
+      async ({ left, right, mode }) => {
+        localStorage.setItem(
+          "openidea.vcs.diffOptions",
+          JSON.stringify({ mode, alignChanges: false, collapse: false, softWrap: false }),
+        );
+        const actions = "/src/platform/actions.ts";
+        const { executeAction } = await import(/* @vite-ignore */ actions);
+        await executeAction("diff.compareTexts", {
+          path: "src/long.ts",
+          title: "src/long.ts",
+          left: { text: left, label: "HEAD" },
+          right: { text: right, label: "Working tree" },
+        });
+      },
+      // The old line is the longest: in the unified view it decides the width as a deleted chunk.
+      { left: `a\n${line("old old old")}\nb\n`, right: `a\n${line("new")}\nb\n`, mode },
+    );
+    const editor = page.locator(".cm-editor.cm-merge-b").first();
+    await expect(editor).toContainText("new line end");
+    // How far the end of the longest line reaches past the lane's left edge, scrolled fully right.
+    const overlap = () =>
+      editor.evaluate((ed) => {
+        const scroller = ed.querySelector<HTMLElement>(".cm-scroller")!;
+        scroller.scrollLeft = scroller.scrollWidth;
+        const lane = ed.querySelector(".cm-openidea-overview")!.getBoundingClientRect();
+        const ends = [...ed.querySelectorAll(".cm-line, .cm-deletedLine")]
+          .filter((l) => l.textContent?.endsWith("line end"))
+          .map((l) => {
+            const range = document.createRange();
+            range.selectNodeContents(l);
+            return range.getBoundingClientRect().right;
+          });
+        return Math.max(...ends) - lane.left;
+      });
+    await expect.poll(overlap).toBeLessThanOrEqual(0);
+  });
+}

@@ -190,6 +190,7 @@ fn everything_missing_on_an_empty_system() {
 #[test]
 fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
     let python = ["basedpyright", "pyright", "ty", "pyrefly"];
     for name in python {
@@ -203,6 +204,13 @@ fn interchangeable_servers_list_their_alternatives() {
     for name in ["kotlin-lsp", "kotlin-language-server"] {
         assert_eq!(find(&list, name).alternatives, ["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]);
     }
+    let php = ["intelephense", "phpantom", "phpactor", "phoxite", "devsense-php-ls"];
+    for name in php {
+        assert_eq!(find(&list, name).alternatives, php);
+    }
+    let phpantom = find(&list, "phpantom");
+    assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
+    assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
     assert!(find(&list, "angular-language-server").alternatives.is_empty());
     assert!(find(&list, "ruff").alternatives.is_empty());
@@ -634,6 +642,52 @@ exit 1"#,
     assert!(!calls.contains("registry.npmjs.org"), "{calls}");
 }
 
+#[cfg(unix)]
+#[test]
+fn vue_installs_the_selected_release_without_replacing_other_projects() {
+    let env = Env::new();
+    env.script(&env.sys, "node", "exit 0");
+    env.script(
+        &env.sys,
+        "npm",
+        r#"prefix=""; version=""
+for arg in "$@"; do
+  [ "$previous" = "--prefix" ] && prefix="$arg"
+  case "$arg" in
+    @vue/language-server@3.0.x) version=3.0.8;;
+    @vue/language-server@3.1.2) version=3.1.2;;
+    @vue/language-server@latest) version=3.2.0;;
+  esac
+  previous="$arg"
+done
+[ -n "$version" ] || exit 1
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@vue/language-server"
+printf '{"version":"%s"}\n' "$version" > "$prefix/node_modules/@vue/language-server/package.json"
+printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-language-server"
+/bin/chmod +x "$prefix/node_modules/.bin/vue-language-server""#,
+    );
+    let project = env._tmp.path().join("vue-two");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+    let tools = env.tools();
+    let legacy = tools.clone().with_work_dir(Some(project));
+    let manual = legacy
+        .clone()
+        .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
+    let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let stable_info = install(&tools);
+    let legacy_info = install(&legacy);
+    let manual_info = install(&manual);
+    assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy_info.version.as_deref(), Some("3.0.8"));
+    assert_eq!(manual_info.version.as_deref(), Some("3.1.2"));
+    let path = |release| vue::managed_command(env.root.parent().unwrap(), release);
+    assert_eq!(legacy_info.path.as_deref(), Some(path("3.0.x").as_path()));
+    assert_eq!(manual_info.path.as_deref(), Some(path("3.1.2").as_path()));
+    assert_eq!(tools.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.2.0"));
+    assert_eq!(legacy.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.0.8"));
+}
+
 /// Servers that load TypeScript as a library get one with its JS API: `@latest`
 /// is TypeScript 7 (native, no `ts.server`), which crashed vue-language-server (#25).
 /// Uninstalling one keeps the TypeScript another installed server still uses.
@@ -830,7 +884,7 @@ esac"#,
     assert!(!env.root.join("ruby-lsp").exists());
 }
 
-/// Installs of one tool name share a slot, so parallel csharp-ls tests would join each other's install.
+/// Installs of one tool name share a slot, so parallel .NET tool tests would join each other's install.
 #[cfg(unix)]
 static CSHARP_LS_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -1010,6 +1064,37 @@ exit 1"#,
         |e| matches!(e, InstallEvent::Line { text } if text.starts_with("Could not check which csharp-ls version runs on .NET 6.0.300")),
     );
     assert!(skipped);
+}
+
+#[cfg(unix)]
+#[test]
+fn prerelease_dotnet_tool_installs_with_prerelease_on_a_new_enough_sdk() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(
+        &env,
+        "10.0.404",
+        r#"/bin/mkdir -p "$5"; printf '#!/bin/sh\n' > "$5/roslyn-language-server"; /bin/chmod +x "$5/roslyn-language-server""#,
+    );
+    let info = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    assert_eq!(info.status, ToolStatus::Installed);
+    let call = fs::read_to_string(&calls).unwrap();
+    assert!(call.trim_end().ends_with("--verbosity normal --prerelease"), "{call}");
+}
+
+#[cfg(unix)]
+#[test]
+fn dotnet_tool_on_an_older_sdk_names_the_sdk_and_an_alternative_that_runs_on_it() {
+    let _serial = CSHARP_LS_INSTALL.lock();
+    let env = Env::new();
+    let calls = dotnet_with_nuget(&env, "8.0.416", FAKE_TOOL_INSTALL);
+    let err = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert_eq!(
+        err.message,
+        "Roslyn (C#) needs the .NET 10 SDK or newer; found 8.0.416. Install it from https://dotnet.microsoft.com/download, or install csharp-ls, which runs on it"
+    );
+    assert!(!calls.exists(), "dotnet tool install ran");
 }
 
 #[test]
@@ -1456,6 +1541,15 @@ fn managed_gh_is_detected_on_tools_bin_dirs_and_available_to_http() {
 
     let http = env.tools().http().unwrap();
     assert_eq!(http.gh_path(), Some(gh_bin.join("gh").as_path()));
+}
+
+#[test]
+fn swiftlint_is_an_installable_tool_of_swift() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tool = env.tools().info("swiftlint", &[]).unwrap();
+    assert_eq!((tool.kind, tool.status, tool.can_install), (ToolKind::Cli, ToolStatus::Missing, true));
+    assert_eq!(tool.languages, ["Swift"]);
 }
 
 #[test]

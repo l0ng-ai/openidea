@@ -3,7 +3,11 @@
  * construction: only declarations in (and near) the viewport are counted, one
  * debounced pass after edits / scrolling, results cached per document text
  * and symbol until the project's documents change, and at most a few reference
- * requests in flight. Counts run the same references query the Find Usages
+ * requests in flight. Dart is the exception: inherited Flutter lifecycle methods
+ * (`@override build`, `initState`, …) resolve to the framework and a single
+ * isolate cannot cancel `textDocument/references` promptly, so those methods are
+ * skipped and remaining Dart counts run one at a time, never overlapping a
+ * request that has not finished. Counts run the same references query the Find Usages
  * panel runs (including the plugin indexers' anchors), scoped to what the
  * server analyses: opening candidate files or the libraries for every count
  * would trigger expensive server analysis, so only an explicit Find Usages
@@ -54,6 +58,8 @@ const LENS_KINDS = new Set<SymbolKind>([
 
 const MAX_PER_PASS = 40;
 const CONCURRENCY = 4;
+/** The Dart analyzer is a single isolate; overlapping references stall completion. */
+const DART_CONCURRENCY = 1;
 /** Lines above/below the viewport that are counted too, so scrolling feels instant. */
 const MARGIN_LINES = 10;
 /**
@@ -132,6 +138,46 @@ export function usagesLabel(n: number): string {
   return n === 1 ? tx("1 usage") : tx`${n} usages`;
 }
 
+/**
+ * Flutter / Dart `@override` lifecycle and Object methods. A references query
+ * for any of them walks the framework (and the project) from the superclass.
+ */
+const DART_INHERITED_LIFECYCLE = new Set([
+  "build",
+  "createState",
+  "initState",
+  "dispose",
+  "didUpdateWidget",
+  "didChangeDependencies",
+  "deactivate",
+  "activate",
+  "reassemble",
+  "toString",
+  "hashCode",
+  "==",
+]);
+
+/** Outline names for `operator ==` (`==`, `operator ==`). */
+function dartMethodName(name: string): string {
+  return name.replace(/^operator\s+/, "").trim();
+}
+
+/**
+ * Whether Code Vision should skip a usages query for this declaration: a Dart
+ * method whose name is a framework lifecycle / Object member, with `@override`
+ * on or just above the name. Exported for tests.
+ */
+export function skipInheritedLifecycleUsages(language: string, name: string, text: Text, line: number): boolean {
+  if (language !== "dart") return false;
+  if (!DART_INHERITED_LIFECYCLE.has(dartMethodName(name))) return false;
+  const from = Math.max(1, line + 1 - 4);
+  const to = Math.min(text.lines, line + 1);
+  for (let n = from; n <= to; n++) {
+    if (/@override\b/.test(text.line(n).text)) return true;
+  }
+  return false;
+}
+
 const setLenses = StateEffect.define<CodeLens[]>();
 
 const lensField = StateField.define<CodeLens[]>({
@@ -186,6 +232,11 @@ class UsagesLensPlugin {
   private skipped = false;
   /** A pass was cut short or held back by a foreground request, and runs once it is done. */
   private yielded = false;
+  /** Reference requests still running on the server, including ones already cancelled. */
+  private inflight = 0;
+  /** A Dart pass is waiting for `inflight` to reach 0 before asking again. */
+  private drain = false;
+  private closed = false;
 
   constructor(private view: EditorView) {
     this.refresh();
@@ -276,6 +327,11 @@ class UsagesLensPlugin {
       this.yielded = true;
       return;
     }
+    // Dart's analyzer does not cancel promptly; a new wave on top of a cancelled one stalls it.
+    if (doc.language === "dart" && this.inflight > 0) {
+      this.drain = true;
+      return;
+    }
     const gen = this.generation;
     const usagesWanted = usagesEnabled() && !isLibrarySource(doc);
     const usages = usagesWanted && !usagesBackoff.active(doc.doc);
@@ -307,20 +363,30 @@ class UsagesLensPlugin {
         .filter((t) => t.line >= firstLine && t.line <= lastLine)
         .slice(0, MAX_PER_PASS);
       const key = (t: LensTarget) => `${t.line}:${t.col}:${t.name}`;
-      const todo = usages ? visible.filter((t) => !this.cache.has(key(t)) && !this.incomplete.has(key(t))) : [];
+      const todo = usages
+        ? visible.filter(
+            (t) =>
+              !this.cache.has(key(t)) &&
+              !this.incomplete.has(key(t)) &&
+              !skipInheritedLifecycleUsages(doc.language, t.name, text, t.line),
+          )
+        : [];
       let unavailable = false;
       let retry = false;
       // A base file is outlined once per pass, however many of its methods are overridden here.
       const outlines: OutlineCache = new Map([[doc.path, Promise.resolve(this.outline.items)]]);
-      for (let i = 0; i < todo.length && !unavailable; i += CONCURRENCY) {
+      const concurrency = doc.language === "dart" ? DART_CONCURRENCY : CONCURRENCY;
+      for (let i = 0; i < todo.length && !unavailable; i += concurrency) {
         if (inForeground()) {
           this.yielded = true;
           return;
         }
+        if (!wanted()) return;
         // oxlint-disable-next-line no-await-in-loop -- batched in groups of CONCURRENCY; a batch's flags decide whether the next batch runs
         await Promise.all(
-          todo.slice(i, i + CONCURRENCY).map(async (t) => {
+          todo.slice(i, i + concurrency).map(async (t) => {
             const request = nextRequestId();
+            this.inflight++;
             try {
               // Opening candidate files for each count triggers expensive server analysis.
               // Only an explicit Find Usages should widen the server's scope.
@@ -351,6 +417,11 @@ class UsagesLensPlugin {
               if (wanted() && isUnavailable(e)) unavailable = true;
             } finally {
               this.pending.delete(request);
+              this.inflight--;
+              if (this.inflight === 0 && this.drain && !this.closed) {
+                this.drain = false;
+                this.schedule();
+              }
             }
           }),
         );
@@ -425,6 +496,7 @@ class UsagesLensPlugin {
   }
 
   destroy() {
+    this.closed = true;
     this.schedule.cancel();
     this.unsubscribe();
     this.offReady();

@@ -139,10 +139,10 @@ pub fn coalescing_sink(sink: SharedSink, runtime: tokio::runtime::Handle) -> Sha
     })
 }
 
-/// A debug session stopped on a breakpoint: bounce/flash the taskbar icon
-/// (IDEA) unless the user is already looking at an OpenIDEA window. The focus
-/// check and the request both touch the windowing system, so they run on the
-/// main thread; `emit` itself can come from any debug worker thread.
+/// A debug session stopped on a breakpoint, or a background project asks for confirmation:
+/// bounce/flash the taskbar icon (IDEA) unless the user is already looking at an OpenIDEA window.
+/// The focus check and the request both touch the windowing system, so they run on the main
+/// thread; `emit` itself can come from any worker thread.
 fn flash_taskbar_unless_focused(app: &AppHandle, owner: Option<&str>) {
     let handle = app.clone();
     let owner = owner.map(str::to_owned);
@@ -189,19 +189,25 @@ impl EventSink for TauriSink {
         ) {
             flash_taskbar_unless_focused(&self.app, self.window.as_deref());
         }
-        // A confirmation waits for the user: bring the window up. Other requests (an agent's
-        // run, opening a file) need nothing from the user and leave the focus where it is.
-        if matches!(&event, IdeEvent::McpRequest { request: ide_core::event::McpUiRequest::Confirm { .. }, .. })
+        // A confirmation waits for the user: bring the window up. One for a background project
+        // shows in a window the user may be typing in, so it only asks for attention. Other
+        // requests (an agent's run, opening a file) need nothing from the user and leave the
+        // focus where it is.
+        if let IdeEvent::McpRequest { request: ide_core::event::McpUiRequest::Confirm { background, .. }, .. } = &event
             && let Some(label) = self.window.clone()
         {
-            let app = self.app.clone();
-            let _ = self.app.run_on_main_thread(move || {
-                if let Some(window) = app.get_webview_window(&label) {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            });
+            if *background {
+                flash_taskbar_unless_focused(&self.app, Some(&label));
+            } else {
+                let app = self.app.clone();
+                let _ = self.app.run_on_main_thread(move || {
+                    if let Some(window) = app.get_webview_window(&label) {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                });
+            }
         }
         let result = match &self.window {
             Some(label) => {

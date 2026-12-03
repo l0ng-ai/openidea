@@ -23,7 +23,7 @@ import type { FileTreeNode } from "./fileTree";
 import { baseName } from "./model";
 import { readWorkingText, runOp, saveAll, writeFileText } from "./ops";
 import { reportApply } from "./shelf";
-import { currentRepoRoot } from "./store";
+import { currentRepoRoot, useVcs, vcsKindOf } from "./store";
 import { commitRepo } from "./multiRoot";
 import { repositoryPath } from "./repositoryPaths";
 import { confirmDialog } from "./dialogs";
@@ -93,7 +93,7 @@ export function toLogChanges(
     const r = f as RevisionChange;
     return {
       repo,
-      readOnly,
+      readOnly: readOnly || (r.path.startsWith("/") && vcsKindOf(repo) === "subversion"),
       path: r.path,
       oldPath: r.oldPath,
       kind: r.kind,
@@ -154,6 +154,66 @@ export async function withLineStats(files: LogChange[]): Promise<LogChange[]> {
     })),
   );
   return assignLineStats(files, loaded);
+}
+
+/** One repository's selected historical files between the same two revisions. */
+export interface LogPatchRange {
+  repo: string;
+  before: string;
+  after: string;
+  paths: string[];
+}
+
+/**
+ * The repository a historical patch can safely use. A missing row repository is
+ * unambiguous only when the project has one root; otherwise callers must retain it.
+ */
+export function logPatchRepository(changes: readonly LogChange[]): string | null {
+  if (!changes.length) return null;
+  const state = useVcs.getState();
+  const fallback = state.roots.length === 1 ? state.roots[0]! : state.roots.length ? null : (state.repo ?? state.root);
+  const repo = changes[0]!.repo ?? fallback;
+  if (!repo || changes.some((change) => (change.repo ?? fallback) !== repo)) return null;
+  return state.roots.length && !state.roots.includes(repo) ? null : repo;
+}
+
+/** Create Patch is an export: empty, malformed, read-only external and mixed-repository selections cannot use it. */
+export function canCreatePatchFromLogChanges(changes: readonly LogChange[]): boolean {
+  if (!changes.length || !logPatchRepository(changes)) return false;
+  return (
+    changes.every(
+      (change) =>
+        typeof change.path === "string" &&
+        change.path.length > 0 &&
+        (change.oldPath === null || (typeof change.oldPath === "string" && change.oldPath.length > 0)) &&
+        (change.before === null || (typeof change.before === "string" && change.before.length > 0)) &&
+        (change.after === null || (typeof change.after === "string" && change.after.length > 0)) &&
+        (change.before !== null || change.after !== null),
+    ) && changes.some((change) => (change.before ?? EMPTY_TREE) !== (change.after ?? EMPTY_TREE))
+  );
+}
+
+/**
+ * Path-filtered revision diffs for exactly the selected rows. Added and deleted
+ * files use Git's empty tree on their missing side; renames include both names.
+ * Reversing swaps each range's endpoints, including the empty tree.
+ */
+export function logPatchRanges(changes: readonly LogChange[], reverse = false): LogPatchRange[] {
+  if (!canCreatePatchFromLogChanges(changes)) return [];
+  const repo = logPatchRepository(changes)!;
+  const ranges = new Map<string, LogPatchRange>();
+  for (const change of changes) {
+    const before = (reverse ? change.after : change.before) ?? EMPTY_TREE;
+    const after = (reverse ? change.before : change.after) ?? EMPTY_TREE;
+    if (before === after) continue;
+    const key = `${before}\0${after}`;
+    let range = ranges.get(key);
+    if (!range) ranges.set(key, (range = { repo, before, after, paths: [] }));
+    for (const path of change.oldPath ? [change.path, change.oldPath] : [change.path]) {
+      if (path && !range.paths.includes(path)) range.paths.push(path);
+    }
+  }
+  return [...ranges.values()];
 }
 
 /** Files without directory grouping: by name, each node's path shown next to it. */
@@ -298,7 +358,17 @@ export async function compareChangesWithLocal(changes: readonly LogChange[], sid
 /** Jump to Source: the working file. */
 export async function openChangeSource(change: LogChange) {
   if (change.readOnly) return;
-  await editorService().openFile(absolutePath(change.path, change.repo), { focus: true });
+  const path = absolutePath(change.path, change.repo);
+  const kind = await call(commands.fsEntryKind(path)).catch(() => null);
+  if (kind === "file") await editorService().openFile(path, { focus: true });
+}
+
+/**
+ * Open Repository Version: files that exist after the change. Directory rows are flattened
+ * to their files before actions run; readOnly prevents working-tree edits, not revision viewing.
+ */
+export function canOpenRepositoryVersion(changes: readonly LogChange[]): boolean {
+  return changes.some((change) => !!change.after && change.link !== "dir" && !!(change.repo ?? currentRepoRoot()));
 }
 
 /**

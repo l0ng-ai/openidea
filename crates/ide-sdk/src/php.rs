@@ -64,16 +64,25 @@ pub enum ComposerInstall {
     Outdated,
 }
 
-/// The Composer project `file` belongs to (the nearest `composer.json` at or below `root`), and
-/// whether its dependencies need `composer install`.
+/// Whether the nearest enclosing Composer project needs `composer install`. A manifest inside
+/// that project's vendor directory belongs to an installed package.
 pub fn composer_install(file: &Path, root: &Path) -> Option<(PathBuf, ComposerInstall)> {
-    let dir = file.ancestors().filter(|d| d.starts_with(root)).find(|d| d.join("composer.json").is_file())?;
-    let composer: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("composer.json")).ok()?).ok()?;
-    let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let ancestors: Vec<_> = file.ancestors().take_while(|dir| dir.starts_with(root)).collect();
+    let mut project = None;
+    for dir in ancestors.into_iter().rev() {
+        let Some(composer) = read(dir.join("composer.json")) else { continue };
+        let vendor = dir.join(composer.pointer("/config/vendor-dir").and_then(Value::as_str).unwrap_or("vendor"));
+        let in_vendor = file.starts_with(&vendor);
+        project = Some((dir, vendor));
+        if in_vendor {
+            break;
+        }
+    }
+    let (dir, vendor) = project?;
     if !vendor.join("autoload.php").is_file() {
         return Some((dir.to_path_buf(), ComposerInstall::Missing));
     }
-    let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let lock = read(dir.join("composer.lock"))?;
     let installed = read(vendor.join("composer/installed.json")).unwrap_or(Value::Null);
     // Composer 2 writes `{"packages": [...], "dev": bool}`, Composer 1 the list itself.
@@ -178,6 +187,46 @@ pub fn include_paths(root: &Path, s: &Settings) -> Vec<String> {
         .filter_map(|p| setting_path(root, p))
         .map(|p| p.to_string_lossy().into_owned())
         .collect()
+}
+
+/// What Settings › PHP says, as Phoxite's own settings: the PHP version when one is chosen
+/// (Phoxite reads `composer.json` itself for Auto, and the stubs of its `ext-*`), the include
+/// paths, the additional stubs and the interpreter that runs the project's analysers. The
+/// `settings` of Settings › Language Servers › Phoxite go on top, written as Phoxite's own
+/// object or wrapped in `phoxite`. Nothing is set when all of that is empty.
+///
+/// Phoxite takes its settings from `initializationOptions.settings` at startup and replaces
+/// them all with each `workspace/didChangeConfiguration`, where it reads the `phoxite`
+/// section: both carry the same object, so the notification that follows startup changes
+/// nothing.
+pub fn configure_phoxite(cfg: &mut LanguageServerConfig, root: &Path, s: &Settings) {
+    let php = &s.languages.php;
+    let mut own = json!({});
+    let level = php.language_level.trim();
+    if version(level).is_some() {
+        own["phpVersion"] = json!(level);
+    }
+    let include = include_paths(root, s);
+    if !include.is_empty() {
+        own["includePaths"] = json!(include);
+    }
+    let stubs: Vec<&str> = php.stubs.iter().map(|stub| stub.trim()).filter(|stub| !stub.is_empty()).collect();
+    if !stubs.is_empty() {
+        own["stubs"] = json!(stubs);
+    }
+    if let Some(interpreter) = setting_path(root, &php.interpreter) {
+        own["analyzers"] = json!({ "phpPath": interpreter.to_string_lossy() });
+    }
+    if let Some(user) = s.language_servers.get(&cfg.name).and_then(|ls| ls.settings.as_ref()) {
+        merge(&mut own, user.get("phoxite").unwrap_or(user).clone());
+    }
+    if own.as_object().is_none_or(|own| own.is_empty()) {
+        return;
+    }
+    merge_init_options(cfg, json!({ "settings": own.clone() }));
+    let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    merge(&mut settings, json!({ "phoxite": own }));
+    cfg.settings = Some(settings);
 }
 
 /// `vendor/bin/phpstan analyse` of `files` with a JSON report and the configuration file of
@@ -350,6 +399,32 @@ mod tests {
         std::fs::write(app.join("lib/composer/installed.json"), format!("[{a},{t}]")).unwrap();
         assert_eq!(composer_install(&file, root), None);
         assert_eq!(composer_install(&root.join("other.php"), root), None, "outside the Composer project");
+    }
+
+    #[test]
+    fn composer_install_checks_the_owning_project_for_vendor_files() {
+        for (vendor, manifest) in [("vendor", "{}"), ("deps", r#"{"config":{"vendor-dir":"deps"}}"#)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let vendor = root.join(vendor);
+            let package = vendor.join("symfony/console");
+            let nested = root.join("apps/console");
+            for dir in [&package, &nested, &vendor.join("composer")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            std::fs::write(root.join("composer.json"), manifest).unwrap();
+            std::fs::write(package.join("composer.json"), "{}").unwrap();
+            std::fs::write(nested.join("composer.json"), "{}").unwrap();
+            let file = package.join("Application.php");
+            assert_eq!(composer_install(&file, root), Some((root.to_path_buf(), ComposerInstall::Missing)));
+
+            std::fs::write(vendor.join("autoload.php"), "<?php").unwrap();
+            let packages = r#"{"packages":[{"name":"symfony/console","version":"v7.4.0"}]}"#;
+            std::fs::write(root.join("composer.lock"), packages).unwrap();
+            std::fs::write(vendor.join("composer/installed.json"), packages).unwrap();
+            assert_eq!(composer_install(&file, root), None);
+            assert_eq!(composer_install(&nested.join("Command.php"), root), Some((nested, ComposerInstall::Missing)));
+        }
     }
 
     fn level(composer: Option<&str>, explicit: &str) -> Option<String> {

@@ -145,6 +145,17 @@ The **Ports** tool window is available in a WSL window too. Because the distribu
 `localhost`, a forwarded port is reachable here on the same port; the window lists, opens and remembers ports as it
 does for SSH.
 
+### Run a Windows project in WSL
+
+A project on the Windows file system can keep its local window and run its configurations in a distribution: in
+**Settings › Build, Execution, Deployment › Run Targets**, add a target of **Type** **WSL** (offered when a
+distribution is installed) and pick the **WSL distribution**. A configuration with that target under **Run on** runs as
+`wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>`. Project paths become their `/mnt/<drive>`
+paths (`C:\work\app` is `/mnt/c/work/app`); set **Project folder in WSL** when the distribution mounts drives
+elsewhere. Interpreters left empty are looked up on the distribution's `PATH` (`python3`, `node`, `java`, `php`). Environment
+variables reach the distribution through `WSLENV`. Debugging, coverage and profiling are not available on a WSL
+target.
+
 ## Other uses of SSH configurations
 
 - **Run targets** (**Settings › Build, Execution, Deployment › Run Targets**) run a configuration on an SSH host. See

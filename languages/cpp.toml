@@ -1,6 +1,7 @@
 id = "cpp"
 name = "C++"
 extensions = ["cpp", "cc", "cxx", "c++", "hpp", "hh", "hxx", "h++", "ipp", "tpp", "inl", "ixx", "cppm"]
+first-line = "^\\s*(?:(?://|/\\*).*-\\*-\\s*(?:[Mm][Oo][Dd][Ee]\\s*:\\s*)?[Cc]\\+\\+\\s*(?:;.*)?-\\*-|//\\s*\\w+\\s+standard\\s+header(?:\\s*\\(core\\))?\\s*$)"
 line-comment = "//"
 block-comment = ["/*", "*/"]
 indent = { tab-size = 4, insert-spaces = true }
@@ -18,6 +19,18 @@ int main() {
 # Rainbow brackets › angle: editor syntax nodes whose `<` `>` pair up (never comparisons).
 [rainbow-brackets]
 angle = ["TemplateArgumentList", "TemplateParameterList"]
+
+[[language-servers]]
+# Xcode projects with a BSP config: plain clangd finds no compile flags there, while
+# sourcekit-lsp reads them through the build server and serves C-family files with its
+# own clangd. Only `buildServer.json` (xcode-build-server, sourcekit-xcode-bsp): a bare
+# `.bsp` directory also belongs to sbt, Mill and Bazel.
+name = "sourcekit-lsp"
+command = "sourcekit-lsp"
+root-markers = ["buildServer.json"]
+require-root-marker = true
+replaces = ["clangd"]
+install-hint = "Ships with the Swift toolchain / Xcode (xcrun sourcekit-lsp); https://www.swift.org/install"
 
 [[language-servers]]
 name = "clangd"

@@ -4,15 +4,18 @@ import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
-import { isBusy } from "./model";
+import { isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
   deleteTaskGroup,
+  dismissInterruptedTask,
   moveTasksToGroup,
   newTaskGroup,
   pinTasks,
   renameTaskGroup,
+  resumeAllInterrupted,
+  resumeTask,
   taskGroups,
   unarchiveTask,
   deleteTask,
@@ -29,14 +32,52 @@ import {
   useAgents,
 } from "./store";
 import { focusedTaskListSelection } from "./taskListFocus";
+import {
+  defaultAutomationsBackend,
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 
 /** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
+  const runFilter = useAutomations((s) => s.automatedRunFilter);
   return [
     // A radio pair: check marks only, no action icons beside them.
     { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
     { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+    { kind: "separator" },
+    { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    {
+      kind: "item",
+      id: "automated-runs-filter",
+      label: "Automated Runs",
+      submenu: [
+        {
+          kind: "action",
+          action: "agents.automatedRunsAttention",
+          label: "Latest & Active",
+          icon: "",
+          checked: runFilter === "attention",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsAll",
+          label: "Show All",
+          icon: "",
+          checked: runFilter === "all",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsHidden",
+          label: "Hide All",
+          icon: "",
+          checked: runFilter === "hidden",
+        },
+      ],
+    },
     { kind: "separator" },
     { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
     { kind: "action", action: "agents.importSessions", icon: "download" },
@@ -231,6 +272,20 @@ export function groupMenu(group: OrganizeGroup): MenuItem[] {
   ];
 }
 
+/** The `Automations` status group header's context menu. */
+export function automationsGroupMenu(): MenuItem[] {
+  return [
+    { kind: "item", id: "automations:open", label: "Open Automations", icon: "clock", run: () => openAutomations() },
+    {
+      kind: "item",
+      id: "automations:new",
+      label: "New Automation",
+      icon: "plus",
+      run: () => openAutomationDialog(),
+    },
+  ];
+}
+
 export const taskActions: Action[] = [
   {
     id: "agents.importSessions",
@@ -282,6 +337,11 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       if (typeof arg === "string") openTask(arg);
+      // `{ task, focus: false }`: a click in the task list opens the session and keeps focus there.
+      else if (arg && typeof arg === "object" && typeof (arg as { task?: unknown }).task === "string") {
+        const { task, focus } = arg as { task: string; focus?: unknown };
+        openTask(task, { focus: focus !== false });
+      }
     },
   },
   {
@@ -330,6 +390,43 @@ export const taskActions: Action[] = [
     },
   },
   {
+    id: "agents.resumeTasks",
+    title: "Resume Interrupted Agent Tasks",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter((task) => isInterrupted(task) || isWaitingForNetwork(task)),
+        (task) => resumeTask(task.id),
+        tx("Couldn't resume agent tasks"),
+      ),
+  },
+  {
+    id: "agents.resumeAllInterrupted",
+    title: "Resume All Interrupted Tasks",
+    category: "Agents",
+    icon: "agent-resume",
+    when: "projectOpen",
+    keywords: ["resume", "continue", "interrupted", "recover"],
+    run: async () => {
+      await resumeAllInterrupted().catch((e: unknown) =>
+        showError(tx("Couldn't resume agent tasks"), e instanceof Error ? e.message : String(e)),
+      );
+    },
+  },
+  {
+    id: "agents.dismissInterrupted",
+    title: "Dismiss Interrupted State",
+    category: "Agents",
+    hidden: true,
+    run: ({ arg }) =>
+      runTasks(
+        resolveTasks(arg).filter(isInterrupted),
+        (task) => dismissInterruptedTask(task.id),
+        tx("Couldn't update agent tasks"),
+      ),
+  },
+  {
     id: "agents.archiveTasks",
     title: "Archive Agent Tasks",
     category: "Agents",
@@ -356,6 +453,8 @@ export const taskActions: Action[] = [
     title: "Delete Agent Tasks",
     category: "Agents",
     hidden: true,
+    // Without an argument the shortcut deletes the task list's selection.
+    keyWhen: "agentTaskListFocus",
     run: ({ arg }) => confirmDelete(resolveTasks(arg)),
   },
   {
@@ -440,9 +539,56 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
   const task = tasks[0]!;
   const multiple = tasks.length > 1;
   const archived = tasks.filter((task) => task.status === "archived").length;
+  const interrupted = tasks.filter(isInterrupted);
   const archivable = tasks.filter(canArchive).length;
   const archivableBelow = multiple ? [] : below.filter(canArchive);
+  const parentAutomation =
+    !multiple && task.automation
+      ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
+      : undefined;
   return [
+    ...(interrupted.length
+      ? ([
+          {
+            kind: "action",
+            action: "agents.resumeTasks",
+            label: multiple ? tx`Resume (${interrupted.length})` : "Resume",
+            icon: "agent-resume",
+            arg: interrupted.map((t) => t.id),
+          },
+          {
+            kind: "action",
+            action: "agents.dismissInterrupted",
+            label: "Dismiss Interrupted State",
+            icon: "close",
+            arg: interrupted.map((t) => t.id),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
+    ...(parentAutomation
+      ? ([
+          {
+            kind: "item",
+            id: "automation:open",
+            label: "Open Automation",
+            icon: "clock",
+            run: () => openAutomations({ automationId: parentAutomation.id }),
+          },
+          {
+            kind: "item",
+            id: "automation:toggle",
+            label: parentAutomation.enabled ? "Pause Schedule" : "Resume Schedule",
+            icon: parentAutomation.enabled ? "pause" : "resume",
+            run: () =>
+              void defaultAutomationsBackend
+                .setEnabled(parentAutomation.id, !parentAutomation.enabled)
+                .then(() => refreshAutomations())
+                .catch((e: unknown) => showError(tx("Couldn't update automation"), String(e))),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     ...pinMenu(tasks),
     ...(!multiple
       ? ([

@@ -25,6 +25,7 @@ vi.mock("@/workbench/contributions", async (original) => ({
   }),
 }));
 
+import { iconMarkup } from "@/ui";
 import { BranchWidget } from "../BranchWidget";
 import { showSyncCommitsForCurrent, useSyncCommits } from "../SyncCommitsPopup";
 import { useVcs } from "../store";
@@ -48,6 +49,12 @@ const secondary: BranchInfo = {
   outgoing: { count: 2, remote: "fork", branch: "review", reference: "refs/remotes/fork/review" },
 };
 const result = (data: BranchInfo) => ({ status: "ok", data });
+/** What an icon draws inside its `<svg>`. */
+const drawingOf = (name: string) => {
+  const box = document.createElement("div");
+  box.innerHTML = iconMarkup(name) ?? "";
+  return box.querySelector("svg")!.innerHTML;
+};
 const activateFile = (path: string | null) => {
   act(() => {
     editor.path = path;
@@ -93,6 +100,18 @@ describe("Git toolbar repository", () => {
     expect(ipc.branchInfo.mock.calls).toEqual([[service]]);
   });
 
+  it("shows only the branch on the button and names the repository in the tooltip (#7288)", async () => {
+    const feature = { ...secondary, head: "feature/a-very-long-branch" };
+    ipc.branchInfo.mockImplementation(async (repo: string) => result(repo === primary ? main : feature));
+    useVcs.setState({ heads: { [primary]: main, [service]: feature } });
+    editor.path = `${service}/diagram.png`;
+    const { container } = render(<BranchWidget />);
+    const button = container.querySelector("[data-branches-widget]")!;
+    await vi.waitFor(() => expect(button.textContent).toContain("feature/a-very-long-branch"));
+    expect(button.textContent).not.toContain("service");
+    expect(button.getAttribute("data-tooltip") ?? button.getAttribute("title") ?? "").toContain("Repository: service");
+  });
+
   it("discards a previous repository's response and refreshes on ref changes with the same HEAD", async () => {
     useVcs.setState({ branchRoot: null });
     const reply = deferred<ReturnType<typeof result>>();
@@ -117,5 +136,29 @@ describe("Git toolbar repository", () => {
       branch: { upstream: "upstream/main", ahead: 5, behind: 2 },
     });
     expect(useVcs.getState().repo).toBe(primary);
+  });
+});
+
+describe("a non-Git working copy", () => {
+  it("shows its head label without commits, upstream or counts", async () => {
+    const wc = "/svn";
+    const trunk: BranchInfo = { head: "trunk", headCommit: null, upstream: null, ahead: 0, behind: 0, operation: null };
+    ipc.branchInfo.mockReset().mockResolvedValue(result(trunk));
+    useVcs.setState({
+      root: wc,
+      roots: [wc],
+      repo: wc,
+      kinds: { [wc]: "subversion" },
+      heads: { [wc]: { head: "trunk", headCommit: null, shallow: false } },
+      branch: trunk,
+      branchRoot: wc,
+    });
+    const { container } = render(<BranchWidget />);
+    expect(await screen.findByText("trunk")).toBeInTheDocument();
+    // Subversion's icon (a central repository with two working copies) before the label.
+    const icon = container.querySelector("[data-branches-widget] svg")!;
+    expect(icon.innerHTML).toBe(drawingOf("subversion"));
+    expect(screen.queryByText("No commits")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/incoming commits|outgoing commits/)).not.toBeInTheDocument();
   });
 });

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent } from "@testing-library/react";
 import { EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import { EditorView, GutterMarker } from "@codemirror/view";
-import { SETTLE_MS, iconAreaExtension, iconAreaSource, mapLineStart } from "./iconArea";
+import { GUTTER_ICON_SIZE, SETTLE_MS, iconAreaExtension, iconAreaSource, mapLineStart } from "./iconArea";
 
 class Dot extends GutterMarker {
   constructor(readonly name: string) {
@@ -168,4 +168,47 @@ it("moves a line's marker down with its text when Enter is pressed at the line's
   expect(after(lineB + 5, "\n")).toBe(lineB);
   // Joined into the line above, it goes with its text.
   expect(after(1, "", lineB)).toBe(0);
+});
+
+describe("icon size under font zoom", () => {
+  // The px the CSS resolves to for an editor font of `font` px.
+  function sizeAt(font: number): number {
+    const m =
+      /^clamp\((\d+)px, calc\(var\(--openidea-editor-font-size, var\(--fs-code\)\) \+ (\d+)px\), (\d+)px\)$/.exec(
+        GUTTER_ICON_SIZE,
+      );
+    if (!m) throw new Error(`unexpected size: ${GUTTER_ICON_SIZE}`);
+    return Math.min(Number(m[3]), Math.max(Number(m[1]), font + Number(m[2])));
+  }
+
+  it.each([
+    [13, 14], // default font: the 14px icons
+    [7, 10], // zoomed out to the smallest font: kept clickable
+    [9, 10],
+    [10, 11],
+    [16, 17],
+    [20, 21],
+    [31, 32],
+    [49, 32], // zoomed in to the largest font: capped
+  ])("a %ipx font gives %ipx icons", (font, size) => {
+    expect(sizeAt(font)).toBe(size);
+  });
+
+  const css = () => [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+
+  it("sets the size on the editor and sizes the spacer, so lines with and without icons stay aligned", () => {
+    open([{ order: 10, markers: (view) => RangeSet.of([new Dot("run").range(lineStart(view.state, 1))]) }]);
+    expect(css()).toContain(`--openidea-gutter-icon-size: ${GUTTER_ICON_SIZE}`);
+    expect(css()).toMatch(/\.cm-openidea-iconSpacer \{[^}]*width: var\(--openidea-gutter-icon-size, 14px\)/);
+  });
+
+  it("scales the 14px and 12px icon markup in the icon gutters, keeping the play glyph's ratio", () => {
+    open([]);
+    expect(css()).toMatch(
+      /\.cm-openidea-iconArea svg\[width="14"\][^{]*\{[^}]*width: var\(--openidea-gutter-icon-size, 14px\)/,
+    );
+    expect(css()).toMatch(
+      /\.cm-openidea-db-gutter svg\[width="12"\][^{]*\{[^}]*width: calc\(var\(--openidea-gutter-icon-size, 14px\) \* 6 \/ 7\)/,
+    );
+  });
 });

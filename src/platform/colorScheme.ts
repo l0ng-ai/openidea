@@ -460,18 +460,28 @@ const SCHEME_EDITORS: Record<string, readonly string[]> = {
   "C/C++": ["C", "C++"],
 };
 
+const GO_SCHEME_TOKENS = new Map([
+  ["packageReference", "go-package"],
+  ["className", "go-type"],
+  ["functionCall", "go-call"],
+]);
+
 export const ATTRIBUTES: readonly AttributeDef[] = [
   ...BASE_ATTRIBUTES,
   ...Object.entries(SCHEME_LANGUAGES).flatMap(([id, language]) =>
     BASE_ATTRIBUTES.filter(
       // WebStorm's page has a Decorator instead of Metadata.
       (a) => a.path[0] === LD && !/^(semantic|bracket)\d$/.test(a.id) && !(language === JS && a.id === "metadata"),
-    ).map((a) => ({
-      ...a,
-      id: `${id}.${a.id}`,
-      path: [language, ...a.path.slice(1)],
-      language,
-    })),
+    ).map((a) => {
+      const token = id === "go" ? GO_SCHEME_TOKENS.get(a.id) : undefined;
+      return {
+        ...a,
+        ...(token && { token, fg: `--syn-${token}` }),
+        id: `${id}.${a.id}`,
+        path: [language, ...a.path.slice(1)],
+        language,
+      };
+    }),
   ),
   // WebStorm's JavaScript / TypeScript page: the whole `@Name` of a decorator, and module-level functions.
   { ...syn("javascript.decorator", "Decorator", [JS], "decorator"), language: JS },
@@ -879,17 +889,24 @@ export function listSchemes(customs: CustomColorSchemes = {}) {
  * A scheme's tokens with a custom scheme's attributes and then `overrides` applied; tokens that
  * tokens.css derives from an overridden one follow it unless they are overridden themselves. With
  * `redGreen`, a built-in scheme's red-green variant; a custom scheme keeps its parent's own colours.
+ * `themeTokens` are those of a plugin theme the scheme follows, over the scheme's and under overrides.
  */
 export function resolvedSchemeTokens(
   id: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
   overrides?: Record<string, TextAttributesOverride>,
+  themeTokens?: Record<string, string>,
 ): Vars {
   const custom = customSchemes(customs)[id];
   const builtin = isBuiltinTheme(id);
   const base = builtin ? id : (custom?.parent ?? "light");
-  const fixed: Vars = new Map([...overrideDeclarations(custom?.attributes), ...overrideDeclarations(overrides)]);
+  // A plugin theme the scheme follows paints over the built-in one, as its stylesheet does in the editor.
+  const fixed: Vars = new Map([
+    ...Object.entries(themeTokens ?? {}),
+    ...overrideDeclarations(custom?.attributes),
+    ...overrideDeclarations(overrides),
+  ]);
   return new Map(schemeTokens(base, source, redGreen && builtin, fixed));
 }
 
@@ -929,12 +946,15 @@ export function resolvedAttribute(
   attrId: string,
   customs: CustomColorSchemes = {},
   redGreen = false,
+  themeTokens?: Record<string, string>,
+  baseOverrides?: Record<string, TextAttributesOverride>,
 ): TextAttributesOverride {
   const attr = ATTRIBUTES.find((a) => a.id === attrId);
   if (!attr) return {};
   const custom = customSchemes(customs)[id];
   const own = custom?.attributes[attr.id];
-  const vars = resolvedSchemeTokens(id, customs, redGreen);
+  // A language's attribute inherits the user's Language Defaults overrides (`lineComment`, …).
+  const vars = resolvedSchemeTokens(id, customs, redGreen, attr.language ? baseOverrides : undefined, themeTokens);
   if (attr.language) {
     const scoped = overrideDeclarations(custom?.attributes, attr.language);
     for (const [key, value] of scoped) vars.set(key, value);

@@ -33,9 +33,11 @@ import { fontZoom } from "../cm/prefs";
 import { openideaTheme } from "../cm/theme";
 import styles from "./PasteHistoryDialog.module.css";
 
+export type PasteMode = "normal" | "plain";
+
 interface Request {
   view: EditorView;
-  paste: (text: string, linewise: boolean) => void;
+  paste: (text: string, linewise: boolean, mode: PasteMode) => void;
 }
 
 const usePasteHistory = create<{ request: Request | null; seq: number }>(() => ({ request: null, seq: 0 }));
@@ -99,13 +101,13 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
   const selected = selectedRows(rows, selection);
   const preview = rows[selection.lead]?.key ?? "";
 
-  const submit = (only?: string) => {
+  const submit = (only?: string, mode: PasteMode = "normal") => {
     const chosen = only === undefined ? selected : rows.filter((row) => row.key === only);
     const text = chosen.map((row) => row.key).join("\n");
     if (!chosen.length || !view.dom.isConnected || view.state.readOnly) return;
     onClose();
     // A single whole-line entry keeps pasting as whole lines; a merge pastes as text.
-    paste(text, chosen.length === 1 && chosen[0]!.linewise);
+    paste(text, chosen.length === 1 && chosen[0]!.linewise, mode);
   };
   const remove = () => {
     removeClipboardEntries(selected.map((row) => row.key));
@@ -134,6 +136,7 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
   }, []);
   const runPaste = (text?: string) => void executeAction("editor.pasteHistory.paste", text);
   const runRemove = () => void executeAction("editor.pasteHistory.remove");
+  const pasteDisabled = !selected.length || view.state.readOnly;
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented || isImeKey(e.nativeEvent)) return;
     const inSearch = e.target === search.current;
@@ -175,7 +178,12 @@ function PasteHistoryDialog({ view, paste, onClose }: Request & { onClose: () =>
           label: "Paste",
           role: "default",
           onClick: () => runPaste(),
-          disabled: !selected.length || view.state.readOnly,
+          disabled: pasteDisabled,
+        },
+        {
+          label: tx("Paste as Plain Text"),
+          onClick: () => submit(undefined, "plain"),
+          disabled: pasteDisabled,
         },
         { label: "Cancel", role: "cancel" },
       ]}

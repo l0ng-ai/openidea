@@ -2,13 +2,21 @@
 import type { AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { EmptyState, Icon, IconButton, T } from "@/ui";
+import { Button, EmptyState, Icon, IconButton, T } from "@/ui";
 import { useEditorShown, useToolWindowShown, type EditorInput } from "@/workbench/contributions";
 import clsx from "clsx";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import styles from "./Session.module.css";
+import autoStyles from "./Automations.module.css";
 import { useAgentSettings } from "./agentSettings";
+import {
+  defaultAutomationsBackend,
+  formatShortTimestamp,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 import { useAgentFontZoomSurface } from "./fontZoom";
 import {
   entriesKey,
@@ -129,6 +137,7 @@ function TaskSession({ id, docked }: { id: string; docked: boolean }) {
       }}
     >
       <div className={styles.conversation}>
+        {task.automation && <AutomationProvenanceBanner task={task} />}
         {view && <SubagentBar task={task} path={path} cards={cards} onNavigate={setPath} />}
         <FoldedContent.Provider value={finding && shown}>
           <Stream
@@ -217,6 +226,51 @@ function SubagentBar({
       {card && subagentWorking(card.status) && card.cancellable && (
         <IconButton icon="stop" title="Stop Subagent" onClick={() => void cancelTask(task.id, card.id)} />
       )}
+    </div>
+  );
+}
+
+function AutomationProvenanceBanner({ task }: { task: AgentTask }) {
+  const meta = task.automation!;
+  const parent = useAutomations((s) => s.snapshot.automations.find((a) => a.id === meta.automationId));
+  return (
+    <div className={autoStyles.provenanceBanner} data-testid="automation-provenance-banner">
+      <div className={autoStyles.provenanceLeft}>
+        <Icon name="clock" size={13} />
+        <span>
+          <T>Automated by</T> <strong>{meta.automationName}</strong>
+        </span>
+        <span className={autoStyles.mono}>#{meta.runNumber}</span>
+        {parent?.enabled && parent.nextRunMs ? (
+          <span className={autoStyles.provenanceNext} data-testid="automation-provenance-next">
+            <span>·</span>
+            <span>
+              {parent.nextRunOverrideMs != null ? <T>Next (by agent):</T> : <T>Next:</T>}{" "}
+              {formatShortTimestamp(parent.nextRunMs)}
+            </span>
+          </span>
+        ) : null}
+        {task.status === "needsInput" && (
+          <span className={clsx(autoStyles.tag, autoStyles.tagWarn)}>
+            <Icon name="warning" size={11} />
+            <T>Waiting for approval</T>
+          </span>
+        )}
+      </div>
+      <div className={autoStyles.provenanceActions}>
+        {parent?.enabled && (
+          <Button
+            size="small"
+            icon="pause"
+            onClick={() => void defaultAutomationsBackend.setEnabled(parent.id, false).then(() => refreshAutomations())}
+          >
+            <T>Pause Schedule</T>
+          </Button>
+        )}
+        <Button size="small" onClick={() => openAutomations({ tab: "schedules", automationId: meta.automationId })}>
+          <T>Open Automation</T>
+        </Button>
+      </div>
     </div>
   );
 }

@@ -151,6 +151,23 @@ impl ClientHandler {
     }
 
     fn progress(&self, mgr: &LspManager, params: Value) {
+        if let Some(token) = params["token"].as_str() {
+            if let Some(id) = token.strip_prefix(crate::server::REQUEST_PROGRESS_PREFIX) {
+                if let (Ok(id), Ok(update)) = (id.parse::<u32>(), serde_json::from_value(params["value"].clone())) {
+                    self.server.request_progress(mgr.sink(), TaskId(id), update);
+                }
+                return;
+            }
+            if self
+                .server
+                .config
+                .ignored_progress_token_prefixes
+                .iter()
+                .any(|prefix| token.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+            {
+                return;
+            }
+        }
         let token = progress_key(&params["token"]);
         let value = &params["value"];
         let kind = value.get("kind").and_then(Value::as_str);
@@ -337,6 +354,11 @@ impl ClientHandler {
     fn publish_diagnostics(&self, mgr: &LspManager, params: Value) {
         // Problems come only from servers used for `diagnostics`.
         if self.server.initialized_gen(self.generation).is_some_and(|run| !run.caps.read().restriction.diagnostics()) {
+            return;
+        }
+        // The HTML of a Razor document, open or closed since (a late report): Roslyn reports that
+        // document's problems, and the URI is no real file's.
+        if params.get("uri").and_then(Value::as_str).is_some_and(crate::razor::is_projection_uri) {
             return;
         }
         let mut params = params;
@@ -541,10 +563,15 @@ impl ClientHandler {
                 // vtsls asks for the whole configuration as section `""`.
                 .map(|item| match item.get("section").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     // The server's own section: its block under `settings` (basedpyright asks
-                    // `basedpyright` and `basedpyright.analysis`), else the options themselves.
-                    Some(section) if section == self.server.name => {
-                        options.get("settings").and_then(|s| s.get(section)).unwrap_or(&options).clone()
-                    }
+                    // `basedpyright` and `basedpyright.analysis`), or the block of the same
+                    // name at the top (the wrapped form the editor saves:
+                    // `{"intelephense": {...}}`), else the options themselves (#7609).
+                    Some(section) if section == self.server.name => options
+                        .get("settings")
+                        .and_then(|s| s.get(section))
+                        .or_else(|| options.get(section))
+                        .unwrap_or(&options)
+                        .clone(),
                     // Servers that take settings under `initializationOptions.settings`
                     // (jdtls) ask for the same sections later.
                     Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
@@ -596,10 +623,25 @@ impl ClientHandler {
         let list = params.get(key).or_else(|| params.get("unregistrations")).and_then(Value::as_array);
         let mut caps = run.caps.write();
         let mut watchers_changed = false;
+        // Its registrations by document selector name the documents it is sent, and leave
+        // the capabilities it started with alone.
+        let selective = self.server.config.dynamic_documents;
+        let mut documents_changed = false;
         for reg in list.into_iter().flatten() {
             let Some(method) = reg.get("method").and_then(Value::as_str) else { continue };
+            let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
+            if selective && method.starts_with("textDocument/") {
+                let mut documents = run.documents.write();
+                let kept = match register {
+                    true => documents.register(id, method, reg.get("registerOptions")),
+                    false => documents.unregister(id),
+                };
+                if kept {
+                    documents_changed = true;
+                    continue;
+                }
+            }
             if method == "workspace/didChangeWatchedFiles" {
-                let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
                 let mut watchers = run.watchers.write();
                 if register {
                     watchers.register(id, reg.get("registerOptions"));
@@ -608,14 +650,23 @@ impl ClientHandler {
                 }
                 watchers_changed = true;
             } else if register {
-                caps.register(method, reg.get("registerOptions"));
-            } else {
+                let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
+                // Roslyn's Razor features, for Razor documents only (see `razor.rs`).
+                let scoped = self.server.name == crate::razor::ROSLYN
+                    && caps.register_scoped(id, method, reg.get("registerOptions"));
+                if !scoped {
+                    caps.register(method, reg.get("registerOptions"));
+                }
+            } else if !caps.unregister_scoped(reg.get("id").and_then(Value::as_str).unwrap_or_default()) {
                 caps.unregister(method);
             }
         }
         drop(caps);
         if watchers_changed {
             mgr.file_watch_roots_changed();
+        }
+        if documents_changed {
+            mgr.document_selectors_changed();
         }
     }
 }
@@ -631,6 +682,32 @@ fn tsserver_ran_out_of_memory(text: &str) -> bool {
         let rest = rest.trim_end();
         rest.starts_with("Code: 134.") || rest.ends_with("Signal: SIGABRT")
     })
+}
+
+/// The UI event for a `window/showDocument` request, or `None` when it can't be shown: an
+/// external target that isn't a web link, or a file that doesn't exist.
+fn show_document_event(params: &Value) -> Option<IdeEvent> {
+    let uri = params.get("uri").and_then(Value::as_str)?.to_owned();
+    let take_focus = params.get("takeFocus").and_then(Value::as_bool).unwrap_or(false);
+    if params.get("external").and_then(Value::as_bool).unwrap_or(false) {
+        let scheme = uri.split_once(':')?.0.to_ascii_lowercase();
+        return matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(IdeEvent::LspShowDocument {
+            uri,
+            path: None,
+            selection: None,
+            take_focus,
+        });
+    }
+    let path = uri_to_path(&uri).filter(|p| p.is_file())?;
+    // Columns are UTF-16, the only position encoding we advertise.
+    let selection =
+        params.get("selection").cloned().and_then(|r| serde_json::from_value::<lsp::Range>(r).ok()).map(|r| {
+            ide_core::Range::new(
+                ide_core::Pos::new(r.start.line, r.start.character),
+                ide_core::Pos::new(r.end.line, r.end.character),
+            )
+        });
+    Some(IdeEvent::LspShowDocument { uri, path: Some(path.into()), selection, take_focus })
 }
 
 impl Handler for ClientHandler {
@@ -731,7 +808,14 @@ impl Handler for ClientHandler {
         match method {
             "window/workDoneProgress/create" => Ok(Value::Null),
             "window/showMessageRequest" => self.message_request(&mgr, &params),
-            "window/showDocument" => Ok(json!({ "success": false })),
+            "window/showDocument" => {
+                let event = show_document_event(&params);
+                let success = event.is_some();
+                if let Some(event) = event {
+                    mgr.sink().emit(event);
+                }
+                Ok(json!({ "success": success }))
+            }
             "workspace/configuration" => Ok(self.configuration(&params)),
             "workspace/workspaceFolders" => Ok(mgr.workspace_folders(&self.server)),
             "client/registerCapability" => {
@@ -761,6 +845,18 @@ impl Handler for ClientHandler {
             // reports a missing library or configuration; diagnostics already say what's wrong.
             "eslint/confirmESLintExecution" => Ok(json!(4)),
             "eslint/noLibrary" | "eslint/noConfig" | "eslint/openDoc" => Ok(json!({})),
+            // Razor cohosting (`razor.rs`): the HTML of a Razor document, and its HTML requests.
+            "razor/updateHtml" if self.server.name == crate::razor::ROSLYN => {
+                if mgr.update_razor_html(&self.server, self.generation, &params) {
+                    Ok(Value::Null)
+                } else {
+                    // For an open of the document closed since: Roslyn publishes it again.
+                    Err((codes::CONTENT_MODIFIED, "the Razor document was closed since".into()))
+                }
+            }
+            _ if self.server.name == crate::razor::ROSLYN && crate::razor::is_forwarded(&params) => {
+                Ok(mgr.forward_razor_html(&self.server, self.generation, method, &params))
+            }
             other => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {other}"))),
         }
     }
@@ -845,6 +941,31 @@ mod tests {
         drop_compiler_duplicates(&mut items);
         let left: Vec<_> = items.iter().map(|d| (d.message.as_str(), d.range.start.line)).collect();
         assert_eq!(left, [("rustc E0308", 1), ("rust-analyzer E0308", 5), ("rust-analyzer unused_variables", 1)]);
+    }
+
+    #[test]
+    fn show_document_opens_existing_files_and_web_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Expansion.swift");
+        std::fs::write(&file, "struct S {}\n").unwrap();
+        let uri = crate::uri::path_to_uri_string(&file);
+        let range = json!({ "start": { "line": 1, "character": 2 }, "end": { "line": 3, "character": 4 } });
+        let Some(IdeEvent::LspShowDocument { path, selection, take_focus, .. }) =
+            show_document_event(&json!({ "uri": uri, "selection": range, "takeFocus": true }))
+        else {
+            panic!("expected a show-document event");
+        };
+        assert_eq!(&*path.unwrap(), file.as_path());
+        assert_eq!(selection, Some(ide_core::Range::new(ide_core::Pos::new(1, 2), ide_core::Pos::new(3, 4))));
+        assert!(take_focus);
+
+        let missing = crate::uri::path_to_uri_string(&dir.path().join("gone.swift"));
+        assert!(show_document_event(&json!({ "uri": missing })).is_none());
+        assert!(matches!(
+            show_document_event(&json!({ "uri": "https://example.com", "external": true })),
+            Some(IdeEvent::LspShowDocument { path: None, take_focus: false, .. })
+        ));
+        assert!(show_document_event(&json!({ "uri": uri, "external": true })).is_none());
     }
 
     #[test]

@@ -71,7 +71,7 @@ Eklentileri Ayarlar › Eklentiler (Settings › Plugins) bölümünden kur ya d
 
 ## Topluluk
 
-- [Discord](https://discord.gg/2Zy4yn7gP): sorular, geri bildirim ve sürüm haberleri.
+- [Discord](https://discord.gg/AsZqMgxZm): sorular, geri bildirim ve sürüm haberleri.
 - WeChat grubu, katılmak için kodu okut:
 
   <img src=".github/assets/wechat-group-4.png" alt="WeChat grubu QR kodu" width="200">

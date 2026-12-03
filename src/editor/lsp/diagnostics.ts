@@ -12,7 +12,8 @@ import type { Diagnostic, Severity } from "@/bindings";
 import { commands, ideEventsReady, isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
-import { intentionsChanged, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
+import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type ScrollbarMark } from "@/editor/api";
+import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
 import { showHint } from "./hint";
@@ -54,6 +55,9 @@ export function setFileDiagnostics(path: string, source: string, items: Diagnost
 }
 
 function storeDiagnostics(path: string, source: string, items: Diagnostic[], published = false) {
+  // A library source opens read-only: errors a server reports in it (an SDK interface it
+  // generated, a dependency's code) are not the user's to fix.
+  if (isLibraryPath(path)) items = [];
   let sources = byPath.get(path);
   if (!items.length) {
     if (!sources?.delete(source) && !published) return;
@@ -309,7 +313,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
 // WebKit drops a `text-decoration` with a style or colour; `-webkit-text-decoration`, set after
 // it, takes the whole value there.
 const lintTheme = EditorView.theme({
-  ".cm-lintRange": { backgroundImage: "none", paddingBottom: "0" },
+  ".cm-lintRange": { backgroundImage: "none", paddingBlock: "0" },
   ".cm-lintRange-error": {
     textDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
     WebkitTextDecoration: "var(--editor-error-decoration, underline wavy var(--danger))",
@@ -323,7 +327,9 @@ const lintTheme = EditorView.theme({
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     fontWeight: "var(--wave-warning-bold, inherit)",
     fontStyle: "var(--wave-warning-italic, inherit)",
-    backgroundColor: "var(--editor-warning-background, transparent)",
+    // Light schemes paint the warning as a background: fill the whole row like the selection
+    // (inlineBg grows the mark's box to the row and centres a 1lh-capped fill in it).
+    ...inlineBackground("var(--editor-warning-background, transparent)"),
     textDecorationSkipInk: "none",
     textUnderlineOffset: "3px",
   },
@@ -345,7 +351,7 @@ const lintTheme = EditorView.theme({
   },
   ".cm-lintRange.cm-lsp-unnecessary": {
     textDecoration: "none",
-    backgroundColor: "transparent",
+    background: "none",
     color: "var(--fg-unused, var(--fg-faint))",
     fontWeight: "var(--fg-unused-bold, inherit)",
     fontStyle: "var(--fg-unused-italic, inherit)",
@@ -366,8 +372,9 @@ const lintTheme = EditorView.theme({
     textDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
     WebkitTextDecoration: "var(--editor-warning-decoration, underline wavy var(--warning))",
   },
+  // The active warning keeps its fill: it is an image now, which the transparent colour below
+  // does not touch.
   ".cm-lintRange-active": { backgroundColor: "transparent" },
-  ".cm-lintRange-warning.cm-lintRange-active": { backgroundColor: "var(--editor-warning-background, transparent)" },
   ".cm-lintPoint:after": { display: "none" },
 });
 

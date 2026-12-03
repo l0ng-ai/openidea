@@ -430,27 +430,37 @@ function debugpyAttach(
   });
 }
 
-/** A Python program debugged in a run target's container, waiting for the debugger (Run's `debugInContainer`). */
-export interface PythonAttachTarget {
+/**
+ * A Python or Node.js program debugged on a run target (SSH host or container), waiting for the
+ * debugger (Run's `debugOnTarget`): debugpy, or Node's inspector for js-debug.
+ */
+export interface TargetAttach {
   name: string;
-  adapter: "debugpy";
+  adapter: "debugpy" | "js-debug";
   hostName: string;
   port: number;
-  /** The project folder in the container. */
+  /** The project folder on the target. */
   remoteRoot: string;
 }
 
-export function isPythonAttachTarget(
-  arg: unknown,
-): arg is PythonAttachTarget & { process?: number | null; runConfig?: RunConfig } {
+export function isTargetAttach(arg: unknown): arg is TargetAttach & { process?: number | null; runConfig?: RunConfig } {
   if (!arg || typeof arg !== "object") return false;
-  const a = arg as Partial<PythonAttachTarget>;
-  return a.adapter === "debugpy" && typeof a.port === "number" && typeof a.remoteRoot === "string";
+  const a = arg as Partial<TargetAttach>;
+  return (
+    (a.adapter === "debugpy" || a.adapter === "js-debug") &&
+    typeof a.port === "number" &&
+    typeof a.remoteRoot === "string"
+  );
 }
 
-/** Attach request of a `PythonAttachTarget`: the project root maps onto the container's folder. */
-export function pythonAttachConfig(target: PythonAttachTarget, root: string): LaunchConfig {
-  return debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot });
+/** Attach request of a `TargetAttach`: the project root maps onto the target's folder, as in Attach to Node.js. */
+export function targetAttachConfig(target: TargetAttach, root: string): LaunchConfig {
+  if (target.adapter === "debugpy")
+    return debugpyAttach(target.name, root, target.hostName, target.port, { local: root, remote: target.remoteRoot });
+  const params = { host: target.hostName, port: String(target.port), remoteRoot: target.remoteRoot };
+  const launch = remoteAttachConfig({ name: target.name, kind: NODE_REMOTE, params } as unknown as RunConfig, root)!;
+  // The program waits at its first line (`--inspect-brk`) only until the breakpoints are set.
+  return { ...launch, extraJson: JSON.stringify({ ...JSON.parse(launch.extraJson!), continueOnAttach: true }) };
 }
 
 /**
@@ -492,7 +502,11 @@ export function remoteAttachConfig(rc: RunConfig, root: string): LaunchConfig | 
         type: "pwa-node",
         address: host,
         port: portOf(p, 9229),
-        ...(map ? { localRoot: map.local, remoteRoot: map.remote } : {}),
+        // On a loopback address (a published container port, an SSH tunnel) js-debug makes the
+        // program require its child-process bootloader by a path on this machine. Behind a
+        // remote root that path is missing: tsx's esbuild worker dies of it and the program
+        // waits for that worker forever.
+        ...(map ? { localRoot: map.local, remoteRoot: map.remote, autoAttachChildProcesses: false } : {}),
         skipFiles: skip ? ["<node_internals>/**", "**/node_modules/**"] : [],
         ...(p.restart === "true" ? { restart: true } : {}),
       });

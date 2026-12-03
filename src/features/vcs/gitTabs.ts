@@ -23,6 +23,8 @@ export interface StashTabsInput {
   stashCount: number;
   /** The selected tab: an empty Shelf tab stays while it is shown. */
   tab: string;
+  /** No Git repository in the project (a Subversion working copy): the Shelf without Stash. */
+  noGit?: boolean;
 }
 
 /** The tab a Shelf / Stash request lands on (the combined one when they are combined). */
@@ -31,11 +33,13 @@ export function stashTabOf(tab: CommitTab, combine: boolean): CommitTab {
 }
 
 /** Shelf and Stash tabs (Shelf only when there are shelves), or the combined one. */
-export function stashTabs({ combine, shelfCount, stashCount, tab }: StashTabsInput): ContentTab[] {
-  if (combine) return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
+export function stashTabs({ combine, shelfCount, stashCount, tab, noGit }: StashTabsInput): ContentTab[] {
+  // Stash is Git's: a project without a Git repository (Subversion working copies) has the Shelf only.
+  if (combine && !noGit)
+    return [{ id: "stashes", label: "Stashes and Shelves", count: stashCount + shelfCount || undefined }];
   return [
     ...(shelfCount || tab === "shelf" ? [{ id: "shelf", label: "Shelf", count: shelfCount || undefined }] : []),
-    { id: "stashes", label: "Stash", count: stashCount || undefined },
+    ...(noGit ? [] : [{ id: "stashes", label: "Stash", count: stashCount || undefined }]),
   ];
 }
 
@@ -49,6 +53,8 @@ export interface GitTabsInput extends StashTabsInput {
   /** Modal commit interface: the Git window also shows the local changes, shelves and stashes. */
   modal: boolean;
   logTabs: readonly LogTab[];
+  /** The project has a Subversion working copy: its information has a tab, as in IDEA. */
+  workingCopies?: boolean;
 }
 
 export function gitTabs(input: GitTabsInput): ContentTab[] {
@@ -59,7 +65,8 @@ export function gitTabs(input: GitTabsInput): ContentTab[] {
       .filter((t) => t.location !== "editor")
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
     { id: "console", label: "Console" },
-    { id: "worktrees", label: "Worktrees" },
+    ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
+    ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
   ];
 }
 

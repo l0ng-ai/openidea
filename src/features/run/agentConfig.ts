@@ -1,11 +1,12 @@
 /** Run configurations of commands agents run through the IDE's MCP server (`run_command`). */
-import type { IpcPath, RunConfig } from "@/bindings";
+import type { IpcPath, McpAgentRunTarget, RunConfig } from "@/bindings";
 import { workflowSettings } from "@/platform/workflowSettings";
 
 /** Names the agent tab a run belongs to; the backend logs it for the agent. */
 export const AGENT_PARAM = "mcp.agentRun";
 /** Settings › Tools › Terminal › Shell path, which the backend runs the command line with. */
 const SHELL_PARAM = "mcp.agentShell";
+const TARGET_PARAM = "mcp.agentTarget";
 
 /** The agent tab name of a configuration, or `null` for any other run. */
 export function agentName(config: Pick<RunConfig, "params">): string | null {
@@ -13,11 +14,16 @@ export function agentName(config: Pick<RunConfig, "params">): string | null {
 }
 
 /**
- * The command line of agent tab `name`, with the shell of the IDE's terminal but on pipes (as
- * JetBrains' `execute_terminal_command`): programs print plain lines, the console shows them and
- * sends the user's input lines.
+ * The command line and approved execution target of agent tab `name`. The console shows output
+ * from the process's pipes and sends the user's input lines.
  */
-export function agentConfig(name: string, command: string, cwd: IpcPath, env: Record<string, string>): RunConfig {
+export function agentConfig(
+  name: string,
+  command: string,
+  cwd: IpcPath,
+  env: Record<string, string>,
+  target: McpAgentRunTarget,
+): RunConfig {
   const terminal = workflowSettings().terminal;
   return {
     id: `mcp-agent:${name}`,
@@ -31,8 +37,12 @@ export function agentConfig(name: string, command: string, cwd: IpcPath, env: Re
     isTest: false,
     debugAdapter: null,
     allowParallel: true,
-    params: { [AGENT_PARAM]: name, [SHELL_PARAM]: terminal.shellPath },
-    // This machine: an agent's command never goes to a default run target.
+    params: {
+      [AGENT_PARAM]: name,
+      [SHELL_PARAM]: terminal.shellPath,
+      [TARGET_PARAM]: JSON.stringify(target),
+    },
+    // The backend starts the shell or Dev Containers CLI on this machine.
     target: "",
   };
 }

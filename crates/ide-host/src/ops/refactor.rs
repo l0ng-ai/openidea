@@ -19,6 +19,16 @@ fn pairs(moves: &[FileMove]) -> Vec<(PathBuf, PathBuf)> {
     moves.iter().map(|m| (m.from.to_path_buf(), m.to.to_path_buf())).collect()
 }
 
+/// Tells the version control backend of each destination about the moves, as `fs_rename` does:
+/// a checkout (Subversion) records them so history follows the files; Git's hook does nothing.
+fn record_moves(project: &crate::Project, moves: &[(PathBuf, PathBuf)]) {
+    for (from, to) in moves {
+        if let Err(e) = project.with_backend_of(to, |r| r.file_moved(from, to)) {
+            tracing::debug!("vcs file_moved {} → {}: {e}", from.display(), to.display());
+        }
+    }
+}
+
 /// `workspace/willRenameFiles` on every interested server (before the move), plus the
 /// Python import updates the IDE makes itself. Cancellable.
 #[command(trust = always)]
@@ -217,6 +227,13 @@ pub async fn refactor_move_files(
         p.moves.perform(&p.documents, Some(&p.history), &moved, &edit, &label, &apply)
     })
     .await?;
+    let p = project.clone();
+    let done = pairs(&moves);
+    blocking(move || {
+        record_moves(&p, &done);
+        Ok(())
+    })
+    .await?;
     project.lsp.did_rename_files(&pairs(&moves));
     Ok(id)
 }
@@ -226,7 +243,13 @@ pub async fn refactor_move_files(
 pub async fn refactor_undo_file_move(host: &Host, window: &str, id: u32) -> IdeResult<UndoOutcome> {
     let project = host.project(window)?;
     let p = project.clone();
-    let outcome = blocking(move || p.moves.undo(&p.documents, id)).await?;
+    let outcome = blocking(move || {
+        let outcome = p.moves.undo(&p.documents, id)?;
+        // The moves made to take them back (`from` is where the refactoring put the file).
+        record_moves(&p, &pairs(&outcome.moves));
+        Ok(outcome)
+    })
+    .await?;
     project.lsp.did_rename_files(&pairs(&outcome.moves));
     Ok(outcome)
 }

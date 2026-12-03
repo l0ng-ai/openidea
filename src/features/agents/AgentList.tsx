@@ -19,6 +19,7 @@ import type {
 import { isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx, useTxTemplate } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
+import { useRemote } from "@/platform/remote";
 import clsx from "clsx";
 import {
   Button,
@@ -36,8 +37,8 @@ import {
 } from "@/ui";
 import { useSettingsForm } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
-import { AgentSignInDialog, type SignInTarget } from "./AgentSignInDialog";
-import { LocalCliUpdate } from "./LocalCliUpdate";
+import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
+import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
 import { approvalDefaults, cursorModelDefaults, isPerModelOption } from "./composerModel";
 import { providerIcon, slugifyId } from "./model";
 import { useAgents } from "./store";
@@ -541,6 +542,7 @@ function Details({
   const installed = provider?.source.kind === "registry" || (!provider && registry?.installed != null);
   const isCustom = provider?.source.kind === "custom";
   const canInstall = registry?.distribution != null;
+  const hasCliInstall = !!provider?.cliInstallCommand;
   const update = registryUpdate(provider, registry);
   const facts = provider
     ? [providerStatus(provider)]
@@ -581,8 +583,13 @@ function Details({
           ) : (
             <>
               {!runnable(agent) && canInstall && (
-                <Button size="small" variant="primary" disabled={busy} onClick={onInstall}>
-                  Install
+                <Button
+                  size="small"
+                  variant={hasCliInstall ? "secondary" : "primary"}
+                  disabled={busy}
+                  onClick={onInstall}
+                >
+                  {hasCliInstall ? tx("Install from Registry") : tx("Install")}
                 </Button>
               )}
               {installed && update && canInstall && (
@@ -821,10 +828,20 @@ function CustomAgentModal({
   );
 }
 
+function usesManagedCli(agent: AgentProvider): boolean {
+  return (
+    agent.source.kind === "builtin" &&
+    agent.installed &&
+    !agent.commandOverridden &&
+    agent.program !== agent.defaultProgram
+  );
+}
+
 function providerStatus(agent: AgentProvider): string {
   if (agent.source.kind === "registry") return tx`ACP Registry · ${agent.source.version}`;
   if (agent.source.kind === "custom") return tx("Agent file");
   if (agent.commandOverridden) return tx("Custom executable");
+  if (usesManagedCli(agent)) return tx("Installed");
   return agent.installed ? tx("Found on PATH") : tx("Not found on PATH");
 }
 
@@ -840,6 +857,7 @@ function ProviderSettings({
   onChanged?: () => void;
 }) {
   const form = useSettingsForm();
+  const host = useRemote((state) => state.session?.host);
   const base = agent.commandOverridden ? agent.program : "";
   const { value, current, set, saving } = form.useExternal(`agents.${agent.id}.command`, base, async (draft) => {
     const command = draft.trim() || null;
@@ -934,11 +952,29 @@ function ProviderSettings({
     }
   }, [args.current, argsBase, base, current, saving, refresh]);
   const launch =
-    agent.additionalArgs == null
+    agent.additionalArgs == null && !usesManagedCli(agent)
       ? [agent.defaultProgram, ...agent.defaultArgs].join(" ")
       : formatArgs([agent.program, ...agent.args]);
   const envEditable = agent.commandReadOnlyReason !== "registry" && agent.commandReadOnlyReason !== "customAgent";
   const canSignInInIde = agent.installed && (agent.canSignIn ?? false);
+  const signIn = useRef<HTMLButtonElement>(null);
+  const focusSignIn = useRef(false);
+  const installed = useCallback(
+    async (moveFocus: boolean) => {
+      focusSignIn.current = moveFocus;
+      await refresh();
+      if (agent.id === "copilot") void reloadCopilotStatus();
+      onChanged?.();
+    },
+    [agent.id, onChanged, refresh, reloadCopilotStatus],
+  );
+  useEffect(() => {
+    if (canSignInInIde && focusSignIn.current) {
+      focusSignIn.current = false;
+      signIn.current?.focus();
+    }
+  }, [canSignInInIde]);
+  const installCommand = value.trim() === current ? agent.cliInstallCommand : undefined;
   const commandSpan = agent.loginHint ? (/`([^`]+)`/.exec(agent.loginHint)?.[1] ?? null) : null;
   const defaultAccountLabel =
     activeCopilotStatus?.authenticated && activeCopilotStatus.login
@@ -987,7 +1023,15 @@ function ProviderSettings({
   return (
     <>
       {value.trim() === current && agent.installed && agent.canCheckCliUpdate && (
-        <LocalCliUpdate key={agent.program} agent={agent} backend={backend} />
+        <AgentCliUpdate key={agent.program} agent={agent} backend={backend} />
+      )}
+      {!agent.installed && (installCommand || (host && agent.source.kind === "builtin")) && (
+        <Section title="CLI version">
+          {host && <p className={styles.text}>{tx`${agent.name} is not installed on ${host}.`}</p>}
+          {installCommand && (
+            <AgentCliInstall id={agent.id} command={installCommand} backend={backend} installed={installed} />
+          )}
+        </Section>
       )}
       {agent.id === "copilot" ? (
         <Section title="Sign In">
@@ -1012,9 +1056,11 @@ function ProviderSettings({
                     onChange={(nextValue) => account.set(nextValue)}
                   />
                 </div>
-                {account.value === "" && canSignInInIde && (
+                {account.value === "" && (canSignInInIde || installCommand) && (
                   <Button
+                    ref={signIn}
                     size="small"
+                    disabled={!canSignInInIde}
                     variant={activeCopilotStatus && !activeCopilotStatus.authenticated ? "primary" : "secondary"}
                     onClick={() => {
                       pendingAddAccountPrevLogins.current = null;
@@ -1054,10 +1100,12 @@ function ProviderSettings({
         (agent.loginHint || canSignInInIde) && (
           <Section title="Sign In">
             <div className={styles.signInRow}>
-              {canSignInInIde && (
+              {(canSignInInIde || installCommand) && (
                 <Button
+                  ref={signIn}
                   size="small"
                   variant="primary"
+                  disabled={!canSignInInIde}
                   onClick={() => {
                     pendingAddAccountPrevLogins.current = null;
                     setSignInTarget({ kind: "agent", id: agent.id, name: agent.name });
@@ -1193,7 +1241,7 @@ function ProviderSettings({
         )}
       </Section>
       {signInTarget && (
-        <AgentSignInDialog
+        <CliSignInDialog
           target={signInTarget}
           spawner={backend}
           onClose={() => setSignInTarget(null)}
@@ -1542,6 +1590,7 @@ function AgentDefaults({
             <div className={styles.select}>
               <Select
                 id={`agent-default-${agent.id}-${o.id}`}
+                alignDetails
                 value={currentChoice}
                 options={[
                   { value: "", label: defaultLabel },

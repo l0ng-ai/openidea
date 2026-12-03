@@ -42,6 +42,7 @@ import { foldEffect } from "@codemirror/language";
 import { backendFolds, compactFoldFits, setBackendFolds, type BackendFold } from "../cm/folding";
 import { setSyntaxHighlights } from "../cm/syntaxHighlight";
 import {
+  appearanceEffects,
   caretFor,
   compartments,
   detectIndent,
@@ -52,15 +53,13 @@ import {
   hardWrapAt,
   heavyExtension,
   indentExtension,
-  lineNumbersExtension,
   prefsFor,
   prefsOf,
   readOnlyExtension,
   stickyExtension,
   wrapExtension,
-  HEAVY_LIMIT,
 } from "../cm/setup";
-import { setMethodLines, softWrapActive } from "../cm/prefs";
+import { localAppearanceField, setMethodLines, softWrapActive } from "../cm/prefs";
 import type { EditorSlot } from "./slot";
 import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
@@ -114,7 +113,7 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "readOnly" | "library" | null;
+export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | "library" | null;
 
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
@@ -156,11 +155,10 @@ function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
   if (isLibraryPath(info.path)) return "library";
-  if (!info.readOnly) return null;
-  if (!info.text.length) return "binary";
-  // The backend makes files above its size limit read-only and flags them `large`.
-  if (info.large) return "tooLarge";
-  return "readOnly";
+  if (info.readOnly && !info.text.length) return "binary";
+  if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
+  if (info.large) return "codeInsightDisabled";
+  return info.readOnly ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -301,8 +299,8 @@ export class DocModel {
   editorconfig: EditorConfigProps | null = null;
   desc: LanguageDescription | null;
   language: LanguageSupport | null;
-  /** Too large for language support (no CodeMirror language, backend highlighting only). */
-  private large: boolean;
+  /** The backend's code insight size decision when the document was opened. */
+  private readonly large: boolean;
   /** The backend's mode for this file over its language's (an Angular project's templates). */
   private ownUiMode: string | null;
   lastFocused: EditorSlot | null = null;
@@ -328,13 +326,11 @@ export class DocModel {
     this.virtual = !!info.uri && !isUntitledUri(info.path);
     this.info = languageInfo(info.language);
     this.editorconfig = info.editorconfig ?? null;
-    // `large`: the backend skips LSP and syntax trees for it; heavy UI features follow.
-    const large = !!info.large || info.text.length > HEAVY_LIMIT;
-    this.large = large;
+    this.large = !!info.large;
     // The document's own mode (an Angular project's templates) wins over the language's.
     this.ownUiMode = info.uiMode ?? null;
     const uiMode = this.ownUiMode ?? this.info?.uiMode ?? null;
-    this.desc = large ? null : findLanguageDescription(uiMode, info.path);
+    this.desc = this.large ? null : findLanguageDescription(uiMode, info.path);
     this.language = loadedSupport(this.desc);
     this.meta = {
       doc: info.id,
@@ -429,6 +425,7 @@ export class DocModel {
       language: this.meta.language,
       uiMode: this.meta.uiMode,
       readOnly: this.meta.readOnly,
+      ...(this.large ? { large: true } : {}),
       ...(this.virtual ? { virtual: true } : {}),
     };
   }
@@ -628,21 +625,9 @@ export class DocModel {
       compartments.sticky.reconfigure(stickyExtension(editor, this.meta.language)),
       compartments.font.reconfigure(fontExtension(editor)),
       compartments.comments.reconfigure(commentTokens(this.info, this.meta.language)),
-      compartments.lineNumbers.reconfigure(lineNumbersExtension(editor)),
       compartments.folding.reconfigure(foldingFor(editor)),
       compartments.caret.reconfigure(caretFor(editor)),
-      compartments.heavy.reconfigure(heavyExtension(this.sync.localText.length, editor)),
       compartments.distractionFree.reconfigure(distractionFreeExtension(editor)),
-      compartments.prefs.reconfigure(
-        prefsFor({
-          settings: editor,
-          path: this.path,
-          info: this.info,
-          readOnly: this.meta.readOnly,
-          wrapOverride: this.softWrapOverride,
-          renderedDocsOverride: this.renderedDocsOverride,
-        }),
-      ),
     ];
     // LSP contributions read completion / hover timings when they are built.
     const p = prefsOf(editor);
@@ -650,7 +635,19 @@ export class DocModel {
     const rebuild = !!this.contributionPrefs && sig !== this.contributionPrefs;
     this.contributionPrefs = sig;
     for (const s of this.slots) {
-      s.reconfigure(effects);
+      s.reconfigure([
+        ...effects,
+        ...appearanceEffects({
+          settings: editor,
+          path: this.path,
+          info: this.info,
+          readOnly: this.meta.readOnly,
+          docLength: this.sync.localText.length,
+          appearanceOverride: s.currentState().field(localAppearanceField, false),
+          wrapOverride: this.softWrapOverride,
+          renderedDocsOverride: this.renderedDocsOverride,
+        }),
+      ]);
       if (rebuild) s.syncContributions(true);
     }
   }
@@ -677,6 +674,7 @@ export class DocModel {
             readOnly,
             wrapOverride: this.softWrapOverride,
             renderedDocsOverride: this.renderedDocsOverride,
+            appearanceOverride: s.currentState().field(localAppearanceField, false),
           }),
         ),
       ]);
@@ -686,13 +684,18 @@ export class DocModel {
 
   setHeavy() {
     const len = this.sync.localText.length;
-    for (const s of this.slots) s.reconfigure([compartments.heavy.reconfigure(heavyExtension(len, this.settings()))]);
+    for (const s of this.slots)
+      s.reconfigure([
+        compartments.heavy.reconfigure(
+          heavyExtension(len, this.settings(), s.currentState().field(localAppearanceField, false)),
+        ),
+      ]);
   }
 
   // --- background refresh (folding ranges, outline) -------------------------
 
   scheduleRefresh(delay = REFRESH_DELAY) {
-    if (this.meta.banner === "binary" || this.meta.banner === "tooLarge") return;
+    if (this.large || this.meta.banner === "binary") return;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => void this.refresh(), delay);
   }
@@ -914,6 +917,11 @@ export class DocumentManager {
       this.backend.onPatched((e) => this.modelsOf(e.doc).forEach((m) => m.sync.remote(e))),
       this.backend.onLanguage?.((e) => this.modelsOf(e.doc).forEach((m) => m.setLanguage(e.language, e.uiMode))) ??
         (() => {}),
+      this.backend.onEncoding?.((e) =>
+        this.modelsOf(e.doc).forEach((m) =>
+          m.setMeta({ encoding: e.encoding, hasBom: e.hasBom, lineEnding: e.lineEnding }),
+        ),
+      ) ?? (() => {}),
       this.backend.onDirty((e) => this.modelsOf(e.doc).forEach((m) => m.onBackendDirty(e))),
     );
     let prev = useEditorRegistry.getState().contributions;
@@ -1086,6 +1094,13 @@ export class DocumentManager {
 
   applySettings() {
     for (const m of this.byPath.values()) m.applySettings();
+  }
+
+  resetRenderedDocs() {
+    for (const model of this.byPath.values()) {
+      model.renderedDocsOverride = null;
+      model.applySettings();
+    }
   }
 
   /** Saves dirty documents; failures are notified, and an explicit Save All also rejects with them. */

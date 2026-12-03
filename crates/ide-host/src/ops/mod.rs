@@ -12,6 +12,7 @@ pub mod db;
 pub mod debug;
 pub mod dependencies;
 pub mod deploy;
+pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;
@@ -22,6 +23,7 @@ pub mod heap;
 pub mod history;
 pub mod host_metrics;
 pub mod http;
+pub mod ios;
 pub mod java;
 pub mod jvm_icons;
 pub mod lsp;
@@ -35,19 +37,25 @@ mod python;
 pub mod python_stubs;
 pub mod refactor;
 pub mod routes;
+pub mod rst;
 pub mod run;
 pub mod scaffold;
 pub mod sdk;
 pub mod search;
+pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod svn;
 pub mod syntax;
 pub mod term;
 pub mod thread_dump;
 pub mod tools;
 pub mod vcs;
 pub mod web;
+pub mod xcode_bsp;
+pub mod xcode_clean;
+pub mod xcode_files;
 
 use crate::Host;
 use ide_core::{IdeError, IdeResult};
@@ -100,6 +108,7 @@ ide_command::domains!(
     history: crate::ops::history,
     host_metrics: crate::ops::host_metrics,
     http: crate::ops::http,
+    ios: crate::ops::ios,
     java: crate::ops::java,
     jvm_icons: crate::ops::jvm_icons,
     lsp: crate::ops::lsp,
@@ -116,6 +125,7 @@ ide_command::domains!(
     plugins_views: crate::plugins::views,
     project: crate::ops::project,
     refactor: crate::ops::refactor,
+    rst: crate::ops::rst,
     run: crate::ops::run,
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,
@@ -125,6 +135,7 @@ ide_command::domains!(
     search_commands: crate::ops::search::commands,
     spell: crate::ops::spell,
     ssh: crate::ops::ssh,
+    svn: crate::ops::svn,
     stream_trace: crate::ops::stream_trace,
     syntax: crate::ops::syntax,
     term: crate::ops::term,
@@ -133,6 +144,9 @@ ide_command::domains!(
     vcs: crate::ops::vcs,
     vcs_commands: crate::ops::vcs::commands,
     web: crate::ops::web,
+    xcode_bsp: crate::ops::xcode_bsp,
+    xcode_clean: crate::ops::xcode_clean,
+    xcode_files: crate::ops::xcode_files,
 );
 
 /// A blocking task that panicked or was cancelled, as the error a command returns.

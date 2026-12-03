@@ -7,7 +7,7 @@
 import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, rangeToOffsets, registerEditorContribution } from "@/editor/api";
-import { editorPrefs } from "@/platform/editorSettings";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import type { FileMarkers, IndexedMarker, Location } from "@/platform/ipc";
 import { markerIcon } from "./lineMarkerGutter";
@@ -65,7 +65,7 @@ export function markersOf(
   entry: FileMarkers | undefined,
   icons: ReadonlyMap<string, IndexedMarkerIcon> = new Map(),
 ): RangeSet<GutterMarker> {
-  if (!entry || !editorPrefs().showGutterIcons) return RangeSet.empty;
+  if (!entry || !gutterIconsOn(view.state)) return RangeSet.empty;
   const doc = view.state.doc;
   const rows = new Map<number, { targets: Location[]; icon?: IndexedMarkerIcon }>();
   for (const marker of entry.markers) {
@@ -104,13 +104,15 @@ export function indexedMarkers(path: string): Extension {
     // In the shared icon area, after the plugins' line markers and gutter actions.
     iconAreaSource.of({
       order: 70,
-      markers: (view) => view.state.field(markersField),
-      reserve: (state) => state.field(markersField).size > 0,
+      markers: (view) => (gutterIconsOn(view.state) ? view.state.field(markersField) : RangeSet.empty),
+      reserve: (state) => gutterIconsOn(state) && state.field(markersField).size > 0,
     }),
     INDEXED_MARKERS_THEME,
     ViewPlugin.fromClass(
       class {
-        last: FileMarkers | undefined;
+        /** The entry the field shows (null: none yet, or icons or settings changed). The field maps
+         * its markers through edits, so the same entry is never placed again on an edited text. */
+        applied: FileMarkers | undefined | null = null;
         queued = false;
         disposed = false;
         generation = 0;
@@ -121,20 +123,25 @@ export function indexedMarkers(path: string): Extension {
         constructor(readonly view: EditorView) {
           this.off = usePluginMarkers.subscribe(() => this.schedule());
           this.offIcons = onMarkerIconsChanged(() => {
-            this.last = undefined;
+            this.applied = null;
             this.schedule();
           });
           this.unwatch = watchPluginMarkers(path);
           this.prefs = useProject.subscribe((s, prev) => {
             if (s.settings !== prev.settings) {
-              this.last = undefined;
+              this.applied = null;
               this.schedule();
             }
           });
           this.schedule();
         }
         update(update: ViewUpdate) {
-          if (update.docChanged) this.last = undefined;
+          const appearanceChanged =
+            update.startState.field(localAppearanceField, false) !== update.state.field(localAppearanceField, false);
+          if (appearanceChanged) {
+            this.applied = null;
+            this.schedule();
+          }
         }
         schedule() {
           if (this.queued || this.disposed) return;
@@ -146,12 +153,12 @@ export function indexedMarkers(path: string): Extension {
         }
         refresh() {
           const entry = usePluginMarkers.getState().entries.get(path);
-          if (entry && entry === this.last) return;
-          this.last = entry;
+          if (entry === this.applied) return;
           const doc = this.view.state.doc;
           const generation = ++this.generation;
           void resolveIcons(entry).then((icons) => {
             if (this.disposed || generation !== this.generation || this.view.state.doc !== doc) return;
+            this.applied = entry;
             this.view.dispatch({ effects: setMarkers.of(markersOf(this.view, entry, icons)) });
           });
         }

@@ -15,7 +15,7 @@ import { useProject } from "@/platform/project";
 import { notifications, registerDocumentIndexSync } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
 import { pluginsBackend } from "./backend";
-import { invalidatePluginMarkers } from "./markerStore";
+import { invalidatePluginMarkers, settlePluginMarkers } from "./markerStore";
 import { usePlugins } from "./store";
 
 export function startPluginNavigation(): () => void {
@@ -45,6 +45,19 @@ export function startPluginNavigation(): () => void {
       level: "warning",
       title: "Plugin navigation indexing incomplete",
       body: String(error),
+    });
+  }
+  let reportedTruncated = false;
+  function reportTruncated(count: number, total: number) {
+    if (reportedTruncated) return;
+    reportedTruncated = true;
+    const project = useProject.getState().project;
+    const name = project?.displayName || project?.name || "";
+    notifications().notify({
+      group: "plugins",
+      level: "warning",
+      title: "Plugin navigation indexing incomplete",
+      body: tx`Plugin navigation covers ${count.toLocaleString()} of ${total.toLocaleString()} files in ${name}; exclude folders to narrow it`,
     });
   }
   let fileExtensions = new Set<string>();
@@ -90,6 +103,7 @@ export function startPluginNavigation(): () => void {
           failed.delete(p);
           if (!pending.has(p)) dirty.delete(p);
         });
+        settlePluginMarkers(paths.filter((p) => !pending.has(p)));
         notify();
       }
     } catch (error) {
@@ -101,6 +115,7 @@ export function startPluginNavigation(): () => void {
           dirty.delete(p);
           failed.add(p);
         });
+        settlePluginMarkers(paths);
         report(error);
       }
     } finally {
@@ -142,6 +157,7 @@ export function startPluginNavigation(): () => void {
       inventory.paths.forEach((p) => known.add(p));
       queue(fresh);
       queue([...views.values()], true);
+      if (inventory.truncated) reportTruncated(inventory.paths.length, inventory.total);
     } catch (error) {
       discovered = false;
       discoveryFailed = true;
@@ -165,6 +181,7 @@ export function startPluginNavigation(): () => void {
     discoveryFailed = false;
     discovery = null;
     reportedError = false;
+    reportedTruncated = false;
     notify();
     if (ready())
       void call(commands.pluginNavigationInvalidate(null))

@@ -10,6 +10,9 @@ const vcsLog = vi.hoisted(() =>
 const repoData = vi.hoisted(() => ({
   branches: {} as Record<string, unknown[]>,
   tags: {} as Record<string, string[]>,
+  /** Roots whose tags cannot be read (a working copy: Git's tags are not its). */
+  noTags: new Set<string>(),
+  branchReads: [] as string[],
 }));
 vi.mock("@/platform/ipc", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/platform/ipc")>();
@@ -17,8 +20,16 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...real,
     commands: {
       ...real.commands,
-      vcsBranches: (root: string) => Promise.resolve({ status: "ok", data: repoData.branches[root] ?? [] }),
-      vcsTags: (root: string) => Promise.resolve({ status: "ok", data: repoData.tags[root] ?? [] }),
+      vcsBranches: (root: string) => {
+        repoData.branchReads.push(root);
+        return Promise.resolve({ status: "ok", data: repoData.branches[root] ?? [] });
+      },
+      vcsTags: (root: string) =>
+        Promise.resolve(
+          repoData.noTags.has(root)
+            ? { status: "error", error: { message: "not a git repository" } }
+            : { status: "ok", data: repoData.tags[root] ?? [] },
+        ),
       vcsLog,
       vcsConfigGet: () => Promise.resolve({ status: "ok", data: null }),
     },
@@ -31,7 +42,7 @@ vi.mock("@/platform/actions", async (importOriginal) => ({
   executeAction: execute,
 }));
 
-import { ContextMenuHost } from "@/ui";
+import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
@@ -100,6 +111,81 @@ describe("Git Log branches pane", () => {
     fireEvent.mouseDown(screen.getByText("feature"));
     expect(useGitLog.getState().filters.branches).toEqual([]);
     expect(screen.getByText("feature").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("collapses and expands every group from the toolbar", () => {
+    render(<BranchesPanel />);
+    expect(screen.getByText("feature")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  it("keeps the selected branch's groups open when collapsing", () => {
+    render(<BranchesPanel />);
+    fireEvent.mouseDown(screen.getByText("feature"));
+    fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+    expect(screen.getByText("feature")).toBeInTheDocument();
+  });
+
+  describe("while searching", () => {
+    const remotes = ["bugfix", "develop", "smoke"].map((n) => b(`origin/stable/sp4/${n}`, { remote: true }));
+    const search = (value: string) =>
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value } });
+    const toggle = (label: string, key: "ArrowLeft" | "ArrowRight") => {
+      fireEvent.mouseDown(screen.getByText(label));
+      fireEvent.keyDown(screen.getByRole("tree", { name: "Branches" }), { key });
+    };
+    beforeEach(() => useVcs.setState({ branches: [...branches, ...remotes] }));
+
+    it("collapses and expands a matched folder", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+      toggle("sp4", "ArrowLeft");
+      expect(screen.queryByText("bugfix")).toBeNull();
+      toggle("sp4", "ArrowRight");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+
+    it("expands every match again when the search changes", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      toggle("sp4", "ArrowLeft");
+      search("sp4/b");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+      search("sp4/");
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+
+    it("puts back the expansion from before the search when it is cleared", () => {
+      render(<BranchesPanel />);
+      toggle("Local", "ArrowLeft");
+      expect(screen.queryByText("feature")).toBeNull();
+      search("sp4/");
+      toggle("sp4", "ArrowLeft");
+      search("");
+      expect(screen.queryByText("feature")).toBeNull();
+    });
+
+    it("collapses and expands every group from the toolbar", () => {
+      render(<BranchesPanel />);
+      search("sp4/");
+      fireEvent.click(screen.getByRole("button", { name: "Collapse All" }));
+      expect(screen.queryByText("bugfix")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Expand All" }));
+      expect(screen.getByText("bugfix")).toBeInTheDocument();
+    });
+  });
+
+  it("binds Expand All / Collapse All to the primary modifier with plus and minus", () => {
+    render(<BranchesPanel />);
+    const tree = screen.getByRole("tree", { name: "Branches" });
+    fireEvent.keyDown(tree, { key: "-", ...cmd() });
+    expect(screen.queryByText("feature")).toBeNull();
+    fireEvent.keyDown(tree, { key: "=", ...cmd() });
+    expect(screen.getByText("feature")).toBeInTheDocument();
   });
 
   it("passes the selected branch to New Worktree", async () => {
@@ -225,6 +311,28 @@ describe("Git Log branches pane with several repositories", () => {
     });
   });
   afterEach(() => useVcs.setState({ roots: [], branchRoots: {}, heads: {} }));
+
+  it("keeps the Git repository's tags beside a working copy, whose lines are not re-read on every refresh (Review #2 P0 5)", async () => {
+    repoData.tags = { "/p/a": ["v2.0"] };
+    repoData.noTags = new Set(["/p/b"]);
+    repoData.branchReads = [];
+    useVcs.setState({ kinds: { "/p/b": "subversion" } });
+    try {
+      render(<BranchesPanel />);
+      // Searching opens every group, the collapsed Tags one too.
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "v2" } });
+      expect(await screen.findByText(/v2/)).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText("Filter branches and tags"), { target: { value: "" } });
+      const reads = repoData.branchReads.filter((r) => r === "/p/b").length;
+      expect(reads).toBeGreaterThan(0);
+      await act(async () => useVcs.setState({ version: useVcs.getState().version + 1 }));
+      await waitFor(() => expect(repoData.branchReads.filter((r) => r === "/p/a").length).toBeGreaterThan(1));
+      expect(repoData.branchReads.filter((r) => r === "/p/b")).toHaveLength(reads);
+    } finally {
+      repoData.noTags = new Set();
+      useVcs.setState({ kinds: {} });
+    }
+  });
 
   it("lists branches once, naming the repositories of partial ones", async () => {
     render(<BranchesPanel />);
@@ -480,5 +588,48 @@ describe("Git Log branches pane with several repositories", () => {
         { ref: "dev", repo: "/p/b", branch: bBranches[1] },
       ]),
     );
+  });
+});
+
+describe("the Log of a Subversion root", () => {
+  // An icon's drawing, to tell which icon a row shows.
+  const drawing = (markup: string | null) =>
+    [...new DOMParser().parseFromString(markup ?? "", "image/svg+xml").querySelectorAll("path, rect, circle")]
+      .map((e) => e.outerHTML.replace(/ (id|clip-path|mask)="[^"]*"/g, ""))
+      .join("");
+  const rowIcon = (label: string) =>
+    drawing(screen.getByText(label).closest("[data-row]")!.querySelector("svg")!.outerHTML);
+  const lines = [b("trunk", { current: true }), b("branches/humidity-alerts"), b("tags/v1.0")];
+
+  beforeEach(() => {
+    repoData.tags["/p"] = [];
+    useVcs.setState({ roots: ["/p"], kinds: { "/p": "subversion" }, branches: lines });
+  });
+  afterEach(() => useVcs.setState({ roots: [], kinds: {} }));
+
+  it("lists trunk, branches and tags directly, with the current line marked", () => {
+    render(<BranchesPanel />);
+    expect(screen.queryByText("HEAD (Current Branch)")).toBeNull();
+    expect(screen.queryByText("Local")).toBeNull();
+    for (const label of ["trunk", "branches", "humidity-alerts", "tags", "v1.0"]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+    }
+    const trunk = screen.getByText("trunk").closest("[data-row]")!;
+    expect(trunk).toHaveTextContent("current");
+  });
+
+  it("shows trunk and branches with the branch icon, tags with the tag icon", () => {
+    render(<BranchesPanel />);
+    const branch = drawing(iconMarkup("branch"));
+    expect(rowIcon("trunk")).toBe(branch);
+    expect(rowIcon("humidity-alerts")).toBe(branch);
+    expect(rowIcon("v1.0")).toBe(drawing(iconMarkup("tag")));
+    expect(rowIcon("trunk")).not.toBe(drawing(iconMarkup("current-branch")));
+  });
+
+  it("searches by text or revision", () => {
+    render(<FilterBar />);
+    expect(screen.getByPlaceholderText("Text or revision")).toBeInTheDocument();
+    useVcs.setState({ kinds: {} });
   });
 });

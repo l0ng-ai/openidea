@@ -7,6 +7,7 @@
  * per tsconfig.json, to add the option; the IDE edits the file only after the user confirms.
  * With the option set and the plugin missing, it offers the install.
  */
+import { attachDocument } from "@/editor/api";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -168,7 +169,8 @@ async function pluginMissing(): Promise<boolean> {
 
 /**
  * Adds `cmkOptions` to the tsconfig.json as the editor has it (an open one may hold unsaved
- * changes), then saves it: vtsls and the CSS route read the file on disk. True once it is on disk.
+ * changes), then saves it: vtsls and the CSS route read the file on disk. True once it is on disk;
+ * false, writing nothing, when the file changed on disk after the editor read it.
  */
 async function insertOption(tsconfig: string): Promise<boolean> {
   const doc = await call(commands.docOpen(tsconfig)).catch(() => null);
@@ -187,8 +189,14 @@ async function insertOption(tsconfig: string): Promise<boolean> {
         }),
       );
     } else if (state !== "enabled") return false;
-    await call(commands.docSave(doc.id));
-    return true;
+    // Guarded like an autosave: another program's change to tsconfig.json on disk is kept.
+    if (await call(commands.docAutosave(doc.id))) return true;
+    // Refused: the editor keeps the buffer (the option and any earlier unsaved text) open without
+    // a tab, as it does any unsaved file, before this reference goes; Save All still covers it.
+    await attachDocument(tsconfig)
+      .then((kept) => kept.release())
+      .catch(() => {});
+    return false;
   } catch {
     return false;
   } finally {

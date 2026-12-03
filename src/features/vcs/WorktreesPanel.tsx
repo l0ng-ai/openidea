@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import clsx from "clsx";
 import type { Worktree } from "@/bindings";
 import { choosePath } from "@/platform/choosePath";
@@ -41,15 +41,28 @@ interface WorktreeNode {
 const folderOf = (node: WorktreeNode) =>
   node.worktree ? baseName(node.worktree.path.replaceAll("\\", "/")) || node.worktree.path : node.label;
 
+let measureContext: CanvasRenderingContext2D | null | undefined;
+/** The widest of `texts` in the UI font, so the name and branch columns line up across rows. */
+function columnWidth(texts: readonly string[], weight: number): number {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  if (!measureContext || !texts.length) return 0;
+  const { fontSize, fontFamily } = getComputedStyle(document.body);
+  measureContext.font = `${weight} ${fontSize} ${fontFamily}`;
+  return Math.ceil(texts.reduce((widest, text) => Math.max(widest, measureContext!.measureText(text).width), 0));
+}
+
 export function WorktreesPanel({ className, listClassName }: { className?: string; listClassName?: string }) {
-  const rowHeight = useRowHeight(40);
+  const rowHeight = useRowHeight();
   const projectRoot = useProject((s) => s.project?.root);
   const repo = useVcs((s) => s.repo);
   const repos = useVcs((s) => s.roots);
   const branches = useVcs((s) => s.branches);
   const [groups, setGroups] = useState<RepoWorktrees[]>([]);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => oneSelection());
-  const [mutationError, setMutationError] = useState<{ project: string | undefined; message: string } | null>(null);
+  const [mutationError, setMutationError] = useState<{
+    project: string | undefined;
+    message: string;
+  } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [reviewRefresh, setReviewRefresh] = useState(0);
@@ -63,7 +76,11 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
       useVcs.getState().roots.map((root) =>
         call(commands.vcsWorktrees(root)).then(
           (worktrees): RepoWorktrees => ({ root, worktrees }),
-          (e): RepoWorktrees => ({ root, worktrees: [], error: errorMessage(e) }),
+          (e): RepoWorktrees => ({
+            root,
+            worktrees: [],
+            error: errorMessage(e),
+          }),
         ),
       ),
     ).then((lists) => {
@@ -74,21 +91,41 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
   useEffect(() => {
     void reload();
   }, [repos, branches, reload]);
-  const tree = useMemo(
-    () =>
-      groups.map((group): WorktreeNode => ({
-        // The main worktree names a repository across reloads (its linked roots come and go).
-        key: `r:${group.worktrees.find((w) => w.main)?.path ?? group.root}`,
-        label: repoName(group.root),
+  // One repository lists its worktrees directly; several get a section each.
+  const tree = useMemo(() => {
+    const sections = groups.map((group): WorktreeNode => ({
+      // The main worktree names a repository across reloads (its linked roots come and go).
+      key: `r:${group.worktrees.find((w) => w.main)?.path ?? group.root}`,
+      label: repoName(group.root),
+      repo: group.root,
+      children: group.worktrees.map((w): WorktreeNode => ({
+        key: worktreeKey(w.path),
+        label: w.branch ?? (w.head ? w.head.slice(0, 8) : tx("(bare)")),
         repo: group.root,
-        children: group.worktrees.map((w): WorktreeNode => ({
-          key: worktreeKey(w.path),
-          label: w.branch ?? (w.head ? w.head.slice(0, 8) : tx("(bare)")),
-          repo: group.root,
-          worktree: w,
-        })),
+        worktree: w,
       })),
-    [groups],
+    }));
+    return sections.length === 1 ? (sections[0]!.children ?? []) : sections;
+  }, [groups]);
+  const rows = useMemo(() => tree.flatMap((n) => (n.worktree ? [n] : (n.children ?? []))), [tree]);
+  const hasReviews = useMemo(
+    () => rows.some((n) => !!n.worktree?.branch && !!reviews?.get(n.repo)?.has(n.worktree.branch)),
+    [rows, reviews],
+  );
+  const columns = useMemo(
+    () =>
+      ({
+        "--worktree-name-width": `${columnWidth(rows.map(folderOf), 600)}px`,
+        "--worktree-branch-width": `${columnWidth(
+          rows.map((n) => n.label),
+          400,
+        )}px`,
+        "--worktree-path-width": `${columnWidth(
+          rows.map((n) => n.worktree?.path ?? ""),
+          400,
+        )}px`,
+      }) as CSSProperties,
+    [rows],
   );
   const selectedNodes = tree.flatMap((n) => [n, ...(n.children ?? [])]).filter((n) => selected.has(n.key));
   const selectedRepos = new Set(selectedNodes.map((n) => n.repo));
@@ -228,19 +265,55 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
   const selectedReview = current?.branch && currentGroup ? reviews?.get(currentGroup.root)?.get(current.branch) : null;
   const lockLabel = current?.locked ? "Unlock Worktree" : "Lock Worktree";
   const menuItems: MenuItem[] = [
-    { label: "Open in New Window", icon: "folder", disabled: !canOpen(current), run: () => openSelected(current) },
-    ...(selectedReview ? [{ kind: "action" as const, action: OPEN_WORKTREE_REVIEW, arg: selectedReview }] : []),
-    { label: "New Worktree…", icon: "plus", disabled: busy, run: createWorktree },
+    {
+      label: "Open in New Window",
+      icon: "folder",
+      disabled: !canOpen(current),
+      run: () => openSelected(current),
+    },
+    ...(selectedReview
+      ? [
+          {
+            kind: "action" as const,
+            action: OPEN_WORKTREE_REVIEW,
+            arg: selectedReview,
+          },
+        ]
+      : []),
+    {
+      label: "New Worktree…",
+      icon: "plus",
+      disabled: busy,
+      run: createWorktree,
+    },
     { kind: "separator" },
-    { label: lockLabel, icon: current?.locked ? "unlock" : "lock", disabled: busy || !canLock, run: toggleLock },
-    { label: "Move Worktree…", disabled: busy || !canMove, run: () => void move() },
-    { label: removeLabel, disabled: busy || !canRemove, danger: true, run: () => void remove() },
-    { label: "Prune Worktrees…", disabled: busy || !prunable.length, run: () => void prune() },
+    {
+      label: lockLabel,
+      icon: current?.locked ? "unlock" : "lock",
+      disabled: busy || !canLock,
+      run: toggleLock,
+    },
+    {
+      label: "Move Worktree…",
+      disabled: busy || !canMove,
+      run: () => void move(),
+    },
+    {
+      label: removeLabel,
+      disabled: busy || !canRemove,
+      danger: true,
+      run: () => void remove(),
+    },
+    {
+      label: "Prune Worktrees…",
+      disabled: busy || !prunable.length,
+      run: () => void prune(),
+    },
   ];
 
   return (
     <div className={clsx(layout.panel, className)}>
-      <div className={layout.body}>
+      <div className={clsx(layout.body, hasReviews && layout.hasReviews)} style={columns}>
         <div className={layout.toolbar} role="toolbar" aria-label={tx("Worktrees")} aria-orientation="vertical">
           <IconButton
             icon="refresh"
@@ -320,43 +393,37 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             const review = w.branch ? reviews?.get(node.repo)?.get(w.branch) : undefined;
             return (
               <>
-                <Icon
-                  name={current ? "check" : "folder"}
-                  label={current ? tx("current") : undefined}
-                  size={16}
-                  className={clsx(layout.icon, layout.leading)}
+                {current ? (
+                  <Icon name="check" label={tx("current")} size={16} className={layout.icon} />
+                ) : (
+                  <span className={clsx(layout.icon, layout.blank)} />
+                )}
+                <span className={layout.name}>
+                  <HighlightedText
+                    className={clsx(layout.truncated, w.main && layout.main)}
+                    text={folder}
+                    indices={matches?.filter((index) => index < folder.length)}
+                    tone="accent"
+                  />
+                  {w.locked && <Icon name="lock" size={12} label={tx("locked")} />}
+                  {w.prunable && <Icon name="warning" size={12} label={tx("prunable")} />}
+                  {w.submodule && <span className={layout.kind}>{tx("Submodule")}</span>}
+                </span>
+                <HighlightedText
+                  className={clsx(layout.branch, layout.truncated)}
+                  text={node.label}
+                  indices={matches?.filter((index) => index >= branchStart).map((index) => index - branchStart)}
+                  tone="accent"
                 />
-                <div className={layout.details}>
-                  <span className={layout.line}>
-                    <HighlightedText
-                      className={clsx(layout.truncated, w.main && layout.main)}
-                      text={folder}
-                      indices={matches?.filter((index) => index < folder.length)}
-                      tone="accent"
-                    />
-                    {w.locked && <Icon name="lock" size={12} label={tx("locked")} />}
-                    {w.prunable && <Icon name="warning" size={12} label={tx("prunable")} />}
-                    {w.submodule && <span className={layout.kind}>{tx("Submodule")}</span>}
-                    {review && (
-                      <span className={layout.review} title={review.title}>
-                        <Icon name="toolwindow-pull-requests" size={12} />
-                        <span className={layout.truncated}>{review.title}</span>
-                      </span>
-                    )}
+                <span className={clsx(layout.path, layout.truncated)} title={w.path}>
+                  {w.path}
+                </span>
+                {review && (
+                  <span className={layout.review} title={review.title}>
+                    <Icon name="toolwindow-pull-requests" size={12} />
+                    <span className={layout.truncated}>{review.title}</span>
                   </span>
-                  <span className={layout.secondary}>
-                    <Icon name="branch" size={12} />
-                    <HighlightedText
-                      className={layout.truncated}
-                      text={node.label}
-                      indices={matches?.filter((index) => index >= branchStart).map((index) => index - branchStart)}
-                      tone="accent"
-                    />
-                    <span className={clsx(layout.path, layout.truncated)} title={w.path}>
-                      {w.path}
-                    </span>
-                  </span>
-                </div>
+                )}
               </>
             );
           }}
@@ -369,7 +436,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             setSelected(selection);
             setMenu({ x: event.clientX, y: event.clientY });
           }}
-          className={clsx(layout.tree, listClassName)}
+          className={clsx(layout.tree, groups.length === 1 && layout.flat, listClassName)}
           rowHeight={rowHeight}
           aria-label="Worktrees"
         />

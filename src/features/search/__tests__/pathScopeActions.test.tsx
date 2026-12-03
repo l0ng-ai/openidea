@@ -85,6 +85,9 @@ describe.each([false, true])("path scope, replace=%s", (replace) => {
     );
     const tree = screen.getByRole("tree", { name: "Bookmarks" });
     tree.focus();
+    // The list starts collapsed.
+    fireEvent.keyDown(tree, { key: "Home" });
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
     for (const [key, directory] of [
       ["Home", undefined],
       ["ArrowDown", "/p/documents"],

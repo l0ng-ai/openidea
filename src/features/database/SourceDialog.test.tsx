@@ -47,6 +47,24 @@ beforeEach(() => {
 });
 
 describe("new data source", () => {
+  it("starts PostgreSQL with the postgres database", () => {
+    render(<SourceDialog initial={null} />);
+    expect(screen.getByLabelText("Database:")).toHaveValue("postgres");
+  });
+
+  it("drops the PostgreSQL default when another type is chosen", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "MySQL");
+    expect(screen.getByLabelText("Database:")).toHaveValue("");
+  });
+
+  it("uses ClickHouse's own defaults after starting from PostgreSQL", () => {
+    render(<SourceDialog initial={null} />);
+    select("Data source type", "ClickHouse");
+    expect(screen.getByLabelText("Database:")).toHaveValue("default");
+    expect(screen.getByLabelText("User:")).toHaveValue("default");
+  });
+
   it("does not save the database password unless asked to", () => {
     render(<SourceDialog initial={null} />);
     expect(savePassword().checked).toBe(false);
@@ -259,6 +277,16 @@ describe("External TCP tunnel", () => {
     fireEvent.click(button("Test Connection"));
     expect(review().getByText('"db.example.test:5432"')).toBeVisible();
     expect(review().queryByText(/different\.example\.test/)).toBeNull();
+  });
+
+  it("offers the helper for every network database an SSH tunnel can carry", () => {
+    for (const driver of ["mysql", "sqlServer", "clickhouse", "oracle"] as const) {
+      const { unmount } = render(<SourceDialog initial={null} preset={{ driver, host: "db.example.test" }} />);
+      sshTab();
+      select("Connection method", "External TCP tunnel");
+      expect(screen.getByLabelText("Executable:")).toBeVisible();
+      unmount();
+    }
   });
 
   it("keeps the legacy SSH editor in remote windows", () => {

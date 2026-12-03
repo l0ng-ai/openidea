@@ -1,0 +1,530 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type {
+  AgentAutomation_Serialize,
+  AgentTask,
+  AutomationRun_Serialize,
+  AutomationSnapshot_Serialize,
+} from "@/bindings";
+import { useProject } from "@/platform/project";
+import { AutomationDialog } from "./AutomationDialog";
+import { AutomationsEditor } from "./AutomationsEditor";
+import {
+  EMPTY_AUTOMATION_SNAPSHOT,
+  automatedTaskVisible,
+  closeAutomationDialog,
+  describeTrigger,
+  formatLoopInterval,
+  latestAutomatedTaskIds,
+  openAutomationDialog,
+  parseIntervalSeconds,
+  parseScheduleSlashCommand,
+  previewTriggerBrowser,
+  setAutomationsTab,
+  useAutomations,
+  type AutomationsBackend,
+} from "./automationsModel";
+
+vi.mock("@/workbench/messages", () => ({
+  confirm: vi.fn(async () => true),
+  confirmChecked: vi.fn(async () => ({ checked: false })),
+  showError: vi.fn(async () => {}),
+}));
+
+function makeTask(id: string, status: AgentTask["status"], automated = true): AgentTask {
+  return {
+    id,
+    title: id,
+    provider: "claude",
+    status,
+    isolation: "worktree",
+    model: "claude-sonnet-4.6",
+    cwd: "/repo",
+    branch: "auto/triage",
+    base: "main",
+    baseCommit: null,
+    error: null,
+    createdMs: 1_000,
+    updatedMs: 2_000,
+    config: [],
+    commands: [],
+    usage: null,
+    queue: [],
+    mcpOverrides: {},
+    skillOverrides: {},
+    automation: automated
+      ? {
+          automationId: "auto-1",
+          automationName: "Morning PR Triage",
+          runId: "run-1",
+          runNumber: 1,
+          triggerSummary: "Weekdays · 09:00",
+        }
+      : null,
+  };
+}
+
+function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
+  backend: AutomationsBackend;
+  state: AutomationSnapshot_Serialize;
+} {
+  const state: AutomationSnapshot_Serialize = {
+    ...structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+    ...initial,
+  };
+  let autoStartService = false;
+  const backend: AutomationsBackend = {
+    snapshot: vi.fn(async () => structuredClone(state)),
+    setAutoStartService: vi.fn(async (enabled: boolean) => {
+      autoStartService = enabled;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
+    }),
+    save: vi.fn(async (input) => {
+      const auto: AgentAutomation_Serialize = {
+        id: input.id ?? `auto-${state.automations.length + 1}`,
+        name: input.name,
+        enabled: input.enabled,
+        prompt: input.prompt,
+        workspace:
+          input.workspace.kind === "chatOnly"
+            ? { kind: "chatOnly" }
+            : {
+                kind: "project",
+                root: input.workspace.root,
+                isolation: input.workspace.isolation ?? "worktree",
+                base: input.workspace.base ?? null,
+                autoCleanWorktree: input.workspace.autoCleanWorktree ?? true,
+              },
+        continuity: input.continuity ?? "newTask",
+        lastTaskId: null,
+        provider: input.provider,
+        config: input.config ?? [],
+        permissions: input.permissions ?? "assisted",
+        mcpOverrides: input.mcpOverrides ?? {},
+        skillOverrides: input.skillOverrides ?? {},
+        memoryOverrides: input.memoryOverrides ?? null,
+        trigger: input.trigger,
+        allowAgentSchedule: input.allowAgentSchedule ?? false,
+        misfirePolicy: input.misfirePolicy ?? null,
+        disableAfterMs: input.disableAfterMs ?? null,
+        maxRuns: input.maxRuns ?? null,
+        nextRunMs: input.enabled ? Date.now() + 3_600_000 : null,
+        runCount: 0,
+        unreadRuns: 0,
+        createdMs: Date.now(),
+        updatedMs: Date.now(),
+      };
+      const idx = state.automations.findIndex((a) => a.id === auto.id);
+      if (idx >= 0) state.automations[idx] = auto;
+      else state.automations.unshift(auto);
+      state.host.activeSchedules = state.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
+      return auto;
+    }),
+    setEnabled: vi.fn(async (id, enabled) => {
+      const found = state.automations.find((a) => a.id === id)!;
+      found.enabled = enabled;
+      state.host.activeSchedules = state.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+      state.host.bootServiceRegistered = autoStartService && state.host.activeSchedules > 0;
+      return structuredClone(found);
+    }),
+    remove: vi.fn(async (id) => {
+      state.automations = state.automations.filter((a) => a.id !== id);
+      state.host.activeSchedules = state.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+      return null;
+    }),
+    runNow: vi.fn(async (id) => {
+      const found = state.automations.find((a) => a.id === id)!;
+      found.runCount += 1;
+      const run: AutomationRun_Serialize = {
+        id: `run-${found.runCount}`,
+        automationId: found.id,
+        automationName: found.name,
+        runNumber: found.runCount,
+        taskId: null,
+        projectRoot: "/repo",
+        provider: found.provider,
+        origin: { kind: "manual" },
+        status: "completed",
+        startedMs: Date.now(),
+        finishedMs: Date.now(),
+        error: null,
+        unread: true,
+        added: 4,
+        removed: 1,
+        branch: "auto/triage",
+        worktreeCleaned: false,
+      };
+      state.runs.unshift(run);
+      state.host.unreadRuns = state.runs.filter((r) => r.unread).length;
+      return run;
+    }),
+    pauseAll: vi.fn(async () => {
+      let count = 0;
+      for (const a of state.automations) {
+        if (a.enabled) {
+          a.enabled = false;
+          count += 1;
+        }
+      }
+      state.host.activeSchedules = 0;
+      state.host.bootServiceRegistered = false;
+      return count;
+    }),
+    markRead: vi.fn(async (runId) => {
+      for (const r of state.runs) {
+        if (!runId || r.id === runId) r.unread = false;
+      }
+      state.host.unreadRuns = state.runs.filter((r) => r.unread).length;
+      return null;
+    }),
+    previewSchedule: vi.fn(async (trigger, count) => previewTriggerBrowser(trigger, Date.now(), count)),
+    exportMarkdown: vi.fn(
+      async (id) => `---\nversion: 1\nid: ${id}\nname: "Exported"\nschedule:\n  kind: manual\n---\n\nRun checks.\n`,
+    ),
+    importMarkdown: vi.fn(async (_md, chatOnly, provider) =>
+      backend.save({
+        name: "Imported Triage",
+        enabled: false,
+        prompt: { text: "Check CI", files: [], images: [] },
+        workspace: chatOnly ? { kind: "chatOnly" } : { kind: "project", root: "/repo", isolation: "worktree" },
+        provider,
+        trigger: { kind: "weekdays", hour: 9, minute: 0, timeZone: "local" },
+      }),
+    ),
+    createSessionSchedule: vi.fn(async (input) => ({
+      id: "ssched-1",
+      taskId: input.taskId,
+      projectRoot: "/repo",
+      prompt: input.prompt,
+      kind: input.kind,
+      paused: false,
+      nextRunMs: Date.now() + 60_000,
+      runs: 0,
+      createdMs: Date.now(),
+    })),
+    setSessionSchedulePaused: vi.fn(),
+    deleteSessionSchedule: vi.fn(),
+    runSessionScheduleNow: vi.fn(),
+  };
+  return { backend, state };
+}
+
+afterEach(() => {
+  closeAutomationDialog();
+  setAutomationsTab("schedules");
+  useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
+});
+
+describe("Agent Automations model & UI", () => {
+  it("parses interval units, clamps minimum 10s, and parses /loop, /after, and /automate slash commands", () => {
+    expect(parseIntervalSeconds("5s")).toBe(10);
+    expect(parseIntervalSeconds("10m")).toBe(600);
+    expect(parseIntervalSeconds("2h")).toBe(7200);
+    expect(parseIntervalSeconds("1d")).toBe(86_400);
+    expect(parseIntervalSeconds("invalid")).toBeNull();
+    expect(formatLoopInterval(600)).toBe("10m");
+    expect(formatLoopInterval(7200)).toBe("2h");
+
+    expect(parseScheduleSlashCommand("/loop 15m check CI status")).toEqual({
+      kind: "loop",
+      intervalSecs: 900,
+      prompt: "check CI status",
+    });
+    expect(parseScheduleSlashCommand("/after 2h run nightly suite")).toEqual({
+      kind: "sendLater",
+      delaySecs: 7200,
+      prompt: "run nightly suite",
+    });
+    expect(parseScheduleSlashCommand("/automate summarize PRs")).toEqual({
+      kind: "automate",
+      prompt: "summarize PRs",
+    });
+    expect(parseScheduleSlashCommand("/help")).toBeNull();
+  });
+
+  it("evaluates 5-field cron expressions and rejects invalid expressions or timezones", () => {
+    const baseMs = Date.parse("2026-11-30T16:30:00Z"); // Mon 08:30 PST
+    const hits = previewTriggerBrowser(
+      { kind: "cron", expression: "0 9,15 * * MON-FRI", timeZone: "America/Los_Angeles" },
+      baseMs,
+      3,
+    );
+    expect(hits).toHaveLength(3);
+    expect(hits[0]!).toBeLessThan(hits[1]!);
+    expect(hits[1]!).toBeLessThan(hits[2]!);
+
+    expect(() =>
+      previewTriggerBrowser({ kind: "cron", expression: "99 9 * * *", timeZone: "UTC" }, baseMs, 1),
+    ).toThrow();
+    expect(() =>
+      previewTriggerBrowser({ kind: "cron", expression: "5/15 9 * * *", timeZone: "UTC" }, baseMs, 1),
+    ).toThrow(/Step values require/);
+    expect(() =>
+      previewTriggerBrowser({ kind: "cron", expression: "0 9 * * *", timeZone: "Mars/Olympus" }, baseMs, 1),
+    ).toThrow();
+    // DOW 0-7 expands to every day of the week (matching Rust CronSchedule)
+    const everyDay = previewTriggerBrowser(
+      { kind: "cron", expression: "0 9 * * 0-7", timeZone: "UTC" },
+      Date.parse("2026-11-30T00:00:00Z"),
+      3,
+    );
+    expect(everyDay[1]! - everyDay[0]!).toBe(86_400_000);
+    expect(everyDay[2]! - everyDay[1]!).toBe(86_400_000);
+    // Leap-day schedule within 5-year horizon (matching Rust CronSchedule)
+    const leapHits = previewTriggerBrowser(
+      { kind: "cron", expression: "0 9 29 2 *", timeZone: "UTC" },
+      Date.parse("2026-03-01T00:00:00Z"),
+      1,
+    );
+    expect(leapHits).toEqual([Date.parse("2028-02-29T09:00:00Z")]);
+    expect(describeTrigger({ kind: "weekdays", hour: 9, minute: 30, timeZone: "local" }, (s) => s)).toBe(
+      "Weekdays · 09:30",
+    );
+  });
+
+  it("filters automated tasks by Latest & Active vs Show All vs Hide All while always keeping manual tasks", () => {
+    const manualReady = makeTask("manual-1", "ready", false);
+    const sameTaskRead: AgentTask = {
+      ...makeTask("same-task-read", "ready", true),
+      automation: {
+        automationId: "auto-rolling",
+        automationName: "Rolling Bot",
+        runId: "r-4",
+        runNumber: 4,
+        triggerSummary: "One-shot",
+      },
+    };
+    const sweepRun1: AgentTask = {
+      ...makeTask("sweep-1", "ready", true),
+      updatedMs: 1_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-1",
+        runNumber: 1,
+        triggerSummary: "Hourly at :00",
+      },
+    };
+    const sweepRun2Unread: AgentTask = {
+      ...makeTask("sweep-2", "ready", true),
+      updatedMs: 2_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-2",
+        runNumber: 2,
+        triggerSummary: "Hourly at :00",
+      },
+    };
+    const sweepRun3Latest: AgentTask = {
+      ...makeTask("sweep-3", "ready", true),
+      updatedMs: 3_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-3",
+        runNumber: 3,
+        triggerSummary: "Hourly at :00",
+      },
+    };
+    const autoNeedsInput = makeTask("auto-input", "needsInput", true);
+    const autoArchived = makeTask("auto-archived", "archived", true);
+    const all = [manualReady, sameTaskRead, sweepRun1, sweepRun2Unread, sweepRun3Latest, autoNeedsInput, autoArchived];
+    const latest = latestAutomatedTaskIds(all);
+    const unread = new Set(["sweep-2"]);
+
+    expect(latest.has("same-task-read")).toBe(true);
+    expect(latest.has("sweep-3")).toBe(true);
+    expect(latest.has("sweep-1")).toBe(false);
+    expect(latest.has("auto-archived")).toBe(false);
+
+    // Default ("attention" = Latest & Active): keeps manual, latest per schedule (including read SameTask),
+    // urgent, and unread older runs; collapses older read NewTask runs and archived automated runs.
+    expect(automatedTaskVisible(manualReady, unread, "hidden", latest)).toBe(true);
+    expect(automatedTaskVisible(sameTaskRead, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun3Latest, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun2Unread, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun1, unread, "attention", latest)).toBe(false);
+    expect(automatedTaskVisible(autoNeedsInput, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(autoArchived, unread, "attention", latest)).toBe(false);
+
+    // Show All reveals older completed runs and archived automated runs; Hide All hides all automated runs.
+    expect(automatedTaskVisible(sweepRun1, unread, "all", latest)).toBe(true);
+    expect(automatedTaskVisible(autoArchived, unread, "all", latest)).toBe(true);
+    expect(automatedTaskVisible(autoNeedsInput, unread, "hidden", latest)).toBe(false);
+    expect(automatedTaskVisible(sameTaskRead, unread, "hidden", latest)).toBe(false);
+  });
+
+  it("creates, runs, pauses, imports, and marks runs as read in AutomationsEditor + AutomationDialog", async () => {
+    useProject.setState({
+      project: {
+        name: "acme-api",
+        root: "/repo",
+        trusted: true,
+        workspace: null,
+      } as never,
+    });
+    const { backend } = makeMockBackend();
+    render(
+      <>
+        <AutomationsEditor backend={backend} />
+        <AutomationDialog backend={backend} />
+      </>,
+    );
+
+    await waitFor(() => expect(screen.getByText("Automate recurring agent workflows")).toBeTruthy());
+
+    openAutomationDialog();
+    const nameInput = await screen.findByLabelText("Name");
+    fireEvent.change(nameInput, { target: { value: "Daily Lint Audit" } });
+    fireEvent.change(screen.getByLabelText("Prompt Instructions"), {
+      target: { value: "Run lint and report warnings." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Automation" }));
+
+    await waitFor(() => expect(screen.getByText("Daily Lint Audit")).toBeTruthy());
+    expect(screen.getByTestId("scheduler-host-pill").textContent).toContain("1 active schedule");
+    expect(screen.getByTestId("scheduler-host-pill").textContent).not.toContain("Auto-starts on login");
+
+    const loginToggle = screen.getByRole("checkbox", {
+      name: "Keep automations running when OpenIDEA is closed",
+    }) as HTMLInputElement;
+    expect(loginToggle.checked).toBe(false);
+    fireEvent.click(loginToggle);
+    await waitFor(() => expect(backend.setAutoStartService).toHaveBeenCalledWith(true));
+    await waitFor(() =>
+      expect(screen.getByTestId("scheduler-host-pill").textContent).toContain("Auto-starts on login"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Now" }));
+    await waitFor(() => expect(screen.getByText("+4")).toBeTruthy());
+    expect(screen.getByText("-1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark All as Read" }));
+    await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, null));
+  });
+
+  it("renders pending one-time agent overrides without clobbering the base schedule or prompt", async () => {
+    const overrideMs = Date.now() + 3_600_000;
+    const { backend } = makeMockBackend({
+      automations: [
+        {
+          id: "auto-game",
+          name: "Daily Game Bot",
+          enabled: true,
+          prompt: { text: "Base daily instructions.", files: [], images: [] },
+          workspace: { kind: "chatOnly" },
+          continuity: "sameTask",
+          provider: "claude",
+          config: [],
+          permissions: "allowAll",
+          trigger: { kind: "daily", hour: 9, minute: 0, timeZone: "UTC" },
+          allowAgentSchedule: true,
+          nextRunMs: overrideMs,
+          nextRunOverrideMs: overrideMs,
+          nextPromptOverride: "Harvest Starfruit on plots 1-6.",
+          runCount: 2,
+          unreadRuns: 0,
+          createdMs: 1_000,
+          updatedMs: 2_000,
+        },
+      ],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Game Bot")).toBeTruthy());
+    expect(screen.getByText("Base daily instructions.")).toBeTruthy();
+    expect(screen.getByText("Self-scheduling")).toBeTruthy();
+    const overrideEl = screen.getByTestId("automation-override-auto-game");
+    expect(overrideEl.textContent).toContain("Next run override:");
+    expect(overrideEl.textContent).toContain("Harvest Starfruit on plots 1-6.");
+  });
+
+  it("shows, preserves, and explicitly clears agent overrides in Edit Automation dialog (including elapsed One-shot)", async () => {
+    const overrideMs = Date.now() + 3_600_000;
+    const pastSeedMs = Date.now() - 900_000;
+    const dailyAuto: AgentAutomation_Serialize = {
+      id: "auto-daily-ov",
+      name: "Daily Game Bot",
+      enabled: true,
+      prompt: { text: "Base daily instructions.", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "claude",
+      config: [],
+      permissions: "allowAll",
+      trigger: { kind: "daily", hour: 8, minute: 30, timeZone: "UTC" },
+      allowAgentSchedule: true,
+      nextRunMs: overrideMs,
+      nextRunOverrideMs: overrideMs,
+      nextPromptOverride: "Harvest plots 1-4.",
+      runCount: 1,
+      unreadRuns: 0,
+      createdMs: 1_000,
+      updatedMs: 2_000,
+    };
+    const oneShotAuto: AgentAutomation_Serialize = {
+      ...dailyAuto,
+      id: "auto-oneshot-ov",
+      name: "Canary Seed",
+      trigger: { kind: "oneShot", runAtMs: pastSeedMs },
+      nextPromptOverride: "Check p99 error budget.",
+    };
+    const { backend } = makeMockBackend({ automations: [dailyAuto, oneShotAuto] });
+    render(
+      <>
+        <AutomationsEditor backend={backend} />
+        <AutomationDialog backend={backend} />
+      </>,
+    );
+
+    // 1. Editing Daily automation shows agent override card + "Fallback schedule:" and preserves override on Save
+    openAutomationDialog({ editing: dailyAuto });
+    const overrideCard = await screen.findByTestId("automation-dialog-override");
+    expect(overrideCard.textContent).toContain("Next run (scheduled by agent):");
+    expect(overrideCard.textContent).toContain("Harvest plots 1-4.");
+    await waitFor(() =>
+      expect(screen.getByTestId("automation-schedule-preview").textContent).toContain("Fallback schedule:"),
+    );
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Daily Game Bot v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "auto-daily-ov", name: "Daily Game Bot v2", clearOverride: false }),
+      ),
+    );
+
+    // 2. Clicking "Clear override" switches preview to "Will be cleared when you save." and submits clearOverride: true
+    openAutomationDialog({ editing: dailyAuto });
+    await screen.findByTestId("automation-dialog-override");
+    fireEvent.click(screen.getByRole("button", { name: "Clear override" }));
+    expect(screen.getByTestId("automation-dialog-override").textContent).toContain("Will be cleared when you save.");
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "auto-daily-ov", clearOverride: true }),
+      ),
+    );
+
+    // 3. Editing elapsed One-shot with active override preserves exact original runAtMs and shows seed-completed note
+    openAutomationDialog({ editing: oneShotAuto });
+    await screen.findByTestId("automation-dialog-override");
+    await waitFor(() =>
+      expect(screen.getByTestId("automation-schedule-preview").textContent).toContain(
+        "Seed run already completed; next run is scheduled by the agent above.",
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Canary Seed v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "auto-oneshot-ov",
+          trigger: { kind: "oneShot", runAtMs: pastSeedMs },
+          clearOverride: false,
+        }),
+      ),
+    );
+  });
+});

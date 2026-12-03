@@ -27,6 +27,13 @@ const INSTALLABLE: Record<string, { tool: string; title: string }> = {
  */
 const DELVE_TOO_OLD = /Version of Delve is too old for Go version go([\d.]+)/;
 
+/**
+ * A C/C++ launch found neither lldb-dap, CodeLLDB nor a GDB with DAP on its host (ide-dap
+ * `native::NO_NATIVE_DEBUGGER`, typical of a Linux remote). CodeLLDB is the one OpenIDEA
+ * installs; the same launch then falls back to it.
+ */
+const NO_NATIVE_DEBUGGER = "No C/C++ debugger found";
+
 export interface MissingAdapter {
   tool: string;
   title: string;
@@ -47,6 +54,9 @@ export function missingAdapter(adapter: string, e: unknown): MissingAdapter | nu
         body: `${e.message}. Reinstalling Delve runs go install github.com/go-delve/delve/cmd/dlv@latest.`,
         action: "Reinstall and Debug",
       };
+  }
+  if (adapter === "lldb-dap" && e.kind === "unavailable" && e.message.startsWith(NO_NATIVE_DEBUGGER)) {
+    return { tool: "codelldb", title: NO_NATIVE_DEBUGGER, body: e.message, action: "Install CodeLLDB and Debug" };
   }
   const entry = INSTALLABLE[adapter];
   if (!entry || e.kind !== "unavailable") return null;

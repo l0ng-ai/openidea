@@ -6,11 +6,19 @@ import { getContext } from "@/platform/context";
 import { canOpenWithSystemApp, canRevealInFileManager, fileManagerName } from "@/platform/fileManager";
 import { formatBinding, hostBinding, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { projectFolder, relativePath, useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { attachedProjectOf, currentDetectedRoots, currentRoots } from "@/platform/projectRoots";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import type { MenuItem } from "@/ui";
-import { menuGroupItems, gitMenuItems, toolWindowService, type MenuGroupContext } from "@/workbench/contributions";
+import {
+  menuGroupItems,
+  gitMenuItems,
+  toolWindowService,
+  vcsMenuLabel,
+  type MenuGroupContext,
+} from "@/workbench/contributions";
 import type { FolderRole } from "@/platform/languageSettings";
+import { canAddAsLibrary, isLibraryNode, openAddAsLibraryDialog } from "./addLibrary";
 import { directoryRole, markDirectory } from "./markDirectory";
 import { fileColorMenu } from "./fileColor";
 import type { ProjectNode } from "./model";
@@ -41,8 +49,9 @@ import {
 } from "./operations";
 import { canDownload } from "./download";
 import { isSameOrInside } from "./paths";
-import { useProjectTree } from "./store";
+import { isUnavailablePath, useProjectTree } from "./store";
 import { tx, txPart } from "@/platform/i18n";
+import { gitEnabled } from "@/platform/gitEnabled";
 
 /** Keys handled by the project view itself (the default keymap has no entries for them). */
 export const LOCAL_KEYS: Record<string, string> = {
@@ -168,6 +177,24 @@ function submenu(id: string, label: string, entries: Entry[], icon?: string): Me
 }
 
 /** Project view actions available for the selected files and directories. */
+/** The project folder or a Maven / Gradle / Project Structure module folder below it. */
+export function isModuleNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  if (node.root) return true;
+  const root = useProject.getState().project?.root;
+  if (!root || !isSameOrInside(node.path, root) || node.path === root) return false;
+  const rel = relativePath(root, node.path);
+  const custom = useProject.getState().settings?.projectStructure?.modules ?? {};
+  return useBuildPresentation.getState().modules.has(rel) || Object.hasOwn(custom, rel);
+}
+
+/** A sources, tests or resources root (not an excluded folder). */
+function isSourceRootNode(node: ProjectNode): boolean {
+  if (!node.dir || node.placeholder || node.group) return false;
+  const role = directoryRole(node.path);
+  return !!role && role !== "excluded";
+}
+
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
   if (nodes.some((n) => n.readOnly))
@@ -175,6 +202,22 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
       nodes.filter((n) => !n.group),
       at,
     );
+  if (nodes.some((n) => isUnavailablePath(n.path))) {
+    const real = nodes.filter((n) => !n.group && !n.placeholder);
+    if (!real.length) return [];
+    const items: Entry[] = [
+      copyPathItem(real, at, false),
+      { kind: "separator" },
+      {
+        id: "reload",
+        label: "Reload from Disk",
+        icon: "refresh",
+        shortcut: keyLabel("project.reloadFromDisk"),
+        run: () => void reloadFromDisk(real),
+      },
+    ];
+    return items.filter((i): i is MenuItem => !!i);
+  }
   const lead = nodes[0] ?? null;
   const single = nodes.length === 1 ? lead : null;
   const nonRoot = nodes.filter((n) => !n.root);
@@ -367,12 +410,12 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   );
 
   // Git › (`vcsAvailable` also covers repositories nested below a non-Git project root)
-  if (inWorkspace && (project?.isGit || getContext().vcsAvailable === true)) {
+  if (inWorkspace && gitEnabled() && (project?.isGit || getContext().vcsAvailable === true)) {
     const dirs = nodes.map((n) => n.dir);
     push(
       submenu(
         "git",
-        "Git",
+        vcsMenuLabel(nodes.map((n) => n.path)),
         [
           // Shared with the editor and editor tab menus (IDEA keeps the per-menu groups in sync).
           ...gitMenuItems({
@@ -418,6 +461,18 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   )
     push(delegated("diff.compareFileWithEditor", single.path, "Compare File with Editor", { icon: "diff" }));
 
+  // Open Module Settings under Compare With, above Mark Directory as: on a module folder or a
+  // sources / resources root, where F4 / ⌘↓ (Jump to Source) opens it on a module folder.
+  if (inProject && single && (isModuleNode(single) || isSourceRootNode(single)))
+    push(
+      delegated("project.openModuleSettings", single.path, "Open Module Settings", {
+        icon: "project-structure",
+        shortcut: isModuleNode(single) ? keyLabel("project.open") : undefined,
+      }),
+    );
+  if (inProject && single && isLibraryNode(single))
+    push(delegated("file.projectStructure", "libraries", "Open Library Settings", { icon: "project-structure" }));
+
   push({ kind: "separator" });
 
   // An attached project keeps its own excluded folders; its other roles aren't applied yet.
@@ -455,6 +510,13 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
       ],
     });
   }
+  if (inProject && canAddAsLibrary(nodes))
+    push({
+      id: "addAsLibrary",
+      label: "Add as Library…",
+      icon: "library",
+      run: () => openAddAsLibraryDialog(nodes),
+    });
   if (inProject && single && !single.root && !single.placeholder && !single.group) {
     const color = fileColorMenu(single.path, single.dir);
     if (color) push(color);

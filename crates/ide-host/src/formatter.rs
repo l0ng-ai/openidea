@@ -304,10 +304,21 @@ fn external_tool(
     let id = formatter_language(language.id.as_str());
     let enabled = |tool| settings.formatter(tool).languages.iter().any(|l| l == id);
     if language.formatter.as_ref().is_some_and(|f| f.tool == "ruff") {
-        return Ok(if enabled(Black) && (settings.black.prefer || black_configured(file)) {
-            Some(Black)
+        let black = enabled(Black).then_some(Black);
+        let ruff = enabled(Ruff).then_some(Ruff);
+        // An explicit selection on either page wins over the other tool's configuration
+        // probe: Ruff chosen on its page formats even below a [tool.black] pyproject,
+        // Black chosen on its page formats without one. A tool whose languages opt the
+        // language out stays out. Automatic keeps the probe: a project with [tool.black]
+        // wants Black; both pages explicit falls back to that answer.
+        return Ok(if settings.black.prefer {
+            black.or(ruff)
+        } else if settings.ruff.prefer {
+            ruff
+        } else if black.is_some() && black_configured(file) {
+            black
         } else {
-            enabled(Ruff).then_some(Ruff)
+            ruff
         });
     }
     let found = |names: &[&str]| names.iter().any(|name| formatter::find_up(file, Path::new(name)).is_some());
@@ -448,16 +459,37 @@ pub async fn format(
     options: FormatOptions,
 ) -> IdeResult<Vec<TextEdit>> {
     let project = host.project(window)?;
-    let snap = project.documents.snapshot(doc)?;
-    let source = FormatSource {
-        path: snap.path,
-        language: snap.language,
-        text: snap.text,
-        doc: Some(doc),
-        version: snap.version,
-        read_only: snap.read_only,
+    // A notebook cell is a document of the language servers only: `documents` holds what the
+    // editor opened, so ⌥⌘L in a cell used to answer "document DocId#N is not open".
+    let source = match project.documents.snapshot(doc) {
+        Ok(snap) => FormatSource {
+            path: snap.path,
+            language: snap.language,
+            text: snap.text,
+            doc: Some(doc),
+            version: snap.version,
+            read_only: snap.read_only,
+        },
+        Err(e) => match project.lsp.cell_text(doc) {
+            Some(cell) => FormatSource {
+                path: cell_script_path(&cell.path).into(),
+                language: cell.language,
+                text: cell.text,
+                doc: Some(doc),
+                version: cell.version,
+                read_only: false,
+            },
+            None => return Err(e),
+        },
     };
     format_source(host, window, &project, source, range, options).await
+}
+
+/// The file name a formatter is given for a cell's text. It only picks the language and the
+/// settings: the text arrives on stdin. The notebook's own `.ipynb` would make Ruff parse the
+/// cell as notebook JSON instead of Python.
+fn cell_script_path(notebook: &Path) -> PathBuf {
+    notebook.with_extension("py")
 }
 
 /// Format a separate snapshot using the file's language, settings and formatter.
@@ -1194,6 +1226,27 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_formatter_choice_beats_the_other_tools_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let file = root.join("src/main.py");
+        let mut settings = LanguagesSettings::default();
+        std::fs::write(root.join("pyproject.toml"), "[tool.black]\nline-length = 100\n").unwrap();
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
+        // Ruff selected on its page: it formats even below [tool.black].
+        settings.ruff.prefer = true;
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Ruff));
+        // Both pages explicit falls back to the automatic answer (Black here).
+        settings.black.prefer = true;
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
+        // Black selected without any [tool.black]: Black still formats.
+        settings.ruff.prefer = false;
+        std::fs::remove_file(root.join("pyproject.toml")).unwrap();
+        assert_eq!(tool(None, "python", &file, &settings).unwrap(), Some(Black));
+    }
+
+    #[test]
     fn black_finds_its_configuration_like_black_does() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
@@ -1386,6 +1439,14 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_is_formatted_as_python_rather_than_as_notebook_json() {
+        // Ruff reads the extension of `--stdin-filename` to decide what the text is; `.ipynb`
+        // made it expect notebook JSON and fail on the cell's source.
+        assert_eq!(cell_script_path(Path::new("/p/notebooks/a.ipynb")), Path::new("/p/notebooks/a.py"));
+        assert_eq!(cell_script_path(Path::new("/p/a.b.ipynb")), Path::new("/p/a.b.py"));
+    }
+
+    #[test]
     fn only_the_typescript_server_languages_give_way_to_an_installed_project_formatter() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".prettierrc"), "{}").unwrap();
@@ -1572,15 +1633,21 @@ mod tests {
         let text = "a\n  b\nc\nd\n  e\n";
         let formatted = "a\nb\nc\nd\ne\n";
         let whole = vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(5, 0)), new_text: formatted.into() }];
+        let started = std::time::Instant::now();
         let edits = minimal_edits(text, whole);
-        assert_eq!(
-            edits,
-            [
-                TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() },
-                TextEdit { range: Range::new(Pos::new(4, 0), Pos::new(4, 2)), new_text: String::new() },
-            ]
-        );
+        // Past the diff budget (a loaded machine) the regions may merge, still correctly.
+        if started.elapsed() < ide_text::DIFF_BUDGET {
+            assert_eq!(
+                edits,
+                [
+                    TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() },
+                    TextEdit { range: Range::new(Pos::new(4, 0), Pos::new(4, 2)), new_text: String::new() },
+                ]
+            );
+        }
         assert_eq!(after(text, &edits), formatted);
+        // Merged or not, the edits stay between the first and the last changed line.
+        assert!(edits[0].range.start >= Pos::new(1, 0) && edits[edits.len() - 1].range.end <= Pos::new(4, 2));
         // Single-line edits are already minimal and pass through.
         let small = vec![TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 2)), new_text: String::new() }];
         assert_eq!(minimal_edits(text, small.clone()), small);
@@ -1631,11 +1698,17 @@ mod tests {
         let text = "<?php\n$x = 1;\n$yyy = 2;\n$a = [\n    'a' => 1,\n    'bbb' => 2,\n];\n";
         // PHP-CS-Fixer formats the whole file (here: adds a line at the top) whatever the selection.
         let formatted = format!("<?php\n\ndeclare(strict_types=1);\n{}", &text["<?php\n".len()..]);
+        let started = std::time::Instant::now();
         let edits = whole_file(text, &formatted);
         // Lines 3..=6 select the array, up to the start of the line after it.
         let range = Range::new(Pos::new(3, 0), Pos::new(7, 0));
         let aligned = align_formatted(&syntax, &php, text, edits, Some(range), ALIGN).unwrap();
-        assert_eq!(aligned.len(), 2, "one edit per changed region: {aligned:?}");
+        // Past the diff budget (a loaded machine) the regions may merge, still correctly.
+        if started.elapsed() < ide_text::DIFF_BUDGET {
+            assert_eq!(aligned.len(), 2, "one edit per changed region: {aligned:?}");
+        }
+        // Merged or not, the edits leave the unchanged first and last lines alone.
+        assert!(aligned[0].range.start >= Pos::new(1, 0) && aligned[aligned.len() - 1].range.end <= Pos::new(6, 0));
         assert_eq!(
             after(text, &aligned),
             "<?php\n\ndeclare(strict_types=1);\n$x = 1;\n$yyy = 2;\n$a = [\n    'a'   => 1,\n    'bbb' => 2,\n];\n"

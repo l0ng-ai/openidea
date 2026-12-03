@@ -13,11 +13,13 @@
  * The cache outlives the editor view (switching tabs remounts it) until other
  * files change, a language server settles or its classpath changes: on some servers (jdtls) every
  * implementation search walks the whole workspace, so asking again is costly.
- * Library sources ask no inheritors from the server (`isLibrarySource`).
+ * Library sources ask no inheritors from the server (`isLibrarySource`); explicit
+ * Go to Implementation still answers.
  */
-import { RangeSet, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, mapLineStart } from "@/editor/core/cm/iconArea";
+import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { isLibrarySource, shownAgain, type EditorDocContext } from "@/editor/api";
 import { docOf, debounce, isUnavailable, lspRequest } from "@/editor/lsp/lsp";
 import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
@@ -33,6 +35,7 @@ import {
   onIdeEvent,
   type ClassInheritance,
   type DocId,
+  type GotoKind,
   type HierarchyItem,
   type Location,
   type OutlineItem,
@@ -49,6 +52,9 @@ import {
   implementsMarker,
   inheritorsMarker,
   markerCandidates,
+  rustRequired,
+  rustSelfType,
+  rustSupersMarker,
   supersMarker,
   withoutSelf,
   type LineMarker,
@@ -161,14 +167,20 @@ export function noteOtherChanges() {
 }
 
 /** Settings › Editor › General › Gutter Icons groups that are on. */
-export function enabledGroups(prefs: Pick<EditorExtras, "showGutterIcons" | "gutterIconsDisabled">): Set<MarkerGroup> {
-  if (!prefs.showGutterIcons) return new Set();
-  return new Set((["inheritors", "supers"] as const).filter((g) => !prefs.gutterIconsDisabled.includes(g)));
+export function enabledGroups(
+  prefs: Pick<EditorExtras, "showGutterIcons" | "gutterIconsDisabled">,
+  state?: EditorState,
+): Set<MarkerGroup> {
+  const on = (group: MarkerGroup) =>
+    state ? gutterIconsOn(state, group, prefs) : prefs.showGutterIcons && !prefs.gutterIconsDisabled.includes(group);
+  return new Set((["inheritors", "supers"] as const).filter(on));
 }
 
 export interface MarkerDeps {
   /** Implementations of the symbols at `positions`, one list each (rejects when the server cannot answer). */
   implementations: (positions: Pos[]) => Promise<Location[][]>;
+  /** Go-to `kind` of the symbols at `positions`, one list each (Rust's ↑ markers). */
+  gotos?: (kind: GotoKind, positions: Pos[]) => Promise<Location[][]>;
   supers: SuperDeps;
   readFiles: (paths: readonly string[]) => Promise<Map<string, string[] | null>>;
   /**
@@ -194,11 +206,17 @@ interface CacheEntry {
 export interface MarkerCache {
   entries: Map<string, CacheEntry>;
   unsupported: Set<MarkerGroup>;
+  /** Go-to kinds (Rust's ↑ markers) the server cannot answer: each is remembered apart from the other. */
+  unsupportedGotos: Set<GotoKind>;
   /** The Python inheritance graph for this document version, fetched once per cache. */
   inheritance?: Promise<ClassInheritance[] | null>;
 }
 
-export const emptyCache = (): MarkerCache => ({ entries: new Map(), unsupported: new Set() });
+export const emptyCache = (): MarkerCache => ({
+  entries: new Map(),
+  unsupported: new Set(),
+  unsupportedGotos: new Set(),
+});
 
 /**
  * Asks the server about the `candidates` not in `cache` yet (only the enabled
@@ -233,6 +251,14 @@ export async function fillMarkers(
     : [];
   const implicit = askSupers
     ? candidates.filter((c) => c.implicit && cache.entries.get(candidateKey(c))?.supers === undefined)
+    : [];
+  const viaGoto = askSupers
+    ? candidates.filter(
+        (c) =>
+          c.superGoto &&
+          !cache.unsupportedGotos.has(c.superGoto.kind) &&
+          cache.entries.get(candidateKey(c))?.supers === undefined,
+      )
     : [];
 
   let implementations: Location[][] = [];
@@ -371,17 +397,88 @@ export async function fillMarkers(
     }
   }
 
+  // Rust: the trait of an impl block and the trait method of an impl method, one batch per request kind.
+  const gotoAnswers = new Map<MarkerCandidate, Location[]>();
+  if (viaGoto.length && deps.gotos) {
+    for (const kind of ["definition", "declaration"] as const) {
+      const group = viaGoto.filter((c) => c.superGoto!.kind === kind);
+      if (!group.length) continue;
+      try {
+        // One after the other: the pass shares one request id, and beginning it again cancels the first.
+        // oxlint-disable-next-line no-await-in-loop -- sequential by design (shared request id)
+        const found = await deps.gotos(
+          kind,
+          group.map((c) => ({ line: c.superGoto!.line, col: c.superGoto!.col })),
+        );
+        group.forEach((c, i) => gotoAnswers.set(c, found[i] ?? []));
+      } catch (e) {
+        if (isCancelled(e)) throw e;
+        if (isUnavailable(e)) cache.unsupportedGotos.add(kind);
+      }
+    }
+  }
+
   const files = await deps.readFiles([
+    ...[...gotoAnswers.values()].flat().map((l) => l.path),
     ...implementations.flat().map((l) => l.path),
     ...supers.flat().map((s) => s.location.path),
     ...satisfied.flat().map((l) => l.path),
   ]);
-  down.forEach((c, i) => (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files)));
+  const outlines = new Map<string, Promise<OutlineItem[] | null>>();
+  const outlineOf = (p: string) => {
+    let o = outlines.get(p);
+    if (!o) {
+      o = deps.supers.outline(p).catch((e) => {
+        if (isCancelled(e)) throw e;
+        return null;
+      });
+      outlines.set(p, o);
+    }
+    return o;
+  };
+  // A Rust method's type comes from its file's outline, not from the text around it.
+  const rustTypes = new Map<string, string>();
+  const key = (t: Location) => `${t.path}:${t.range.start.line}:${t.range.start.col}`;
+  await Promise.all(
+    down.flatMap((c, i) =>
+      c.method
+        ? (implementations[i] ?? [])
+            .filter((t) => t.path.endsWith(".rs"))
+            .map(async (t) => {
+              const name = rustSelfType(await outlineOf(t.path), t, files.get(t.path));
+              if (name) rustTypes.set(key(t), name);
+            })
+        : [],
+    ),
+  );
+  down.forEach(
+    (c, i) =>
+      (entry(c).inheritors = inheritorsMarker(c, implementations[i] ?? [], files, (t) => rustTypes.get(key(t)))),
+  );
   // A candidate the graph answered already has its marker: don't null it out here.
   up.forEach((c, i) => {
     if (supers[i]!.length) entry(c).supers = supersMarker(c, supers[i]!, files);
   });
   implicit.forEach((c, i) => (entry(c).supers = implementsMarker(c, withoutSelf(path, c, satisfied[i] ?? []), files)));
+  await Promise.all(
+    [...gotoAnswers].map(async ([c, found]) => {
+      const targets = withoutSelf(path, c, found);
+      const required = c.method && targets.length ? await anyRequired(targets, files, outlineOf) : false;
+      entry(c).supers = rustSupersMarker(c, targets, files, required);
+    }),
+  );
+}
+
+/** Whether one of the trait methods at `targets` is required (declared without a body), by its trait file's outline. */
+async function anyRequired(
+  targets: readonly Location[],
+  files: ReadonlyMap<string, string[] | null>,
+  outlineOf: (path: string) => Promise<OutlineItem[] | null>,
+): Promise<boolean> {
+  const required = await Promise.all(
+    targets.map(async (t) => rustRequired(await outlineOf(t.path), t, files.get(t.path))),
+  );
+  return required.some(Boolean);
 }
 
 // One entry per declaration line: the server and the graph may point at the same
@@ -701,6 +798,17 @@ export function markerBatches(
   return batches;
 }
 
+/** Candidates one pass asks right away: a Rust ↑ lookup costs a request each, so only those near the viewport. */
+export function eagerCandidates(
+  candidates: readonly MarkerCandidate[],
+  firstVisible: number,
+  lastVisible: number,
+): MarkerCandidate[] {
+  const first = firstVisible - MARGIN_LINES;
+  const last = lastVisible + MARGIN_LINES;
+  return candidates.filter((c) => !c.superGoto || (c.line >= first && c.line <= last));
+}
+
 class MarkersPlugin {
   private refresh = debounce(() => void this.run(), DEBOUNCE_MS);
   private generation = 0;
@@ -740,8 +848,14 @@ class MarkersPlugin {
     if (u.docChanged) {
       // Other documents' markers may depend on this one.
       changes++;
+      // A running pass stops before its next request instead of waiting for the debounce.
+      this.generation++;
+      this.cancelRequest();
       this.refresh();
     } else if (u.viewportChanged || (this.skipped && shownAgain(u))) this.refresh();
+    // A local Gutter Icons override can enable requests the global setting suppresses.
+    else if (u.startState.field(localAppearanceField, false) !== u.state.field(localAppearanceField, false))
+      this.refresh();
     // Other files may have changed meanwhile (a new implementation).
     else if (u.focusChanged && u.view.hasFocus) {
       const ctx = docOf(u.view);
@@ -772,7 +886,7 @@ class MarkersPlugin {
     }
     const gen = ++this.generation;
     this.cancelRequest();
-    const groups = enabledGroups(editorPrefs());
+    const groups = enabledGroups(editorPrefs(), view.state);
     if (!groups.size || gutterBackoff.active(ctx.doc)) {
       if (!groups.size) this.show([]);
       return;
@@ -782,20 +896,32 @@ class MarkersPlugin {
     const entry = markersOf(ctx.path, text);
     try {
       if (!entry.outline) {
-        const items = await lspRequest(() => commands.docOutline(ctx.doc));
+        const items = await lspRequest(
+          () => commands.docOutline(ctx.doc),
+          () => !stale(),
+        );
         if (stale()) return;
         const candidates = markerCandidates(items, (l) => (l < text.lines ? text.line(l + 1).text : ""), {
           implicitInterfaces: ctx.language === "go",
+          rustTraits: ctx.language === "rust",
         });
         entry.outline = { items, candidates: isLibrarySource(ctx) ? libraryCandidates(candidates) : candidates };
       }
       const { candidates, items } = entry.outline;
       const { from, to } = view.viewport;
-      const batches = markerBatches(candidates, text.lineAt(from).number - 1, text.lineAt(to).number - 1);
+      const [first, last] = [text.lineAt(from).number - 1, text.lineAt(to).number - 1];
+      const batches = markerBatches(eagerCandidates(candidates, first, last), first, last);
+      if (!batches.length) this.show(place(text, cachedMarkers(candidates, groups, entry.cache)));
       for (const batch of batches) {
         const request = (this.request = nextRequestId());
         // oxlint-disable-next-line no-await-in-loop -- batches are ordered; cancellation, staleness and UI updates follow each
-        await fillMarkers(ctx.path, batch, groups, markerDeps(ctx, items, request, entry.cache), entry.cache);
+        await fillMarkers(
+          ctx.path,
+          batch,
+          groups,
+          markerDeps(ctx, items, request, entry.cache, () => !stale()),
+          entry.cache,
+        );
         if (this.request === request) this.request = null;
         if (stale()) return;
         this.show(place(text, cachedMarkers(candidates, groups, entry.cache)));
@@ -818,11 +944,13 @@ class MarkersPlugin {
 }
 
 /**
- * In a library every method's overriders would be searched for across the whole project,
- * one search per visible method: only its classes and interfaces get ↓ markers.
+ * Library symbols are referenced everywhere, so an inheritor search walks the whole
+ * project and its dependencies (jdtls builds a full type hierarchy). A JDK interface
+ * such as `java.util.function.Function` then keeps the status bar at "Creating type
+ * hierarchy" and times out. Keep super-method markers, but ask for no inheritors.
  */
 export function libraryCandidates(candidates: readonly MarkerCandidate[]): MarkerCandidate[] {
-  return candidates.map((c) => (c.method && c.inheritable ? { ...c, inheritable: false } : c));
+  return candidates.map((c) => ({ ...c, inheritable: false, implicit: false, superGoto: undefined }));
 }
 
 /** LSP access for one pass: this document's outline as known, others' opened on demand, each asked once. */
@@ -831,14 +959,20 @@ export function markerDeps(
   items: OutlineItem[],
   request: RequestId,
   cache: MarkerCache,
+  wanted?: () => boolean,
 ): MarkerDeps {
   const supertypes = new Map<string, Promise<HierarchyItem[]>>();
   const subtypes = new Map<string, Promise<HierarchyItem[]>>();
   const outlines = new Map<string, Promise<OutlineItem[]>>([[ctx.path, Promise.resolve(items)]]);
   const hierarchy = (doc: number, pos: Pos, direction: "incoming" | "outgoing") =>
-    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction));
+    lspRequest(() => commands.lspTypeHierarchy(doc, pos, direction), wanted);
   return {
-    implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions)),
+    implementations: (positions) => lspRequest(() => commands.lspImplementations(request, ctx.doc, positions), wanted),
+    // rust-analyzer answers no type hierarchy: ↑ markers ask where a trait / trait method is declared.
+    gotos:
+      ctx.language === "rust"
+        ? (kind, positions) => lspRequest(() => commands.lspGotos(request, ctx.doc, kind, positions), wanted)
+        : undefined,
     supers: {
       supertypes: (path, pos) => {
         const key = `${path}:${pos.line}:${pos.col}`;
@@ -870,7 +1004,8 @@ export function markerDeps(
       },
       outline: (path) => {
         let p = outlines.get(path);
-        if (!p) outlines.set(path, (p = withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc)))));
+        if (!p)
+          outlines.set(path, (p = withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc), wanted))));
         return p;
       },
     },
@@ -902,7 +1037,7 @@ export function implementationGutter(ctx: EditorDocContext): Extension {
     // In the shared icon area, beside run icons and the rendered-doc toggle.
     iconAreaSource.of({
       order: 50,
-      markers: (view) => markerSet(view.state.field(markersField)),
+      markers: (view) => (gutterIconsOn(view.state) ? markerSet(view.state.field(markersField)) : RangeSet.empty),
       mousedown: (view, block, e) => {
         if (e.button !== 0) return false;
         const target = e.target instanceof Element ? e.target.closest<HTMLElement>(`.${styles.marker}`) : null;
