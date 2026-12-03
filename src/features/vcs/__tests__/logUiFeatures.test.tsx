@@ -1,4 +1,5 @@
 import type { Commit } from "@/bindings";
+import { getContext } from "@/platform/context";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -155,6 +156,15 @@ describe("log controls", () => {
     fireEvent.click(within(tip).getByRole("button", { name: "Collapse or expand this branch" }));
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3));
     expect(useLogOptions.getState().collapseLinear).toBe(true);
+  });
+
+  it("gives the commit keys back when the focused list is removed", async () => {
+    const { unmount } = render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    act(() => list.focus());
+    expect(getContext().vcsLogCommitsFocus).toBe(true);
+    unmount();
+    expect(getContext().vcsLogCommitsFocus).toBe(false);
   });
 
   it("keeps the selected middle commit visible under collapse and supports speed search", async () => {
