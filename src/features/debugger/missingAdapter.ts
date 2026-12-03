@@ -40,6 +40,8 @@ export interface MissingAdapter {
   body: string;
   /** The action's label when "Install and Debug" doesn't fit (a stale adapter's reinstall). */
   action?: string;
+  /** Nothing to install: the action only opens the tool's settings, without launching again. */
+  manual?: boolean;
 }
 
 /** The install offer for a failed start, or null when the failure is something else. */
@@ -68,6 +70,10 @@ export function missingAdapter(adapter: string, e: unknown): MissingAdapter | nu
     };
   }
   if (!e.message.startsWith(`debug adapter \`${adapter}\` not found`)) return null;
+  // ide-core `netcoredbg_no_prebuilt`: this platform has no build to install.
+  if (adapter === "netcoredbg" && e.message.includes("no prebuilt netcoredbg")) {
+    return { tool: entry.tool, title: entry.title, body: e.message, action: "Language Servers…", manual: true };
+  }
   return {
     tool: entry.tool,
     title: entry.title,

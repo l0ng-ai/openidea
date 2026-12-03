@@ -133,6 +133,42 @@ export function pluginFormatLabel(fmt: AgentPluginFormat): string {
   }
 }
 
+export interface SuggestedPluginMarketplace {
+  readonly id: string;
+  readonly name: string;
+  readonly source: string;
+  readonly description: string;
+}
+
+export const SUGGESTED_PLUGIN_MARKETPLACES: readonly SuggestedPluginMarketplace[] = [
+  {
+    id: "awesome-copilot",
+    name: "Awesome Copilot",
+    source: "github/awesome-copilot#marketplace",
+    description: "Official GitHub Copilot plugins marketplace",
+  },
+  {
+    id: "claude-plugins-official",
+    name: "Claude Official Plugins",
+    source: "anthropics/claude-plugins-official",
+    description: "Official Anthropic Claude plugins marketplace",
+  },
+];
+
+function canonicalMarketplaceKey(source: string): string {
+  const trimmed = source.trim().toLowerCase();
+  const withoutHost = trimmed.replace(/^https?:\/\/github\.com\//, "");
+  const withoutRef = withoutHost.split("#")[0] ?? withoutHost;
+  return withoutRef.replace(/\.git$/, "").replace(/\/+$/, "");
+}
+
+export function unregisteredSuggestedMarketplaces(
+  registered: readonly { source: string }[],
+): SuggestedPluginMarketplace[] {
+  const existing = new Set(registered.map((m) => canonicalMarketplaceKey(m.source)));
+  return SUGGESTED_PLUGIN_MARKETPLACES.filter((preset) => !existing.has(canonicalMarketplaceKey(preset.source)));
+}
+
 interface PluginsCatalogState {
   catalog: AgentPluginCatalog;
   loaded: boolean;

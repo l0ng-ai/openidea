@@ -101,5 +101,5 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 - 构建始终使用 `Debug` 配置，项目视图中无法选择构建 `Release`。
 - 测试配置不带调试器运行，.NET 测试没有调试入口。
 - 没有 Visual Basic 语言服务器。
-- netcoredbg 没有 Windows on Arm 的预编译包。
+- netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
 - 没有 WinForms、WPF 或 XAML 设计器。
