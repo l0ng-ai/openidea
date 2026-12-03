@@ -24,7 +24,11 @@ it("renders toolbar slots with command icons and honors when clauses", () => {
   );
   setContext("editorLang", "sql");
   const r = render(<ContributedToolbar slot="editor.title" />);
-  fireEvent.click(screen.getByRole("button", { name: /Plugin action/ }));
+  const button = screen.getByRole("button", { name: /Plugin action/ });
+  const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  button.dispatchEvent(down);
+  expect(down.defaultPrevented).toBe(true);
+  fireEvent.click(button);
   expect(run).toHaveBeenCalledOnce();
   r.unmount();
   setContext("editorLang", "text");
