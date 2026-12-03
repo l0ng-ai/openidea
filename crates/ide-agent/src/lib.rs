@@ -2050,6 +2050,11 @@ impl AgentManager {
                 s.busy = true;
                 s.pending_prompt = Some(prompt.clone());
                 s.active_scheduled_turn = scheduled.clone();
+                // A run watcher reads the status before the spawned turn shows its prompt, and
+                // would take the previous turn's `Ready` for the end of this one.
+                if scheduled.is_some() {
+                    s.change_status(AgentStatus::Starting, None);
+                }
                 Some((prompt, scheduled, epoch))
             }
         };
