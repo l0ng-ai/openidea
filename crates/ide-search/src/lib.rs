@@ -15,6 +15,7 @@ mod mask;
 mod pattern;
 mod query;
 mod replace;
+mod template;
 mod words;
 
 pub use files::{ScopeFile, scope_files};
@@ -31,6 +32,7 @@ use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::Path;
+use template::Template;
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +310,14 @@ pub fn validate_query(query: &SearchQuery) -> IdeResult<()> {
     Ok(())
 }
 
+/// Checks the pattern and the groups `replacement` refers to without searching.
+pub fn validate_replacement(query: &SearchQuery, replacement: &str) -> IdeResult<()> {
+    if !query.pattern.is_empty() {
+        Template::new(replacement, query.is_regex, &query::compile(query)?)?;
+    }
+    Ok(())
+}
+
 /// Byte ranges of the matches of `query` in `text`, matched as [`search`] does.
 /// Unlike [`LineMatch`]es, a match spanning lines comes back whole.
 pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, usize)>> {
@@ -328,6 +338,8 @@ pub fn match_ranges(text: &str, query: &SearchQuery) -> IdeResult<Vec<(usize, us
 /// Matching is identical to [`search`] (same case, whole-word and multi-line
 /// rules). For regex queries the replacement supports `$1`, `${1}`, `$name`,
 /// `${name}` and `$$`, plus IDEA's escapes `\n`, `\t`, `\r`, `\$` and `\\`.
+/// `$1` takes further digits only while the pattern has that group, `$name` every
+/// letter, digit and `_`; a group the pattern lacks is an invalid replacement.
 /// Literal queries insert `replacement` verbatim.
 pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> IdeResult<(String, u32)> {
     if query.pattern.is_empty() {
@@ -336,7 +348,7 @@ pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> Id
     let compiled = query::compile(query)?;
     let matcher = &compiled.matcher;
     let haystack = text.as_bytes();
-    let template = if query.is_regex { unescape_replacement(replacement) } else { replacement.to_owned() };
+    let template = Template::new(replacement, query.is_regex, &compiled)?;
     let mut caps = matcher.new_captures().map_err(|e| IdeError::internal(e.to_string()))?;
     let mut out = Vec::with_capacity(text.len());
     let mut count = 0u32;
@@ -346,39 +358,9 @@ pub fn replace_in_text(text: &str, query: &SearchQuery, replacement: &str) -> Id
         out.extend_from_slice(&haystack[last..m.start()]);
         last = m.end();
         count += 1;
-        if query.is_regex {
-            caps.interpolate(|name| matcher.capture_index(name), haystack, template.as_bytes(), &mut out);
-        } else {
-            out.extend_from_slice(template.as_bytes());
-        }
+        template.expand(caps, haystack, &mut out);
     });
     out.extend_from_slice(&haystack[last..]);
     let out = String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Ok((out, count))
-}
-
-/// Translates IDEA-style escapes in a regex replacement template; `\$`
-/// becomes `$$` so the interpolator emits a literal dollar.
-pub(crate) fn unescape_replacement(replacement: &str) -> String {
-    let mut out = String::with_capacity(replacement.len());
-    let mut chars = replacement.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
-            Some('$') => out.push_str("$$"),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
-            }
-            None => out.push('\\'),
-        }
-    }
-    out
 }

@@ -401,13 +401,16 @@ function statementAround(state: EditorState, pos: number): Node | null {
   return null;
 }
 
-/** The statement ending on a line (at its last token). */
+/** The statement ending on a line (at its last token); where a function / class body ends, the whole declaration. */
 function statementEndingOn(state: EditorState, lineNo: number): Node | null {
   const line = state.doc.line(lineNo);
   const end = line.from + line.text.trimEnd().length;
   if (end === line.from) return null;
   for (let n: Node | null = syntaxTree(state).resolveInner(end, -1); n && n.parent; n = n.parent) {
-    if (isContainer(n.parent)) return state.doc.lineAt(n.to).number === lineNo ? n : null;
+    if (!isContainer(n.parent)) continue;
+    const owner = n.parent.parent;
+    if (n.to === n.parent.to && owner && isGuard(owner)) continue;
+    return state.doc.lineAt(n.to).number === lineNo ? n : null;
   }
   return null;
 }
