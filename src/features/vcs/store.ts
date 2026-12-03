@@ -674,6 +674,24 @@ export async function discoverRoots() {
   void refreshNow();
 }
 
+export const useSvnPanelRefresh = create<{ incomingVersion: number; wcInfoVersion: number }>(() => ({
+  incomingVersion: 0,
+  wcInfoVersion: 0,
+}));
+
+/** Signals Subversion panels (Incoming & Working Copies) to reload after Update / Switch. */
+export function notifySvnProjectUpdated() {
+  useSvnPanelRefresh.setState((s) => ({
+    incomingVersion: s.incomingVersion + 1,
+    wcInfoVersion: s.wcInfoVersion + 1,
+  }));
+}
+
+/** Signals the Subversion Working Copies Information tab to reload metadata. */
+export function notifySvnWorkingCopiesChanged() {
+  useSvnPanelRefresh.setState((s) => ({ wcInfoVersion: s.wcInfoVersion + 1 }));
+}
+
 /** Tracks the open project and backend events. Returns a disposer. */
 export function installVcsStore(): () => void {
   const syncFetchContext = ({ hasRemotes, remoteBusy }: VcsState) =>

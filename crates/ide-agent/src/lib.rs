@@ -3743,6 +3743,13 @@ impl AgentManager {
         self.shared.sinks.write().clear();
     }
 
+    /// Stops sending events to UI sinks while keeping internal host subscribers (`__`-prefixed,
+    /// such as automation run watchers and peer bridges) attached when retaining an `AgentManager`
+    /// headlessly across window close.
+    pub fn detach_ui_sinks(&self) {
+        self.shared.sinks.write().retain(|key, _| key.starts_with("__"));
+    }
+
     /// Stops every agent (project closed or trust revoked).
     pub fn shutdown(&self) {
         self.shutdown_with(AgentShutdownReason::default());

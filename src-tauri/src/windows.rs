@@ -332,7 +332,8 @@ pub struct WindowsState {
     last_focused: Mutex<Option<String>>,
     /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
-    /// The last closed project opted out of Welcome; macOS keeps its app in the Dock.
+    /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
+    /// or active local agent automations/runs when `keepAliveInBackground` is enabled).
     #[cfg(target_os = "macos")]
     pub keep_alive: AtomicBool,
     /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
