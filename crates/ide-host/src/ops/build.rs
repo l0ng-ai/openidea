@@ -271,19 +271,23 @@ pub async fn maven_local_repository(
 }
 
 /// The Maven installation `home` names: a path to `bin`, `bin/mvn(.cmd|.bat)` or `mvn`
-/// itself is reduced to the installation root.
+/// itself is reduced to the installation root. Either separator is accepted, so a Windows
+/// path is reduced on any host.
 fn maven_installation_root(home: &str) -> PathBuf {
-    let mut root = PathBuf::from(home.trim().trim_end_matches(['/', '\\']));
-    if root.file_name().is_some_and(|n| {
-        let n = n.to_string_lossy().to_ascii_lowercase();
-        n == "bin" || n == "mvn" || n == "mvn.cmd" || n == "mvn.bat"
-    }) {
-        root.pop();
-        if root.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == "bin") {
-            root.pop();
+    let mut root = home.trim().trim_end_matches(['/', '\\']);
+    fn last(s: &str) -> String {
+        s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase()
+    }
+    fn parent(s: &str) -> &str {
+        s.rfind(['/', '\\']).map_or("", |i| &s[..i])
+    }
+    if matches!(last(root).as_str(), "bin" | "mvn" | "mvn.cmd" | "mvn.bat") {
+        root = parent(root);
+        if last(root) == "bin" {
+            root = parent(root);
         }
     }
-    root
+    PathBuf::from(root)
 }
 
 /// Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
