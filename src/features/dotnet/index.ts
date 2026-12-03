@@ -2,7 +2,12 @@ import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
 import type { MenuItem } from "@/ui/Menu";
-import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  registerMenuGroup,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
 import {
   useDotnet,
   buildDotnet,
@@ -87,6 +92,15 @@ export function activate() {
         run: ({ arg }) => {
           const a = arg as { solution: string; project: string };
           return removeProjectFromSolution(a.solution, a.project);
+        },
+      },
+      {
+        id: "dotnet.project.editFile",
+        title: "Edit Project File",
+        category: "File",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (typeof arg === "string") await maybeEditorService()?.openFile(arg, { focus: true });
         },
       },
       {

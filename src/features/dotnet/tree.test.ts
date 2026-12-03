@@ -75,7 +75,7 @@ describe("the .NET solution tree", () => {
   const dotnetRoots = () =>
     rootIds().filter((id) => id.startsWith("dotnetSolution:") || id.startsWith("dotnetProject:"));
 
-  it("registers one solution group per solution with a leaf per project", async () => {
+  it("registers one solution group per solution with a project folder node per project", async () => {
     indexed(["/repo/App.sln"]);
     const scan = vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
       projects: [
@@ -95,9 +95,9 @@ describe("the .NET solution tree", () => {
     expect(scan).toHaveBeenCalledTimes(1);
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
     expect([solution.label, solution.icon, solution.beforeProject]).toEqual(["Solution 'App'", "project-dotnet", true]);
-    expect(solution.children?.map((c) => [c.label, c.path, c.file])).toEqual([
-      ["App", "/repo/src/App/App.csproj", true],
-      ["App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", true],
+    expect(solution.children?.map((c) => [c.label, c.path, c.menuPath, c.file, c.excludeNames])).toEqual([
+      ["App", "/repo/src/App", "/repo/src/App/App.csproj", undefined, ["bin", "obj"]],
+      ["App.Tests", "/repo/tests/App.Tests", "/repo/tests/App.Tests/App.Tests.csproj", undefined, ["bin", "obj"]],
     ]);
     // The group node's context menu is its `.sln`'s (#7421).
     expect(solution.menuPath).toBe("/repo/App.sln");
@@ -150,20 +150,20 @@ describe("the .NET solution tree", () => {
     });
     dispose = activateTree();
     await vi.waitFor(() => expect(dotnetRoots()).toHaveLength(1));
-    type Shape = { label: string; file?: boolean; children?: readonly Shape[] };
+    type Shape = { label: string; file?: boolean; path?: string; children?: readonly Shape[] };
     const shape = (e: Shape): unknown =>
-      e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : "node"];
+      e.children ? [e.label, e.children.map(shape)] : [e.label, e.file ? "file" : e.path ? "dir" : "node"];
     const solution = useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!;
     expect(solution.children!.map(shape)).toEqual([
       [
         "src",
         [
-          ["libs", [["Core", "file"]]],
+          ["libs", [["Core", "dir"]]],
           ["README.md", "file"],
         ],
       ],
       ["empty", []],
-      ["App", "file"],
+      ["App", "dir"],
     ]);
   });
 
@@ -191,7 +191,7 @@ describe("the .NET solution tree", () => {
     expect(useProjectViewRoots.getState().roots.get("dotnetSolution:/repo/App.sln")!.label).toBe("解决方案 'App'");
   });
 
-  it("registers standalone projects as file roots of their own", async () => {
+  it("registers standalone projects as project folder roots of their own", async () => {
     indexed(["/repo/App.csproj"]);
     vi.spyOn(platform, "dotnetWorkspace").mockResolvedValue({
       projects: [project("/repo/App.csproj", "App")],
@@ -200,7 +200,14 @@ describe("the .NET solution tree", () => {
     dispose = activateTree();
     await vi.waitFor(() => expect(rootIds()).toContain("dotnetProject:/repo/App.csproj"));
     const alone = useProjectViewRoots.getState().roots.get("dotnetProject:/repo/App.csproj")!;
-    expect([alone.label, alone.path, alone.file, alone.beforeProject]).toEqual(["App", "/repo/App.csproj", true, true]);
+    expect([alone.label, alone.path, alone.menuPath, alone.file, alone.beforeProject, alone.excludeNames]).toEqual([
+      "App",
+      "/repo",
+      "/repo/App.csproj",
+      undefined,
+      true,
+      ["bin", "obj"],
+    ]);
     expect(alone.children).toBeUndefined();
   });
 
