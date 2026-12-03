@@ -503,7 +503,7 @@ impl Host {
             trusted.clone(),
         );
         documents.add_observer(phpstan.clone());
-        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), sink.clone(), trusted.clone());
+        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(swiftlint.clone());
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
