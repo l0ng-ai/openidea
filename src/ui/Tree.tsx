@@ -39,7 +39,7 @@ import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
-import { useRowHeight } from "./density";
+import { useCompactMode, useRowHeight } from "./density";
 import { useIconRowHeight } from "./iconAppearance";
 
 export type { TreeReorder } from "./treeReorder";
@@ -325,7 +325,8 @@ export function Tree<T>(props: TreeProps<T>) {
     speedSearchAbove = false,
     speedSearchField = false,
     rowHeight: fixedRowHeight,
-    indent = 20,
+    // Tree.leftChildIndent 7 + rightChildIndent 11.
+    indent = 18,
     className,
     rowClassName,
     rowTint,
@@ -416,10 +417,14 @@ export function Tree<T>(props: TreeProps<T>) {
   const defaultRowHeight = useRowHeight();
   const rowHeight = fixedRowHeight ?? themedRowHeight ?? defaultRowHeight;
   const getItemKey = useCallback((i: number) => rows[i]!.key, [rows]);
+  // Tree.border top/bottom 4 (2 in compact); padding the virtual list keeps scrollToIndex exact.
+  const padY = useCompactMode() ? 2 : 4;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
+    paddingStart: padY,
+    paddingEnd: padY,
     overscan: 12,
     getItemKey,
     observeElementRect: observeVisibleViewport,
@@ -900,7 +905,7 @@ export function Tree<T>(props: TreeProps<T>) {
             // on the root; reading it here applies the setting to every tree at once,
             // instantly, and keeps chevrons and level alignment consistent with it.
             const pad = (extra = 0) => {
-              const offset = `calc(${4 + extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
+              const offset = `calc(${extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
               return props.maxRowInset ? `min(${offset}, ${props.maxRowInset})` : offset;
             };
             const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };

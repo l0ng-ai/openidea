@@ -349,6 +349,8 @@ html[data-os="windows"] {
   --stripe-icon-button: 30px;
   --stripe-outer-padding: 4px;
   --h-header: 40px;
+  /* JBUI.CurrentTheme.ToolWindow.defaultHeaderHeight(): 41, no Islands override. */
+  --h-toolwindow-header: 41px;
   --h-tabbar: 38px;
   --h-tab: 28px;
   --h-row: 24px;
@@ -363,7 +365,8 @@ html[data-os="windows"] {
   --radius-dialog: 10px;
   --radius-small: 4px;
   --radius-row: 4px;
-  --radius-selection: 5px;
+  /* Tree / Popup / Menu / PopupMenu .Selection.arc 8 (JBUI.java; a diameter). */
+  --radius-selection: 4px;
   --radius-control: 4px;
   /* Combo boxes follow Component.arc 8 (radius 4); ComboBox.padding 1,9,1,6 (left 9, right 6). */
   --radius-combo: 4px;
@@ -436,9 +439,9 @@ html[data-os="windows"] {
   --bg-island: #191a1c;
   --island-gap: 6px;
   --island-radius: 10px;
-  /* Tree horizontal inset. Together with the island gap it makes JetBrains'
-     Tree.border left/right padding: 6 + 6 = 12px (4 + 4 = 8px in compact). */
-  --tree-inset: 6px;
+  /* Tree.border "4,12,4,12" left/right: the island gap sits outside the island, so the tree
+     pads the whole 12px itself (8px in compact). The top/bottom 4/2 is in ui/Tree.tsx. */
+  --tree-inset: 12px;
   --bg-stripe: var(--bg-frame);
   --bg-stripe-hover: #ffffff17;
   --bg-stripe-selected: #ffffff29;
@@ -1588,6 +1591,7 @@ html[data-os="windows"] {
   --titlebar-tool-button: 26px;
   --h-toolbar-widget: 26px;
   --h-header: 32px;
+  --h-toolwindow-header: 32px;
   --h-tabbar: 32px;
   --h-tab: 24px;
   --h-row: 22px;
@@ -1599,8 +1603,8 @@ html[data-os="windows"] {
   --fs-chrome: calc(var(--fs-ui) - 1px);
   --island-gap: 4px;
   --island-radius: 8px;
-  /* Compact Tree.border is "2,8,2,8": island gap 4 + tree inset 4 = 8 horizontally. */
-  --tree-inset: 4px;
+  /* Compact Tree.border is "2,8,2,8". */
+  --tree-inset: 8px;
   /* ComboBox.arc.compact "4,4,4,4" (radius 2) and padding.compact 1,6,1,6. */
   --radius-combo: 2px;
   --combo-pad-start: 6px;
