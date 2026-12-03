@@ -305,11 +305,19 @@ pub async fn fs_set_writable(host: &Host, window: &str, path: PathBuf, writable:
         Some(p) => {
             // A checkout backend keeps files read-only until opened for edit (`p4 edit`), so
             // its server learns about the change to come. `backend_of` is empty unless trusted.
-            if writable
-                && let Some(backend) = p.backend_of(&path)
-                && backend.open_for_edit(std::slice::from_ref(&path))?
-            {
-                p.vcs_changed();
+            if writable && let Some(backend) = p.backend_of(&path) {
+                match backend.open_for_edit(std::slice::from_ref(&path)) {
+                    Ok(true) => p.vcs_changed(),
+                    Ok(false) => {}
+                    // A Perforce server that cannot answer (unreachable, login expired) does not
+                    // keep the file read-only: it becomes writable as without version control,
+                    // and Reconcile Offline Work finds the change. A failed `svn lock` (someone
+                    // else holds it) still keeps the file read-only.
+                    Err(e) if backend.kind() == ide_vcs::VcsKind::Perforce => {
+                        tracing::warn!("opening {} for edit: {e}", path.display())
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             p.documents.set_writable(&path, writable)
         }
