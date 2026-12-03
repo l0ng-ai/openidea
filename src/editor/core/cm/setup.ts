@@ -37,6 +37,7 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
+import { highlightingLevelField } from "./localAppearance";
 import { indentGuides, rainbowIndentGuides } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
 import { scopeContext } from "./scopeContext";
@@ -91,6 +92,8 @@ export const compartments = {
   caret: new Compartment(),
   prefs: new Compartment(),
   distractionFree: new Compartment(),
+  /** The lezer highlighter, so the None highlighting level can take all syntax colouring out. */
+  highlighting: new Compartment(),
 };
 
 /** Editor-group settings of an `editor` settings object (validated, with defaults). */
@@ -460,7 +463,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
-    syntaxHighlighting(openideaHighlightStyle),
+    highlightingLevelField,
+    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

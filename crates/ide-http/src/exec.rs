@@ -1,8 +1,11 @@
 //! Preparing (substitution, body includes) and executing requests.
 
+use crate::body::RequestBody;
 use crate::client::{describe, with_scheme};
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -34,7 +37,8 @@ pub struct PreparedRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    #[specta(type = Option<String>)]
+    pub body: Option<RequestBody>,
 }
 
 /// One followed redirect: the response and the `Location` it pointed to.
@@ -80,12 +84,29 @@ pub fn prepare(
     let resolver = Resolver { file_vars, env: envs.variables(env), env_first: env.is_some() };
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
-    let headers: Vec<(String, String)> =
-        raw.headers.iter().map(|(k, v)| (k.clone(), resolver.substitute(v, &mut missing))).collect();
-    let mut body_lines: Vec<String> = Vec::new();
-    for part in &raw.body {
+    let mut substitute = |text: &str| resolver.substitute(text, &mut missing);
+    let headers: Vec<(String, String)> = raw
+        .headers
+        .iter()
+        .map(|(k, v)| {
+            let basic = k.eq_ignore_ascii_case("authorization").then(|| basic_credentials(v, &mut substitute));
+            (k.clone(), basic.flatten().unwrap_or_else(|| substitute(v)))
+        })
+        .collect();
+    // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
+    // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
+    let is_multipart = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .is_some_and(|(_, v)| v.to_ascii_lowercase().starts_with("multipart/"));
+    let eol = if is_multipart { "\r\n" } else { "\n" };
+    let mut body = RequestBody::default();
+    for (i, part) in raw.body.iter().enumerate() {
+        if i > 0 {
+            body.push_text(eol);
+        }
         match part {
-            BodyPart::Text(t) => body_lines.push(resolver.substitute(t, &mut missing)),
+            BodyPart::Text(t) => body.push_text(&resolver.substitute(t, &mut missing)),
             BodyPart::File(p) => {
                 let p = resolver.substitute(p, &mut missing);
                 let path = match base_dir {
@@ -94,7 +115,7 @@ pub fn prepare(
                 };
                 let bytes = std::fs::read(&path)
                     .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?;
-                body_lines.push(String::from_utf8_lossy(&bytes).trim_end_matches(['\r', '\n']).to_owned());
+                body.push_file(&p, bytes);
             }
         }
     }
@@ -112,20 +133,35 @@ pub fn prepare(
     } else {
         with_scheme(&url)
     };
-    // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
-    // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
-    let is_multipart = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .is_some_and(|(_, v)| v.to_ascii_lowercase().starts_with("multipart/"));
-    let eol = if is_multipart { "\r\n" } else { "\n" };
     Ok(PreparedRequest {
         name: raw.block.name.clone(),
         method: raw.block.method.clone(),
         url,
         headers,
-        body: (!body_lines.is_empty()).then(|| body_lines.join(eol)),
+        body: (!raw.body.is_empty()).then_some(body),
     })
+}
+
+/// `Basic user password` encoded for the wire, as IntelliJ's HTTP Client does. Split before
+/// substitution: the value of a variable may contain spaces.
+fn basic_credentials(value: &str, mut substitute: impl FnMut(&str) -> String) -> Option<String> {
+    let mut words = vec![String::new()];
+    let mut rest = value;
+    while let Some(c) = rest.chars().next() {
+        let variable = rest.starts_with("{{").then(|| rest.find("}}")).flatten().map(|end| end + 2);
+        let (text, after) = rest.split_at(variable.unwrap_or(c.len_utf8()));
+        rest = after;
+        match words.last_mut() {
+            Some(word) if !c.is_whitespace() => word.push_str(text),
+            Some(word) if word.is_empty() => {}
+            _ => words.push(String::new()),
+        }
+    }
+    let [scheme, user, password] = words.as_slice() else { return None };
+    if !substitute(scheme).eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    Some(format!("Basic {}", STANDARD.encode(format!("{}:{}", substitute(user), substitute(password)))))
 }
 
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
@@ -159,7 +195,7 @@ fn request_to(
     client: &reqwest::Client,
     method: &reqwest::Method,
     req: &PreparedRequest,
-    body: Option<&str>,
+    body: Option<&RequestBody>,
     original: &reqwest::Url,
     url: &reqwest::Url,
 ) -> IdeResult<reqwest::Request> {
@@ -171,7 +207,7 @@ fn request_to(
         }
     }
     if let Some(body) = body {
-        builder = builder.body(body.to_owned());
+        builder = builder.body(body.to_bytes());
     }
     builder.build().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))
 }
@@ -203,12 +239,12 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
     let original = req.url.parse::<reqwest::Url>().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))?;
     let mut url = original.clone();
     let mut method = method;
-    let mut body = req.body.clone();
+    let mut body = req.body.as_ref();
     let mut redirects = Vec::new();
     let started = Instant::now();
     let mut response;
     loop {
-        let request = request_to(&client, &method, req, body.as_deref(), &original, &url)?;
+        let request = request_to(&client, &method, req, body, &original, &url)?;
         response = send(&client, request, cancel).await?;
         let status = response.status();
         if redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
@@ -287,7 +323,7 @@ mod tests {
         assert_eq!(p.url, "https://api.test/items");
         assert_eq!(p.headers, vec![("Authorization".into(), "Bearer abc".into())]);
         // Included files are inserted verbatim (no substitution inside them).
-        assert_eq!(p.body.as_deref(), Some("{\"id\": \"{{id}}\"}"));
+        assert_eq!(p.body, Some("{\"id\": \"{{id}}\"}\n".into()));
     }
 
     #[test]
@@ -303,6 +339,28 @@ mod tests {
     }
 
     #[test]
+    fn basic_authorization_is_encoded() {
+        let envs =
+            Environments::from_json(r#"{"dev":{"user":"bob","password":"se cret","encoded":"Ym9iOng="}}"#, "").unwrap();
+        for (header, sent) in [
+            ("Authorization: Basic bob secret", "Basic Ym9iOnNlY3JldA=="),
+            ("authorization: basic  bob   secret", "Basic Ym9iOnNlY3JldA=="),
+            ("Authorization: Basic {{user}} {{ password }}", "Basic Ym9iOnNlIGNyZXQ="),
+            ("Authorization: Basic {{encoded}}", "Basic Ym9iOng="),
+            ("Authorization: Basic Ym9iOng=", "Basic Ym9iOng="),
+            ("Authorization: Bearer a b", "Bearer a b"),
+            ("X-Other: Basic bob secret", "Basic bob secret"),
+        ] {
+            let f = parse(&format!("GET https://api.test/\n{header}\n"));
+            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap();
+            assert_eq!(p.headers[0].1, sent, "{header}");
+        }
+        let f = parse("GET https://api.test/\nAuthorization: Basic {{user}} {{nope}}\n");
+        let err = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap_err();
+        assert!(err.message.contains("nope"), "{}", err.message);
+    }
+
+    #[test]
     fn reports_unresolved_variables() {
         let f = parse("GET https://{{host}}/x\n");
         let err = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap_err();
@@ -315,14 +373,14 @@ mod tests {
             "POST https://api.test/upload\nContent-Type: multipart/form-data; boundary=xyz\n\n--xyz\nfield\n--xyz--\n",
         );
         let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
-        assert_eq!(p.body.as_deref(), Some("--xyz\r\nfield\r\n--xyz--"));
+        assert_eq!(p.body, Some("--xyz\r\nfield\r\n--xyz--".into()));
     }
 
     #[test]
     fn non_multipart_bodies_join_lines_with_lf() {
         let f = parse("POST https://api.test/x\nContent-Type: application/json\n\n{\n\"a\": 1\n}\n");
         let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
-        assert_eq!(p.body.as_deref(), Some("{\n\"a\": 1\n}"));
+        assert_eq!(p.body, Some("{\n\"a\": 1\n}".into()));
     }
 
     #[test]
@@ -445,7 +503,7 @@ mod tests {
         assert_eq!(headers.lines().next().unwrap(), "POST /echo?id=123456789012345678901234567890 HTTP/1.1");
         assert!(headers.lines().any(|line| line.eq_ignore_ascii_case("x-exact-amount: 1.0000000000000000002")));
         assert_eq!(body, expected);
-        assert_eq!(exchange.request.body.as_deref(), Some(expected));
+        assert_eq!(exchange.request.body, Some(expected.into()));
         assert_eq!(exchange.response.unwrap().body.as_deref(), Some(expected));
     }
 

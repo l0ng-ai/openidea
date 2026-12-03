@@ -24,7 +24,9 @@ ignored-progress-token-prefixes = ["find_references", "goto_implementation"]
 fallback = true
 command = "phpantom_lsp"
 args = []
-root-markers = ["composer.json", "index.php"]
+root-markers = ["composer.json", ".phpantom.toml", "index.php"]
+# It answers the Laravel strings itself.
+replaces = ["laravel-lsp"]
 install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"
 
 [[language-servers]]

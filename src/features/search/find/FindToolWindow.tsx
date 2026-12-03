@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
+import { hasExportableMatches, setFindMarks, useFindMarks } from "./findExport";
 import {
   Button,
   EmptyState,
@@ -61,11 +62,6 @@ function previewOf(node: Node | null): { path: string; line: number } | null {
   const first = node.children[0];
   return first?.kind === "match" ? { path: node.path, line: first.line } : null;
 }
-
-/** Excluded (⌫) / replaced usages per Find tab. */
-const useMarks = create<{ byTab: Record<number, ReplaceMarks> }>(() => ({ byTab: {} }));
-const setMarks = (tab: number, marks: ReplaceMarks) =>
-  useMarks.setState((s) => ({ byTab: { ...s.byTab, [tab]: marks } }));
 
 const useCollapsed = create<{ byTab: Record<number, ReadonlySet<string>> }>(() => ({ byTab: {} }));
 const setCollapsed = (tab: number, keys: ReadonlySet<string>) =>
@@ -158,11 +154,12 @@ function FindTabView({ tab }: { tab: FindTab }) {
     return all;
   }, [findTree, roots, collapsed]); // eslint-disable-line react-hooks/exhaustive-deps -- roots: the builder changed under it
   const st = tab.state;
-  const marks = useMarks((m) => m.byTab[tab.id]) ?? NO_MARKS;
+  const marks = useFindMarks((m) => m.byTab[tab.id]) ?? NO_MARKS;
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [running, setRunning] = useState<ReplaceRun | null>(null);
   const [progress, setProgress] = useState<ReplaceProgress | null>(null);
   const busy = !!running;
+  const canExport = hasExportableMatches(roots, marks);
   const byKey = findTree.byKey;
   const selectedGroups = () => [...selection].flatMap((k) => (byKey.get(k) ? nodeGroups(byKey.get(k)!) : []));
 
@@ -170,7 +167,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
     const groups = selectedGroups();
     if (!groups.length) return;
     const next = toggleExcluded(marks, groups);
-    setMarks(tab.id, next);
+    setFindMarks(tab.id, next);
     // Excluding moves on to the next usage, as in IDEA (including keeps the selection).
     if (groups.some((g) => groupState(g, next) === "excluded"))
       tree.current?.selectOccurrence(1, { skipSubtree: true });
@@ -285,7 +282,7 @@ function FindTabView({ tab }: { tab: FindTab }) {
 
   return (
     <div className={styles.root} onKeyDown={onKeyDown}>
-      <FindActions tab={tab} roots={roots} canExclude={selection.size > 0} onExclude={exclude} />
+      <FindActions tab={tab} roots={roots} canExport={canExport} canExclude={selection.size > 0} onExclude={exclude} />
       <div ref={body} className={styles.body}>
         <div className={styles.summary}>
           {(st.status === "searching" || busy) && <Spinner size={16} variant="spokes" />}
@@ -374,6 +371,13 @@ function FindTabView({ tab }: { tab: FindTab }) {
                         },
                       ]
                     : []),
+                  { kind: "separator" as const },
+                  {
+                    kind: "action" as const,
+                    action: "find.exportToTextFile",
+                    context: { activeToolWindow: "find" },
+                    disabled: !canExport || busy,
+                  },
                 ]);
               }}
               activateExpandable={false}
@@ -486,11 +490,13 @@ function FindNodeContent({ node, state, tab }: { node: Node; state: TreeRowState
 function FindActions({
   tab,
   roots,
+  canExport,
   canExclude,
   onExclude,
 }: {
   tab: FindTab;
   roots: readonly Node[];
+  canExport: boolean;
   canExclude: boolean;
   onExclude: () => void;
 }) {
@@ -518,6 +524,13 @@ function FindActions({
         onClick={() => setCollapsed(tab.id, allExpandableKeys(roots))}
       />
       <IconButton icon="minus" title="Exclude / include (⌫)" size="small" disabled={!canExclude} onClick={onExclude} />
+      <IconButton
+        icon="export"
+        title="Export to Text File…"
+        action="find.exportToTextFile"
+        size="small"
+        disabled={!canExport || searching}
+      />
       <IconButton icon="close" title="Close Tab" size="small" onClick={() => closeFindTab(tab.id)} />
     </div>
   );

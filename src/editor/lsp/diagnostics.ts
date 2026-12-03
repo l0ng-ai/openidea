@@ -16,6 +16,7 @@ import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type Scro
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
+import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 import { showHint } from "./hint";
 import { editorPrefs } from "@/platform/editorSettings";
 import {
@@ -280,6 +281,15 @@ const diagnosticsSync = ViewPlugin.fromClass(
         const path = this.view.state.facet(lspDoc)?.path;
         this.skipped = !this.view.dom.isConnected;
         if (!path || this.skipped) return;
+        // IDEA's Syntax and None levels show no diagnostics in the editor; Problems keeps counting.
+        if (highlightingLevelOf(this.view.state) !== "inspections") {
+          const tr = setDiagnostics(this.view.state, []);
+          this.view.dispatch({
+            ...tr,
+            effects: [...[tr.effects ?? []].flat(), setMarks.of(NO_MARKS)],
+          });
+          return;
+        }
         const profile = inspectionProfile();
         const sources = [...(byPath.get(path) ?? [])];
         const items = sources.flatMap(([source, list]) =>
@@ -300,6 +310,7 @@ const diagnosticsSync = ViewPlugin.fromClass(
     }
     update(u: ViewUpdate) {
       if (u.docChanged) for (const anchor of this.anchors.values()) anchor.changes = anchor.changes.compose(u.changes);
+      if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setHighlightingLevel)))) this.schedule();
       if (this.skipped && shownAgain(u)) this.schedule();
     }
     destroy() {
