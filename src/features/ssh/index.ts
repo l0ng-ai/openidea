@@ -14,6 +14,7 @@ import {
   sessionArg,
   SSH_SETTINGS_PAGE,
   startSshSession,
+  type SshSessionRequest,
 } from "./session";
 
 export function activate(): () => void {
@@ -31,6 +32,15 @@ export function activate(): () => void {
         when: "projectOpen",
         keywords: ["ssh", "remote", "terminal", "shell", "connect"],
         run: ({ arg }) => {
+          if (
+            arg &&
+            typeof arg === "object" &&
+            typeof (arg as SshSessionRequest).id === "string" &&
+            (arg as SshSessionRequest).id &&
+            ("command" in arg || "title" in arg)
+          ) {
+            return startSshSession(arg as SshSessionRequest);
+          }
           const { id, cwd } = sessionArg(arg);
           return id ? startSshSession(id, cwd) : chooseSshSession();
         },

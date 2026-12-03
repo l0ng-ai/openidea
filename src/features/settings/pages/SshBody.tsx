@@ -231,12 +231,20 @@ function SshConfigForm({
   return (
     <Section title="Connection">
       <Field label="Name" value={config.name} onChange={(name) => update({ name })} />
+      <Field label="Tag" value={config.tag} onChange={(tag) => update({ tag })} placeholder="e.g. prod, staging" />
       <HostRow config={config} update={update} />
       <Field
         label="User name"
         value={config.user}
         onChange={(user) => update({ user })}
         placeholder={config.auth === "openSsh" ? "from ~/.ssh/config" : undefined}
+      />
+      <Field
+        label="SSH proxy (ProxyJump)"
+        value={config.proxyJump}
+        onChange={(proxyJump) => update({ proxyJump })}
+        placeholder="user@bastion:22"
+        mono
       />
       <Row label="Authentication type" className={styles.alignedRow}>
         <Select

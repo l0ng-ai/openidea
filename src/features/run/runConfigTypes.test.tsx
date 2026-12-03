@@ -1120,7 +1120,7 @@ describe("debug-only types (Remote JVM Debug)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add New Configuration" }));
     // The list only renders the rows in view: find the type first.
     fireEvent.change(await screen.findByLabelText("Search configuration types"), { target: { value: "Test Remote" } });
-    fireEvent.click(await screen.findByText("Test Remote"));
+    fireEvent.click(await screen.findByRole("option", { name: "Test Remote" }));
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:5005");
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "6006" } });
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:6006");

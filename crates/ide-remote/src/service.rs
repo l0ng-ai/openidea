@@ -47,7 +47,7 @@ pub struct DeploymentRoot {
 }
 
 pub struct RemoteService {
-    ssh: Arc<SshManager>,
+    pub(crate) ssh: Arc<SshManager>,
     /// Local copies of remote files, separated by filesystem connection.
     cache: PathBuf,
     edits: Mutex<HashMap<PathBuf, RemoteEdit>>,

@@ -16,6 +16,7 @@ import {
   useAskpass,
 } from "./askpass";
 import { startPasswordMigrationNotice } from "./passwordMigration";
+import * as workflowSettings from "@/platform/workflowSettings";
 import { type ConnectDeps, startSshSession, openSshTerminal, sessionArg, sessionItems, sshRemedy } from "./session";
 
 it("offers recovery for legacy plaintext but never removes it without confirmation", async () => {
@@ -305,6 +306,29 @@ describe("Start SSH Session connection", () => {
       disableRemote();
       vi.unstubAllGlobals();
       confirmSpy.mockRestore();
+    }
+  });
+
+  it("writes an initial command when requested for a started SSH session", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(workflowSettings, "workflowSettings").mockReturnValue({
+        ssh: { configs: [config] },
+      } as ReturnType<typeof workflowSettings.workflowSettings>);
+      const execute = vi.spyOn(actions, "executeAction").mockImplementation(async (_id, arg) => {
+        const payload = arg as { spawn: (c: number, r: number, out: typeof output) => Promise<unknown> };
+        await payload.spawn(80, 24, output);
+        return true;
+      });
+      const d = deps([]);
+      const write = vi.fn(async () => {});
+      await startSshSession({ id: "box", command: "tail -f /var/log/app.log", title: "Logs" }, d, write);
+      expect(execute).toHaveBeenCalledWith("terminal.runCommand", expect.objectContaining({ name: "Logs" }));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(write).toHaveBeenCalledWith(7, "tail -f /var/log/app.log\r");
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
     }
   });
 });

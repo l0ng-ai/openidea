@@ -457,6 +457,15 @@ describe("catalogs", () => {
     "MCP",
     // Example URL placeholder for Settings › Tools › Mobile Pairing › Relay URLs.
     "https://relay.example:3340",
+    // Deploy to Host: CLI commands, artifact path, and SSH placeholders.
+    "sh /opt/scripts/restart.sh",
+    "target/app.war",
+    "clean package -DskipTests",
+    "build -x test",
+    "tail -f /opt/tomcat/logs/catalina.out",
+    "deploy",
+    "user@bastion:22",
+    "uname -a",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

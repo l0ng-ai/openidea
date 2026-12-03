@@ -136,8 +136,28 @@ export function sessionArg(arg: unknown): { id: string | null; cwd: string | nul
   return { id: typeof id === "string" && id ? id : null, cwd: typeof cwd === "string" && cwd ? cwd : null };
 }
 
-export async function startSshSession(id: string, cwd: string | null = null) {
-  const config = (await sshSessionConfigs()).find((c) => c.id === id);
+export interface SshSessionRequest {
+  id: string;
+  cwd?: string | null;
+  command?: string;
+  title?: string;
+}
+
+export async function startSshSession(
+  arg: string | SshSessionRequest,
+  cwdOrDeps: string | null | ConnectDeps = null,
+  depsOrWrite:
+    | ConnectDeps
+    | ((terminalId: number, data: string) => Promise<unknown>) = (terminalId, data) =>
+    call(commands.termWrite(terminalId, data)),
+  maybeWrite: (terminalId: number, data: string) => Promise<unknown> = (terminalId, data) =>
+    call(commands.termWrite(terminalId, data)),
+) {
+  const req: SshSessionRequest = typeof arg === "string" ? { id: arg } : arg;
+  const cwd = typeof cwdOrDeps === "string" || cwdOrDeps === null ? cwdOrDeps : (req.cwd ?? null);
+  const deps = typeof cwdOrDeps === "object" && cwdOrDeps !== null ? cwdOrDeps : typeof depsOrWrite === "object" ? depsOrWrite : defaultDeps;
+  const write = typeof depsOrWrite === "function" ? depsOrWrite : maybeWrite;
+  const config = (await sshSessionConfigs()).find((c) => c.id === req.id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -147,13 +167,22 @@ export async function startSshSession(id: string, cwd: string | null = null) {
     });
     return;
   }
+  const initialCommand = req.command?.trim();
   await executeAction("terminal.runCommand", {
-    name: sshSessionName(config),
+    name: req.title?.trim() || sshSessionName(config),
     ssh: true,
     // The session's PTY is opened by the desktop (`ssh_open_terminal` is a desktop command):
     // even in a remote window its input and close must reach the desktop (#9993).
     desktopPty: true,
-    spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cwd, cols, rows, output),
+    spawn: async (cols: number, rows: number, output: Channel<string>) => {
+      const info = await openSshTerminal(config, cwd, cols, rows, output, deps);
+      if (initialCommand) {
+        setTimeout(() => {
+          void write(info.id, `${initialCommand}\r`).catch(() => {});
+        }, 80);
+      }
+      return info;
+    },
   });
 }
 

@@ -56,6 +56,7 @@ const KIND_LABELS: Record<string, string> = {
   elixir: "Elixir",
   "scala-cli": "Scala CLI",
   kotlin: "Kotlin Script",
+  "deploy-to-host": "Deploy to Host",
 };
 
 export const KIND_OPTIONS = Object.entries(KIND_LABELS).map(([value, label]) => ({ value, label }));
@@ -95,6 +96,7 @@ export const KIND_CATEGORIES: Record<string, string> = {
   "cmake-application": "C/C++",
   shell: "Shell",
   program: "Shell",
+  "deploy-to-host": "Servers",
 };
 
 /** Category order of the Add Service menu; unlisted categories (plugins) sort after, then "Others". */
@@ -132,6 +134,8 @@ export function configIcon(config: Pick<RunConfig, "kind" | "isTest"> & { id?: s
       return "spring-boot";
     case "tomcat":
       return "tomcat";
+    case "deploy-to-host":
+      return "remote";
     case "npm":
       return "file-npm";
     case "bun":
