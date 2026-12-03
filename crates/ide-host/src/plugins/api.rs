@@ -129,6 +129,15 @@ pub trait PluginWorkspace: Send + Sync {
     fn build_graph(&self, _root: &Path) -> Result<super::BuildGraph, HostError> {
         Ok(super::BuildGraph::default())
     }
+    /// Installed interpreters / JDKs / toolchains relevant to `root` (API 1.21).
+    fn sdks(&self, _root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        super::build_graph::parse_sdk_kind_list(kind)?;
+        Ok(Vec::new())
+    }
+    /// Project Structure › Artifacts definitions of the project at `root` (API 1.21).
+    fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        Ok(Vec::new())
+    }
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -2949,6 +2958,24 @@ impl HostApi for PluginApi {
         super::build_graph::dependency_nodes(&workspace.build_graph(root)?, module)
     }
 
+    fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        self.require_api("`build.sdks`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.sdks(root, kind)
+    }
+
+    fn build_artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        self.require_api("`build.artifacts`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.artifacts(root)
+    }
+
     fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError> {
         let matcher = globset::GlobBuilder::new(glob)
             .literal_separator(true)
@@ -4232,6 +4259,22 @@ impl PluginWorkspace for HostWorkspace {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         crate::ops::build::analyzed_dependencies(&project, &host.config_dir, root).map_err(failed)
+    }
+
+    fn sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        super::build_graph::discover_sdks(&host, &project.root, &settings, kind)
+    }
+
+    fn artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        Ok(super::build_graph::discover_artifacts(&project.root, &model, &settings))
     }
 
     fn trusted(&self, root: &Path) -> bool {
@@ -5896,5 +5939,30 @@ mod workbench_tests {
         assert!(!marker.exists(), "blame ran helper");
         api.vcs_diff(&root, None, None, &cancel).unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn build_sdks_and_artifacts_gate_api_version_and_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+
+        // Older plugin (`^1.4`) cannot call API 1.21 build.sdks / build.artifacts.
+        let old = api(&root, true, None);
+        assert!(matches!(old.build_sdks(&root, None), Err(HostError::Invalid(_))));
+        assert!(matches!(old.build_artifacts(&root), Err(HostError::Invalid(_))));
+
+        let manifest21 = ide_extension::Manifest::parse(
+            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n",
+        )
+        .unwrap();
+        let new = PluginApi { pkg: Package::new(manifest21.clone(), root.clone()), shared: old.shared.clone() };
+        assert!(new.build_sdks(&root, Some("jdk")).unwrap().is_empty());
+        assert!(matches!(new.build_sdks(&root, Some("cobol")), Err(HostError::Invalid(_))));
+        assert!(new.build_artifacts(&root).unwrap().is_empty());
+
+        let untrusted = api(&root, false, None);
+        let new_untrusted = PluginApi { pkg: Package::new(manifest21, root.clone()), shared: untrusted.shared.clone() };
+        assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
+        assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
     }
 }
