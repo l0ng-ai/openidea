@@ -429,6 +429,7 @@ describe("symbol links", () => {
     path,
     relPath: path.slice("/repo/".length),
     range: { start: { line, col: 6 }, end: { line, col: 6 + name.length } },
+    definition: true,
     score: 0,
     indices: [],
   });

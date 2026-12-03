@@ -618,6 +618,7 @@ describe("Search Everywhere multi-selection", () => {
         container: null,
         path: `/p/${name}.ts`,
         relPath: `${name}.ts`,
+        definition: true,
         score: 1,
         indices: [0],
         range: { start: { line, col: 2 }, end: { line, col: 5 } },

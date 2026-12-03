@@ -32,6 +32,7 @@ const sym = (
   path,
   relPath: path.replace("/p/", ""),
   range: range(line),
+  definition: true,
   score: 0,
   indices: [0],
 });

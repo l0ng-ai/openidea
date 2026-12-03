@@ -6366,6 +6366,8 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 unapproved: false,
                 plugin_id: None,
                 plugin_name: None,
+                registry_name: None,
+                registry_url: None,
             },
             McpServer {
                 id: "user::slack".into(),
@@ -6382,6 +6384,8 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
                 unapproved: false,
                 plugin_id: None,
                 plugin_name: None,
+                registry_name: None,
+                registry_url: None,
             },
         ]
     }));
