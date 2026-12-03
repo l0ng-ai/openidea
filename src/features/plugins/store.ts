@@ -16,6 +16,7 @@ import { notifications } from "@/workbench/contributions";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
+import { translatorOf, usePluginCatalogs } from "./pluginText";
 
 export const SETTINGS_PAGE_ID = "plugins";
 /** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
@@ -447,13 +448,14 @@ export async function selectPluginTheme(pluginId: string | null, themeId: string
   }
 }
 
-/** Title of a plugin command from its UI contribution. */
+/** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {
   const item = usePlugins
     .getState()
     .ui.find((c) => c.point === "commands" && c.pluginId === pluginId && c.key === commandId);
   const title = (item?.decl as { title?: unknown } | undefined)?.title;
-  return typeof title === "string" ? title : commandId;
+  if (typeof title !== "string") return commandId;
+  return translatorOf(usePluginCatalogs.getState().catalogs, pluginId)(title);
 }
 
 /** Runs a plugin command from an action; failures become notifications. */
