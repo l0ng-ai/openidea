@@ -8,6 +8,7 @@ import { tx } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, IconButton, Input, Select, Spinner, T, type MenuItem } from "@/ui";
 import { notifications } from "@/workbench/contributions";
+import clsx from "clsx";
 import commonStyles from "./common.module.css";
 import { openDialog } from "./dialogs";
 import { errorMessage, logConsole } from "./ops";
@@ -396,13 +397,11 @@ export function SvnUpdateOptionsDialog({
       width={500}
     >
       <div className={commonStyles.form}>
-        <div className={commonStyles.inlinePrompt}>
+        <div className={clsx(commonStyles.inlinePrompt, styles.fieldRows)}>
           <span className={commonStyles.fieldLabel}>
             <T>Revision</T>
           </span>
           <Input mono value={revision} onChange={(e) => setRevision(e.target.value)} placeholder="HEAD" />
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Depth</T>
           </span>
