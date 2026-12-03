@@ -36,6 +36,25 @@ pub struct ContainerRun<'a> {
     /// Runs the program for the debugger to attach: Python under debugpy, Node.js (a `js-debug`
     /// configuration) with its inspector waiting.
     pub debug: Option<ContainerDebug<'a>>,
+    /// A PHP debug run: the port on this machine where the debugger listens. Xdebug in the
+    /// container connects to it ([`XDEBUG_HOST`]); the program itself runs as usual.
+    pub xdebug: Option<u16>,
+}
+
+/// The name of this machine in a container. Docker Desktop resolves it; elsewhere `docker run`
+/// gets `--add-host` for it (`compose run` has no such option: the service needs it under
+/// `extra_hosts`).
+pub const XDEBUG_HOST: &str = "host.docker.internal";
+
+/// The variables that make Xdebug 3 debug every PHP process of the run (the script, PHPUnit's
+/// and Composer's children) and connect to the debugger on this machine. Variables the
+/// configuration sets itself win.
+fn xdebug_env(port: u16) -> [(&'static str, String); 3] {
+    [
+        ("XDEBUG_MODE", "debug".into()),
+        ("XDEBUG_SESSION", "1".into()),
+        ("XDEBUG_CONFIG", format!("client_host={XDEBUG_HOST} client_port={port}")),
+    ]
 }
 
 /// A debug run: the program starts under [`DEBUG_BOOTSTRAP`] (Node.js: with `--inspect-brk`),
@@ -197,6 +216,9 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
     if ide_run::is_python_kind(&config.kind) && !command.env.contains_key("PYTHONUNBUFFERED") {
         env.insert("PYTHONUNBUFFERED".into(), "1".into());
     }
+    if let Some(port) = run.xdebug {
+        env.extend(xdebug_env(port).map(|(key, value)| (key.to_owned(), value)));
+    }
     env.extend(command.env.clone());
     let pty = config.extras.emulate_terminal;
     let mut args: Vec<String> = Vec::new();
@@ -211,6 +233,9 @@ pub fn container_config(config: &RunConfig, run: &ContainerRun) -> IdeResult<Run
             }
             let root = run.root.to_string_lossy();
             args.extend(["--volume".into(), format!("{root}:{}", run.container_root)]);
+            if run.xdebug.is_some() {
+                args.extend(["--add-host".into(), format!("{XDEBUG_HOST}:host-gateway")]);
+            }
         }
         RunTargetKind::Compose => {
             if target.service.trim().is_empty() {
@@ -794,6 +819,7 @@ mod tests {
             name: "openidea-app-1",
             user: Some((501, 20)),
             debug: None,
+            xdebug: None,
         }
     }
 
@@ -851,6 +877,39 @@ mod tests {
 
         let target = RunTarget { kind: RunTargetKind::Docker, name: "none".into(), ..Default::default() };
         assert!(container_config(&c, &run(&target, &endpoint, &files)).unwrap_err().message.contains("no image"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn php_debug_run_tells_xdebug_where_the_debugger_listens() {
+        let none = BTreeMap::new();
+        let target = RunTarget { kind: RunTargetKind::Docker, image: "php:8.3-cli".into(), ..Default::default() };
+        let mut c = config("php", &["/work/proj/artisan", "test"]);
+        c.kind = "php".into();
+        let mut r = run(&target, &none, &none);
+        r.xdebug = Some(9123);
+        let out = container_config(&c, &r).unwrap();
+        assert_eq!(
+            out.args.join(" "),
+            "run --rm --interactive --init --volume /work/proj:/workspaces/proj \
+             --add-host host.docker.internal:host-gateway \
+             --name openidea-app-1 --label openidea.run=app --workdir /workspaces/proj \
+             --env DATA --env XDEBUG_CONFIG --env XDEBUG_MODE --env XDEBUG_SESSION --user 501:20 \
+             php:8.3-cli php /workspaces/proj/artisan test"
+        );
+        assert_eq!(out.env["XDEBUG_CONFIG"], "client_host=host.docker.internal client_port=9123");
+        assert_eq!((out.env["XDEBUG_MODE"].as_str(), out.env["XDEBUG_SESSION"].as_str()), ("debug", "1"));
+        assert!(!out.args.contains(&"--publish".to_string()), "Xdebug connects out: no port is published");
+
+        // The configuration's own value wins; a Compose service gets no `--add-host`.
+        c.env.insert("XDEBUG_MODE".into(), "debug,coverage".into());
+        let target = RunTarget { kind: RunTargetKind::Compose, service: "app".into(), ..Default::default() };
+        let mut r = run(&target, &none, &none);
+        r.xdebug = Some(9123);
+        let out = container_config(&c, &r).unwrap();
+        assert_eq!(out.env["XDEBUG_MODE"], "debug,coverage");
+        assert!(!out.args.contains(&"--add-host".to_string()));
+        assert!(out.args.ends_with(&["app", "php", "/workspaces/proj/artisan", "test"].map(String::from)));
     }
 
     #[cfg(unix)]
