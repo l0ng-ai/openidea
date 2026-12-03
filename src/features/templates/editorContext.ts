@@ -55,6 +55,9 @@ const COMMENT_OR_STRING = /Comment|String|Docstring|Template|Char(acter)?Literal
 
 export function inCommentOrString(state: EditorState, pos: number): boolean {
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    // The document's root node (e.g. lang-php's whole-program `Template`) is not
+    // an enclosing comment/string: counting it suppresses every code template.
+    if (n.parent === null) continue;
     if (COMMENT_OR_STRING.test(n.name) && n.from < pos && (n.to > pos || !/String|Literal/.test(n.name))) {
       // Directly after a closed string the caret is outside it.
       if (/String|Literal/i.test(n.name) && n.to === pos) return false;

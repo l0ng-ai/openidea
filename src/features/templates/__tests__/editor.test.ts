@@ -27,7 +27,7 @@ import {
 import { closeChooser, useChooser } from "../popup/store";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
 
-const MODES: Record<string, string> = { typescript: "TypeScript", rust: "Rust", python: "Python", java: "Java" };
+const MODES: Record<string, string> = { typescript: "TypeScript", rust: "Rust", python: "Python", java: "Java", php: "PHP" };
 
 let view: EditorView | null = null;
 afterEach(() => {
@@ -110,6 +110,15 @@ describe("Tab expansion", () => {
   it("does not expand code templates inside comments", async () => {
     const v = await editor("typescript", "// log");
     expect(expandLiveTemplateAtCaret(v)).toBe(false);
+  });
+
+  it("expands PHP method templates even though the document's root node is named Template", async () => {
+    const v = await editor("php", "<?php\n\nclass A {\n    prif");
+    expect(tab(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.toString()).toBe("<?php\n\nclass A {\n    private function ()\n    {\n      \n    }");
+    const out = v.state.doc.toString();
+    expect(v.state.selection.main.head).toBe(out.indexOf("()"));
   });
 
   it.each([
