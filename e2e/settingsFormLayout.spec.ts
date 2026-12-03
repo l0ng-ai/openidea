@@ -58,7 +58,7 @@ test("indented rows lay out their own columns and font metrics stay on one row",
   for (const [label, box] of [
     [themeLabel!, themeBox!],
     [schemeLabel!, schemeBox!],
-  ])
+  ] as const)
     expect(box.x - (label.x + label.width)).toBeLessThan(16);
   expect(themeBox!.x).toBeLessThan(schemeBox!.x);
 
