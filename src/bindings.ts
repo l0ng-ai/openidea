@@ -1318,6 +1318,11 @@ export const commands = {
 	 *  instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
+	/**
+	 *  The document's Spring bean markers (injection points and bean declarations with their
+	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
+	 */
+	lspSpringBeanMarkers: (request: RequestId, doc: DocId) => typedError<SpringBeanMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_bean_markers", { request, doc })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -1377,6 +1382,13 @@ export const commands = {
 	/**  The declaration as named for the user (`example.version`, `com.example:example-lib`). */
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
+	/**
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  the `<localRepository>` of the user settings file (the configured one, else
+	 *  `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
+	 */
+	mavenLocalRepository: (home: string | null, userSettings: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_local_repository", { home, userSettings })),
 	/**
 	 *  Gutter targets of the unversioned dependencies and plugins in a Maven POM:
 	 *  the management declarations that actually supply their versions, including
@@ -1672,6 +1684,8 @@ export const commands = {
 } | null, paths: string[] | null, settingsScope: "global" | "project" | null, commandChain: string[] | null, request: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_command", { pluginId, commandId, arg, editor, paths, settingsScope, commandChain, request })),
 	/**  Completions for a field of a plugin's own run configuration (API 1.18). */
 	pluginRunConfigurationComplete: (configId: string, field: string, text: string, caret: number) => typedError<RunConfigCompletion[], IdeError>(__TAURI_INVOKE("plugin_run_configuration_complete", { configId, field, text, caret })),
+	/**  Reads an incremental chunk of an authorized log file for a plugin run session. */
+	pluginRunLogTail: (pluginId: string, path: string, offset: number, maxBytes: number | null) => typedError<PluginLogTailChunk, IdeError>(__TAURI_INVOKE("plugin_run_log_tail", { pluginId, path, offset, maxBytes })),
 	pluginRunTargets: () => typedError<RegisteredRunTarget[], IdeError>(__TAURI_INVOKE("plugin_run_targets")),
 	/**
 	 *  One page of `plugin_id`'s results for its search `category`. Cancellable with
@@ -2403,8 +2417,14 @@ export const commands = {
 	 *  releases the working copy's lock.
 	 */
 	svnCleanup: (repo: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup", { repo })),
+	/**  VCS › Subversion › Cleanup with unversioned/ignored removal, externals, and pristine vacuuming. */
+	svnCleanupOptions: (repo: string | null, options: SvnCleanupOptions) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup_options", { repo, options })),
 	/**  VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`. */
 	svnEligibleRevisions: (repo: string | null, sourceUrl: string, limit: number | null, beforeRevision: number | null, request: RequestId) => typedError<SvnEligibleRevisionsPage, IdeError>(__TAURI_INVOKE("svn_eligible_revisions", { repo, sourceUrl, limit, beforeRevision, request })),
+	/**  Adds `pattern` to the `svn:ignore` property of `path`'s parent directory. */
+	svnIgnorePattern: (path: string, pattern: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_ignore_pattern", { path, pattern })),
+	/**  Repository URL of `path` inside a Subversion working copy. */
+	svnItemUrl: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_item_url", { path })),
 	/**  VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds. */
 	svnLock: (paths: string[], comment: string, steal: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_lock", { paths, comment, steal })),
 	/**  VCS › Subversion › Merge From…: runs `svn merge` with streaming output. */
@@ -2413,6 +2433,8 @@ export const commands = {
 	svnMergeSources: (repo: string | null) => typedError<SvnMergeSource[], IdeError>(__TAURI_INVOKE("svn_merge_sources", { repo })),
 	/**  VCS › Subversion › Properties: the properties of a file or folder. */
 	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
+	/**  Working copy vs `BASE` Subversion properties of `path`. */
+	svnPropertiesDiff: (path: string) => typedError<SvnPropertyDiff[], IdeError>(__TAURI_INVOKE("svn_properties_diff", { path })),
 	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
 	svnRelocate: (repo: string | null, url: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_relocate", { repo, url })),
 	/**  Reads a changed path at a fixed revision without requiring a checkout of that path. */
@@ -2422,8 +2444,12 @@ export const commands = {
 	svnRevertRevision: (repo: string | null, request: RequestId, revision: number, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_revert_revision", { repo, request, revision, onOutput })),
 	/**  Sets property `name` of `path`, or deletes it when `value` is `None`. */
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
+	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
+	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
 	/**  VCS › Subversion › Unlock; `force` breaks a lock this working copy does not hold. */
 	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
+	/**  VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals. */
+	svnUpdateOptions: (repo: string | null, request: RequestId, paths: string[], options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("svn_update_options", { repo, request, paths, options, onOutput })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -2736,7 +2762,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
-	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
+	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
 	vcsRenameBranch: (repo: string | null, from: string, to: string, unsetUpstream: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_rename_branch", { repo, from, to, unsetUpstream })),
@@ -3765,6 +3791,8 @@ export type AgentMarketplaceCandidate_Deserialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -3781,6 +3809,8 @@ export type AgentMarketplaceCandidate_Serialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -4302,6 +4332,8 @@ export type AgentPluginPreview_Deserialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Deserialize,
 	files: RemoteSkillFile[],
@@ -4328,6 +4360,8 @@ export type AgentPluginPreview_Serialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Serialize,
 	files: RemoteSkillFile[],
@@ -9373,7 +9407,7 @@ export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "inv
 "unavailable" | "io" | "protocol" | "internal";
 
 /**  Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`). */
-export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-started" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**  A project was closed (or its window closed): the project root path. */
@@ -9690,6 +9724,7 @@ export type FileIconThemeOptions = {
 	hollowFolders?: boolean,
 	hideUiIcons?: boolean,
 	hidePsiIcons?: boolean,
+	fileIconsForCode?: boolean,
 	monochrome?: string | null,
 	saturation?: number | null,
 	opacity?: number | null,
@@ -12659,7 +12694,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
 /**  The Dart server published a document's Flutter outline. */
-"flutterOutline";
+"flutterOutline" | 
+/**  Spring bean markers of open documents may have changed. */
+"springBeanMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -14369,6 +14406,14 @@ export type PluginLocation = {
 	range: Range,
 };
 
+/**  Bounded slice of a log file tailed for a plugin run console tab. */
+export type PluginLogTailChunk = {
+	content: string,
+	offset: number,
+	truncated: boolean,
+	exists: boolean,
+};
+
 /**  A `net:setting:` grant's host for Settings › Plugins: the approved one while the setting holds it, else the pending one. */
 export type PluginNetSetting = {
 	/**  The setting key the host comes from (`server` of `net:setting:server`). */
@@ -15573,7 +15618,12 @@ export type RemoteLaunch = {
 
 export type RemoteOp = { op: "fetch"; 
 /**  The incoming-commit poll keeps Git's tag handling and uses saved credentials only. */
-background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | { op: "updateSubmodule"; parent: string } | 
+background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | 
+/**
+ *  Subversion › Update File / Update Directory: `svn update` of these paths of the
+ *  working copy only.
+ */
+{ op: "updateFiles"; paths: string[] } | { op: "updateSubmodule"; parent: string } | 
 /**  Git › Pull LFS Objects. */
 { op: "pullLfs" } | 
 /**  Git › Submodules › Initialize Submodules. */
@@ -15607,7 +15657,7 @@ set_upstream?: boolean; no_verify?: boolean } |
 /**  Explicit rebase or merge. Null uses Git's configured pull behavior. */
 rebase: boolean | null; options: MergeOptions };
 
-export type RemoteOpReport = PushReport | FetchReport;
+export type RemoteOpReport = PushReport | FetchReport | UpdateReport;
 
 export type RemoteProgress = {
 	stage: RemoteStage,
@@ -15939,6 +15989,19 @@ export type RunConfigCompletion = {
 	replaceEnd: number,
 };
 
+/**  Draft passed to `run.upsert-configuration` (API 1.21). */
+export type RunConfigDraft = {
+	id: string | null,
+	typeId: string,
+	name: string,
+	command: string | null,
+	args: string[],
+	cwd: string | null,
+	env: ([string, string])[],
+	params: ([string, string])[],
+	allowParallel: boolean,
+};
+
 export type RunConfig_Deserialize = {
 	/**  Stable id, e.g. `npm:dev`, `cargo:run:app`, or a uuid for user-defined. */
 	id: string,
@@ -16156,6 +16219,13 @@ export type RunSettings = {
 	pinTabs?: boolean,
 	/**  Grace period between interrupt and kill when stopping a process. */
 	terminationTimeoutMs?: number,
+};
+
+/**  RunStarted data exchanged with the IDE (API 1.21). */
+export type RunStarted = {
+	id: string,
+	config: string,
+	debug: boolean,
 };
 
 /**
@@ -17032,6 +17102,30 @@ export type SpellingSettings = {
 	defaultDictionary?: string | null,
 };
 
+export type SpringBeanDirection = "toBean" | "toInjectionPoint";
+
+/**
+ *  A Spring bean navigation marker on a name in a Java document: an injection point
+ *  (`ToBean`) or a bean declaration (`ToInjectionPoint`), whichever server found it.
+ */
+export type SpringBeanMarker = {
+	/**  The name the marker is on. */
+	range: Range,
+	name: string,
+	direction: SpringBeanDirection,
+	/**  Never empty. */
+	targets: SpringBeanTarget[],
+};
+
+/**  `Candidate`: one of several beans the injection point could receive. */
+export type SpringBeanResolution = "resolved" | "candidate";
+
+export type SpringBeanTarget = {
+	location: Location,
+	label: string,
+	resolution: SpringBeanResolution,
+};
+
 /**  One row of SQL Resolution Scopes. */
 export type SqlResolutionScope = {
 	/**  Project-relative file or folder, `/`-separated; empty for the whole project. */
@@ -17395,6 +17489,13 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+export type SvnCleanupOptions = {
+	removeUnversioned?: boolean,
+	removeIgnored?: boolean,
+	includeExternals?: boolean,
+	vacuumPristines?: boolean,
+};
+
 /**  Checkout / merge depth for Subversion commands. */
 export type SvnDepth = "empty" | "files" | "immediates" | "infinity";
 
@@ -17448,6 +17549,13 @@ export type SvnProperty = {
 	value: string,
 };
 
+/**  Working copy vs `BASE` comparison of one Subversion property. */
+export type SvnPropertyDiff = {
+	name: string,
+	value: string | null,
+	baseValue: string | null,
+};
+
 /**
  *  Where a working copy points (VCS › Subversion › Relocate shows the current URL), and what
  *  the Working Copies tab shows of it.
@@ -17474,6 +17582,23 @@ export type SvnSettings = {
 	/**  Pass `--config-dir config_dir` to every svn command. */
 	useCustomConfigDir?: boolean,
 	configDir?: string,
+};
+
+export type SvnUpdateOptions = {
+	revision?: string | null,
+	depth?: SvnDepth | null,
+	setDepth?: boolean,
+	ignoreExternals?: boolean,
+};
+
+export type SvnUpdateResult = {
+	revision: number | null,
+	updated: number,
+	added: number,
+	deleted: number,
+	merged: number,
+	conflicted: number,
+	output: string[],
 };
 
 /**
@@ -18277,6 +18402,12 @@ export type UpdateProgress =
 /**  Download done; the new version is being written over this one. */
 { type: "installing" };
 
+/**  What an update of a non-Git working copy (`svn update`) changed. */
+export type UpdateReport = {
+	/**  Files and folders added, deleted, changed or merged. */
+	updatedFiles: number,
+};
+
 export type UpdateSource = "github" | "cnb";
 
 export type UpdateStatus = {
@@ -18604,16 +18735,28 @@ export type WindowRequest = WindowRequest_Serialize | WindowRequest_Deserialize;
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Deserialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; cwd?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; debug?: never; id?: never; tab?: never };
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; configId?: never; debug?: never; draft?: never; id?: never; tab?: never } | 
+/**  Stop an active run/debug session belonging to this plugin (API 1.21). */
+({ kind: "stopRun"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never };
 
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Serialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; cwd?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; debug?: never; id?: never; tab?: never };
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; configId?: never; debug?: never; draft?: never; id?: never; tab?: never } | 
+/**  Stop an active run/debug session belonging to this plugin (API 1.21). */
+({ kind: "stopRun"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never };
 
 export type WindowTab = WindowTab_Serialize | WindowTab_Deserialize;
 
@@ -18634,7 +18777,7 @@ export type WindowTab_Serialize = {
 };
 
 /**  A workbench event delivered to plugins. */
-export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
 { kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */

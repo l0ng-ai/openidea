@@ -1,5 +1,5 @@
 /** Focus routing between tool windows and the editor area. */
-import { setContext, useContextKeys } from "@/platform/context";
+import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { syncFocusScope } from "@/ui/focusScope";
 import { maybeEditorService } from "./contributions";
 
@@ -53,6 +53,14 @@ function dropEditorCaret(e: FocusEvent) {
   if (!editor.isConnected || (e.relatedTarget instanceof Element && e.relatedTarget.matches(".cm-content"))) return;
   const selection = document.getSelection();
   if (selection?.anchorNode && editor.contains(selection.anchorNode)) selection.removeAllRanges();
+}
+
+/**
+ * A press on a toolbar action leaves focus where it is, so editor actions find the editor focused.
+ * From a tool window it does take focus, because editor actions are off while a tool window has it.
+ */
+export function keepFocusOnPress(e: { preventDefault(): void }): void {
+  if (!getContext().toolWindowFocus) e.preventDefault();
 }
 
 /**

@@ -8,6 +8,7 @@ import type { ChangedFile, Commit, FileLineStats, LinkTarget, RevisionChange } f
 import { call, commands } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
 import { tx } from "@/platform/i18n";
+import { relativePath } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { combinedOf } from "./allInOneDiff";
 import {
@@ -482,4 +483,21 @@ export async function applySelectedChanges(changes: readonly LogChange[]) {
     { refresh: false },
   );
   if (outcome) await reportApply(outcome, tx("Changes applied"));
+}
+
+/** The changes of `commit` to the file whose history shows `target` (its name at that revision, after a rename). */
+export function historyFileChanges<T extends Pick<LogChange, "path" | "oldPath">>(
+  commit: Commit & { repo?: string | null; historyPath?: string | null },
+  target: string,
+  changes: readonly T[],
+): T[] {
+  const root = commitRepo(commit) ?? currentRepoRoot();
+  const targetPath = root ? relativePath(root, target) : target;
+  const historyPath = typeof commit.historyPath === "string" ? commit.historyPath : null;
+  return changes.filter(
+    (change) =>
+      change.path === targetPath ||
+      change.oldPath === targetPath ||
+      (historyPath !== null && (change.path === historyPath || change.oldPath === historyPath)),
+  );
 }

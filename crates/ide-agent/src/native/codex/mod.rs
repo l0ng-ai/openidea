@@ -589,9 +589,26 @@ impl CodexShim {
         }
         let result = self.call("thread/fork", request).await?;
         let (id, options) = self.open_thread(&result, &models, settings);
+        // Cut by what the fork holds: a turn the source runs now may or may not be in it.
+        let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+        let held = result.pointer("/thread/turns").and_then(Value::as_array).map(|t| t.len() as u64);
+        let mut kept = None;
+        if let (Some(turns), Some(held)) = (wanted, held)
+            && turns <= held
+        {
+            let dropped = held - turns;
+            if dropped > 0 {
+                self.rollback(&json!({ "sessionId": id, "turns": dropped })).await?;
+            }
+            kept = Some(turns);
+        }
         self.apply_skill_roots(&id, params).await;
         self.publish_skills(&id).await;
-        Ok(json!({ "sessionId": id, "configOptions": options }))
+        let mut reply = json!({ "sessionId": id, "configOptions": options });
+        if let Some(turns) = kept {
+            reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+        }
+        Ok(reply)
     }
 
     async fn set_config(&self, params: &Value) -> Result<Value, ResponseError> {

@@ -42,8 +42,8 @@ Content-Type: application/json
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`. |
 | Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                 |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                     |
-| Headers       | `Name: value` lines up to the first blank line.                                                                                                |
-| Body          | Everything after the blank line. `< ./file` inserts a file, relative to the `.http` file.                                                      |
+| Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                   |
+| Body          | Everything after the blank line. `< ./file` sends a file's bytes as they are, relative to the `.http` file.                                    |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                           |
 
 ## Variables
@@ -105,7 +105,7 @@ The **HTTP Client** tab in the Services tool window lists past exchanges on the 
 - The status, HTTP version, total time (hover for the time to headers) and size.
 - **Response**: the body. JSON, XML and HTML are pretty-printed; switch with **Show Raw** / **Show Formatted**. Binary bodies show their type and size only. Bodies over 16 MiB are cut off.
 - **Headers**: the response headers.
-- **Request**: the request as it was sent, after variable substitution.
+- **Request**: the request as it was sent, after variable substitution. A binary file in the body shows as its `< ./file` line.
 
 The toolbar has **Stop Request**, **Reload History** and **Clear History**. The history keeps the last 100 exchanges per project.
 

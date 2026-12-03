@@ -324,7 +324,10 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
  * Returns a disposer.
  */
 export function registerExtensionBindings(actionId: string, bindings: string[]): () => void {
-  const valid = bindings.filter(isValidBinding);
+  // A declaration spells keys by their event code (`Backslash`); a keystroke resolves to the
+  // character it types (`\`). Without this, `Ctrl+Backslash` from a plugin never matched the key
+  // pressed and the binding looked like it was being dropped.
+  const valid = bindings.filter(isValidBinding).map(spellAsKeystroke);
   useKeymap.setState((s) => ({ extensions: { ...(s.extensions ?? {}), [actionId]: valid } }));
   return () =>
     useKeymap.setState((s) => {
@@ -332,6 +335,25 @@ export function registerExtensionBindings(actionId: string, bindings: string[]):
       const { [actionId]: _, ...rest } = s.extensions ?? {};
       return { extensions: rest };
     });
+}
+
+/**
+ * `Ctrl+Backslash` → `Ctrl+\`: the spelling `keyFromEvent` produces for the same key. A plugin
+ * names keys by their event code because that is what is stable across layouts; the keymap
+ * compares keystrokes by the character they type. Without this translation the two never meet.
+ */
+function spellAsKeystroke(binding: string): string {
+  return binding
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part || /^\s+$/.test(part) || part.includes("+") === false) return part;
+      const plus = part.lastIndexOf("+");
+      const head = part.slice(0, plus + 1);
+      const key = part.slice(plus + 1);
+      const typed = CODE_NAMES[key as keyof typeof CODE_NAMES];
+      return typed ? head + typed : part;
+    })
+    .join("");
 }
 
 const MOD_ORDER = MODIFIERS;

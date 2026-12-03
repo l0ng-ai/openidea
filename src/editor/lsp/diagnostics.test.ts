@@ -114,6 +114,38 @@ describe("toLintDiagnostics", () => {
 });
 
 describe("editor diagnostics in a view", () => {
+  it("marks a problem that has no text to underline", async () => {
+    const path = "/p/eof.php";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "<?php\n\n$a = 1\n$b = 2;\n",
+        extensions: [lspDoc.of({ doc: 1, path } as EditorDocContext), diagnosticsExtension()],
+      }),
+      parent: document.body,
+    });
+    const lineBreak = { range: { start: { line: 2, col: 6 }, end: { line: 3, col: 0 } } };
+    setFileDiagnostics(path, "intelephense", [d(1, 0, 0, "warning"), d(2, 6, 6, "error", lineBreak), d(4, 0, 0)]);
+    await Promise.resolve();
+    const marks = [...view.contentDOM.querySelectorAll(".cm-lintPoint")].map((el) => el.className);
+    expect(marks).toEqual([
+      "cm-lintPoint cm-lintPoint-warning",
+      "cm-lintPoint cm-lintPoint-error",
+      "cm-lintPoint cm-lintPoint-error",
+    ]);
+    // The mark is drawn like the underline of a range of the same severity.
+    const style = (selector: string) =>
+      [...document.styleSheets]
+        .flatMap((sheet) => [...sheet.cssRules])
+        .filter((rule) => rule instanceof CSSStyleRule)
+        .findLast((rule) => rule.selectorText.endsWith(selector))?.style;
+    expect(style(".cm-lintPoint:after")?.display).toBe("inline-block");
+    for (const severity of ["error", "warning", "info"])
+      expect(style(`.cm-lintPoint-${severity}:after`)?.cssText).toBe(style(`.cm-lintRange-${severity}`)?.cssText);
+    expect(style(".cm-lintPoint-hint:after")?.display).toBe("none");
+    view.destroy();
+    setFileDiagnostics(path, "intelephense", []);
+  });
+
   it("skips a hidden view and catches up when it is shown again", async () => {
     const view = new EditorView({
       state: EditorState.create({

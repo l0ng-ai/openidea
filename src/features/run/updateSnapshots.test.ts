@@ -87,13 +87,13 @@ it("launches the chosen snapshot mismatches with -u, and the tab's Rerun runs th
     "--",
     "a.test.ts",
     "-t",
-    "^(?:cart total)$",
+    "^(?:cart (?:[>\\u203a] )?total)$",
     "-u",
     "--testPathIgnorePatterns",
     "^(?!.*(?:^|[\\\\/])(?:a\\.test\\.ts)$)",
   ]);
   await vi.waitFor(() => expect(session(id).config.args).not.toContain("-u"));
-  expect(session(id).config.args).toEqual(["run", "test", "--", "a.test.ts", "-t", "^(?:cart total)$"]);
+  expect(session(id).config.args).toEqual(["run", "test", "--", "a.test.ts", "-t", "^(?:cart (?:[>\\u203a] )?total)$"]);
   expect(session(id).config.name).toBe("total");
   expect(session(id).baseConfig).toEqual(base);
   expect(rerunConfig(session(id)).args).not.toContain("-u");

@@ -1566,6 +1566,64 @@ impl build::Host for StoreData {
             })
             .map_err(to_wit))
     }
+
+    fn sdks(&mut self, project: Resource<ProjectRes>, kind: Option<String>) -> Fallible<Vec<build::SdkInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_sdks(&root, kind.as_deref())
+            .map(|sdks| {
+                sdks.into_iter()
+                    .map(|s| build::SdkInfo {
+                        kind: s.kind,
+                        name: s.name,
+                        path: s.path,
+                        version: s.version,
+                        source: s.source,
+                        home: s.home,
+                        active: s.active,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+
+    fn artifacts(&mut self, project: Resource<ProjectRes>) -> Fallible<Vec<build::ArtifactInfo>> {
+        if let Err(e) = self.require(Capability::BuildRead) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        Ok(self
+            .host
+            .build_artifacts(&root)
+            .map(|artifacts| {
+                artifacts
+                    .into_iter()
+                    .map(|a| build::ArtifactInfo {
+                        id: a.id,
+                        origin: match a.origin {
+                            crate::ArtifactOrigin::BuildModel => build::ArtifactOrigin::BuildModel,
+                            crate::ArtifactOrigin::ProjectStructure => build::ArtifactOrigin::ProjectStructure,
+                        },
+                        tool: a.tool,
+                        name: a.name,
+                        kind: match a.kind {
+                            crate::ArtifactKind::Jar => build::ArtifactKind::Jar,
+                            crate::ArtifactKind::War => build::ArtifactKind::War,
+                            crate::ArtifactKind::WarExploded => build::ArtifactKind::WarExploded,
+                        },
+                        module: a.module,
+                        output_directory: a.output_directory,
+                        main_class: a.main_class,
+                        include_libraries: a.include_libraries,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
 }
 
 impl commit::Host for StoreData {
@@ -1638,6 +1696,11 @@ impl events::Host for StoreData {
                 | EventKind::TerminalExited
                 | EventKind::ContentTabAction
         ) && let Err(e) = self.host.require_api(kind.name(), 4)
+        {
+            return Ok(Err(to_wit(e)));
+        }
+        if kind == EventKind::RunStarted
+            && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
         }
@@ -2894,6 +2957,84 @@ impl bindings::openidea::plugin::run::Host for StoreData {
                 &config,
                 args,
                 options,
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
+    fn stop(&mut self, id: String) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if id.trim().is_empty() || id.len() > MAX_TITLE || id.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid run id".into())));
+        }
+        Ok(self
+            .host
+            .stop_run(self.invocation.client.as_deref().unwrap(), &id, &self.cancel.token(), self.remaining())
+            .map_err(to_wit))
+    }
+
+    fn upsert_configuration(&mut self, draft: bindings::openidea::plugin::run::RunConfigDraft) -> Fallible<String> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if draft.name.trim().is_empty() || draft.name.len() > MAX_TITLE || draft.name.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid configuration name".into())));
+        }
+        if draft.type_id.trim().is_empty() || draft.type_id.len() > MAX_TITLE || draft.type_id.contains('\0') {
+            return Ok(Err(wit::Error::Invalid("invalid run configuration type id".into())));
+        }
+        if draft.args.len() > MAX_ARGS || draft.args.iter().any(|a| a.len() > MAX_ARG_BYTES || a.contains('\0')) {
+            return Ok(Err(wit::Error::Invalid("invalid run arguments".into())));
+        }
+        if draft.env.len() > 64
+            || draft.env.iter().any(|(k, v)| k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid environment variable".into())));
+        }
+        if draft.params.len() > 128
+            || draft.params.iter().any(|(k, v)| k.trim().is_empty() || k.contains('\0') || v.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration parameter".into())));
+        }
+        let draft = crate::RunConfigDraft {
+            id: draft.id,
+            type_id: draft.type_id,
+            name: draft.name,
+            command: draft.command,
+            args: draft.args,
+            cwd: draft.cwd,
+            env: draft.env,
+            params: draft.params,
+            allow_parallel: draft.allow_parallel,
+        };
+        Ok(self
+            .host
+            .upsert_run_configuration(
+                self.invocation.client.as_deref().unwrap(),
+                draft,
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
+    fn open_edit_configurations(&mut self, config_id: Option<String>) -> Fallible<()> {
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        if let Some(ref id) = config_id
+            && (id.trim().is_empty() || id.len() > MAX_TITLE || id.contains('\0'))
+        {
+            return Ok(Err(wit::Error::Invalid("invalid configuration id".into())));
+        }
+        Ok(self
+            .host
+            .open_edit_configurations(
+                self.invocation.client.as_deref().unwrap(),
+                config_id,
                 &self.cancel.token(),
                 self.remaining(),
             )

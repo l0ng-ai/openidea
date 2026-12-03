@@ -154,7 +154,8 @@ import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 import { runOp } from "./ops";
 import { ShelfPanel, loadShelves, useShelf } from "./shelf";
-import { annotateLabel, existsOnDisk, refreshNow, useAnyGit, useVcs } from "./store";
+import { annotateLabel, existsOnDisk, refreshNow, repoOf, useAnyGit, useVcs, vcsKindOf } from "./store";
+import { svnIgnoreSubmenuItems } from "./svnWcOps";
 import { useCommitTargetsGit } from "./commitSelection";
 import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
@@ -454,6 +455,8 @@ export function nodeMenu(
   }
   const untracked = files.filter((f) => f.unstaged === "untracked");
   const toIgnore = ignoreTargets(nodes, repos);
+  const svnToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) === "subversion");
+  const gitToIgnore = toIgnore.filter((p) => vcsKindOf(repoOf(p)) !== "subversion");
   const conflicted = files.filter((f) => f.unstaged === "conflicted");
   const rollbackPaths = staging ? unstagedSelection(nodes).map((file) => file.path) : paths;
   const stageFiles = (
@@ -511,14 +514,22 @@ export function nodeMenu(
           },
         ]
       : []),
-    ...(toIgnore.length
+    ...(gitToIgnore.length
       ? [
           {
             label: "Add to .gitignore",
             submenu: [
-              { kind: "action" as const, action: "vcs.ignoreShared", arg: toIgnore, label: ".gitignore" },
-              { kind: "action" as const, action: "vcs.ignoreLocal", arg: toIgnore, label: ".git/info/exclude" },
+              { kind: "action" as const, action: "vcs.ignoreShared", arg: gitToIgnore, label: ".gitignore" },
+              { kind: "action" as const, action: "vcs.ignoreLocal", arg: gitToIgnore, label: ".git/info/exclude" },
             ],
+          },
+        ]
+      : []),
+    ...(svnToIgnore.length
+      ? [
+          {
+            label: "Ignore in Subversion (svn:ignore)",
+            submenu: svnIgnoreSubmenuItems(svnToIgnore),
           },
         ]
       : []),

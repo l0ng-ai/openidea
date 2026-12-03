@@ -5,7 +5,7 @@ import { useContributedIconThemes } from "@/platform/themes";
 import { fileIconName, iconMarkup, themedFolderIconName, useFileIconRevision } from "@/ui";
 import { useIconRowHeight } from "@/ui/iconAppearance";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
-import { addIconTheme, selectIconTheme, trackIconTheme, useIconThemes } from "../iconThemes";
+import { addIconTheme, selectedIconTheme, selectIconTheme, trackIconTheme, useIconThemes } from "../iconThemes";
 
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16z"/></svg>';
 const MAP = {
@@ -13,7 +13,8 @@ const MAP = {
   folder: "folder",
   fileExtensions: {},
   fileNames: {},
-  folderNames: {},
+  folderNames: { config: "test" },
+  roleFolderNames: ["package"],
   patterns: [
     {
       pattern: "^.*\\.spec\\.ts$",
@@ -65,6 +66,10 @@ describe("plugin icon themes", () => {
     await waitFor(() => expect(fileIconName("a.spec.ts")).toBe("ext:p/t/test"));
     expect(fileIconName("a.rs")).toBe("ext:p/t/file");
     expect(iconMarkup("chevron-right")).toContain("M0 0h16v16z");
+    expect(themedFolderIconName("config", false, false, "/p/config", "package")).toBe("ext:p/t/test");
+    // The theme does not override the role, so an unmatched folder of it gets the theme's folder.
+    expect(themedFolderIconName("other", false, false, "/p/other", "package")).toBe("ext:p/t/folder");
+    expect(themedFolderIconName("config", false, false, "/p/config", "folder-source")).toBeNull();
 
     const revision = useFileIconRevision.getState();
     setOptions({});
@@ -101,5 +106,37 @@ describe("plugin icon themes", () => {
     expect(requested).toEqual(["iconTheme/t/settings", "iconTheme/t/settings"]);
     remove();
     expect(useContributedIconThemes.getState().themes.some((t) => t.id === "acme.icons/t")).toBe(false);
+  });
+
+  it("loads just the icons a settings page shows, without selecting the theme", async () => {
+    const requested: string[] = [];
+    const svg = (id: string) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h${id}"/></svg>`;
+    const all: [string, string][] = ["yaml", "yaml-alt", "yaml_dark", "go"].map((i) => [
+      `iconTheme/t/svg/${i}`,
+      svg(i),
+    ]);
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      assets: async (_plugin, prefix) => {
+        requested.push(prefix);
+        return all.filter(([id]) => id.startsWith(prefix));
+      },
+    });
+    addIconTheme({ pluginId: "p", id: "t", label: "T" });
+    const theme = useContributedIconThemes.getState().themes[0]!;
+
+    const previews = await theme.previews!(["yaml", "missing"]);
+    expect(requested).toEqual(["iconTheme/t/svg/yaml", "iconTheme/t/svg/missing"]);
+    expect(previews.name("yaml")).toBe("ext:preview/p/t/yaml");
+    expect(previews.name("missing")).toBeUndefined();
+    expect(previews.name("go")).toBeUndefined();
+    expect(iconMarkup("ext:preview/p/t/yaml")).toContain("M0 0hyaml");
+    expect(iconMarkup("ext:preview/p/t/yaml-alt")).toBeNull();
+    expect(selectedIconTheme()).toBeNull();
+    expect(fileIconName("a.rs")).not.toMatch(/^ext:/);
+
+    previews.release();
+    expect(iconMarkup("ext:preview/p/t/yaml")).toBeNull();
   });
 });

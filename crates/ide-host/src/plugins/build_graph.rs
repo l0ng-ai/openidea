@@ -1,8 +1,12 @@
 //! `build.dependencies`: the Dependency Analyzer's Maven / Gradle trees as the flat
 //! list the plugin API passes (records can't nest), each module a root.
 
-use ide_build::{GradleDependency, GradleReport, MavenDependency, MavenProject, Omission};
-use ide_plugin::{DependencyNode, DependencyStatus, HostError};
+use ide_build::{BuildModel, GradleDependency, GradleReport, MavenDependency, MavenProject, Omission};
+use ide_core::ipc_path::to_ipc;
+use ide_core::settings::{ArtifactKind as SettingsArtifactKind, Settings};
+use ide_plugin::{ArtifactInfo, ArtifactKind, ArtifactOrigin, DependencyNode, DependencyStatus, HostError, SdkInfo};
+use ide_sdk::SdkKind;
+use std::path::{Path, PathBuf};
 
 /// Most nodes one call returns.
 const MAX_NODES: usize = 100_000;
@@ -60,6 +64,135 @@ pub fn dependency_nodes(graph: &BuildGraph, module: Option<&str>) -> Result<Vec<
         Some(m) if !found => Err(HostError::NotFound(format!("no Maven or Gradle module `{m}` in this project"))),
         _ => Ok(out.0),
     }
+}
+
+const ALL_SDK_KINDS: [(&str, SdkKind); 14] = [
+    ("jdk", SdkKind::Jdk),
+    ("maven", SdkKind::Maven),
+    ("python", SdkKind::Python),
+    ("node", SdkKind::Node),
+    ("php", SdkKind::Php),
+    ("package-manager", SdkKind::PackageManager),
+    ("rust", SdkKind::Rust),
+    ("go", SdkKind::Go),
+    ("typescript", SdkKind::TypeScript),
+    ("ruby", SdkKind::Ruby),
+    ("zig", SdkKind::Zig),
+    ("dotnet", SdkKind::Dotnet),
+    ("flutter", SdkKind::Flutter),
+    ("xcode", SdkKind::Xcode),
+];
+
+pub(super) fn parse_sdk_kind_list(kind: Option<&str>) -> Result<Vec<(&'static str, SdkKind)>, HostError> {
+    match kind {
+        None => Ok(ALL_SDK_KINDS.to_vec()),
+        Some(raw) => ALL_SDK_KINDS
+            .iter()
+            .copied()
+            .find(|(name, _)| *name == raw)
+            .map(|pair| vec![pair])
+            .ok_or_else(|| HostError::Invalid(format!("unknown SDK kind `{raw}`"))),
+    }
+}
+
+fn normalized_path(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn active_sdk_path(root: &Path, settings: &Settings, kind: SdkKind) -> Option<PathBuf> {
+    match kind {
+        SdkKind::Jdk => ide_sdk::apply::project_jdk(root, settings).map(|j| j.home),
+        SdkKind::Maven => ide_sdk::apply::setting_path(root, &settings.languages.java.maven.home),
+        SdkKind::Python => ide_sdk::apply::python_interpreter(root, settings),
+        SdkKind::Node => ide_sdk::apply::setting_path(root, &settings.languages.node.interpreter),
+        SdkKind::Php => ide_sdk::apply::setting_path(root, &settings.languages.php.interpreter),
+        SdkKind::PackageManager => ide_sdk::apply::setting_path(root, &settings.languages.node.package_manager),
+        SdkKind::Rust => ide_sdk::apply::setting_path(root, &settings.languages.rust.toolchain),
+        SdkKind::Go => ide_sdk::apply::setting_path(root, &settings.languages.go.goroot),
+        SdkKind::TypeScript => ide_sdk::apply::tsdk(root, settings),
+        SdkKind::Ruby => ide_sdk::apply::ruby_interpreter(root, settings),
+        SdkKind::Zig => ide_sdk::apply::setting_path(root, &settings.languages.zig.zig),
+        SdkKind::Dotnet => None,
+        SdkKind::Flutter => ide_sdk::apply::setting_path(root, &settings.languages.flutter.sdk),
+        SdkKind::Xcode => ide_sdk::apply::setting_path(root, &settings.languages.swift.xcode),
+    }
+    .map(|p| normalized_path(&p))
+}
+
+/// Discovers installed SDKs / toolchains relevant to the project at `root`,
+/// marking the active configured selection per kind.
+pub fn discover_sdks(
+    host: &crate::Host,
+    root: &Path,
+    settings: &Settings,
+    kind: Option<&str>,
+) -> Result<Vec<SdkInfo>, HostError> {
+    let kinds = parse_sdk_kind_list(kind)?;
+    if kinds.iter().any(|(_, k)| *k == SdkKind::Jdk) {
+        host.apply_added_jdks();
+    }
+    let mut out = Vec::new();
+    for (kind_name, sdk_kind) in kinds {
+        let active = active_sdk_path(root, settings, sdk_kind);
+        let mut sdks = ide_sdk::detect(sdk_kind, Some(root));
+        if sdk_kind == SdkKind::Python
+            && let Some(py_path) = ide_sdk::apply::python_interpreter(root, settings)
+            && !sdks.iter().any(|s| normalized_path(&s.path) == normalized_path(&py_path))
+            && let Some(sdk) = ide_sdk::python_interpreter_sdk(&py_path, Some(root))
+        {
+            sdks.push(sdk);
+        }
+        for sdk in sdks {
+            let is_active = active.as_ref().is_some_and(|act| {
+                normalized_path(&sdk.path) == *act || sdk.home.as_deref().is_some_and(|h| normalized_path(h) == *act)
+            });
+            out.push(SdkInfo {
+                kind: kind_name.to_owned(),
+                name: sdk.name,
+                path: to_ipc(&sdk.path),
+                version: sdk.version,
+                source: sdk.source,
+                home: sdk.home.as_deref().map(to_ipc),
+                active: is_active,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Returns deployable WAR modules discovered from the project's build model
+/// followed by user-configured `projectStructure.artifacts`.
+pub fn discover_artifacts(root: &Path, model: &BuildModel, settings: &Settings) -> Vec<ArtifactInfo> {
+    let mut out: Vec<ArtifactInfo> = ide_build::web::artifacts(root, model)
+        .into_iter()
+        .map(|a| ArtifactInfo {
+            id: a.id,
+            origin: ArtifactOrigin::BuildModel,
+            tool: a.tool,
+            name: a.name,
+            kind: ArtifactKind::War,
+            module: a.module,
+            output_directory: String::new(),
+            main_class: String::new(),
+            include_libraries: Vec::new(),
+        })
+        .collect();
+    out.extend(settings.project_structure.artifacts.iter().map(|a| ArtifactInfo {
+        id: format!("project:{}", a.name),
+        origin: ArtifactOrigin::ProjectStructure,
+        tool: "project".into(),
+        name: a.name.clone(),
+        kind: match a.kind {
+            SettingsArtifactKind::Jar => ArtifactKind::Jar,
+            SettingsArtifactKind::War => ArtifactKind::War,
+            SettingsArtifactKind::WarExploded => ArtifactKind::WarExploded,
+        },
+        module: a.module.clone(),
+        output_directory: a.output_directory.clone(),
+        main_class: a.main_class.clone(),
+        include_libraries: a.include_libraries.clone(),
+    }));
+    out
 }
 
 struct Nodes(Vec<DependencyNode>);
@@ -333,5 +466,91 @@ mod tests {
         for v in ["", "1.+", "[1.0,2.0)", "latest.release", "{strictly 1.0}"] {
             assert!(!exact_version(v), "{v}");
         }
+    }
+
+    #[test]
+    fn sdk_kinds_and_artifacts() {
+        assert_eq!(parse_sdk_kind_list(None).unwrap().len(), 14);
+        assert_eq!(parse_sdk_kind_list(Some("jdk")).unwrap(), vec![("jdk", SdkKind::Jdk)]);
+        assert!(matches!(parse_sdk_kind_list(Some("unknown")), Err(HostError::Invalid(_))));
+
+        let mut maven = ide_build::MavenModel::default();
+        maven.projects = vec![
+            MavenProject {
+                pom: "app/pom.xml".into(),
+                dir: "app".into(),
+                artifact_id: "demo-app".into(),
+                packaging: "war".into(),
+                ..Default::default()
+            },
+            MavenProject {
+                pom: "core/pom.xml".into(),
+                dir: "core".into(),
+                artifact_id: "core".into(),
+                packaging: "jar".into(),
+                ..Default::default()
+            },
+        ];
+        let model = BuildModel {
+            maven: Some(maven),
+            gradle: vec![ide_build::GradleModel {
+                projects: vec![ide_build::GradleProject {
+                    path: ":web".into(),
+                    name: "web".into(),
+                    dir: "web".into(),
+                    tasks: vec![ide_build::GradleTask { name: "war".into(), group: "build".into(), description: None }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            sbt: Vec::new(),
+        };
+        let mut settings = Settings::default();
+        settings.project_structure.artifacts.push(ide_core::settings::ArtifactConfig {
+            name: "app:war exploded".into(),
+            kind: SettingsArtifactKind::WarExploded,
+            module: "web".into(),
+            output_directory: "web/target/app".into(),
+            main_class: String::new(),
+            include_libraries: vec!["spring".into()],
+        });
+        assert_eq!(
+            discover_artifacts(Path::new("/project"), &model, &settings),
+            vec![
+                ArtifactInfo {
+                    id: "maven:app/pom.xml".into(),
+                    origin: ArtifactOrigin::BuildModel,
+                    tool: "maven".into(),
+                    name: "demo-app".into(),
+                    kind: ArtifactKind::War,
+                    module: "app".into(),
+                    output_directory: String::new(),
+                    main_class: String::new(),
+                    include_libraries: Vec::new(),
+                },
+                ArtifactInfo {
+                    id: "gradle::web".into(),
+                    origin: ArtifactOrigin::BuildModel,
+                    tool: "gradle".into(),
+                    name: "web".into(),
+                    kind: ArtifactKind::War,
+                    module: "web".into(),
+                    output_directory: String::new(),
+                    main_class: String::new(),
+                    include_libraries: Vec::new(),
+                },
+                ArtifactInfo {
+                    id: "project:app:war exploded".into(),
+                    origin: ArtifactOrigin::ProjectStructure,
+                    tool: "project".into(),
+                    name: "app:war exploded".into(),
+                    kind: ArtifactKind::WarExploded,
+                    module: "web".into(),
+                    output_directory: "web/target/app".into(),
+                    main_class: String::new(),
+                    include_libraries: vec!["spring".into()],
+                },
+            ]
+        );
     }
 }

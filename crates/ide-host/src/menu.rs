@@ -763,11 +763,13 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Subversion",
                 vec![
                     act("svn.merge", "Merge From…"),
+                    act("svn.updateOptions", "Update Directory…"),
                     act("svn.cleanup", "Cleanup"),
                     act("svn.lock", "Lock…"),
                     act("svn.unlock", "Unlock"),
                     act("svn.relocate", "Relocate…"),
                     act("svn.properties", "Properties…"),
+                    act("svn.copyUrl", "Copy URL"),
                 ],
             ),
             SEP,

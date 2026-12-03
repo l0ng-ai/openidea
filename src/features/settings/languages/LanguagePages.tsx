@@ -16,7 +16,7 @@ import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
-import { mavenHomeProblem } from "./mavenHome";
+import { MavenSettingsFields } from "./MavenSettingsFields";
 import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
 
@@ -618,8 +618,6 @@ export function MavenPage() {
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
   const [threads, setThreads] = useSetting<string>("languages.java.maven.threads");
   const threadsInvalid = !!threads?.trim() && !isMavenThreadCount(threads);
-  const root = useProject((s) => s.project?.root);
-  const validateMavenHome = useCallback((path: string) => mavenHomeProblem(path, root), [root]);
   const [activeProfiles, setActiveProfiles] = useSetting<string>("languages.java.maven.activeProfiles");
   const id = useId();
   return (
@@ -660,33 +658,7 @@ export function MavenPage() {
         </Row>
       </Section>
       <Section title="Environment" stackFields>
-        <SdkRow
-          k="languages.java.maven.home"
-          label="Maven home path"
-          kind="maven"
-          emptyLabel="Auto"
-          emptyDetail="Maven wrapper, else mvn on PATH"
-          directory
-          browseTitle="Select Maven Home Directory"
-          aria-label="Maven home path"
-          validate={validateMavenHome}
-          hint="Runs sync, builds and Maven run configurations. A chosen home is used instead of the project's mvnw. Bypassed while the Maven daemon is enabled."
-        />
-        <PathInput
-          k="languages.java.maven.userSettings"
-          label="User settings file"
-          placeholder="~/.m2/settings.xml"
-          title="Select Maven settings.xml"
-          file
-          hint="Passed as -s (mirrors, servers, proxies)."
-        />
-        <PathInput
-          k="languages.java.maven.localRepository"
-          label="Local repository"
-          placeholder="From settings.xml, else ~/.m2/repository"
-          title="Select Local Repository"
-          hint="Passed as -Dmaven.repo.local."
-        />
+        <MavenSettingsFields />
         <PathInput
           k="languages.java.maven.toolchains"
           label="Toolchains file"

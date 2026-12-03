@@ -1,8 +1,8 @@
 /**
- * Settings › Agents › Memory: unified view of curated instruction files, path-scoped rules,
- * and cross-session learned auto-memories across Claude Code, Codex, GitHub Copilot, Cursor,
- * Gemini CLI, Hermes, and generic ACP agents. Policies live in `settings.toml` without
- * modifying tracked repository files.
+ * Settings › Agents › Rules & Memory: JetBrains Master-Detail view split cleanly
+ * into two header tabs — Rules & Instructions (CLAUDE.md, AGENTS.md, path-scoped
+ * rules) and Auto-Memory (cross-session agent memory policy and learned notes) —
+ * honoring the Settings dialog's native Global / This project ScopeSwitch.
  */
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,31 +15,49 @@ import type {
   AutoMemoryMode,
   McpScope,
 } from "@/bindings";
-import { closeSettings, pendingChanges, useSettingsDialog } from "@/features/settings/model/staging";
-import { settingsWindowParent } from "@/features/settings/window/bridge";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 import { revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
-import { providerIcon } from "./model";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  EmptyState,
+  Icon,
+  IconButton,
+  Input,
+  SearchField,
+  Select,
+  Tabs,
+  T,
+  copyText,
+} from "@/ui";
+import {
+  AgentMasterDetailShell,
+  MasterGroup,
+  MasterRow,
+  masterStyles,
+  openAgentSettingsFile,
+  useSettingsMcpScope,
+} from "./AgentMasterDetail";
+import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import {
   EMPTY_MEMORY_CATALOG,
   MEMORY_SOURCE_GROUPS,
-  memoryGroupTitle,
   defaultMemoryBackend,
   isDiscoveredMemorySource,
+  memoryGroupTitle,
   useMemoryCatalog,
   type MemoryBackend,
 } from "./memoryModel";
-import page from "./SettingsPage.module.css";
 import styles from "./MemoryPage.module.css";
 
 export { defaultMemoryBackend, type MemoryBackend };
 
-type SourceTab = "all" | "instructions" | "auto" | "workspace" | "user" | "cli";
+type MainTab = "rules" | "auto";
+type SourceFilter = "all" | "workspace" | "user" | "cli";
 
 const ENTRY_MODE_OPTIONS: ReadonlyArray<{ value: AgentMemoryMode; label: string }> = [
   { value: "auto", label: "Auto" },
@@ -54,15 +72,10 @@ const AUTO_MEMORY_OPTIONS: ReadonlyArray<{ value: AutoMemoryMode; label: string 
   { value: "off", label: "Off" },
 ];
 
-function matchesTab(state: AgentMemoryState, tab: SourceTab): boolean {
-  const { source, kind } = state.entry;
-  switch (tab) {
+function matchesSourceFilter(source: AgentMemorySource, filter: SourceFilter): boolean {
+  switch (filter) {
     case "all":
       return true;
-    case "instructions":
-      return kind === "instruction" || kind === "rule";
-    case "auto":
-      return kind === "autoNote";
     case "workspace":
       return (
         source === "workspace" ||
@@ -78,19 +91,28 @@ function matchesTab(state: AgentMemoryState, tab: SourceTab): boolean {
   }
 }
 
+function modeLabel(mode: AgentMemoryMode, tx: (s: string) => string): string {
+  return tx(ENTRY_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode);
+}
+
 export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: MemoryBackend }) {
   const tx = useTx();
-  const hasProject = useProject((s) => !!s.project?.root);
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
-  const [tab, setTab] = useState<SourceTab>("all");
-  const [catalog, setCatalog] = useState<AgentMemoryCatalog>(EMPTY_MEMORY_CATALOG);
+  const settingsScope = useSettingsMcpScope();
+  const defaultCreateScope: McpScope = hasTrustedProject && settingsScope === "workspace" ? "workspace" : "user";
+
+  const [tab, setTab] = useState<MainTab>("rules");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [catalog, setCatalog] = useState<AgentMemoryCatalog>(() =>
+    backend === defaultMemoryBackend && useMemoryCatalog.getState().loaded
+      ? useMemoryCatalog.getState().catalog
+      : EMPTY_MEMORY_CATALOG,
+  );
   const [query, setQuery] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [policyScope, setPolicyScope] = useState<McpScope>(hasProject ? "workspace" : "user");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const [scopes, setScopes] = useState<Record<string, McpScope>>({});
   const [createOpen, setCreateOpen] = useState(false);
   const [promoting, setPromoting] = useState<AgentMemoryState | null>(null);
 
@@ -118,18 +140,42 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
     load();
     if (backend !== defaultMemoryBackend || !isTauri() || typeof onIdeEvent !== "function") return;
     return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || e.key.startsWith("agents.memory")) {
-        load();
-      }
+      if (!e.key || e.key.startsWith("agents.memory")) load();
     });
   }, [load, backend]);
 
-  const effectivePolicyScope: McpScope = hasProject ? policyScope : "user";
+  const runMutation = useCallback(
+    async (key: string, fn: () => Promise<AgentMemoryCatalog>) => {
+      setBusyKey(key);
+      setError(null);
+      try {
+        syncCatalog(await fn());
+      } catch (e: unknown) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusyKey(null);
+      }
+    },
+    [syncCatalog],
+  );
+
+  const openFile = useCallback((filePath: string) => {
+    void openAgentSettingsFile(filePath).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, []);
+
+  const rulesCount = useMemo(
+    () => catalog.entries.filter((e) => e.entry.kind === "instruction" || e.entry.kind === "rule").length,
+    [catalog.entries],
+  );
+  const autoCount = useMemo(() => catalog.entries.filter((e) => e.entry.kind === "autoNote").length, [catalog.entries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return catalog.entries.filter((s) => {
-      if (!matchesTab(s, tab)) return false;
+      const matchesKind =
+        tab === "rules" ? s.entry.kind === "instruction" || s.entry.kind === "rule" : s.entry.kind === "autoNote";
+      if (!matchesKind) return false;
+      if (tab === "rules" && !matchesSourceFilter(s.entry.source, sourceFilter)) return false;
       if (!q) return true;
       return (
         s.entry.title.toLowerCase().includes(q) ||
@@ -138,7 +184,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
         (s.entry.paths ?? []).some((p) => p.toLowerCase().includes(q))
       );
     });
-  }, [catalog.entries, query, tab]);
+  }, [catalog.entries, tab, sourceFilter, query]);
 
   const grouped = useMemo(() => {
     const order = Object.keys(MEMORY_SOURCE_GROUPS) as AgentMemorySource[];
@@ -150,257 +196,235 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
     return out;
   }, [filtered]);
 
-  const tabCount = (t: SourceTab): number => catalog.entries.filter((s) => matchesTab(s, t)).length;
+  const flatFiltered = useMemo(() => grouped.flatMap(([, items]) => items), [grouped]);
+  const selectedEntry = useMemo(
+    () => flatFiltered.find((s) => s.entry.id === selectedId) ?? flatFiltered[0] ?? null,
+    [flatFiltered, selectedId],
+  );
 
-  const scopeOf = (state: AgentMemoryState): McpScope =>
-    scopes[state.entry.id] ?? (state.origin === "workspace" || state.origin === "trust" ? "workspace" : "user");
+  const headerControls = (
+    <Tabs
+      variant="compact"
+      aria-label={tx("Rules and memory views")}
+      activeId={tab}
+      onSelect={(id) => setTab(id as MainTab)}
+      items={[
+        {
+          id: "rules",
+          label: tx("Rules & Instructions"),
+          text: tx("Rules & Instructions"),
+          trailing: <span className={masterStyles.tabBadge}>{rulesCount}</span>,
+        },
+        {
+          id: "auto",
+          label: tx("Auto-Memory"),
+          text: tx("Auto-Memory"),
+          trailing: <span className={masterStyles.tabBadge}>{autoCount}</span>,
+        },
+      ]}
+    />
+  );
 
-  const runMutation = async (key: string, fn: () => Promise<AgentMemoryCatalog>) => {
-    setBusyKey(key);
-    setError(null);
-    try {
-      const next = await fn();
-      syncCatalog(next);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-      load();
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const openMemoryFile = useCallback((filePath: string) => {
-    const { project, lightEdit } = useProject.getState();
-    const inSeparateWindow = !!settingsWindowParent();
-    setError(null);
-    void (async () => {
-      if (!project && !lightEdit && !inSeparateWindow && getAction("file.openPaths")) {
-        await executeAction("file.openPaths", [filePath]);
-      } else {
-        await editorService().openFile(filePath, { focus: true });
-      }
-      const dialog = useSettingsDialog.getState();
-      if (
-        dialog.open &&
-        !inSeparateWindow &&
-        pendingChanges(dialog).length === 0 &&
-        Object.keys(dialog.stagedSecrets).length === 0 &&
-        Object.keys(dialog.stagedExternal).length === 0
-      ) {
-        closeSettings();
-      }
-    })().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
-  }, []);
-
-  return (
-    <div className={page.page}>
-      <p className={page.lead}>
-        <T>
-          Instructions, path-scoped rules, and cross-session auto-memories across agents. Modes set here never modify
-          tracked repository files.
-        </T>
-      </p>
-
-      <div className={styles.policyBox}>
-        <div className={styles.policyHeader}>
+  const autoMemoryStrip =
+    tab === "auto" ? (
+      <div className={styles.policyStrip}>
+        <div className={styles.policyTop}>
           <div className={styles.policyTitleGroup}>
             <span className={styles.policyTitle}>
               <T>Cross-Session Auto-Memory</T>
             </span>
             {catalog.autoMemoryOrigin === "workspace" && (
-              <span className={page.tag}>
-                <T>Workspace</T>
+              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                <T>Project override</T>
               </span>
             )}
           </div>
-          <div className={styles.policyControls}>
-            {hasProject && (
-              <Select
-                className={styles.scopeSelect}
-                aria-label={tx("Auto-memory policy scope")}
-                value={effectivePolicyScope}
-                disabled={busyKey === "auto"}
-                options={[
-                  { value: "user", label: tx("Global") },
-                  { value: "workspace", label: tx("Workspace") },
-                ]}
-                onChange={setPolicyScope}
+          <Select
+            aria-label={tx("Auto-memory mode")}
+            value={catalog.autoMemory}
+            disabled={busyKey === "auto"}
+            options={AUTO_MEMORY_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
+            onChange={(mode) => void runMutation("auto", () => backend.setAuto(settingsScope, null, mode))}
+          />
+        </div>
+        {catalog.providers.some((p) => p.supportsAutoControl) && (
+          <div className={styles.providerChips}>
+            {catalog.providers
+              .filter((p) => p.supportsAutoControl)
+              .map((p) => (
+                <span key={p.provider} className={styles.providerChip}>
+                  <span className={clsx(masterStyles.statusDot, p.mode !== "off" && masterStyles.statusDotOn)} />
+                  <span>{p.label}</span>
+                  {p.noteCount > 0 && <span>· {p.noteCount}</span>}
+                  {p.supportsReset && (p.noteCount > 0 || p.rolloutCount > 0) && backend.resetProvider && (
+                    <button
+                      type="button"
+                      className={styles.resetInline}
+                      disabled={busyKey === `reset:${p.provider}`}
+                      onClick={() => void runMutation(`reset:${p.provider}`, () => backend.resetProvider!(p.provider))}
+                    >
+                      <T>Reset</T>
+                    </button>
+                  )}
+                </span>
+              ))}
+          </div>
+        )}
+      </div>
+    ) : undefined;
+
+  return (
+    <>
+      <AgentMasterDetailShell
+        id={`agent-memory-${tab}`}
+        headerControls={headerControls}
+        topStrip={autoMemoryStrip}
+        error={error}
+        footerNote={tx("Mode changes apply immediately without modifying tracked repository files.")}
+        listToolbar={
+          <>
+            <div className={masterStyles.toolbarRow}>
+              <SearchField
+                className={masterStyles.searchField}
+                value={query}
+                onChange={setQuery}
+                placeholder={tab === "rules" ? tx("Search rules & instructions...") : tx("Search auto-memories...")}
+                aria-label={tx("Search rules and memory")}
               />
-            )}
-            <Select
-              aria-label={tx("Auto-memory mode")}
-              value={catalog.autoMemory}
-              disabled={busyKey === "auto"}
-              options={AUTO_MEMORY_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
-              onChange={(mode) => void runMutation("auto", () => backend.setAuto(effectivePolicyScope, null, mode))}
-            />
-          </div>
-        </div>
-
-        {catalog.providers.length > 0 && (
-          <div className={styles.providerRow}>
-            <div className={styles.providerChips}>
-              {catalog.providers
-                .filter((p) => p.supportsAutoControl)
-                .map((p) => (
-                  <span key={p.provider} className={styles.providerChip}>
-                    <span className={clsx(page.statusDot, p.mode !== "off" && page.statusOn)} />
-                    <span>{p.label}</span>
-                    {p.noteCount > 0 && <span>· {p.noteCount}</span>}
-                    {p.supportsReset && (p.noteCount > 0 || p.rolloutCount > 0) && backend.resetProvider && (
-                      <button
-                        type="button"
-                        className={styles.resetInline}
-                        disabled={busyKey === `reset:${p.provider}`}
-                        onClick={() =>
-                          void runMutation(`reset:${p.provider}`, () => backend.resetProvider!(p.provider))
-                        }
-                      >
-                        <T>Reset</T>
-                      </button>
-                    )}
-                  </span>
-                ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className={page.topControls}>
-        <div className={page.tabBar}>
-          <Tabs
-            variant="compact"
-            aria-label={tx("Memory sources")}
-            activeId={tab}
-            onSelect={(id) => setTab(id as SourceTab)}
-            items={[
-              {
-                id: "all",
-                label: tx("All Sources"),
-                text: tx("All Sources"),
-                trailing: <span className={page.badge}>{catalog.entries.length}</span>,
-              },
-              {
-                id: "instructions",
-                label: tx("Instructions & Rules"),
-                text: tx("Instructions & Rules"),
-                trailing: <span className={page.badge}>{tabCount("instructions")}</span>,
-              },
-              {
-                id: "auto",
-                label: tx("Auto Memory"),
-                text: tx("Auto Memory"),
-                trailing: <span className={page.badge}>{tabCount("auto")}</span>,
-              },
-              {
-                id: "workspace",
-                label: tx("Workspace"),
-                text: tx("Workspace"),
-                trailing: <span className={page.badge}>{tabCount("workspace")}</span>,
-              },
-              {
-                id: "user",
-                label: tx("User"),
-                text: tx("User"),
-                trailing: <span className={page.badge}>{tabCount("user")}</span>,
-              },
-              {
-                id: "cli",
-                label: tx("Agent Folders"),
-                text: tx("Agent Folders"),
-                trailing: <span className={page.badge}>{tabCount("cli")}</span>,
-              },
-            ]}
-          />
-        </div>
-
-        <div className={page.searchRow}>
-          <SearchField
-            className={page.search}
-            value={query}
-            onChange={setQuery}
-            placeholder={tx("Type to search...")}
-            aria-label={tx("Search memories")}
-          />
-          {backend.create && (
-            <Button onClick={() => setCreateOpen(true)}>
-              <T>Add Memory…</T>
-            </Button>
-          )}
-          <IconButton icon="refresh" title={tx("Rescan")} onClick={load} />
-        </div>
-      </div>
-
-      {error && (
-        <div className={page.error} role="alert">
-          <Icon name="error" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className={page.sections}>
-        {grouped.map(([source, items]) => {
-          const group = MEMORY_SOURCE_GROUPS[source];
-          const isCollapsed = !!collapsed[source];
-          return (
-            <section key={source} className={page.section} aria-label={memoryGroupTitle(source, tx)}>
-              <div className={page.sectionBar}>
-                <button
-                  type="button"
-                  className={page.sectionToggle}
-                  aria-expanded={!isCollapsed}
-                  onClick={() => setCollapsed((prev) => ({ ...prev, [source]: !prev[source] }))}
-                >
-                  <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                  <span className={page.sectionTitle}>{memoryGroupTitle(source, tx)}</span>
-                  <span className={page.badge}>{items.length}</span>
-                  <span className={page.sectionHint}>{group.paths}</span>
-                </button>
-              </div>
-
-              {!isCollapsed && (
-                <div className={page.sectionBody} role="list">
-                  {items.map((state) => (
-                    <MemoryCard
-                      key={state.entry.id}
-                      state={state}
-                      scope={scopeOf(state)}
-                      hasProject={hasProject}
-                      hasTrustedProject={hasTrustedProject}
-                      busy={busyKey === state.entry.id}
-                      isExpanded={!!expanded[state.entry.id]}
-                      canPromote={!!backend.promote && hasTrustedProject && state.entry.kind === "autoNote"}
-                      canDelete={!!backend.remove && state.entry.writable}
-                      onToggleExpand={() =>
-                        setExpanded((prev) => ({ ...prev, [state.entry.id]: !prev[state.entry.id] }))
-                      }
-                      onScopeChange={(scope) => setScopes((prev) => ({ ...prev, [state.entry.id]: scope }))}
-                      onModeChange={(mode) =>
-                        void runMutation(state.entry.id, () =>
-                          backend.setMode(state.entry.id, scopeOf(state), mode, state.agents),
-                        )
-                      }
-                      onOpenFile={() => openMemoryFile(state.entry.path)}
-                      onPromote={() => setPromoting(state)}
-                      onDelete={() => void runMutation(state.entry.id, () => backend.remove!(state.entry.id))}
-                    />
-                  ))}
-                </div>
+              {tab === "rules" && backend.create && (
+                <IconButton
+                  icon="plus"
+                  title={tx("Add Rule or Instruction…")}
+                  aria-label={tx("Add Rule or Instruction…")}
+                  onClick={() => setCreateOpen(true)}
+                />
               )}
-            </section>
-          );
-        })}
-
-        {grouped.length === 0 && !error && (
-          <div className={page.emptyBox}>
-            <T>No instruction files, rules, or auto-memories found.</T>
-          </div>
-        )}
-      </div>
+              <IconButton icon="refresh" title={tx("Rescan")} onClick={load} />
+            </div>
+            {tab === "rules" && (
+              <div className={masterStyles.filterRow}>
+                <Select
+                  className={styles.filterSelect}
+                  aria-label={tx("Filter by source")}
+                  value={sourceFilter}
+                  options={[
+                    { value: "all", label: tx("All sources") },
+                    { value: "workspace", label: tx("Workspace") },
+                    { value: "user", label: tx("User") },
+                    { value: "cli", label: tx("Agent Folders") },
+                  ]}
+                  onChange={(v) => setSourceFilter(v as SourceFilter)}
+                />
+              </div>
+            )}
+          </>
+        }
+        listContent={
+          grouped.length === 0 ? (
+            <div className={masterStyles.emptyList}>
+              {tab === "rules" ? (
+                <T>No instruction files or rules found.</T>
+              ) : (
+                <T>No cross-session auto-memories recorded yet.</T>
+              )}
+            </div>
+          ) : (
+            grouped.map(([source, items]) => {
+              const group = MEMORY_SOURCE_GROUPS[source];
+              const isCollapsed = !!collapsed[source];
+              return (
+                <MasterGroup
+                  key={source}
+                  title={memoryGroupTitle(source, tx)}
+                  count={items.length}
+                  collapsed={isCollapsed}
+                  titleTooltip={group.paths}
+                  onToggle={() => setCollapsed((prev) => ({ ...prev, [source]: !prev[source] }))}
+                >
+                  {items.map((state) => {
+                    const { entry } = state;
+                    const kindLabel =
+                      entry.kind === "autoNote" ? tx("Auto") : entry.kind === "rule" ? tx("Rule") : tx("Instruction");
+                    const hasWarn = (entry.warnings?.length ?? 0) > 0 || state.origin === "trust";
+                    return (
+                      <MasterRow
+                        key={entry.id}
+                        selected={selectedEntry?.entry.id === entry.id}
+                        disabled={state.mode === "off"}
+                        icon={<Icon name={group.agent ? providerIcon(group.agent) : "file-md"} size={14} />}
+                        title={entry.title}
+                        subtitle={[
+                          kindLabel,
+                          entry.approxTokens > 0 ? `~${entry.approxTokens}t` : "",
+                          entry.description,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        trailing={
+                          <>
+                            {hasWarn && (
+                              <span
+                                className={clsx(masterStyles.statusDot, masterStyles.statusDotWarn)}
+                                title={entry.warnings?.join("; ") || tx("Untrusted workspace")}
+                              />
+                            )}
+                            <span
+                              className={clsx(
+                                masterStyles.pill,
+                                state.origin === "workspace" && masterStyles.pillAccent,
+                              )}
+                            >
+                              {modeLabel(state.mode, tx)}
+                            </span>
+                          </>
+                        }
+                        onSelect={() => setSelectedId(entry.id)}
+                      />
+                    );
+                  })}
+                </MasterGroup>
+              );
+            })
+          )
+        }
+        detailContent={
+          selectedEntry ? (
+            <MemoryDetail
+              state={selectedEntry}
+              activeScope={settingsScope}
+              hasTrustedProject={hasTrustedProject}
+              busy={busyKey === selectedEntry.entry.id}
+              canPromote={selectedEntry.entry.kind === "autoNote" && !!backend.promote && hasTrustedProject}
+              canDelete={selectedEntry.entry.writable && !!backend.remove}
+              onModeChange={(mode) =>
+                void runMutation(selectedEntry.entry.id, () =>
+                  backend.setMode(selectedEntry.entry.id, settingsScope, mode),
+                )
+              }
+              onOpenFile={() => openFile(selectedEntry.entry.path)}
+              onPromote={() => setPromoting(selectedEntry)}
+              onDelete={() => void runMutation(selectedEntry.entry.id, () => backend.remove!(selectedEntry.entry.id))}
+            />
+          ) : (
+            <EmptyState
+              title={tab === "rules" ? tx("No rule or instruction selected") : tx("No auto-memory note selected")}
+              icon="file"
+              actions={
+                tab === "rules" && backend.create ? (
+                  <Button size="small" variant="primary" onClick={() => setCreateOpen(true)}>
+                    <T>Add Rule…</T>
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
+        }
+      />
 
       {createOpen && backend.create && (
         <CreateMemoryDialog
           backend={backend}
+          defaultScope={defaultCreateScope}
           hasTrustedProject={hasTrustedProject}
           onCreated={(next) => {
             syncCatalog(next);
@@ -421,36 +445,28 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
           onClose={() => setPromoting(null)}
         />
       )}
-    </div>
+    </>
   );
 }
 
-function MemoryCard({
+function MemoryDetail({
   state,
-  scope,
-  hasProject,
+  activeScope,
   hasTrustedProject,
   busy,
-  isExpanded,
   canPromote,
   canDelete,
-  onToggleExpand,
-  onScopeChange,
   onModeChange,
   onOpenFile,
   onPromote,
   onDelete,
 }: {
   state: AgentMemoryState;
-  scope: McpScope;
-  hasProject: boolean;
+  activeScope: McpScope;
   hasTrustedProject: boolean;
   busy: boolean;
-  isExpanded: boolean;
   canPromote: boolean;
   canDelete: boolean;
-  onToggleExpand: () => void;
-  onScopeChange: (scope: McpScope) => void;
   onModeChange: (mode: AgentMemoryMode) => void;
   onOpenFile: () => void;
   onPromote: () => void;
@@ -458,168 +474,175 @@ function MemoryCard({
 }) {
   const tx = useTx();
   const { entry } = state;
-  const name = entry.title;
   const group = MEMORY_SOURCE_GROUPS[entry.source];
-  const kindLabel = entry.kind === "autoNote" ? tx("Auto") : entry.kind === "rule" ? tx("Rule") : tx("Instruction");
-  return (
-    <div role="listitem" className={page.card}>
-      <div className={clsx(page.cardHeader, styles.row)}>
-        <button type="button" className={page.cardExpandBtn} aria-expanded={isExpanded} onClick={onToggleExpand}>
-          <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-          <span className={styles.entryTitle}>{entry.title}</span>
-          <span className={page.tag}>{kindLabel}</span>
-          {entry.pluginId && (
-            <span className={page.tag}>
-              {formatMessage(tx("from plugin {id}"), { id: entry.pluginName ?? entry.pluginId })}
-            </span>
-          )}
-          {(entry.paths?.length ?? 0) > 0 && (
-            <span className={page.tag} title={entry.paths?.join(", ")}>
-              paths
-            </span>
-          )}
-          {entry.description && (
-            <span className={styles.subtitle} title={entry.description}>
-              {entry.description}
-            </span>
-          )}
-          <span className={page.tag}>~{entry.approxTokens}t</span>
-          {state.origin === "workspace" && (
-            <span className={page.tag}>
-              <T>Workspace</T>
-            </span>
-          )}
-          {state.origin === "trust" && (
-            <span className={clsx(page.tag, page.tagWarning)}>
-              <T>Untrusted workspace</T>
-            </span>
-          )}
-          {(entry.warnings?.length ?? 0) > 0 && (
-            <span className={clsx(page.tag, page.tagWarning)} title={entry.warnings?.join("; ")}>
-              <T>Warning</T>
-            </span>
-          )}
-        </button>
-        <Select
-          className={styles.modeSelect}
-          variant="ghost"
-          aria-label={tx`Mode for ${name}`}
-          value={state.mode}
-          disabled={busy || (state.origin === "trust" && !hasTrustedProject)}
-          options={ENTRY_MODE_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
-          onChange={onModeChange}
-        />
-      </div>
+  const kindLabel =
+    entry.kind === "autoNote" ? tx("Auto-Memory") : entry.kind === "rule" ? tx("Rule") : tx("Instruction");
+  const untrusted = state.origin === "trust" && !hasTrustedProject;
 
-      {isExpanded && (
-        <div className={page.cardDrawer}>
-          <div className={page.metaGrid}>
-            <span className={page.metaLabel}>
-              <T>Mode applies to</T>
-            </span>
-            <span>
-              <Select
-                className={styles.scopeSelect}
-                aria-label={tx`Scope for ${name}`}
-                value={scope}
-                disabled={busy}
-                options={[
-                  { value: "user", label: tx("Global") },
-                  ...(hasProject ? [{ value: "workspace" as McpScope, label: tx("Workspace") }] : []),
-                ]}
-                onChange={onScopeChange}
-              />
-            </span>
-            <span className={page.metaLabel}>
-              <T>Path</T>
-            </span>
-            <span className={page.metaValue}>{entry.path}</span>
-            {(entry.alsoIn?.length ?? 0) > 0 && (
+  return (
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={masterStyles.detailHeading}>
+          <div className={masterStyles.detailTitleLine}>
+            <h3 className={masterStyles.detailTitle}>{entry.title}</h3>
+            <span className={masterStyles.pill}>{kindLabel}</span>
+            {state.origin === "workspace" && (
+              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                <T>Project override</T>
+              </span>
+            )}
+          </div>
+          <div className={masterStyles.detailMeta}>
+            {group.agent && <Icon name={providerIcon(group.agent)} size={13} />}
+            <span>{memoryGroupTitle(entry.source, tx)}</span>
+            {entry.approxTokens > 0 && (
               <>
-                <span className={page.metaLabel}>
-                  <T>Also linked in</T>
-                </span>
-                <span className={page.metaValue}>
-                  {entry.alsoIn
-                    ?.map((s) => `${memoryGroupTitle(s, tx)} (${MEMORY_SOURCE_GROUPS[s].paths})`)
-                    .join(" · ")}
-                </span>
+                <span>·</span>
+                <span>~{entry.approxTokens}t</span>
               </>
             )}
-            {(entry.paths?.length ?? 0) > 0 && (
+            {entry.lineCount > 0 && (
               <>
-                <span className={page.metaLabel}>
-                  <T>Paths</T>
-                </span>
-                <span className={page.metaValue}>{entry.paths?.join(", ")}</span>
-              </>
-            )}
-            {(entry.warnings?.length ?? 0) > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Validation</T>
-                </span>
-                <span className={page.metaValue}>{entry.warnings?.join("; ")}</span>
+                <span>·</span>
+                <span>{formatMessage(tx("{count} lines"), { count: entry.lineCount })}</span>
               </>
             )}
           </div>
+        </div>
+        <div className={masterStyles.detailActions}>
+          <Select
+            className={styles.modeSelect}
+            aria-label={tx`Mode for ${entry.title}`}
+            value={state.mode}
+            disabled={busy || untrusted}
+            options={ENTRY_MODE_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
+            onChange={onModeChange}
+          />
+        </div>
+      </div>
 
-          {isDiscoveredMemorySource(entry.source) && group.agent && group.agent !== "claude" && (
-            <span className={styles.hint}>
-              <Icon name={providerIcon(group.agent)} size={12} />{" "}
+      {state.origin === "trust" && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>
+            <T>Untrusted workspace: trust this project before changing workspace instruction modes.</T>
+          </span>
+        </div>
+      )}
+
+      {(entry.warnings?.length ?? 0) > 0 && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>{entry.warnings?.join("; ")}</span>
+        </div>
+      )}
+
+      {entry.description && <p className={masterStyles.detailDescription}>{entry.description}</p>}
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Details</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          <span className={masterStyles.metaLabel}>
+            <T>Editing scope</T>
+          </span>
+          <span className={masterStyles.metaValue}>
+            {activeScope === "workspace" ? tx("This project") : tx("Global")}
+          </span>
+          {entry.pluginId && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Plugin</T>
+              </span>
+              <span className={masterStyles.metaValue}>
+                <button
+                  type="button"
+                  className={masterStyles.linkButton}
+                  onClick={() => void executeAction("file.settings", AGENT_PLUGINS_PAGE)}
+                >
+                  {entry.pluginName ?? entry.pluginId}
+                </button>
+              </span>
+            </>
+          )}
+          {(entry.paths?.length ?? 0) > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Applies to</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{entry.paths?.join(", ")}</span>
+            </>
+          )}
+          <span className={masterStyles.metaLabel}>
+            <T>Location</T>
+          </span>
+          <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{entry.path}</span>
+          {(entry.alsoIn?.length ?? 0) > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Also linked in</T>
+              </span>
+              <span className={masterStyles.metaValue}>
+                {entry.alsoIn?.map((s) => `${memoryGroupTitle(s, tx)} (${MEMORY_SOURCE_GROUPS[s].paths})`).join(" · ")}
+              </span>
+            </>
+          )}
+        </div>
+
+        {isDiscoveredMemorySource(entry.source) && group.agent && group.agent !== "claude" && (
+          <span className={styles.nativeHint}>
+            <Icon name={providerIcon(group.agent)} size={12} />
+            <span>
               <T>
                 This agent loads its own instruction files directly; Always additionally bridges the content to other
                 agents.
               </T>
             </span>
-          )}
+          </span>
+        )}
+      </div>
 
-          <div className={page.drawerFooter}>
-            <div className={page.drawerButtons}>
-              <Button size="small" onClick={onOpenFile}>
-                <T>Open in Editor</T>
-              </Button>
-              <Button size="small" onClick={() => void revealInFileManager(entry.path)}>
-                {tx(revealInFileManagerLabel())}
-              </Button>
-              {canPromote && (
-                <Button size="small" onClick={onPromote}>
-                  <T>Promote to AGENTS.md…</T>
-                </Button>
-              )}
-              {canDelete && (
-                <Button size="small" disabled={busy} onClick={onDelete}>
-                  <T>Delete</T>
-                </Button>
-              )}
-            </div>
-            <IconButton
-              icon="copy"
-              size="small"
-              title={tx("Copy path")}
-              aria-label={formatMessage(tx("Copy the path of {name}"), { name: entry.title })}
-              onClick={() => void navigator.clipboard.writeText(entry.path)}
-            />
-          </div>
-        </div>
-      )}
-    </div>
+      <div className={masterStyles.actionBar}>
+        <Button size="small" variant="primary" onClick={onOpenFile}>
+          <T>Open in Editor</T>
+        </Button>
+        <Button size="small" onClick={() => void revealInFileManager(entry.path)}>
+          {tx(revealInFileManagerLabel())}
+        </Button>
+        <Button size="small" onClick={() => void copyText(entry.path)}>
+          <T>Copy Path</T>
+        </Button>
+        {canPromote && (
+          <Button size="small" onClick={onPromote}>
+            <T>Promote to AGENTS.md…</T>
+          </Button>
+        )}
+        {canDelete && (
+          <Button size="small" variant="ghost" disabled={busy} onClick={onDelete}>
+            <T>Delete</T>
+          </Button>
+        )}
+      </div>
+    </>
   );
 }
 
 function CreateMemoryDialog({
   backend,
+  defaultScope,
   hasTrustedProject,
   onCreated,
   onClose,
 }: {
   backend: MemoryBackend;
+  defaultScope: McpScope;
   hasTrustedProject: boolean;
   onCreated: (next: AgentMemoryCatalog) => void;
   onClose: () => void;
 }) {
   const tx = useTx();
-  const [scope, setScope] = useState<McpScope>(hasTrustedProject ? "workspace" : "user");
+  const [scope, setScope] = useState<McpScope>(defaultScope);
   const [target, setTarget] = useState<AgentMemoryCreateTarget>("agentsMd");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -659,7 +682,7 @@ function CreateMemoryDialog({
   return (
     <Dialog
       open
-      title="Add Memory"
+      title={tx("Add Rule or Instruction")}
       onClose={onClose}
       footer={
         <>
@@ -765,7 +788,7 @@ function CreateMemoryDialog({
         </div>
 
         {error && (
-          <div className={page.error} role="alert">
+          <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
             <span>{error}</span>
           </div>
@@ -813,7 +836,7 @@ function PromoteMemoryDialog({
   return (
     <Dialog
       open
-      title="Promote Memory to AGENTS.md"
+      title={tx("Promote Memory to AGENTS.md")}
       onClose={onClose}
       footer={
         <>
@@ -848,7 +871,7 @@ function PromoteMemoryDialog({
         )}
 
         {error && (
-          <div className={page.error} role="alert">
+          <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
             <span>{error}</span>
           </div>

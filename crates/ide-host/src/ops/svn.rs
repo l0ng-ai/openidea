@@ -258,6 +258,53 @@ pub struct SvnProperty {
     pub value: String,
 }
 
+/// Working copy vs `BASE` comparison of one Subversion property.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnPropertyDiff {
+    pub name: String,
+    pub value: Option<String>,
+    pub base_value: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnCleanupOptions {
+    #[serde(default)]
+    pub remove_unversioned: bool,
+    #[serde(default)]
+    pub remove_ignored: bool,
+    #[serde(default)]
+    pub include_externals: bool,
+    #[serde(default)]
+    pub vacuum_pristines: bool,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnUpdateOptions {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub depth: Option<SvnDepth>,
+    #[serde(default)]
+    pub set_depth: bool,
+    #[serde(default)]
+    pub ignore_externals: bool,
+}
+
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnUpdateResult {
+    pub revision: Option<u32>,
+    pub updated: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub merged: u32,
+    pub conflicted: u32,
+    pub output: Vec<String>,
+}
+
 /// VCS › Subversion › Properties: the properties of a file or folder.
 #[command(trust = trusted)]
 pub async fn svn_properties(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<SvnProperty>> {
@@ -490,21 +537,155 @@ pub async fn svn_revert_revision(
     result
 }
 
+/// Adds `pattern` to the `svn:ignore` property of `path`'s parent directory.
+#[command(trust = trusted)]
+pub async fn svn_ignore_pattern(host: &Host, window: &str, path: PathBuf, pattern: String) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| IdeError::invalid("cannot ignore a working copy root"))?
+            .to_path_buf();
+        with_working_copy(&project, Some(&dir), |wc| wc.ignore(&dir, &pattern))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// Working copy vs `BASE` Subversion properties of `path`.
+#[command(trust = trusted)]
+pub async fn svn_properties_diff(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<SvnPropertyDiff>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| {
+            Ok(wc
+                .properties_diff(&path)?
+                .into_iter()
+                .map(|p| SvnPropertyDiff { name: p.name, value: p.value, base_value: p.base_value })
+                .collect())
+        })
+    })
+    .await
+}
+
+/// Sets or deletes property `name` of `path`, optionally recursively (`-R`).
+#[command(trust = trusted)]
+pub async fn svn_set_property_options(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    name: String,
+    value: Option<String>,
+    recursive: bool,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| {
+            wc.set_property_recursive(&path, &name, value.as_deref(), recursive)
+        })?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// VCS › Subversion › Cleanup with unversioned/ignored removal, externals, and pristine vacuuming.
+#[command(trust = trusted)]
+pub async fn svn_cleanup_options(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    options: SvnCleanupOptions,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let opts = ide_svn::CleanupOptions {
+            remove_unversioned: options.remove_unversioned,
+            remove_ignored: options.remove_ignored,
+            include_externals: options.include_externals,
+            vacuum_pristines: options.vacuum_pristines,
+            target: None,
+        };
+        with_working_copy(&project, repo.as_deref(), |wc| wc.cleanup_with_options(&opts, &CancellationToken::new()))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals.
+#[command(trust = trusted)]
+pub async fn svn_update_options(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    request: ide_core::RequestId,
+    paths: Vec<PathBuf>,
+    options: SvnUpdateOptions,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<SvnUpdateResult> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        let opts = ide_svn::UpdateOptions {
+            revision: options.revision,
+            depth: options.depth.map(Into::into),
+            set_depth: options.set_depth,
+            ignore_externals: options.ignore_externals,
+        };
+        let target_hint = repo.as_deref().or_else(|| paths.first().map(PathBuf::as_path));
+        let res =
+            with_working_copy(&project, target_hint, |wc| wc.update_with_options(&paths, &opts, &cancel, &report))?;
+        project.refresh_backends();
+        project.vcs_changed();
+        Ok(SvnUpdateResult {
+            revision: res.revision.and_then(|r| u32::try_from(r).ok()),
+            updated: res.updated,
+            added: res.added,
+            deleted: res.deleted,
+            merged: res.merged,
+            conflicted: res.conflicted,
+            output: res.output,
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Repository URL of `path` inside a Subversion working copy.
+#[command(trust = trusted)]
+pub async fn svn_item_url(host: &Host, window: &str, path: PathBuf) -> IdeResult<String> {
+    let project = host.project(window)?;
+    blocking(move || with_working_copy(&project, Some(&path), |wc| wc.url_of(&path))).await
+}
+
 ide_command::domain!(
     svn:
     svn_accept_incoming_delete,
     svn_checkout,
     svn_cleanup,
+    svn_cleanup_options,
     svn_eligible_revisions,
+    svn_ignore_pattern,
+    svn_item_url,
     svn_lock,
     svn_merge,
     svn_merge_sources,
     svn_properties,
+    svn_properties_diff,
     svn_relocate,
     svn_repository_file_at,
     svn_repository_info,
     svn_revert_revision,
     svn_set_property,
+    svn_set_property_options,
     svn_unlock,
+    svn_update_options,
     svn_version,
 );

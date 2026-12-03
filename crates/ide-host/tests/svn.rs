@@ -337,6 +337,78 @@ async fn svn_merge_eligible_revisions_and_revert_revision() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_wc_ops_ignore_property_diff_cleanup_update_options_and_url() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt"]);
+    fx.svn(&root, &["propset", "-q", "svn:eol-style", "native", "a.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "add a"]);
+
+    let (host, _project) = open(&fx.base, &root).await;
+    let a = root.join("a.txt");
+
+    assert!(svn::svn_item_url(&host, "main", a.clone()).await.unwrap().ends_with("/repo/trunk/a.txt"));
+
+    svn::svn_set_property_options(&host, "main", a.clone(), "svn:eol-style".into(), Some("LF".into()), false)
+        .await
+        .unwrap();
+    let diffs = svn::svn_properties_diff(&host, "main", a.clone()).await.unwrap();
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(
+        (diffs[0].name.as_str(), diffs[0].base_value.as_deref(), diffs[0].value.as_deref()),
+        ("svn:eol-style", Some("native"), Some("LF"))
+    );
+
+    let ignored = root.join("build.log");
+    std::fs::write(&ignored, "log\n").unwrap();
+    svn::svn_ignore_pattern(&host, "main", ignored.clone(), "*.log".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "build.log"));
+
+    // Ignoring a new unversioned directory sets svn:ignore on its versioned parent directory.
+    let new_dir = root.join("unversioned-dir");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    svn::svn_ignore_pattern(&host, "main", new_dir.clone(), "unversioned-dir".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "unversioned-dir"));
+
+    let untracked = root.join("scratch.tmp");
+    std::fs::write(&untracked, "tmp").unwrap();
+    svn::svn_cleanup_options(
+        &host,
+        "main",
+        None,
+        svn::SvnCleanupOptions {
+            remove_unversioned: true,
+            remove_ignored: false,
+            include_externals: false,
+            vacuum_pristines: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!untracked.exists());
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let res = svn::svn_update_options(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        vec![],
+        svn::SvnUpdateOptions {
+            revision: Some("HEAD".into()),
+            depth: Some(svn::SvnDepth::Infinity),
+            set_depth: false,
+            ignore_externals: true,
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert!(res.revision.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn svn_changelists_through_the_backend_changelist_commands() {
     let Some(fx) = fixture() else { return };
     let root = fx.checkout("wc");
@@ -1137,4 +1209,58 @@ async fn unshelve_onto_a_conflicting_edit() {
     let shelves = vcs::vcs_shelves(&host, "main").await.unwrap();
     assert_eq!(shelves.len(), 1, "a conflict keeps the shelved changes");
     assert_eq!(shelves[0].files.len(), 2);
+}
+
+/// Subversion › Update File / Update Directory (issue #7433): `svn update` of the selected
+/// paths only, each in its own working copy; a Git repository refuses it.
+#[tokio::test]
+async fn update_selected_paths_of_two_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    std::fs::create_dir(seed.join("dir")).unwrap();
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "one\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "c.txt", "dir"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let project_root = fx.base.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let trunk = format!("{}/trunk", fx.url);
+    for name in ["boot", "antd"] {
+        fx.svn(&fx.base, &["checkout", "-q", &trunk, project_root.join(name).to_str().unwrap()]);
+    }
+    let (boot, antd) = (project_root.join("boot"), project_root.join("antd"));
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "two\n").unwrap();
+    }
+    fx.svn(&seed, &["commit", "-q", "-m", "two"]);
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    until("both working copies", || project.backends().len() == 2).await;
+    let update = |repo: &Path, paths: Vec<PathBuf>| {
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let op = vcs::RemoteOp::UpdateFiles { paths };
+        vcs::vcs_remote(&host, "main", Some(repo.to_path_buf()), ide_core::RequestId::next(), op, channel, None)
+    };
+    let updated_files = |report: Option<vcs::RemoteOpReport>| match report {
+        Some(vcs::RemoteOpReport::Update(report)) => report.updated_files,
+        _ => panic!("no update report"),
+    };
+    // A file and a folder of one working copy, one file of the other.
+    assert_eq!(updated_files(update(&boot, vec![boot.join("a.txt"), boot.join("dir")]).await.unwrap()), 2);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 1);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 0, "already up to date");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        [read(boot.join("a.txt")), read(boot.join("dir/b.txt")), read(boot.join("c.txt"))],
+        ["two\n", "two\n", "one\n"],
+        "only the selected paths of boot"
+    );
+    assert_eq!(
+        [read(antd.join("c.txt")), read(antd.join("a.txt")), read(antd.join("dir/b.txt"))],
+        ["two\n", "one\n", "one\n"],
+        "only the selected file of antd"
+    );
 }
