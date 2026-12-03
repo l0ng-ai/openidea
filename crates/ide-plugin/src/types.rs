@@ -574,6 +574,15 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
+/// A response whose body is still arriving (WIT `net.response-stream`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HttpStreamHead {
+    /// Owned by this plugin instance; read with [`crate::HostApi::http_stream_read`].
+    pub id: u64,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+}
+
 /// What a one-off process printed (WIT `process.output`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {
@@ -806,6 +815,54 @@ pub struct PluginInlayHint {
     pub tooltip: Option<String>,
     pub padding_left: bool,
     pub padding_right: bool,
+}
+
+/// One node of an editor syntax snapshot (`syntax-decorations-provider`).
+/// `parent` indexes this same list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxNodeSnapshot {
+    pub name: String,
+    pub range: ide_core::Range,
+    pub parent: Option<u32>,
+}
+
+/// A theme-token mark returned by one plugin. `plugin` is assigned by the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecoration {
+    pub plugin: String,
+    pub range: ide_core::Range,
+    pub token: String,
+    /// Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`.
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// A mark's own foreground for dark and for light themes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxForeground {
+    pub dark: String,
+    pub light: String,
+}
+
+/// A mark before the host has attached the plugin that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSyntaxMark {
+    pub range: ide_core::Range,
+    pub token: String,
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// Answer of `plugin_syntax_decorations`. `stale` means the document changed
+/// while the plugins were running; `marks` is then empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecorationBatch {
+    pub version: u64,
+    pub epoch: u64,
+    pub stale: bool,
+    pub marks: Vec<SyntaxDecoration>,
 }
 
 // ---- declarative views (wit/views.wit) ---------------------------------------
@@ -1156,4 +1213,48 @@ pub struct RunConfigCompletion {
     pub insert: String,
     pub replace_start: u32,
     pub replace_end: u32,
+}
+
+/// Identifies a table in an already connected project data source (API 1.20).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseTableRef {
+    pub source_id: String,
+    pub catalog: Option<String>,
+    pub schema: String,
+    pub table: String,
+}
+/// Read-only column metadata. No row values or connection settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseColumn {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default_value: Option<String>,
+    pub primary_key: bool,
+    pub comment: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseIndex {
+    pub name: String,
+    pub unique: bool,
+    pub columns: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseForeignKey {
+    pub columns: Vec<String>,
+    pub referenced_schema: String,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginDatabaseTableSchema {
+    pub comment: Option<String>,
+    pub columns: Vec<PluginDatabaseColumn>,
+    pub indexes: Vec<PluginDatabaseIndex>,
+    pub foreign_keys: Vec<PluginDatabaseForeignKey>,
 }

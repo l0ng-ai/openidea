@@ -1,15 +1,16 @@
-//! Java project queries for launches when jdtls does not serve the module: another Java
-//! language server (java-analyzer) answers the classpath and JDK, if it supports it.
+//! Java project queries and class-file navigation for servers other than jdtls.
 
-use crate::LspManager;
 use crate::jdtls::{JavaClasspath, SERVER as JDTLS};
+use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
 use serde_json::{Value, json};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// `{ uri, scope: "runtime" | "test" }` → `{ projectRoot, classPaths, modulePaths, jdkHome }`.
 const CLASSPATH: &str = "java-analyzer/projectClasspath";
+const CLASS_FILE: &str = "java-analyzer/classFile";
 /// Waiting for the server to start and import the project.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -35,6 +36,54 @@ impl LspManager {
             let binary = s.resolved_binary.read().clone().unwrap_or_else(|| s.effective_config().command.into());
             is_java_analyzer(&binary).then_some(binary)
         })
+    }
+
+    /// Resolve a compiled class to the document that the project's Java server opens.
+    /// The internal name is only read for disk classes handled by a server other than jdtls.
+    pub async fn java_class_file(
+        &self,
+        path: &Path,
+        archive: Option<(PathBuf, String)>,
+        internal_name: impl Future<Output = IdeResult<String>>,
+    ) -> IdeResult<String> {
+        if self.java_served_by_jdtls(&self.project_root) {
+            let result = self.jdtls_class_file(path, archive.clone()).await;
+            // Starting jdtls can expose a configured fallback.
+            if result.is_ok() || self.java_served_by_jdtls(&self.project_root) {
+                return result;
+            }
+        }
+        // Use the workspace's server for archives, which can live outside the project.
+        let route = if archive.is_some() { &self.project_root } else { path };
+        let servers: Vec<_> = self
+            .servers_for(&LanguageId::new("java"), route)
+            .into_iter()
+            .filter(|s| s.name != JDTLS && !s.gave_up())
+            .collect();
+        if servers.is_empty() {
+            return self.jdtls_class_file(path, archive).await;
+        }
+        for server in &servers {
+            self.ensure_started(server);
+            let Some(run) = server.wait_ready(READY_TIMEOUT).await else { continue };
+            if run.caps.read().raw["experimental"][CLASS_FILE] != true {
+                continue;
+            }
+            let params = match archive {
+                Some((jar, entry)) => json!({ "archive": uri::path_to_uri_string(&jar), "entry": entry }),
+                None => disk_class_params(path, &internal_name.await?),
+            };
+            let target = Target::new(server.clone(), run);
+            let result: Option<ClassFileDocument> =
+                self.call(&target, CLASS_FILE, params, None, REQUEST_TIMEOUT).await?;
+            let doc = result
+                .ok_or_else(|| IdeError::not_found(format!("{} could not resolve {}", server.name, path.display())))?;
+            // Go-to-definition also opens these materialized file URIs as ordinary editor paths.
+            return uri::uri_to_path(&doc.uri)
+                .map(|path| path.to_string_lossy().into_owned())
+                .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
+        }
+        Err(crate::unsupported(&servers, "Java class-file resolution"))
     }
 
     /// Runtime (`test == false`) or test classpath of the module at `path` from the first
@@ -74,6 +123,24 @@ impl LspManager {
                 REQUEST_TIMEOUT.as_secs()
             ))),
         }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ClassFileDocument {
+    uri: String,
+}
+
+fn disk_class_params(path: &Path, name: &str) -> Value {
+    let entry = format!("{name}.class");
+    // Supplying the output directory disambiguates classes with the same name in different modules.
+    if path.ends_with(&entry)
+        && let Some(output) = path.ancestors().nth(Path::new(&entry).components().count())
+        && !output.as_os_str().is_empty()
+    {
+        json!({ "archive": uri::path_to_uri_string(output), "entry": entry })
+    } else {
+        json!({ "binaryName": name.replace('/', ".") })
     }
 }
 

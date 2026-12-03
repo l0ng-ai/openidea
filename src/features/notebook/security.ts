@@ -1,6 +1,7 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
-import { mathExtension, renderMath } from "@/editor/lsp/markdownMath";
+import { mathExtension } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { mimeText, object, own } from "./outputs";
 
 export const OUTPUT_CSP =

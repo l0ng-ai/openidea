@@ -30,6 +30,14 @@ Choose **New › Data Source › DuckDB**. In **Manage Drivers…**, add the [of
 
 Choose **File** to open an existing database or create a new file, **In memory** for a temporary database that lasts until disconnect, or **JDBC URL** to enter a DuckDB URL directly. To inspect an existing file without changing it, enable **Read-only** in **Options**. The official driver applies this setting when it opens the file.
 
+### DuckLake
+
+Choose **DuckLake** in the DuckDB connection dialog. Select **Catalog file** to browse to an existing catalog, or **DuckDB secret** to enter the name of a DuckDB secret of type `ducklake` configured on the database host. The secret must be available to new JDBC sessions on that host, including after reconnect. On first use, DuckDB installs and loads its official DuckLake extension. See the [DuckLake connection guide](https://ducklake.select/docs/stable/duckdb/usage/connecting) for catalog and storage options.
+
+OpenIDEA attaches the selected catalog read-only and leaves its metadata version unchanged. To enforce read-only access across the SQL console, give the database account and storage credentials read permissions only. Leave **Data directory** empty to use the storage location recorded in the catalog. If you moved the Parquet files, you can point to their existing directory on the database host.
+
+To initialize an empty local lake, choose **Create New DuckLake…** and confirm a new directory name. OpenIDEA creates `catalog.ducklake` there and selects it in the dialog. Use **Test Connection** to check access and **OK** to save the source.
+
 ## JDBC drivers
 
 For presets with a built-in driver, **Driver** defaults to **Built-in** in the **General** tab. Use **Manage Drivers…** to view or add JDBC profiles for that data source type. Select the profile from **Driver** to use JDBC while keeping the source type and icon. **Go to Driver** opens the selected profile and its JAR list. Choose **New › Data Source › Custom JDBC** for databases without a preset, or open its **Manage Drivers…** to see all profiles and change their associated types.
@@ -200,6 +208,26 @@ Closing a selected result activates its left neighbor, or its right neighbor if 
 - **Submit** (`⌘Enter` / `Ctrl+Enter`) sends all pending changes in one transaction; **Revert** (`⌘⌥Z` / `Ctrl+Alt+Z`) discards them.
 
 Console results are editable the same way when the query is a plain select from one table that includes the primary key. Tables without a primary key, joins, aggregates, `UNION` queries, read-only data sources and ClickHouse results are read-only.
+
+## Join tables across data sources
+
+In a trusted project, open **Query Workspace** in the Database tree. Type `#` to see saved PostgreSQL and ClickHouse connections, SQLite files and DuckDB JDBC files. Choose a source and type `.` to complete a table. If two connections share a name, give them distinct names under **Workspace Settings › SQL aliases**. The workspace uses an [installed DuckDB JDBC driver](#duckdb) on the project host.
+
+```sql
+SELECT a.id, a.join_key, g.region, t.channel
+FROM #accounts.public.customers AS a
+JOIN #events.events.purchases AS e ON a.id = e.customer_id
+JOIN #geo.main.region_map AS g ON a.id = g.id
+JOIN #labels.main.tags AS t ON g.zone = t.zone;
+```
+
+A SELECT can join two to eight tables. Each inner JOIN compares one column from its table with one column from an earlier table. Select individual columns, `alias.*`, or `*`. Specifying columns limits the source reads to those columns and the JOIN keys. Integer keys can have different sizes and signs. Other key types must match, including precision and scale for decimals.
+
+Press **⌘Enter** (macOS) or **Ctrl+Enter** (Windows and Linux) to run the statement at the caret. Select several complete statements to run them in order, or use **Execute Script** for the whole editor. Each completed statement gets its own elapsed time and result tab. You can stop a batch and page through the completed results.
+
+Each statement reads its inputs through independent read-only connections and joins them in a fresh in-memory DuckDB on the project host. Temporary staging files are removed when the run ends. A source with a startup script is ineligible. To keep temporary tables between statements in a regular console, create a [DuckDB data source](#duckdb) and select **In memory**.
+
+Each input allows up to 100,000 rows, 128 columns, 16 MiB of data and 1 MiB per value. Combined inputs allow up to 200,000 rows and 32 MiB per statement. A result allows up to 100,000 rows, 256 columns and a 16 MiB JDBC reply. If a limit is exceeded, the statement fails and the batch stops.
 
 ## Export and import
 

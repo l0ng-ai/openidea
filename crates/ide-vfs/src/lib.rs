@@ -124,6 +124,16 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
+    read_dir_with(dir, excludes, None)
+}
+
+/// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
+/// events) instead of rules looked up afresh: on a network share each lookup is several round trips.
+pub(crate) fn read_dir_with(
+    dir: &Path,
+    excludes: &[String],
+    shared: Option<&rules::GitignoreStack>,
+) -> IdeResult<Vec<FileEntry>> {
     if let Some((archive, entry)) = split_archive_path(dir) {
         return read_archive_dir(&archive, &entry);
     }
@@ -133,27 +143,37 @@ pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
     if !fs::metadata(dir)?.is_dir() {
         return Err(IdeError::invalid(format!("{} is not a directory", dir.display())));
     }
-    let gitignore = rules::GitignoreStack::cached(dir);
+    let fresh;
+    let gitignore = match shared {
+        Some(shared) => shared,
+        None => {
+            fresh = rules::GitignoreStack::cached(dir);
+            &fresh
+        }
+    };
     let base = gitignore.repo_root().unwrap_or(dir).to_path_buf();
     let excludes = ExcludeMatcher::new(excludes);
 
-    let paths: Vec<PathBuf> = fs::read_dir(dir)?
+    let listed: Vec<fs::DirEntry> = fs::read_dir(dir)?
         .filter_map(|entry| match entry {
-            Ok(e) => Some(e.path()),
+            Ok(e) => Some(e),
             Err(e) => {
                 tracing::debug!("read_dir {}: {e}", dir.display());
                 None
             }
         })
         .collect();
-    // One stat per entry dominates a large folder (and every stat is a round trip on a network
-    // share): stat in parallel; small folders stay on this thread.
-    let mut entries: Vec<(bool, FileEntry)> = paths
+    // On Windows `DirEntry::metadata` comes with the listing (FindNextFileW) at no further
+    // cost; a separate stat per entry was one network round trip each on an SMB share.
+    // Elsewhere it is one `lstat` per entry: stat in parallel; small folders stay on this thread.
+    let mut entries: Vec<(bool, FileEntry)> = listed
         .into_par_iter()
         .with_min_len(256)
-        .filter_map(|path| {
+        .filter_map(|entry| {
+            let path = entry.path();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            let lmeta = fs::symlink_metadata(&path).ok()?;
+            // Does not follow symlinks, like `symlink_metadata`.
+            let lmeta = entry.metadata().ok()?;
             let (kind, meta, target_kind) = if lmeta.file_type().is_symlink() {
                 match fs::metadata(&path) {
                     Ok(m) => {
@@ -168,6 +188,15 @@ pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
                 (EntryKind::File, lmeta, None)
             };
             let is_dir = meta.is_dir();
+            // A dangling link is sized by its target's length, as `lstat` reports on Unix. A Windows
+            // junction's own size is 0, which the UI reads as a link to a folder (issue #7419).
+            let size = match (kind, target_kind) {
+                (EntryKind::Symlink, None) if meta.len() == 0 => {
+                    fs::read_link(&path).map_or(1, |t| t.as_os_str().len().max(1) as u64)
+                }
+                _ if is_dir => 0,
+                _ => meta.len(),
+            };
             let rel = path.strip_prefix(&base).unwrap_or(&path);
             let excluded = excludes.is_excluded(rel);
             let ignored = excluded || gitignore.is_ignored(&path, is_dir);
@@ -175,7 +204,7 @@ pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
                 is_dir,
                 FileEntry {
                     hidden: name.starts_with('.'),
-                    size: if is_dir { 0 } else { meta.len() },
+                    size,
                     mtime_ms: mtime_ms(&meta),
                     name,
                     path: path.into(),
@@ -195,17 +224,28 @@ pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
 #[serde(rename_all = "camelCase")]
 pub struct LoadedText {
     pub text: String,
+    /// Size of the bytes read from disk or the archive entry, before decoding.
+    #[serde(skip)]
+    pub source_bytes: u64,
     /// WHATWG encoding label, e.g. `utf-8`, `gbk`, `utf-16le`.
     pub encoding: String,
     pub has_bom: bool,
     /// File looked binary; `text` is empty and the UI should show a placeholder.
     pub binary: bool,
-    /// File exceeds [`LARGE_FILE_THRESHOLD`]: expensive features are disabled.
+    /// File exceeds the code insight limit for this load.
     #[specta(optional)]
     pub large: bool,
     /// File exceeds [`READ_ONLY_THRESHOLD`]: opened read-only.
     pub too_large: bool,
     pub mtime_ms: f64,
+}
+
+impl LoadedText {
+    /// Classifies this load using the editor's limit, including the hard read-only boundary.
+    pub fn with_code_insight_limit(mut self, max_bytes: u64) -> Self {
+        self.large = self.too_large || self.source_bytes > max_bytes;
+        self
+    }
 }
 
 /// Loads a text file, detecting BOM / encoding (chardetng) and binary content.

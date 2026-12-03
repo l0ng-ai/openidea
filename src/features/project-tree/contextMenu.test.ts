@@ -2,6 +2,7 @@ import { clearContext, setContext } from "@/platform/context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { useBuildPresentation } from "@/platform/projectPresentation";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { useRemote } from "@/platform/remote";
 import { resolveMenuItems, type MenuItem } from "@/ui";
@@ -128,6 +129,79 @@ describe("project view context menu", () => {
     expect(shortcut([node("/p/a.txt"), node("/p/b.txt")], "Compare Files")).toBe(expected);
     expect(shortcut([node("/p/left", true), node("/p/right", true)], "Compare Directories")).toBe(expected);
     expect(shortcut([node("/p/left", true)], "Compare With…")).toBe(expected);
+  });
+
+  it("offers Open Module Settings on modules and source roots, above Mark Directory as, with F4 / ⌘↓ on a module", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "project.openModuleSettings", title: "Open Module Settings", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    useProjectRoots.setState({ root: ROOT, detected: [{ path: "app/src", kind: "source", detectedFrom: "maven" }] });
+    useBuildPresentation.setState({ modules: new Map([["app", "maven"]]) });
+    try {
+      const find = (n: ProjectNode) =>
+        resolveMenuItems(contextMenuItems([n])).find((r) => r.label === "Open Module Settings");
+      // The project folder and a module folder: F4 / ⌘↓ opens it there.
+      expect(find(node("/p", true, true))?.shortcut).toBe(keyLabel("project.open"));
+      expect(find(node("/p/app", true))?.shortcut).toBe(keyLabel("project.open"));
+      // A sources root: listed, without the shortcut, above Mark Directory as.
+      const srcItems = labels(contextMenuItems([node("/p/app/src", true)]));
+      expect(srcItems.indexOf("Open Module Settings")).toBeGreaterThan(-1);
+      expect(srcItems.indexOf("Open Module Settings")).toBeLessThan(srcItems.indexOf("Mark Directory as"));
+      expect(find(node("/p/app/src", true))?.shortcut).toBeUndefined();
+      find(node("/p/app/src", true))?.run?.();
+      expect(opened).toEqual(["/p/app/src"]);
+      // Not for plain folders, files, several nodes or outside the project.
+      expect(find(node("/p/docs", true))).toBeUndefined();
+      expect(find(node("/p/app/src/A.java"))).toBeUndefined();
+      expect(labels(contextMenuItems([node("/p", true, true), node("/p/app", true)]))).not.toContain(
+        "Open Module Settings",
+      );
+      expect(labels(contextMenuItems([node(`${SCRATCHES}/s.txt`)]))).not.toContain("Open Module Settings");
+    } finally {
+      useBuildPresentation.setState({ modules: new Map() });
+      dispose();
+    }
+  });
+
+  it("offers Add as Library… on WEB-INF/lib and JAR files, and Open Library Settings once added", () => {
+    const opened: unknown[] = [];
+    const dispose = registerActions([
+      { id: "file.projectStructure", title: "Project Structure…", run: ({ arg }) => void opened.push(arg) },
+    ]);
+    try {
+      const webLib = node(`${ROOT}/WebContent/WEB-INF/lib`, true);
+      const libItems = labels(contextMenuItems([webLib]));
+      expect(libItems).toContain("Add as Library…");
+      expect(libItems.indexOf("Add as Library…")).toBeGreaterThan(libItems.indexOf("Mark Directory as"));
+      expect(libItems.indexOf("Add as Library…")).toBeLessThan(libItems.indexOf("File Color"));
+
+      const jar = node(`${ROOT}/ext/spring-core.jar`);
+      expect(labels(contextMenuItems([jar]))).toContain("Add as Library…");
+
+      // Plain non-library folder does not offer Add as Library….
+      expect(labels(contextMenuItems([node(`${ROOT}/docs`, true)]))).not.toContain("Add as Library…");
+
+      // Once configured in projectStructure.libraries, Add as Library… disappears and Open Library Settings is offered.
+      useProject.setState({
+        project: { name: "p", root: ROOT, trusted: true, isGit: true, settings: {} } as never,
+        settings: {
+          projectStructure: {
+            libraries: [
+              { name: "lib", classes: ["WebContent/WEB-INF/lib"], sources: [], javadocs: [], scope: "compile" },
+            ],
+          },
+        } as never,
+      });
+      const configured = contextMenuItems([webLib]);
+      expect(labels(configured)).not.toContain("Add as Library…");
+      const openSettings = resolveMenuItems(configured).find((r) => r.label === "Open Library Settings");
+      expect(openSettings).toBeDefined();
+      openSettings!.run!();
+      expect(opened).toEqual(["libraries"]);
+    } finally {
+      dispose();
+    }
   });
 
   it("offers Git for repositories found below a non-Git project root", () => {

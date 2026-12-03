@@ -23,6 +23,7 @@ export interface IdeNotification {
   /** Currently shown as a balloon. */
   balloon: boolean;
   sticky: boolean;
+  suppressGroupAction?: boolean;
   group: string;
   /** Listed in the Notifications tool window (the group's "Show in tool window"). */
   logged: boolean;
@@ -60,8 +61,8 @@ export function notificationPrefs(group: string): NotificationPrefs {
 }
 
 /** Errors always show; other notifications offer "Don't Show Again" for their group. */
-export function canSuppress(n: Pick<IdeNotification, "level" | "group">): boolean {
-  return n.level !== "error" && notificationPrefs(n.group).display !== "none";
+export function canSuppress(n: Pick<IdeNotification, "level" | "group" | "suppressGroupAction">): boolean {
+  return n.suppressGroupAction !== false && n.level !== "error" && notificationPrefs(n.group).display !== "none";
 }
 
 /**
@@ -194,6 +195,7 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
     read: false,
     balloon,
     sticky,
+    suppressGroupAction: n.suppressGroupAction,
     group,
     logged: prefs.log,
   };

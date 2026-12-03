@@ -153,18 +153,25 @@ final class PlatformRunner implements TestExecutionListener {
         for (Output o : outputs) o.flushLines(true);
     }
 
-    /** `name='method' className='a.B$Nested'`, the method and class of the test or its closest source. */
+    /**
+     * `name='method' className='a.B$Nested'`, the method and class of the test or its closest source;
+     * an invocation of a parameterized, repeated or dynamic test adds `invocation='[1] a'`, its display name.
+     */
     private String id(TestIdentifier id) {
+        // The outermost method of the chain: the test itself, or the method container of its invocations.
+        TestIdentifier method = null;
         for (TestIdentifier at = id; at != null; at = plan.getParent(at).orElse(null)) {
             TestSource source = at.getSource().orElse(null);
-            if (source instanceof MethodSource) {
-                MethodSource m = (MethodSource) source;
-                return Reporter.attr("name", m.getMethodName()) + Reporter.attr("className", m.getClassName());
-            }
-            if (source instanceof ClassSource)
+            if (source instanceof MethodSource) method = at;
+            else if (method != null) break;
+            else if (source instanceof ClassSource)
                 return Reporter.attr("name", id.getLegacyReportingName()) + Reporter.attr("className", ((ClassSource) source).getClassName());
         }
-        return Reporter.attr("name", id.getLegacyReportingName()) + Reporter.attr("className", id.getDisplayName());
+        if (method == null)
+            return Reporter.attr("name", id.getLegacyReportingName()) + Reporter.attr("className", id.getDisplayName());
+        MethodSource m = (MethodSource) method.getSource().get();
+        String own = Reporter.attr("name", m.getMethodName()) + Reporter.attr("className", m.getClassName());
+        return method == id ? own : own + Reporter.attr("invocation", id.getDisplayName());
     }
 
     private Optional<String> className(TestIdentifier id) {

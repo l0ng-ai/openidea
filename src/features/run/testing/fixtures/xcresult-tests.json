@@ -1,0 +1,119 @@
+{
+  "devices": [
+    {
+      "deviceId": "00000000-0000-0000-0000-000000000000",
+      "deviceName": "iPhone 18 Pro Max",
+      "platform": "iOS Simulator"
+    }
+  ],
+  "testNodes": [
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "name": "XCTAssertEqual failed: (\"4\") is not equal to (\"5\") - two and two",
+                      "nodeType": "Failure Message",
+                      "sourceLocation": {
+                        "filePath": "/Users/dev/Demo/DemoTests/MathTests.swift",
+                        "lineNumber": 10
+                      }
+                    }
+                  ],
+                  "duration": "0.23s",
+                  "durationInSeconds": 0.23092007637023926,
+                  "name": "testAddFails()",
+                  "nodeIdentifier": "MathTests/testAddFails()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/MathTests/testAddFails",
+                  "nodeType": "Test Case",
+                  "result": "Failed"
+                },
+                {
+                  "duration": "0.00056s",
+                  "durationInSeconds": 0.0005609989166259766,
+                  "name": "testAddPasses()",
+                  "nodeIdentifier": "MathTests/testAddPasses()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/MathTests/testAddPasses",
+                  "nodeType": "Test Case",
+                  "result": "Passed"
+                },
+                {
+                  "children": [
+                    {
+                      "name": "Test skipped - not today",
+                      "nodeType": "Skip Message"
+                    }
+                  ],
+                  "duration": "0.0077s",
+                  "durationInSeconds": 0.0077419281005859375,
+                  "name": "testSkipped()",
+                  "nodeIdentifier": "MathTests/testSkipped()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/MathTests/testSkipped",
+                  "nodeType": "Test Case",
+                  "result": "Skipped"
+                }
+              ],
+              "name": "MathTests",
+              "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/MathTests",
+              "nodeType": "Test Suite",
+              "result": "Failed"
+            },
+            {
+              "children": [
+                {
+                  "duration": "0.00061s",
+                  "durationInSeconds": 0.0006079673767089844,
+                  "name": "addition()",
+                  "nodeIdentifier": "SwiftTestingTests/addition()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/SwiftTestingTests/addition()",
+                  "nodeType": "Test Case",
+                  "result": "Passed"
+                },
+                {
+                  "children": [
+                    {
+                      "name": "Expectation failed: sum(1, 1) == 3\nsum(1, 1) → 2",
+                      "nodeType": "Failure Message",
+                      "sourceLocation": {
+                        "filePath": "/Users/dev/Demo/DemoTests/SwiftTestingTests.swift",
+                        "lineNumber": 10
+                      }
+                    }
+                  ],
+                  "duration": "0.0097s",
+                  "durationInSeconds": 0.009660959243774414,
+                  "name": "Fails on purpose",
+                  "nodeIdentifier": "SwiftTestingTests/failing()",
+                  "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/SwiftTestingTests/failing()",
+                  "nodeType": "Test Case",
+                  "result": "Failed"
+                }
+              ],
+              "name": "SwiftTestingTests",
+              "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests/SwiftTestingTests",
+              "nodeType": "Test Suite",
+              "result": "Failed"
+            }
+          ],
+          "name": "DemoTests",
+          "nodeIdentifierURL": "test://com.apple.xcode/Demo/DemoTests",
+          "nodeType": "Unit test bundle",
+          "result": "Failed"
+        }
+      ],
+      "name": "Demo",
+      "nodeType": "Test Plan",
+      "result": "Failed"
+    }
+  ],
+  "testPlanConfigurations": [
+    {
+      "configurationId": "1",
+      "configurationName": "Test Scheme Action"
+    }
+  ]
+}

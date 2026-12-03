@@ -5,6 +5,7 @@
 import { isIgnoredName } from "@/platform/ignoredNames";
 import type { FileEntry, OutlineItem } from "@/platform/ipc";
 import { badgeKind, fileIconName } from "@/ui";
+import { fuzzyMatch } from "@/ui/match";
 
 export type NavSegment =
   | { kind: "dir"; path: string; label: string; root?: boolean }
@@ -65,6 +66,21 @@ export function dirChildren(entries: readonly FileEntry[]): NavChild[] {
 /** Children of a file or symbol segment: its outline items (one level). */
 export function symbolChildren(path: string, items: readonly OutlineItem[]): NavChild[] {
   return items.map((item) => ({ kind: "symbol", path, label: item.name, item }));
+}
+
+export interface NavChildMatch {
+  child: NavChild;
+  indices: number[];
+}
+
+/** Speed-search filtering in the original child order, with label match positions for highlighting. */
+export function filterNavChildren(items: readonly NavChild[], query: string): NavChildMatch[] {
+  const matches: NavChildMatch[] = [];
+  for (const child of items) {
+    const indices = fuzzyMatch(child.label, query);
+    if (indices) matches.push({ child, indices });
+  }
+  return matches;
 }
 
 /**

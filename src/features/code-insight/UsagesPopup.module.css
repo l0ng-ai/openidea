@@ -5,6 +5,8 @@
   overflow: hidden;
 }
 .header {
+  cursor: move;
+  touch-action: none;
   flex: none;
   display: flex;
   align-items: center;
@@ -70,15 +72,27 @@
 .body {
   display: flex;
   flex-direction: column;
+  height: var(--usages-height);
+  min-height: var(--usages-min-height);
   padding: 2px 0;
   box-sizing: content-box;
+}
+/* Resized: the list takes the height the preview leaves. */
+.popup[data-resized] .focus {
+  flex: 1 1 0;
+}
+.popup[data-resized] .body {
+  flex: 1 1 0;
+  height: auto;
+  min-height: var(--usages-min-height);
 }
 .body > * {
   flex: 1;
 }
 .row {
   display: grid;
-  grid-template-columns: min(38%, 176px) 5ch minmax(0, 1fr);
+  /* The longest filename, up to 176px (38% when narrow) or a fifth of a wider popup. */
+  grid-template-columns: minmax(0, min(var(--usages-file-width, 176px), max(min(38%, 176px), 20%))) 5ch minmax(8em, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -89,6 +103,23 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
+}
+.fileSizer {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.fileMeasure {
+  flex: none;
+  width: max-content;
+  padding-left: calc(16px + var(--space-1));
+  white-space: nowrap;
 }
 .icon {
   flex: none;

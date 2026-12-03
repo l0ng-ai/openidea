@@ -194,14 +194,23 @@ export async function refreshConnection(): Promise<void> {
   const found = await projectGitHubRemotes();
   if (seq !== checkSeq) return;
   const current = useGhRepository.getState().connection?.coordinates ?? null;
-  const saved = parseNameWithOwner(loadSelection(projectRoot()));
-  // gh resolves its repository in a local one; ask in the one likely to be connected.
-  const probe =
-    (
-      found.remotes.find((r) => sameRepository(r, current)) ??
-      found.remotes.find((r) => sameRepository(r, saved)) ??
-      found.remotes[0]
-    )?.root ?? null;
+  const stored = parseNameWithOwner(loadSelection(projectRoot()));
+  // A choice saved without its host comes from a release that knew only github.com: that one first,
+  // else the repository of that name on the Enterprise host.
+  const legacy = stored && !stored.host ? { ...stored, host: "github.com" } : null;
+  const savedIn = (list: readonly GHRemote[]) =>
+    legacy && !list.some((r) => sameRepository(r, legacy)) ? stored : (legacy ?? stored);
+  // gh resolves its repository in a local one; ask in the one likely to be connected. Before gh
+  // names the Enterprise host only github.com remotes are known: find an Enterprise repository by
+  // its remote's path, as `remoteOfRepository` does for SSH host aliases.
+  const rootWith = (repo: GHRepositoryCoordinates | null) =>
+    repo ? [...found.all].find(([, list]) => remoteOfRepository(list, repo))?.[0] : undefined;
+  const known =
+    found.remotes.find((r) => sameRepository(r, current)) ??
+    found.remotes.find((r) => sameRepository(r, savedIn(found.remotes)));
+  const probe = known
+    ? (known.root ?? null)
+    : (rootWith(current) ?? rootWith(stored) ?? found.remotes[0]?.root ?? null);
   try {
     availability = await call(commands.ghAvailability(probe));
   } catch (e) {
@@ -233,14 +242,12 @@ export async function refreshConnection(): Promise<void> {
     disconnect({ forget: false });
     return;
   }
-  // A choice saved without its host (before hosts were recorded): the origin remote's, when it is one of them.
-  const chosen = saved?.host
-    ? saved
-    : (remotes.find((r) => r.remote === "origin" && sameRepository(r, saved)) ?? saved);
   const target =
     remotes.length === 1
       ? remotes[0]!
-      : (remotes.find((r) => sameRepository(r, current)) ?? remotes.find((r) => sameRepository(r, chosen)) ?? null);
+      : (remotes.find((r) => sameRepository(r, current)) ??
+        remotes.find((r) => sameRepository(r, savedIn(localRemotes))) ??
+        null);
   // Only a choice among several repositories is remembered.
   if (target) await connect(target, { remember: remotes.length > 1 });
   else disconnect({ forget: false });
@@ -312,7 +319,14 @@ export function resetConnection() {
   checkSeq++;
   localRemotes = [];
   disconnect({ forget: false });
-  useGhRepository.setState({ availability: null, remotes: [], defaultRemote: null, connectionError: null });
+  // A check still running belongs to the old project and will not finish this one's.
+  useGhRepository.setState({
+    availability: null,
+    checking: false,
+    remotes: [],
+    defaultRemote: null,
+    connectionError: null,
+  });
 }
 
 /** The connection, or throws (for operations that only run while connected). */

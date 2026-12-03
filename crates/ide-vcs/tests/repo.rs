@@ -769,6 +769,52 @@ fn commit_files_kinds() {
     assert!(repo.commit_files("HEAD").unwrap().len() == 4);
 }
 
+/// Show Diff in the annotate gutter reads one file's change (#7169); it agrees with the commit's full list.
+#[test]
+fn commit_file_change_agrees_with_commit_files() {
+    let fx = Fixture::new();
+    let long = "a fairly long line of content\nanother line\nand a third\nand a fourth one\n";
+    fx.write("keep.txt", "k\n");
+    fx.write("mod.txt", "m\n");
+    fx.write("del.txt", "d\n");
+    fx.write("old_name.txt", long);
+    fx.write("same.txt", "s\n");
+    let root = fx.commit_all("root");
+    fx.write("mod.txt", "m2\n");
+    std::fs::remove_file(fx.path("del.txt")).unwrap();
+    fx.write("dir/added.txt", "new\n");
+    fx.write("dir/other_added.txt", "other\n");
+    fx.git(&["mv", "old_name.txt", "dir/new_name.txt"]);
+    fx.write("dir/new_name.txt", &format!("{long}and a fifth\n"));
+    let c = fx.commit_all("changes");
+    let repo = fx.repo();
+
+    for rev in [&root, &c] {
+        let files = repo.commit_files(rev).unwrap();
+        assert!(!files.is_empty());
+        for f in &files {
+            let one =
+                repo.commit_file_change(rev, &f.path).unwrap().unwrap_or_else(|| panic!("{}: {files:#?}", f.path));
+            assert_eq!((one.kind, one.old_path.as_deref()), (f.kind, f.old_path.as_deref()), "{}", f.path);
+            assert_eq!(one.path, f.path);
+        }
+    }
+    let change = |p: &str| repo.commit_file_change(&c, p).unwrap();
+    assert_eq!(change("mod.txt").unwrap().kind, ChangeKind::Modified);
+    assert_eq!(change("del.txt").unwrap().kind, ChangeKind::Deleted);
+    assert_eq!(change("dir/added.txt").unwrap().kind, ChangeKind::Added);
+    let renamed = change("dir/new_name.txt").unwrap();
+    assert_eq!((renamed.kind, renamed.old_path.as_deref()), (ChangeKind::Renamed, Some("old_name.txt")));
+    // The commit left these as they were, or they are not files of it at all.
+    for p in ["keep.txt", "same.txt", "dir", "nope.txt"] {
+        assert!(change(p).is_none(), "{p}");
+    }
+    // The old name of a rename is the commit's deletion of that path.
+    assert_eq!(change("old_name.txt").unwrap().kind, ChangeKind::Deleted);
+    // A root commit adds everything.
+    assert_eq!(repo.commit_file_change(&root, "mod.txt").unwrap().unwrap().kind, ChangeKind::Added);
+}
+
 /// Stages a symbolic link (mode 120000) to `target` without touching the working tree, so
 /// the test needs no symlink support from the file system.
 fn stage_link(fx: &Fixture, path: &str, target: &str) {

@@ -2,15 +2,19 @@
  * A remote window whose connection ends on its own (network loss, sleep, the host or its server
  * went away): marks it lost, reconnects a few times in the background, then offers Reconnect.
  */
+import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { reconnectRemote, useRemote } from "@/platform/remote";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 
 /** Waits before each automatic attempt, as VS Code Remote and Gateway retry with back-off. */
 export const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+/** Slow background reattach interval after initial fast retries fail (covers sleep / long Wi-Fi outages). */
+export const PASSIVE_RECONNECT_MS = 60_000;
 const KEY = "remote.connection";
 
 let generation = 0;
@@ -31,6 +35,28 @@ function notifyLost(host: string, error?: unknown, takenOver = false) {
           ? tx`Your project is still running on ${host}. This window will not reconnect automatically.`
           : undefined,
     actions: [{ label: tx("Reconnect"), run: () => void reconnectNow() }],
+  });
+}
+
+function notifyOomKilled(message: string, configPath: string | null | undefined, localFolder: string | null) {
+  const actions: Array<{ label: string; run: () => void }> = [];
+  if (configPath) {
+    actions.push({
+      label: tx("Open Configuration"),
+      run: () => void openDevContainerConfig(configPath, localFolder),
+    });
+  }
+  actions.push(
+    { label: tx("Open Services"), run: () => void executeAction("services.show") },
+    { label: tx("Reconnect"), run: () => void reconnectNow() },
+  );
+  notifications().notify({
+    key: KEY,
+    group: "remote",
+    level: "error",
+    title: tx("Dev container ran out of memory"),
+    body: message,
+    actions,
   });
 }
 
@@ -86,22 +112,68 @@ async function retry(host: string, run: number, wait: (ms: number) => Promise<vo
 export function installReconnect(
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): () => void {
+  let passiveTimer: ReturnType<typeof setInterval> | undefined;
+  const clearPassive = () => {
+    if (passiveTimer !== undefined) {
+      clearInterval(passiveTimer);
+      passiveTimer = undefined;
+    }
+  };
+  const tryPassiveReconnect = () => {
+    const { lost, reconnecting, takenOver } = useRemote.getState();
+    if (!lost || reconnecting || takenOver || unsaved() > 0) return;
+    void reconnectRemote().then(
+      () => notifications().expire?.(KEY),
+      () => {},
+    );
+  };
   const offEvent = onIdeEvent("remoteConnectionLost", (e) => {
     const state = useRemote.getState();
     if (state.session?.host !== e.host || state.takenOver) return;
     const takenOver = e.takenOver === true;
-    ++generation;
+    const run = ++generation;
     useRemote.setState({ lost: e.host, takenOver });
-    if (!takenOver) void retry(e.host, generation, wait);
+    if (!takenOver && e.oomMessage) {
+      clearPassive();
+      const localFolder = state.session.target.kind === "devContainer" ? state.session.target.folder : null;
+      notifyOomKilled(e.oomMessage, e.oomConfigPath, localFolder);
+      return;
+    }
+    if (!takenOver) {
+      void retry(e.host, run, wait).then(() => {
+        if (run === generation && useRemote.getState().lost === e.host && !useRemote.getState().takenOver) {
+          clearPassive();
+          passiveTimer = setInterval(tryPassiveReconnect, PASSIVE_RECONNECT_MS);
+        }
+      });
+    }
   });
   const sync = (s: ReturnType<typeof useRemote.getState>, prev?: ReturnType<typeof useRemote.getState>) => {
-    if (s.lost !== prev?.lost) setContext("remoteConnectionLost", s.lost !== null);
-    if (s.lost && s.takenOver && (!prev?.takenOver || s.lost !== prev.lost)) notifyLost(s.lost, undefined, true);
+    if (s.lost !== prev?.lost) {
+      setContext("remoteConnectionLost", s.lost !== null);
+      if (!s.lost) {
+        clearPassive();
+        notifications().expire?.(KEY);
+      }
+    }
+    if (s.lost && s.takenOver && (!prev?.takenOver || s.lost !== prev.lost)) {
+      clearPassive();
+      notifyLost(s.lost, undefined, true);
+    }
   };
   sync(useRemote.getState());
   const offState = useRemote.subscribe(sync);
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", tryPassiveReconnect);
+    window.addEventListener("focus", tryPassiveReconnect);
+  }
   return () => {
     generation++;
+    clearPassive();
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", tryPassiveReconnect);
+      window.removeEventListener("focus", tryPassiveReconnect);
+    }
     offEvent();
     offState();
   };

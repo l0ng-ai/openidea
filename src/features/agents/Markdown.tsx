@@ -11,7 +11,8 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react"
 import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import { highlightInto } from "@/editor/lsp/markdown";
-import { mathExtension, renderMath } from "@/editor/lsp/markdownMath";
+import { mathExtension } from "@/editor/lsp/markdownMath";
+import { renderMath } from "@/editor/lsp/renderMarkdownMath";
 import { iconNode } from "@/ui/iconNode";
 import { tx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";

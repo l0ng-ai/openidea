@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteSession } from "@/platform/ipc";
 
-const listeners = vi.hoisted(() => new Map<string, (event: { host: string; takenOver: boolean }) => void>());
+const listeners = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      (event: { host: string; takenOver: boolean; oomMessage?: string | null; oomConfigPath?: string | null }) => void
+    >(),
+);
 const reconnectRemote = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const notify = vi.hoisted(() => vi.fn());
 const dirty = vi.hoisted(() => ({ ids: [] as number[] }));
@@ -9,7 +15,15 @@ const confirm = vi.hoisted(() => vi.fn(async () => true));
 
 vi.mock("@/platform/ipc", async (orig) => ({
   ...(await orig<typeof import("@/platform/ipc")>()),
-  onIdeEvent: (type: string, handler: (event: { host: string; takenOver: boolean }) => void) => {
+  onIdeEvent: (
+    type: string,
+    handler: (event: {
+      host: string;
+      takenOver: boolean;
+      oomMessage?: string | null;
+      oomConfigPath?: string | null;
+    }) => void,
+  ) => {
     listeners.set(type, handler);
     return () => listeners.delete(type);
   },
@@ -27,7 +41,7 @@ vi.mock("@/workbench/messages", () => ({ confirm }));
 
 import { getContext } from "@/platform/context";
 import { enableRemote, useRemote } from "@/platform/remote";
-import { installReconnect, reconnectNow, RETRY_DELAYS_MS } from "./reconnect";
+import { installReconnect, PASSIVE_RECONNECT_MS, reconnectNow, RETRY_DELAYS_MS } from "./reconnect";
 
 const session: RemoteSession = {
   target: { kind: "ssh", config: "box" },
@@ -150,4 +164,77 @@ it("ignores a lost connection of a window that is no longer remote", async () =>
   await settle();
   expect(useRemote.getState().lost).toBeNull();
   expect(reconnectRemote).not.toHaveBeenCalled();
+});
+
+it("auto-reconnects after a long Wi-Fi outage on browser online or passive poll unless dirty or taken over", async () => {
+  vi.useFakeTimers();
+  try {
+    uninstall();
+    reconnectRemote.mockRejectedValue(new Error("Network down"));
+    uninstall = installReconnect(async (ms) => {
+      waits.push(ms);
+    });
+    lose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+    expect(notify).toHaveBeenCalledOnce();
+
+    // Unsaved edits block automatic passive reconnect on `online`.
+    dirty.ids = [1];
+    window.dispatchEvent(new Event("online"));
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+
+    // Clean state: passive 60s timer tries once, then `online` succeeds when Wi-Fi returns!
+    dirty.ids = [];
+    await vi.advanceTimersByTimeAsync(PASSIVE_RECONNECT_MS);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 1);
+
+    reconnectRemote.mockImplementationOnce(async () => {
+      useRemote.setState({ lost: null, reconnecting: false });
+    });
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reconnectRemote).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length + 2);
+    expect(useRemote.getState().lost).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reports an OOM-killed dev container in plain words with a link to its config and skips auto-retry", async () => {
+  useRemote.setState({
+    session: {
+      target: { kind: "devContainer", folder: "/Users/me/app", config: "" },
+      root: "/workspaces/app",
+      host: "app",
+      os: "linux",
+      commands: [],
+    },
+    lost: null,
+    takenOver: false,
+    reconnecting: false,
+  });
+
+  listeners.get("remoteConnectionLost")!({
+    host: "app",
+    takenOver: false,
+    oomMessage: "The dev container ran out of its 4 GB memory limit.",
+    oomConfigPath: "/Users/me/app/.devcontainer/devcontainer.json",
+  });
+  await settle();
+
+  expect(waits).toEqual([]);
+  expect(reconnectRemote).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledWith(
+    expect.objectContaining({
+      level: "error",
+      title: "Dev container ran out of memory",
+      body: "The dev container ran out of its 4 GB memory limit.",
+      actions: expect.arrayContaining([
+        expect.objectContaining({ label: "Open Configuration" }),
+        expect.objectContaining({ label: "Open Services" }),
+        expect.objectContaining({ label: "Reconnect" }),
+      ]),
+    }),
+  );
 });

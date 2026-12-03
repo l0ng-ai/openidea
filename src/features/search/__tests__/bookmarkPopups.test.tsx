@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  act(() => useBookmarkPopups.setState({ chooser: null, list: false, editing: null }));
+  act(() => useBookmarkPopups.setState({ chooser: null, list: false, editing: null, naming: null }));
 });
 
 const set = (items: Bookmark[]) => act(() => updateBookmarks(() => items));
@@ -60,14 +60,96 @@ describe("Bookmarks popup", () => {
     act(() => useBookmarkPopups.setState({ list: true }));
     const list = screen.getByRole("listbox", { name: "Bookmarks" });
     expect(screen.getByText("five")).toBeInTheDocument();
+    // The list header is selected first; ArrowDown skips the file section.
+    fireEvent.keyDown(list, { key: "ArrowDown" });
     fireEvent.keyDown(list, { key: "Delete" });
     expect(useBookmarks.getState().items.map((b) => b.line)).toEqual([5, 0]);
     fireEvent.keyDown(list, { key: "F2" });
     expect(useBookmarkPopups.getState().editing).toEqual({ path: "/p/a", line: 5 });
+    expect(screen.getByText("Description:")).toBeInTheDocument();
     const input = screen.getByLabelText("Description");
+    expect(input.closest("form")).toBeInTheDocument();
     fireEvent.change(input, { target: { value: "main" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(useBookmarks.getState().items[0]!.description).toBe("main");
+  });
+
+  it("selects list headers and skips non-selectable file rows", () => {
+    set([
+      { path: "/p/a", line: 0, text: "one", created: 1 },
+      { path: "/p/b", line: 0, text: "two", created: 2 },
+    ]);
+    render(<BookmarkPopupsOverlay />);
+    act(() => useBookmarkPopups.setState({ list: true }));
+    const list = screen.getByRole("listbox", { name: "Bookmarks" });
+    const options = () => screen.getAllByRole("option");
+    expect(options()).toHaveLength(3);
+    expect(options()[0]).toHaveTextContent("p");
+    expect(options()[0]).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(options()[1]).toHaveTextContent("one");
+    expect(options()[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(options()[2]).toHaveTextContent("two");
+    expect(options()[2]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(options()[1]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(list, { key: "ArrowUp" });
+    expect(options()[0]).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("cancels F2 list renaming without changing the selected list", () => {
+    set([{ path: "/p/a", line: 0, text: "one", created: 1 }]);
+    render(<BookmarkPopupsOverlay />);
+    act(() => useBookmarkPopups.setState({ list: true }));
+    fireEvent.keyDown(screen.getByRole("listbox", { name: "Bookmarks" }), { key: "F2" });
+    expect(useBookmarkPopups.getState().naming).toEqual({ listId: "default" });
+    const input = screen.getByLabelText("List name");
+    expect(input).toHaveValue("p");
+    fireEvent.change(input, { target: { value: "Discarded" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(useBookmarkPopups.getState().naming).toBeNull();
+    expect(useBookmarks.getState().lists).toEqual([{ id: "default", name: "p" }]);
+    expect(screen.getByRole("option", { name: "p", selected: true })).toBeInTheDocument();
+  });
+
+  it("renames a selected list header with F2 using its structural list id", () => {
+    act(() =>
+      updateBookmarkData((d) => ({
+        ...d,
+        lists: [...d.lists, { id: "list2", name: "Review" }],
+        items: [
+          { path: "/p/a", line: 0, text: "one", created: 1, list: "default" },
+          { path: "/p/b", line: 0, text: "two", created: 2, list: "list2" },
+        ],
+      })),
+    );
+    const { items, lists } = useBookmarks.getState();
+    expect(bookmarkRows(items, [], lists).filter((r) => r.kind === "list")).toEqual([
+      { kind: "list", key: "l:default", listId: "default", name: "p" },
+      { kind: "list", key: "l:list2", listId: "list2", name: "Review" },
+    ]);
+    render(<BookmarkPopupsOverlay />);
+    act(() => useBookmarkPopups.setState({ list: true }));
+    const review = screen.getByRole("option", { name: "Review" });
+    fireEvent.mouseDown(review, { button: 0 });
+    expect(review).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(screen.getByRole("listbox", { name: "Bookmarks" }), { key: "F2" });
+    expect(useBookmarkPopups.getState().naming).toEqual({ listId: "list2" });
+    const input = screen.getByLabelText("List name");
+    expect(input).toHaveValue("Review");
+    fireEvent.change(input, { target: { value: "  Approved  " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(useBookmarkPopups.getState().naming).toBeNull();
+    expect(useBookmarks.getState().lists).toEqual([
+      { id: "default", name: "p" },
+      { id: "list2", name: "Approved" },
+    ]);
+    expect(useBookmarks.getState().items.find((b) => b.path === "/p/b")?.list).toBe("list2");
+    expect(screen.getByRole("option", { name: "Approved", selected: true })).toBeInTheDocument();
   });
 });
 
@@ -104,7 +186,9 @@ describe("Bookmarks popup with file and folder bookmarks", () => {
     render(<BookmarkPopupsOverlay />);
     act(() => useBookmarkPopups.setState({ list: true }));
     expect(screen.getByText("Review")).toBeInTheDocument();
-    // The folder is the first selectable row: Enter selects it in the project view.
+    expect(screen.getByRole("option", { name: "p", selected: true })).toBeInTheDocument();
+    // The list header is selected first; ArrowDown selects the folder.
+    fireEvent.keyDown(screen.getByRole("listbox", { name: "Bookmarks" }), { key: "ArrowDown" });
     vi.useFakeTimers();
     fireEvent.keyDown(screen.getByRole("listbox", { name: "Bookmarks" }), { key: "Enter" });
     vi.runAllTimers();
@@ -141,6 +225,29 @@ describe("bookmark gutter", () => {
     });
     await act(() => new Promise((r) => setTimeout(r, 0)));
     expect(view.dom.querySelector(".cm-openidea-bookmarkMnemonic")?.textContent).toBe("Q");
+    view.destroy();
+  });
+
+  it("renders an IntelliJ-style bookmark and shows its label in the hover tooltip", () => {
+    set([
+      { path: "/p/a", line: 0, text: "const answer = 42;", created: 1 },
+      { path: "/p/a", line: 1, text: "return answer;", created: 2, mnemonic: "Q", description: "Main result" },
+      { path: "/p/a", line: 2, text: "", created: 3 },
+    ]);
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: "const answer = 42;\nreturn answer;\n\nlast",
+        extensions: bookmarkGutter("/p/a", () => {}),
+      }),
+    });
+
+    const icon = view.dom.querySelector(".cm-openidea-bookmark");
+    expect(icon?.tagName.toLowerCase()).toBe("svg");
+    expect(icon?.getAttribute("width")).toBe("13");
+    expect(view.dom.querySelector(".cm-openidea-bookmarkMarker")?.getAttribute("title")).toBe("const answer = 42;");
+    expect(view.dom.querySelector(".cm-openidea-bookmarkMnemonic")?.getAttribute("title")).toBe("Main result");
+    expect(view.dom.querySelectorAll("[title='(empty line)']")).toHaveLength(1);
     view.destroy();
   });
 });

@@ -12,6 +12,17 @@ def tc = { String s ->
         .replace('[', '|[').replace(']', '|]')
 }
 
+// `name='method(Type)[1]' className='a.B'`; an invocation of a parameterized, repeated or dynamic
+// test (its parent is the method, not the class) adds `invocation='[1] a'`, its display name.
+def id = { TestDescriptor test ->
+    def own = "name='${tc(test.name)}' className='${tc(test.className)}'"
+    def parent = test.parent
+    if (parent == null || parent.className != test.className || parent.name == test.className) return own
+    // `getDisplayName` is Gradle 4.10+.
+    def shown = test.hasProperty('displayName') ? test.displayName : test.name
+    "${own} invocation='${tc(shown)}'"
+}
+
 allprojects {
     each(tasks.withType(Test)) { Test task ->
         task.outputs.upToDateWhen { false }
@@ -21,29 +32,29 @@ allprojects {
             void afterSuite(TestDescriptor suite, TestResult result) {}
 
             void beforeTest(TestDescriptor test) {
-                println "##teamcity[testStarted name='${tc(test.name)}' className='${tc(test.className)}']"
+                println "##teamcity[testStarted ${id(test)}]"
             }
 
             void afterTest(TestDescriptor test, TestResult result) {
-                def id = "name='${tc(test.name)}' className='${tc(test.className)}'"
+                def own = id(test)
                 def type = result.resultType.toString()
                 if (type == 'FAILURE') {
                     def error = result.exception
                     def trace = new StringWriter()
                     error?.printStackTrace(new PrintWriter(trace))
-                    println "##teamcity[testFailed ${id} message='${tc(error?.toString())}' details='${tc(trace.toString())}']"
+                    println "##teamcity[testFailed ${own} message='${tc(error?.toString())}' details='${tc(trace.toString())}']"
                 } else if (type == 'SKIPPED') {
-                    println "##teamcity[testIgnored ${id}]"
+                    println "##teamcity[testIgnored ${own}]"
                 }
-                println "##teamcity[testFinished ${id} duration='${result.endTime - result.startTime}']"
+                println "##teamcity[testFinished ${own} duration='${result.endTime - result.startTime}']"
             }
         })
         task.addTestOutputListener(new TestOutputListener() {
             void onOutput(TestDescriptor test, TestOutputEvent output) {
                 if (test.className == null) return
                 // A class's own output (`@BeforeAll`, `@AfterAll`) carries no test name.
-                def name = test.composite ? '' : " name='${tc(test.name)}'"
-                println "##teamcity[testStdOut${name} className='${tc(test.className)}' out='${tc(output.message)}']"
+                def own = test.composite ? "className='${tc(test.className)}'" : id(test)
+                println "##teamcity[testStdOut ${own} out='${tc(output.message)}']"
             }
         })
     }

@@ -3,7 +3,7 @@
  * filters), an optional code preview and "Open in Find Window", which moves
  * the found usages to the Find Usages tool window.
  */
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
@@ -55,6 +55,30 @@ export function setUsagesPopupPreview(preview: boolean) {
   }
 }
 
+const SIZE_KEY = "openidea.usages.popupSize.v1";
+const MIN_WIDTH = 360;
+const MIN_HEIGHT = 160;
+
+/** The size the popup was last resized to, if any (IDEA remembers Show Usages' size). */
+function loadUsagesPopupSize(): { w: number; h: number } | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
+    return typeof saved?.w === "number" && typeof saved.h === "number" && Number.isFinite(saved.w + saved.h)
+      ? { w: Math.max(MIN_WIDTH, saved.w), h: Math.max(MIN_HEIGHT, saved.h) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveUsagesPopupSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // storage unavailable: the size lasts while the popup is open
+  }
+}
+
 /** Usages whose file name or line text contains the typed text (case-insensitive). */
 export function filterUsages(items: readonly Usage[], filter: string): Usage[] {
   const q = filter.trim().toLowerCase();
@@ -87,6 +111,7 @@ function UsagesPopupInner() {
   const preview = useUsagesPopupPreview((s) => s.preview);
   const rowHeight = useRowHeight(ROW);
   const all = useMemo<Usage[]>(() => groups.flatMap((g) => g.usages), [groups]);
+  const filePaths = useMemo(() => [...new Set(groups.map((group) => group.path))], [groups]);
   const directories = useMemo(
     () =>
       disambiguateTitles(
@@ -95,6 +120,24 @@ function UsagesPopupInner() {
       ),
     [groups],
   );
+  const content = useRef<HTMLDivElement>(null);
+  const fileSizer = useRef<HTMLDivElement>(null);
+  // Measure all filenames: virtualized rows and speed search must keep the columns aligned.
+  useLayoutEffect(() => {
+    const host = content.current;
+    const sizer = fileSizer.current;
+    if (!host || !sizer) return;
+    const measure = () => {
+      host.style.setProperty("--usages-file-width", `${Math.ceil(sizer.getBoundingClientRect().width)}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(sizer);
+    return () => {
+      observer.disconnect();
+      host.style.removeProperty("--usages-file-width");
+    };
+  }, [filePaths, directories]);
   const [filter, setFilter] = useState("");
   const accessOptions = useUsageAccessOptions();
   const items = useMemo(
@@ -102,6 +145,7 @@ function UsagesPopupInner() {
     [all, filter, accessOptions],
   );
   const [active, setActive] = useState(0);
+  const [initialSize] = useState(loadUsagesPopupSize);
   const current = Math.min(active, items.length - 1);
   const total = usageCount(groups);
   const rowCount = Math.max(1, Math.min(14, items.length));
@@ -157,8 +201,21 @@ function UsagesPopupInner() {
 
   const keys = shortcutLabel("find.usages");
   return (
-    <Popup open anchor={anchor} onClose={close} aria-label="Usages" className={styles.popup}>
+    <Popup
+      open
+      anchor={anchor}
+      onClose={close}
+      aria-label="Usages"
+      className={styles.popup}
+      draggable
+      resizable="both"
+      minWidth={MIN_WIDTH}
+      minHeight={MIN_HEIGHT}
+      initialSize={initialSize}
+      onResized={saveUsagesPopupSize}
+    >
       <div
+        ref={content}
         className={styles.focus}
         tabIndex={0}
         data-autofocus
@@ -168,7 +225,7 @@ function UsagesPopupInner() {
         data-scope={scope ?? undefined}
         onKeyDown={onKeyDown}
       >
-        <div className={styles.header}>
+        <div className={styles.header} data-popup-drag>
           <span className={styles.title}>
             <span className={styles.titleLabel}>{symbol ? tx`Usages of ${symbol}` : tx("Usages")}</span>{" "}
             <span className={styles.count}>
@@ -219,9 +276,22 @@ function UsagesPopupInner() {
             {note}
           </div>
         )}
+        <div ref={fileSizer} className={styles.fileSizer} aria-hidden="true">
+          {filePaths.map((path) => (
+            <span key={path} className={clsx(styles.file, styles.fileMeasure)}>
+              <span className={styles.fileName}>{basename(path)}</span>
+              {directories.has(path) && <span className={styles.directory}>{directories.get(path)}</span>}
+            </span>
+          ))}
+        </div>
         <div
           className={styles.body}
-          style={{ height: rowCount * rowHeight, minHeight: `min(${Math.min(rowCount, 3) * rowHeight}px, 18vh)` }}
+          style={
+            {
+              "--usages-height": `${rowCount * rowHeight}px`,
+              "--usages-min-height": `min(${Math.min(rowCount, 3) * rowHeight}px, 18vh)`,
+            } as CSSProperties
+          }
         >
           <List
             items={items}
@@ -237,7 +307,11 @@ function UsagesPopupInner() {
             onActivate={pick}
             empty={
               <div className={styles.empty}>
-                {filter ? tx`Nothing matches '${filter}'` : tx("No usages match the access filters")}
+                {filter
+                  ? tx`Nothing matches '${filter}'`
+                  : loading && !total
+                    ? tx("Searching for usages…")
+                    : tx("No usages match the access filters")}
               </div>
             }
             renderItem={(u) => (

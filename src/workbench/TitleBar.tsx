@@ -37,6 +37,7 @@ import { windowDragRegion } from "./window-drag";
 import { useToolbarCenter } from "./toolbarCenter";
 import { useProjectGradientAnchor } from "./projectGradient";
 import { useToolbarLabelWidth } from "./toolbarLabelWidth";
+import { useGitEnabled } from "@/platform/gitEnabled";
 
 export function orderTitleItems(items: Iterable<TitleItemContribution>) {
   const all = [...items];
@@ -109,6 +110,7 @@ const VCS_FALLBACK_ACTIONS = ["vcs.createRepository", "vcs.clone", "vcs.localHis
 
 /** "Version Control ▾" shown while no VCS widget is contributed (project without a repository). */
 function VcsFallback() {
+  const gitOn = useGitEnabled();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -116,7 +118,8 @@ function VcsFallback() {
     () => VCS_FALLBACK_ACTIONS.filter((id) => actions.has(id)).map((action) => ({ kind: "action", action })),
     [actions],
   );
-  if (!items.length) return null;
+  // Git integration off: no Version Control widget at all (Local History stays in Find Action).
+  if (!gitOn || !items.length) return null;
   return (
     <>
       <BarButton
@@ -168,8 +171,8 @@ export function customizeToolbarItems(
 }
 
 /**
- * IDEA's main toolbar gear: Run Anything, Settings, Plugins, quick switches, toolbar customization, updates.
- * With `preview`, a theme under the pointer shows as in Quick Switch.
+ * IDEA's main toolbar gear: Run Anything, Project Structure, Settings, Plugins, quick switches,
+ * toolbar customization, updates. With `preview`, a theme under the pointer shows as in Quick Switch.
  */
 export function gearMenuItems(
   themeId: string,
@@ -182,6 +185,7 @@ export function gearMenuItems(
   return [
     { kind: "action", action: "runAnything.show" },
     { kind: "separator" },
+    { kind: "action", action: "file.projectStructure" },
     { kind: "action", action: "file.settings" },
     { kind: "action", action: "plugins.settings" },
     { kind: "separator" },
@@ -305,7 +309,8 @@ function CompactTitle({ title }: { title?: string }) {
 /**
  * 40px main toolbar. macOS: native traffic lights overlay its left edge.
  * Windows and Linux: the window is frameless, so the bar carries IDEA's main menu (☰) and
- * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only.
+ * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
+ * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
  * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
@@ -315,6 +320,7 @@ export function TitleBar({
   bare = false,
   compact = false,
   dialog = false,
+  maximize = false,
   lightEdit = false,
   title,
 }: {
@@ -322,6 +328,8 @@ export function TitleBar({
   bare?: boolean;
   compact?: boolean;
   dialog?: boolean;
+  /** A dialog window that can maximize (the diff window): its caption row gains the maximize button. */
+  maximize?: boolean;
   lightEdit?: boolean;
   title?: string;
 }) {
@@ -375,7 +383,7 @@ export function TitleBar({
         showContextMenu(e, menu);
       }}
     >
-      {frameless && <WindowControls side="left" dialog={dialog} />}
+      {frameless && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
       {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
@@ -408,7 +416,7 @@ export function TitleBar({
           )}
         </>
       )}
-      {frameless && <WindowControls side="right" dialog={dialog} />}
+      {frameless && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
     </header>
   );
   if (!menuRow) return header;

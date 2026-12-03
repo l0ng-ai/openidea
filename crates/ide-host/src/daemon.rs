@@ -398,6 +398,7 @@ pub async fn serve(
     };
 
     let shutdown = CancellationToken::new();
+    host.automations.start(&host);
     let idle_policy = RemoteIdlePolicy { override_seconds: idle_override() };
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
     let mut idle = None;
@@ -406,8 +407,14 @@ pub async fn serve(
 
     let result = loop {
         tokio::select! {
-            _ = shutdown.cancelled() => break Ok(()),
-            _ = terminate.recv() => break Ok(()),
+            _ = shutdown.cancelled() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendStop);
+                break Ok(());
+            }
+            _ = terminate.recv() => {
+                host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
+                break Ok(());
+            }
             _ = async {
                 match &active {
                     Some(peer) => { peer.closed().await; }
@@ -445,6 +452,7 @@ pub async fn serve(
                     if busy {
                         let _ = stream.write_u8(BUSY).await;
                     } else if stream.write_u8(RETIRING).await.is_ok() {
+                        host.set_agent_shutdown_reason(ide_agent::AgentShutdownReason::BackendUpgrade);
                         retiring = Some(stream);
                         break Ok(());
                     }
@@ -534,6 +542,7 @@ fn has_live_work(host: &Host) -> bool {
     !host.terminals.list().is_empty()
         || host.processes.has_live_runs()
         || !host.debugger.sessions(None).is_empty()
+        || host.automations.keeps_remote_daemon_alive(host)
         || host
             .projects()
             .iter()

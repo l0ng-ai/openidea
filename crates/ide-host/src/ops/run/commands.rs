@@ -22,6 +22,25 @@ pub async fn run_dotnet_resolve(host: &Host, window: &str, config: RunConfig, de
     Ok(config)
 }
 
+/// The tests of an `xcodebuild test` result bundle, as `xcresulttool` reports them (JSON).
+#[command(trust = trusted)]
+pub async fn run_xcode_test_results(host: &Host, window: &str, bundle: std::path::PathBuf) -> IdeResult<String> {
+    host.require_trust(window)?;
+    if bundle.extension().is_none_or(|e| e != "xcresult") {
+        return Err(IdeError::invalid("Not an Xcode result bundle"));
+    }
+    let mut cmd = tokio::process::Command::new("xcrun");
+    // The project's Xcode reads the bundle its `xcodebuild` wrote.
+    cmd.current_dir(&host.project(window)?.root);
+    cmd.args(["xcresulttool", "get", "test-results", "tests", "--compact", "--path"]).arg(&bundle);
+    ide_core::process::prepare(cmd.as_std_mut());
+    let out = cmd.output().await?;
+    if !out.status.success() {
+        return Err(IdeError::internal(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
+    }
+    String::from_utf8(out.stdout).map_err(|e| IdeError::internal(e.to_string()))
+}
+
 fn application_cache(project: &crate::project::Project, id: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -234,8 +253,11 @@ fn project_web_artifacts(ps: &ide_core::settings::ProjectStructureSettings) -> V
         .collect()
 }
 
-/// Compiles the project and packs the Project Structure artifact `name` as the WAR Tomcat
-/// deploys, recorded in `base` like a build tool's archive.
+/// Compiles the project and builds the Project Structure artifact `name` for Tomcat to
+/// deploy, recording its output path in `base` like a build tool's archive.
+/// The artifact lives outside `base` (at `artifact_file`), so `tomcat::prepare` recreating
+/// the runtime directory does not delete what was just built.
+#[allow(clippy::too_many_arguments)]
 fn build_project_war(
     root: &std::path::Path,
     settings: &ide_core::settings::Settings,
@@ -243,6 +265,11 @@ fn build_project_war(
     name: &str,
     base: &std::path::Path,
     cache: &std::path::Path,
+    service: &ide_build::jbuild::JavaBuildService,
+    data_dir: &std::path::Path,
+    sink: Option<&ide_core::SharedSink>,
+    cancel: &ide_core::CancellationToken,
+    on_event: &(dyn Fn(ide_build::compile::BuildEvent) + Sync),
 ) -> IdeResult<()> {
     use ide_build::compile;
     let (ps, roots, jdk) = crate::ops::build::structure_inputs(root, settings, detected);
@@ -251,21 +278,58 @@ fn build_project_war(
         .iter()
         .find(|a| a.name == name)
         .ok_or_else(|| IdeError::invalid(format!("No artifact named {name} in Project Structure › Artifacts")))?;
-    let war = base.join("artifact").join(format!(
-        "{}.war",
-        name.split(':').next().unwrap_or(name).replace(|c: char| !c.is_alphanumeric() && c != '-', "_")
-    ));
-    let plan = compile::structure_war_plan(
-        root,
-        &ps,
-        &roots,
-        jdk.as_ref(),
-        &settings.languages.java.language_level,
-        artifact,
-        &war,
-        cache,
-    )?;
-    let result = compile::run(root, &plan, &ide_core::CancellationToken::new(), &|_| {})?;
+    let target = compile::artifact_file(root, artifact);
+    let result = if let (Some(jdk), Some(jar)) = (jdk.as_ref(), ide_sdk::java::java_build_jar(data_dir)) {
+        let ctx = compile::StructureBuildContext {
+            root,
+            ps: &ps,
+            roots: &roots,
+            jdk,
+            language_level: &settings.languages.java.language_level,
+            cache,
+            jar: &jar,
+            service,
+        };
+        match compile::structure_build_war(&ctx, artifact, None, cancel, on_event) {
+            Ok(result) => result,
+            Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled => return Err(e),
+            Err(e) => {
+                tracing::warn!("Incremental Project Structure build failed, falling back to javac: {}", e.message);
+                let plan = compile::structure_war_plan(
+                    root,
+                    &ps,
+                    &roots,
+                    Some(jdk),
+                    &settings.languages.java.language_level,
+                    artifact,
+                    None,
+                    cache,
+                )?;
+                compile::run(root, &plan, cancel, on_event)?
+            }
+        }
+    } else {
+        let plan = compile::structure_war_plan(
+            root,
+            &ps,
+            &roots,
+            jdk.as_ref(),
+            &settings.languages.java.language_level,
+            artifact,
+            None,
+            cache,
+        )?;
+        compile::run(root, &plan, cancel, on_event)?
+    };
+    if let Some(sink) = sink {
+        for (path, items) in compile::diagnostics(&result.messages) {
+            sink.emit(ide_core::IdeEvent::Diagnostics {
+                path: path.into(),
+                source: compile::DIAGNOSTICS_SOURCE.into(),
+                items,
+            });
+        }
+    }
     if !result.success {
         let first = result.messages.iter().find(|m| m.severity == ide_core::Severity::Error);
         let text = match first {
@@ -281,7 +345,7 @@ fn build_project_war(
     }
     std::fs::create_dir_all(base)?;
     std::fs::write(base.join("artifact-id.txt"), format!("{PROJECT_ARTIFACT}{name}"))?;
-    std::fs::write(base.join("artifact-path.txt"), war.to_string_lossy().as_bytes())?;
+    std::fs::write(base.join("artifact-path.txt"), target.to_string_lossy().as_bytes())?;
     Ok(())
 }
 
@@ -306,34 +370,77 @@ pub async fn run_tomcat_artifacts(host: &Host, window: &str) -> IdeResult<Vec<id
 }
 
 #[command(trust = trusted)]
-pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> IdeResult<Option<RunConfig>> {
+pub async fn run_tomcat_build(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    request: ide_core::RequestId,
+    on_event: crate::ops::Channel<ide_build::compile::BuildEvent>,
+    force_full: Option<bool>,
+) -> IdeResult<Option<RunConfig>> {
     host.require_trust(window)?;
     if config.extras.params.get("deployment").is_some_and(|v| v != "artifact") {
         return Ok(None);
     }
+    let token = host.begin_project_request(window, request);
+    let result = run_tomcat_build_inner(host, window, config, force_full.unwrap_or(false), &token, on_event).await;
+    host.end_request(request);
+    result
+}
+
+async fn run_tomcat_build_inner(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    force_full: bool,
+    token: &ide_core::CancellationToken,
+    on_event: crate::ops::Channel<ide_build::compile::BuildEvent>,
+) -> IdeResult<Option<RunConfig>> {
     let project = host.project(window)?;
+    let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
+    let token = token.clone();
     tokio::task::spawn_blocking(move || {
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &project.settings.effective());
-        let artifacts = ide_build::web::artifacts(&project.root, &model);
+        let events = |event| {
+            let _ = on_event.send(event);
+        };
+        let settings = project.settings.effective();
+        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let mut artifacts = ide_build::web::artifacts(&project.root, &model);
+        if model.maven.is_none() && model.gradle.is_empty() {
+            let detected = project.detected_roots.read().clone();
+            let (ps, _, _) = crate::ops::build::structure_inputs(&project.root, &settings, &detected);
+            artifacts.extend(project_web_artifacts(&ps));
+        }
         let id = config
             .extras
             .params
             .get("artifact")
             .filter(|s| !s.is_empty())
-            .or_else(|| artifacts.first().map(|a| &a.id))
+            .cloned()
+            .or_else(|| artifacts.first().map(|a| a.id.clone()))
             .ok_or_else(|| IdeError::invalid("Choose a WAR artifact"))?;
         // One deployment of the config (`ide_run::tomcat::deployment_configs`); its build records go to its own directory.
         let base = ide_run::tomcat::effective_base_dir(&project.root, &project.cache_dir, &config)?;
         let base = ide_run::tomcat::state_dir(&base, &config);
         if let Some(name) = id.strip_prefix(PROJECT_ARTIFACT) {
-            let settings = project.settings.effective();
             let detected = project.detected_roots.read().clone();
-            build_project_war(&project.root, &settings, &detected, name, &base, &project.build_cache_dir())?;
+            build_project_war(
+                &project.root,
+                &settings,
+                &detected,
+                name,
+                &base,
+                &project.build_cache_dir(),
+                &service,
+                &data_dir,
+                Some(&project.sink),
+                &token,
+                &events,
+            )?;
             return Ok(None);
         }
-        // "Build before launch" is skipped when the built WAR is already newer than the
-        // sources of every module in the build, so a repeated run does not rebuild (IDEA's
-        // up-to-date check) but a change in a dependency module does.
+        // "Build before launch" is skipped when the built WAR is already newer than
+        // the sources of every module in the build.
         let modules: Vec<std::path::PathBuf> = model
             .maven
             .iter()
@@ -341,10 +448,10 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
             .chain(model.gradle.iter().flat_map(|g| g.projects.iter().map(|p| p.dir.as_str())))
             .map(std::path::PathBuf::from)
             .collect();
-        if ide_run::tomcat::artifact_is_current(&project.root, &base, &config, &modules) {
+        if !force_full && ide_run::tomcat::artifact_is_current(&project.root, &base, &config, &modules) {
             return Ok(None);
         }
-        let mut plan = ide_build::web::build(&project.root, &model, id, &base)?;
+        let mut plan = ide_build::web::build(&project.root, &model, &id, &base)?;
         plan.env.extend(config.env.clone());
         let mut build = RunConfig {
             id: match config.extras.params.get("deploymentIndex") {
@@ -367,11 +474,7 @@ pub async fn run_tomcat_build(host: &Host, window: &str, config: RunConfig) -> I
                 ..Default::default()
             },
         };
-        plan.resolve_project(
-            &project.root,
-            &ide_run::resolved_env(&project.root, &build)?,
-            &ide_core::CancellationToken::new(),
-        )?;
+        plan.resolve_project(&project.root, &ide_run::resolved_env(&project.root, &build)?, &token)?;
         build.args = plan.args;
         Ok(Some(build))
     })
@@ -426,11 +529,70 @@ pub async fn run_tomcat_sync(
     .map_err(|e| IdeError::internal(e.to_string()))?
 }
 
+#[command(trust = trusted)]
+pub async fn run_tomcat_log(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    log_kind: String,
+    current_file: Option<String>,
+    offset: u64,
+) -> IdeResult<ide_run::tomcat::TomcatLogChunk> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    tokio::task::spawn_blocking(move || {
+        ide_run::tomcat::read_log(
+            &project.root,
+            &project.cache_dir,
+            &config,
+            &log_kind,
+            current_file.as_deref(),
+            offset,
+        )
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+#[command(trust = trusted)]
+pub async fn run_tomcat_deployments(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+) -> IdeResult<Vec<ide_run::tomcat::TomcatDeploymentInfo>> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    tokio::task::spawn_blocking(move || ide_run::tomcat::deployment_info(&project.root, &project.cache_dir, &config))
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+#[command(trust = trusted)]
+pub async fn run_tomcat_deployment_action(
+    host: &Host,
+    window: &str,
+    config: RunConfig,
+    deployment_index: u32,
+    action: String,
+) -> IdeResult<ide_run::tomcat::TomcatDeploymentInfo> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    if !host.processes.list().iter().any(|r| r.running && r.config_id == config.id) {
+        return Err(IdeError::invalid("Start this Tomcat configuration before updating it"));
+    }
+    tokio::task::spawn_blocking(move || {
+        ide_run::tomcat::deployment_action(&project.root, &project.cache_dir, &config, deployment_index, &action)
+    })
+    .await
+    .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
 ide_command::domain!(
     run_commands:
     run_application_build,
     run_application_publish,
     run_dotnet_resolve,
+    run_xcode_test_results,
     run_env_files,
     run_gradle_init_script,
     run_gradle_jvm_args_script,
@@ -442,8 +604,187 @@ ide_command::domain!(
     run_test_reports,
     run_tomcat_artifacts,
     run_tomcat_build,
+    run_tomcat_deployment_action,
+    run_tomcat_deployments,
     run_tomcat_home,
     run_tomcat_installations,
+    run_tomcat_log,
     run_tomcat_sync,
     run_tomcat_update,
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ide_core::settings::{ArtifactConfig, ArtifactKind, FacetConfig, Settings};
+    use std::io::Write;
+
+    fn fake_tomcat(home: &std::path::Path) {
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::create_dir_all(home.join("conf")).unwrap();
+        std::fs::create_dir_all(home.join("lib")).unwrap();
+        std::fs::write(home.join("bin/catalina.sh"), "").unwrap();
+        std::fs::write(home.join("bin/catalina.bat"), "").unwrap();
+        let server = "<Server port='8005'><Service><Connector port='8080'/><Engine name='Catalina'><Host name='localhost'/></Engine></Service></Server>";
+        std::fs::write(home.join("conf/server.xml"), server).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(home.join("lib/catalina.jar")).unwrap());
+        zip.start_file("org/apache/catalina/util/ServerInfo.properties", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(b"server.info=Apache Tomcat/10.1").unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn project_structure_war_and_exploded_artifacts_survive_tomcat_prepare() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let cache = root.parent().unwrap().join("cache");
+        let tomcat_home = root.parent().unwrap().join("tomcat-home");
+        fake_tomcat(&tomcat_home);
+
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/index.jsp"), "<h1>ok</h1>").unwrap();
+
+        let mut settings = Settings::default();
+        settings.project_structure.facets.push(FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            web_root: "WebRoot".into(),
+        });
+        settings.project_structure.artifacts.push(ArtifactConfig {
+            name: "EJSH:war exploded".into(),
+            kind: ArtifactKind::WarExploded,
+            module: ".".into(),
+            output_directory: "out/artifacts/EJSH_war_exploded".into(),
+            ..Default::default()
+        });
+        settings.project_structure.artifacts.push(ArtifactConfig {
+            name: "EJSH:war".into(),
+            kind: ArtifactKind::War,
+            module: ".".into(),
+            output_directory: "out/artifacts/EJSH_war".into(),
+            ..Default::default()
+        });
+
+        for (artifact_name, expect_exploded_dir) in [("EJSH:war exploded", true), ("EJSH:war", false)] {
+            let mut config = RunConfig {
+                id: format!("tomcat-{artifact_name}"),
+                name: "Tomcat".into(),
+                kind: "tomcat".into(),
+                command: "catalina".into(),
+                args: vec![],
+                cwd: None,
+                env: Default::default(),
+                detected: false,
+                is_test: false,
+                debug_adapter: None,
+                allow_parallel: false,
+                extras: Default::default(),
+            };
+            config.extras.params.insert("tomcatHome".into(), tomcat_home.to_string_lossy().into_owned());
+            config.extras.params.insert("deployment".into(), "artifact".into());
+            config.extras.params.insert("artifact".into(), format!("{PROJECT_ARTIFACT}{artifact_name}"));
+            config.extras.params.insert("artifactName".into(), "EJSH".into());
+            config.extras.params.insert("httpPort".into(), "8080".into());
+
+            let base = ide_run::tomcat::effective_base_dir(&root, &cache, &config).unwrap();
+            let state = ide_run::tomcat::state_dir(&base, &config);
+            let service = ide_build::jbuild::JavaBuildService::default();
+            build_project_war(
+                &root,
+                &settings,
+                &[],
+                artifact_name,
+                &state,
+                &cache.join("build"),
+                &service,
+                &cache.join("data"),
+                None,
+                &ide_core::CancellationToken::new(),
+                &|_| {},
+            )
+            .unwrap();
+
+            // `prepare` deletes and recreates `base`; the built artifact must remain intact.
+            ide_run::tomcat::prepare(&root, &cache, &mut config).unwrap();
+            let catalina_base = std::path::PathBuf::from(&config.env["CATALINA_BASE"]);
+            let ctx = std::fs::read_to_string(catalina_base.join("conf/Catalina/localhost/EJSH.xml")).unwrap();
+            if expect_exploded_dir {
+                let expected = root.join("out/artifacts/EJSH_war_exploded");
+                assert!(expected.join("WEB-INF/web.xml").is_file());
+                assert!(ctx.contains(expected.to_string_lossy().as_ref()), "{ctx}");
+            } else {
+                assert!(root.join("out/artifacts/EJSH_war/EJSH.war").is_file());
+                assert!(catalina_base.join("deployment/WEB-INF/web.xml").is_file());
+                assert!(ctx.contains("deployment"), "{ctx}");
+            }
+        }
+    }
+
+    #[test]
+    fn build_project_war_streams_build_events_and_honors_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let cache = root.parent().unwrap().join("cache");
+        std::fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
+        std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
+        std::fs::write(root.join("WebRoot/index.jsp"), "<h1>ok</h1>").unwrap();
+
+        let mut settings = Settings::default();
+        settings.project_structure.facets.push(FacetConfig {
+            kind: "web".into(),
+            module: ".".into(),
+            descriptor: "WebRoot/WEB-INF/web.xml".into(),
+            web_root: "WebRoot".into(),
+        });
+        settings.project_structure.artifacts.push(ArtifactConfig {
+            name: "EJSH:war exploded".into(),
+            kind: ArtifactKind::WarExploded,
+            module: ".".into(),
+            output_directory: "out/artifacts/EJSH_war_exploded".into(),
+            ..Default::default()
+        });
+
+        let state = cache.join("tomcat/state");
+        let service = ide_build::jbuild::JavaBuildService::default();
+        let events = std::sync::Mutex::new(Vec::new());
+        build_project_war(
+            &root,
+            &settings,
+            &[],
+            "EJSH:war exploded",
+            &state,
+            &cache.join("build"),
+            &service,
+            &cache.join("data"),
+            None,
+            &ide_core::CancellationToken::new(),
+            &|e| events.lock().unwrap().push(e),
+        )
+        .unwrap();
+        let streamed = events.into_inner().unwrap();
+        assert!(streamed.iter().any(|e| matches!(e, ide_build::compile::BuildEvent::Started { .. })));
+        assert!(streamed.iter().any(|e| matches!(e, ide_build::compile::BuildEvent::Step { .. })));
+        assert!(streamed.iter().any(|e| matches!(e, ide_build::compile::BuildEvent::Progress { .. })));
+
+        let cancelled = ide_core::CancellationToken::new();
+        cancelled.cancel();
+        let err = build_project_war(
+            &root,
+            &settings,
+            &[],
+            "EJSH:war exploded",
+            &state,
+            &cache.join("build"),
+            &service,
+            &cache.join("data"),
+            None,
+            &cancelled,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    }
+}

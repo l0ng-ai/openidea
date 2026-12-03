@@ -14,6 +14,8 @@ import { pluginLanguageVisuals } from "./languageVisuals";
  *
  * Editor contribution `plugins.lineMarkers`: gutter icons from plugin
  * `line-markers` providers (`lineMarkerGutter.ts`).
+ * Editor contribution `plugins.syntaxDecorations`: theme-token foreground marks
+ * from `syntax-decorations` providers (`syntaxDecorations.ts`).
  */
 import { registerEditorContribution } from "@/editor/api";
 import { executeAction, registerActions } from "@/platform/actions";
@@ -27,12 +29,21 @@ import { syncPluginExecutors } from "./executors";
 import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
 import { startWorkspaceContains } from "./workspaceContains";
 import { startPluginDecorations } from "./decorations";
+import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
-import { installFromDisk, refreshPlugins, reloadPlugin, SETTINGS_PAGE_ID, updateAllPlugins, usePlugins } from "./store";
+import {
+  installFromDisk,
+  installAllFromMarket,
+  refreshPlugins,
+  reloadPlugin,
+  SETTINGS_PAGE_ID,
+  updateAllPlugins,
+  usePlugins,
+} from "./store";
 
 export function activate(): () => void {
   const disposers = [
@@ -58,6 +69,17 @@ export function activate(): () => void {
         keywords: ["extension", "wasm", "plugin.toml"],
         run: async ({ arg }) => {
           await installFromDisk(typeof arg === "string" ? arg : undefined);
+        },
+      },
+      {
+        id: "plugins.installFromMarket",
+        title: "Install Plugins from Marketplace",
+        category: "Plugins",
+        hidden: true,
+        // Arg: a marketplace plugin id (Import Settings) or a list of them (Settings Sync); each
+        // plugin shows its own install page.
+        run: async ({ arg }) => {
+          await installAllFromMarket(arg);
         },
       },
       {
@@ -117,6 +139,7 @@ export function activate(): () => void {
     startOneDarkNotice(),
     startIndexedMarkers(),
     startPluginDecorations(),
+    startPluginSyntaxDecorations(),
     startPluginConsoleRules(),
     // Plugin custom editors (tab kind) and context menu entries.
     startViewUi((input) => void editorService().openInput(input)),

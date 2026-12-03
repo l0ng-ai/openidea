@@ -82,6 +82,35 @@ fn changed(app: &AppHandle) {
     app.state::<AppState>().sink.emit(IdeEvent::WindowGroupsChanged);
 }
 
+/// macOS, main thread, `label` focused: when AppKit showed its tab without `select` (the Window
+/// menu), the group's selection follows, as it is saved and decides which tab a close hides.
+#[cfg(target_os = "macos")]
+pub fn focused(app: &AppHandle, label: &str) {
+    let state = app.state::<WindowsState>();
+    if state.quitting() {
+        return;
+    }
+    // Held from reading the members to the update, so a merge cannot change the group in between.
+    let mut groups = state.groups.lock();
+    let Some(members) = groups.group(label).map(|g| g.members.clone()) else { return };
+    let members: Vec<_> = members.iter().filter_map(|m| app.get_webview_window(m)).collect();
+    // A late focus of a tab `select` has already left is not the shown one; during a merge or
+    // join the native group does not hold every member yet, and `select` still has to anchor it.
+    if !app.get_webview_window(label).is_some_and(|w| crate::macos::shown_tab(&w, &members)) {
+        return;
+    }
+    let shown = groups.shown(label);
+    drop(groups);
+    if shown {
+        changed(app);
+        app.state::<AppState>().sink.emit(IdeEvent::WindowFullscreenChanged);
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = persist(&app).await;
+        });
+    }
+}
+
 /// A presented group window moved or resized. Native tabs (macOS) share one frame already.
 pub fn frame_changed(app: &AppHandle, label: &str) {
     #[cfg(not(target_os = "macos"))]
@@ -140,17 +169,52 @@ pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     select(app, anchor, new_window)
 }
 
-pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
+pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let all_windows = windows::project_window_labels(app);
     let members =
         ide_workspace::window_groups::merge_candidates(&all_windows, caller, |label| is_project_window(app, label));
     if members.len() < 2 || !members.iter().any(|label| label == caller) {
         return Err(IdeError::invalid("Open at least two project windows to create a window group"));
     }
+    // Windows in full screen, or already leaving it (another Merge All, the user): an `entered`
+    // left over from a failed entry is neither, so it cannot hold Merge All up.
+    #[cfg(target_os = "macos")]
+    let leaving: Vec<_> = {
+        let windows: Vec<_> = members.iter().filter_map(|label| app.get_webview_window(label)).collect();
+        let states = crate::titlebar::fullscreen_states(&windows).map_err(|e| IdeError::internal(e.to_string()))?;
+        windows
+            .into_iter()
+            .zip(states)
+            .filter(|(w, (_, leaving))| *leaving || w.is_fullscreen().unwrap_or(false))
+            .map(|(w, _)| w)
+            .collect()
+    };
     // Native fullscreen puts each window in a separate Space; leave it before grouping.
     for label in &members {
         if let Some(window) = app.get_webview_window(label) {
             window.set_fullscreen(false).map_err(|e| IdeError::internal(e.to_string()))?;
+        }
+    }
+    // Leaving full screen animates after `set_fullscreen` returns, and moving tabs into a window
+    // still leaving it raises an Objective-C exception that aborts the app.
+    #[cfg(target_os = "macos")]
+    if !leaving.is_empty() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while crate::titlebar::fullscreen_states(&leaving)
+            .map_err(|e| IdeError::internal(e.to_string()))?
+            .iter()
+            .any(|(entered, _)| *entered)
+        {
+            if std::time::Instant::now() >= deadline {
+                return Err(IdeError::invalid("Project windows are still leaving full screen"));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // Project windows may have opened or closed while waiting.
+        let now = windows::project_window_labels(app);
+        let now = ide_workspace::window_groups::merge_candidates(&now, caller, |label| is_project_window(app, label));
+        if now.iter().collect::<HashSet<_>>() != members.iter().collect::<HashSet<_>>() {
+            return Err(IdeError::invalid("Project windows changed while leaving full screen"));
         }
     }
     // If a member is currently grouped with a window outside `members` (e.g. a non-project
@@ -201,9 +265,19 @@ pub fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
     select(app, caller, caller)
 }
 
+#[cfg(target_os = "macos")]
+static DEFERRED_DETACH: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+
 pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     let err = |e: tauri::Error| IdeError::internal(e.to_string());
     let state = app.state::<WindowsState>();
+    #[cfg(target_os = "macos")]
+    if state.groups.lock().group(caller).is_some()
+        && app.get_webview_window(caller).is_some_and(|w| crate::macos::fullscreen_in_background(&w))
+    {
+        DEFERRED_DETACH.lock().push(caller.to_owned());
+        return Ok(());
+    }
     let Some(next) = state.groups.lock().detach(caller) else {
         changed(app);
         return Ok(());
@@ -232,6 +306,14 @@ pub fn detach(app: &AppHandle, caller: &str) -> IdeResult<()> {
     }
     changed(app);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn detach_deferred(app: &AppHandle) {
+    let labels = std::mem::take(&mut *DEFERRED_DETACH.lock());
+    for label in labels {
+        let _ = detach(app, &label);
+    }
 }
 
 pub fn destroyed(app: &AppHandle, caller: &str) {
@@ -347,13 +429,6 @@ pub fn cancel_close(app: &AppHandle, caller: &str) {
         return;
     }
     state.close_settled(caller);
-    // For a red-button group close where this tab stayed open (e.g. returned to Welcome),
-    // select it so closing siblings disappear behind it without flashing.
-    if state.groups.lock().group(caller).is_some()
-        && let Some(window) = app.get_webview_window(caller)
-    {
-        windows::focus(&window);
-    }
     if !state.has_other_pending_closes(caller) && !state.quitting() {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {

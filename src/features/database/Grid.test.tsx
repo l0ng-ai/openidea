@@ -1179,4 +1179,63 @@ describe("the data view's context menu (DataGrip)", () => {
     expect(await copyAs("SQL UPDATE")).toBe("UPDATE cities SET city = 'Beijing' WHERE id = 2;");
     expect(await copyAs("SQL DELETE")).toBe("DELETE FROM cities WHERE id = 2;");
   });
+
+  it.each([
+    ["sql", "INSERT INTO cities (id, city) VALUES (2, 'Beijing');"],
+    ["sqlUpdates", "UPDATE cities SET city = 'Beijing' WHERE id = 2;"],
+    ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
+  ] as const)("copies selected rows with the %s extractor on plain ⌘C", async (format, expected) => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: format, onChange: () => {}, table }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[3]!, { button: 0 });
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(expected);
+  });
+
+  it("writes WHERE from selected column values on plain ⌘C", async () => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const keyed = [{ ...columns[0]!, primaryKey: true }, columns[1]!];
+    const table = () => ({ columns: keyed, rows: data, table: "cities", driver: "postgres" as const });
+    render(
+      <DataView
+        columns={keyed}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "where", onChange: () => {}, table }}
+      />,
+    );
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenLastCalledWith("WHERE city IN ('Shanghai', 'Beijing')");
+
+    writeText.mockClear();
+    fireEvent.mouseDown(cells[3]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole("grid"), { key: "c", metaKey: true });
+    });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city = 'Beijing'");
+  });
 });

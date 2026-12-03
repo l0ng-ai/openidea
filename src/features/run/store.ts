@@ -50,7 +50,9 @@ import {
 import { PluginTestOutput } from "./testing/plugin";
 import { GoTestOutput } from "./testing/go";
 import { RecordsOutput } from "./testing/records";
+import { SwiftTestOutput } from "./testing/swift";
 import { DotnetReports } from "./testing/dotnet";
+import { XcodeReports, xcresultEvents } from "./testing/xcode";
 import { moveToReportedClasses } from "./testing/jvm";
 import { RubyTestOutput } from "./testing/ruby";
 import { TeamcityOutput } from "./testing/teamcity";
@@ -69,14 +71,21 @@ import {
 } from "./testing/snapshots";
 import type { StateQuery } from "./testing/states";
 import { buildCMake, isCMakeBuild } from "./cmake";
-import { compoundChildren } from "./configs";
+import { compoundChildren, uniqueName } from "./configs";
 import { remoteLabel, startWithRemedies } from "./remote";
 import { TerminalOutput } from "./terminalOutput";
-import { typeFor } from "./types";
+import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
-import { startedPort } from "@/platform/serverPort";
-import { tomcatBrowserUrl } from "./tomcat";
+import { startedServer } from "@/platform/serverPort";
+import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
+import {
+  disposeTomcatSession,
+  initTomcatSession,
+  onTomcatOutputLine,
+  onTomcatSessionExit,
+  resetTomcatSessions,
+} from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
@@ -110,16 +119,21 @@ export interface RunSession {
   terminal?: boolean;
   /** The HTTP port the application's embedded web server reported it started on. */
   httpPort?: number;
+  /** Its servlet context path on that port, when the server reported one. */
+  httpPath?: string;
   /** Pinned tab: once finished, a later run opens a new tab instead of taking its place. */
   pinned?: boolean;
   /** Commit checks own these tabs so their output stays available for review. */
   backgroundCheck?: boolean;
   /** Jest / Vitest watch mode: the process reruns the tests after each edit. */
   watching?: boolean;
+  /** "Rerun Automatically": the tests run again after saves (`autoRerun.ts`). */
+  autoRerun?: boolean;
 }
 
 interface SessionRuntime {
   dotnetReports?: DotnetReports;
+  xcodeReports?: XcodeReports;
   resolveRequest?: { id: RequestId; controller: AbortController };
   console: ConsoleModel;
   tests: TestResults | null;
@@ -141,6 +155,8 @@ interface SessionRuntime {
   generation: number;
   /** Called with every complete output line (e.g. waiting for a JDWP agent). */
   lineListeners: Array<(text: string) => void>;
+  /** Called with every line the IDE printed itself (`OutputChunk::System`). */
+  systemListeners: Array<(text: string) => void>;
   /** Called with output as shown (the Debug console of a debugger attached to this process). */
   outputListeners: Set<OutputListener>;
   /** Called once the process exited (run executors: collect a coverage report…). */
@@ -330,15 +346,7 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
       const rt = newRuntime(config);
       generation = rt.generation;
       if (attached.info.pty) rt.terminal = new TerminalOutput();
-      rt.lineListeners.push((line) => {
-        const port = startedPort(line);
-        if (
-          port !== null &&
-          runtimes.get(sessionId)?.generation === generation &&
-          getSession(sessionId)?.httpPort !== port
-        )
-          patchSession(sessionId, { httpPort: port });
-      });
+      rt.lineListeners.push((line) => noteStartedServer(sessionId, generation, line));
       runtimes.set(sessionId, rt);
       const session: RunSession = {
         id: sessionId,
@@ -364,11 +372,15 @@ async function reattachRemoteRuns(root: string, knownConfigs: readonly RunConfig
   }
 }
 
-/** IDEA picks an application config first; prefer a run/dev/start target over builds and tests. */
+/**
+ * IDEA picks an application config first; prefer a run/dev/start target over builds and tests.
+ * In an Xcode project the root's first scheme wins, as it does for the backend's builds.
+ */
 export function defaultSelection(configs: readonly RunConfig[]): RunConfig | undefined {
   const score = (c: RunConfig) => {
     if (c.isTest) return 1;
-    if (c.kind === "spring-boot") return 4;
+    // A root Xcode scheme has no cwd; one in a subfolder runs there.
+    if (c.kind === "spring-boot" || (c.kind === "xcode" && !c.cwd)) return 4;
     const s = `${c.id} ${c.name}`.toLowerCase();
     if (/bootrun|spring-boot:run|:run\b|run:|\bdev\b|\bstart\b|\bserve\b|runserver/.test(s)) return 3;
     if (/build|package|lint|check|format|clean/.test(s)) return 0;
@@ -559,6 +571,11 @@ export function adoptTemporary(config: RunConfig): RunConfig {
     selectConfig(existing.id);
     return existing;
   }
+  // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
+  // only in options (`clean install` / `clean install -U`) are named alike.
+  const others = state.configs.filter((c) => c.id !== config.id);
+  if (others.some((c) => c.name.trim() === config.name.trim()))
+    config = { ...config, name: uniqueName(config.name, others) };
   let temporary = [...state.temporary.filter((id) => id !== config.id), config.id];
   const busy = new Set(state.sessions.filter(isLive).map((x) => x.config.id));
   for (const session of useDebugRunSessions.getState().sessions) if (session.configId) busy.add(session.configId);
@@ -690,6 +707,15 @@ function getSession(id: string): RunSession | undefined {
   return useRun.getState().sessions.find((s) => s.id === id);
 }
 
+/** Keeps the port and context path a console line announced, for Open in Browser. */
+function noteStartedServer(sessionId: string, generation: number, line: string) {
+  const started = startedServer(line);
+  if (!started || runtimes.get(sessionId)?.generation !== generation) return;
+  const session = getSession(sessionId);
+  if (session?.httpPort === started.port && session.httpPath === started.path) return;
+  patchSession(sessionId, { httpPort: started.port, httpPath: started.path });
+}
+
 function flush(sessionId: string) {
   const rt = runtimes.get(sessionId);
   if (!rt) return;
@@ -813,7 +839,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
-      : framework === "phpunit" || framework === "jvm" || framework === "cypress" // Cypress: its `teamcity` reporter
+      : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
         : framework === "ruby" && config.kind !== "rspec"
           ? new RubyTestOutput(feed)
@@ -823,7 +849,9 @@ function newRuntime(config: RunConfig): SessionRuntime {
               framework === "python-unittest" ||
               framework === "python-doctest"
             ? new RecordsOutput(feed)
-            : null;
+            : framework === "swift" // Swift Testing's event stream
+              ? new SwiftTestOutput(feed)
+              : null;
   const runtime: SessionRuntime = {
     stdout,
     tests,
@@ -835,7 +863,9 @@ function newRuntime(config: RunConfig): SessionRuntime {
         if (pluginTests && kind !== "system") pluginTests.feed(text);
         if (parser && tests && kind !== "system" && !(kind === "stdout" && stdout)) applyTests(parser.feed(text));
         if (kind !== "system") for (const l of runtime.lineListeners) l(text);
+        else for (const l of runtime.systemListeners) l(text);
         if (kind !== "system") runtime.dotnetReports?.feed(text);
+        if (kind !== "system") runtime.xcodeReports?.feed(text);
       },
     }),
     queue: [],
@@ -843,6 +873,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
     flushedAt: -Infinity,
     generation: 0,
     lineListeners: [],
+    systemListeners: [],
     outputListeners: new Set(),
     input: "",
     terminal: null,
@@ -914,6 +945,9 @@ function reusableTab(sessions: readonly RunSession[], active: string | null, con
 /** Tabs a starting run is about to take: runs started together (compounds, reruns of several packages) must not take the same one. */
 const claimedTabs = new Set<string>();
 
+/** A run is on its way to the tab: its before launch tasks may still be running. */
+export const isTabLaunching = (id: string) => claimedTabs.has(id);
+
 /** Pins or unpins a session's tab. */
 export function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });
@@ -925,15 +959,27 @@ interface StartRunOptions {
   launch?: RunConfig;
   /** Every output line of this run. */
   onLine?: (text: string) => void;
+  /** Every line the IDE printed in this run's console (the command line, a debug run's notes). */
+  onSystemLine?: (text: string) => void;
   /** The process exited. */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
+  /**
+   * A run nobody asked for just now ("Rerun Automatically"): it keeps the active tab, saves no
+   * file, and launches nothing when it would have to stop an instance or this returns false
+   * after the before launch tasks.
+   */
+  unattended?: () => boolean;
   /** Before launch tasks already ran (or must not run). */
   prepared?: boolean;
+  /** Type-level `prepareLaunch` already ran before fallback to `startRun`. */
+  typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
+  /** The debugger of this run has started already and waits for the program: not another instance of it. */
+  debuggerWaiting?: boolean;
 }
 
 /** Starts `config`, reusing the tab of a finished (or the given) session (see `reusableTab`). */
@@ -949,6 +995,8 @@ export async function startRun(
     return await startRunIn(config, reuse, baseConfig, options);
   } finally {
     claimedTabs.delete(reuse);
+    // A launch that gave up changes nothing else: tells those waiting for the tab.
+    useRun.setState({});
   }
 }
 
@@ -995,6 +1043,7 @@ async function startRunIn(
   )
     return null;
   check?.signal.throwIfAborted();
+  if (options.unattended && !options.unattended()) return null;
   const state = useRun.getState();
   const busy = (s: RunSession) => isLive(s);
   let session = reuse ? state.sessions.find((s) => s.id === reuse) : undefined;
@@ -1003,9 +1052,9 @@ async function startRunIn(
   const others = config.allowParallel
     ? []
     : state.sessions.filter((s) => s.config.id === config.id && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel ? [] : liveDebugSessions(config.id);
+  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id);
   if (others.length || debugging.length) {
-    if (check) return null;
+    if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
     if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
     await Promise.all([...others.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
@@ -1025,7 +1074,8 @@ async function startRunIn(
 
   if (picked) claimedTabs.add(picked.id);
   try {
-    await maybeEditorService()?.saveAll();
+    // Unattended runs test what was saved: no format on save or Save As under the user's hands.
+    if (!options.unattended) await maybeEditorService()?.saveAll();
   } catch {
     /* saving is best effort */
   } finally {
@@ -1059,13 +1109,16 @@ async function startRunIn(
       stdinClosed: false,
       stopped: false,
       httpPort: undefined,
+      httpPath: undefined,
       backgroundCheck: undefined,
       watching: undefined,
+      // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
+      autoRerun: (session.baseConfig ?? session.config).id === (baseConfig ?? config).id && session.autoRerun,
     };
     const updated = session;
     useRun.setState((s) => ({
       sessions: s.sessions.map((x) => (x.id === updated.id ? updated : x)),
-      activeSession: updated.id,
+      activeSession: options.unattended ? s.activeSession : updated.id,
     }));
   } else {
     session = {
@@ -1092,28 +1145,33 @@ async function startRunIn(
   const sessionId = session.id;
   const rt = runtimes.get(sessionId)!;
   const generation = rt.generation;
+  if (config.kind === "tomcat") initTomcatSession(sessionId, config, generation);
   check?.own(sessionId);
   check?.signal.throwIfAborted();
   if (options.onLine) rt.lineListeners.push(options.onLine);
+  if (options.onSystemLine) rt.systemListeners.push(options.onSystemLine);
   let browserOpened = false;
   rt.lineListeners.push((line) => {
-    if (config.kind === "tomcat" && /Server startup in/.test(line)) {
-      patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
-      if (!check && !browserOpened && config.params?.openBrowser === "true") {
-        browserOpened = true;
-        void openUrl(tomcatBrowserUrl(config));
+    if (config.kind === "tomcat") {
+      onTomcatOutputLine(sessionId, config, line);
+      if (isTomcatStartupLine(line)) {
+        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
+        if (!check && !browserOpened && config.params?.openBrowser === "true") {
+          browserOpened = true;
+          void openUrl(tomcatBrowserUrl(config));
+        }
       }
     }
-    const port = startedPort(line);
-    if (port !== null && runtimes.get(sessionId)?.generation === generation && getSession(sessionId)?.httpPort !== port)
-      patchSession(sessionId, { httpPort: port });
+    noteStartedServer(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
   try {
-    if (options.show !== false && config.focusToolWindow) toolWindowService().show("run", true);
-    else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart)
+    if (options.show !== false && config.focusToolWindow) {
+      toolWindowService().show("run", true);
+    } else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart) {
       toolWindowService().show("run");
+    }
   } catch {
     /* no workbench (tests) */
   }
@@ -1171,11 +1229,17 @@ async function startRunIn(
       launch = resolved;
     }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
-    const prepare =
-      typeFor(launch.kind)?.prepareLaunch ??
-      (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined);
+    const prepare = options.typePrepared
+      ? undefined
+      : (typeForConfig(launch)?.prepareLaunch ??
+        (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
-      launch = await prepare(launch);
+      launch = await prepare(launch, {
+        report: (text, kind = "system") => {
+          enqueue(sessionId, { kind, text });
+          flush(sessionId);
+        },
+      });
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
@@ -1205,6 +1269,7 @@ async function startRunIn(
       rt.dotnetReports = new DotnetReports();
       started = rt.dotnetReports.launch(started);
     }
+    if (launch.isTest && frameworkFor(launch) === "xcode") rt.xcodeReports = new XcodeReports();
     if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     const agentNote = await remoteJavaAgentNote(started);
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
@@ -1366,6 +1431,15 @@ function finishSession(sessionId: string, code: number | null) {
             rt.console.append({ kind: "system", text: tx`Could not read .NET test results: ${String(e)}\n` });
           }
         }
+        if (rt.xcodeReports?.bundle) {
+          try {
+            const events = xcresultEvents(await call(commands.runXcodeTestResults(rt.xcodeReports.bundle)));
+            if (runtimes.get(sessionId) !== rt) return;
+            rt.tests.apply(events);
+          } catch (e) {
+            rt.console.append({ kind: "system", text: tx`Could not read Xcode test results: ${String(e)}\n` });
+          }
+        }
         // Surefire / Gradle print only failures and class totals: per-test results come from the XML reports.
         if (frameworkFor(session.config) === "jvm") {
           const reports = await jvmReports(session);
@@ -1389,12 +1463,22 @@ function finishSession(sessionId: string, code: number | null) {
         }
       }
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
+      if (session.config.kind === "tomcat") onTomcatSessionExit(sessionId, code, !!getSession(sessionId)?.stopped);
       bump(sessionId);
       if (!session.backgroundCheck) notifyExit(sessionId, code);
       try {
         rt.onExit?.(code, !!getSession(sessionId)?.stopped);
       } catch (e) {
         console.error("run exit listener failed", e);
+      }
+      // A Docker run's container outlives the command line that started it (detached): the
+      // type takes over what the Run console would otherwise show.
+      if (code === 0 && !session.backgroundCheck) {
+        try {
+          typeFor(session.config.kind)?.exited?.(session.config, code);
+        } catch (e) {
+          console.error("run exit hook failed", e);
+        }
       }
     })();
   }, 30);
@@ -1559,6 +1643,11 @@ export async function stopSession(sessionId: string): Promise<void> {
   // a second Stop meanwhile skips the grace period and kills it.
   patchSession(sessionId, { stopped: true, status: "stopping" });
   const runId = session.runId;
+  // Xcode Debug: lldb-dap holds the app, which loses the SIGTERM the run's Stop sends it, and
+  // simctl then waits for it forever. Ending the debug session ends the app through the debugger.
+  if (session.config.kind === "xcode")
+    for (const d of useDebugRunSessions.getState().serviceSessions)
+      if (d.processId === runId && d.status !== "terminated") void d.stop({ stopProcess: false });
   const rt = runtimes.get(sessionId);
   if (rt) {
     if (rt.beforeStop && !rt.hookPending && !rt.stopSent) {
@@ -1591,7 +1680,7 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** The debugger's live sessions of the configuration `configId`. */
-function liveDebugSessions(configId: string) {
+export function liveDebugSessions(configId: string) {
   return useDebugRunSessions
     .getState()
     .serviceSessions.filter((d) => d.config.id === configId && d.status !== "terminated");
@@ -1917,8 +2006,11 @@ export async function closeStdin(sessionId: string): Promise<void> {
 }
 
 export function clearConsole(sessionId: string) {
-  runtimes.get(sessionId)?.console.clear();
-  runtimes.get(sessionId)?.terminal?.clear();
+  const rt = runtimes.get(sessionId);
+  rt?.console.clear();
+  rt?.terminal?.clear();
+  // A selected test shows its own captured output, so that goes too (as in IDEA).
+  rt?.tests?.clearOutput();
   bump(sessionId);
 }
 
@@ -1947,6 +2039,7 @@ export function closeSession(sessionId: string, options: { agentTabClosed?: bool
   const rt = runtimes.get(sessionId);
   if (rt) cancelFlush(rt);
   runtimes.delete(sessionId);
+  disposeTomcatSession(sessionId);
   useRun.setState((s) => {
     const index = s.sessions.findIndex((x) => x.id === sessionId);
     const sessions = s.sessions.filter((x) => x.id !== sessionId);
@@ -1968,6 +2061,7 @@ export function resetRuns(stopBackend = true) {
   for (const rt of runtimes.values()) cancelFlush(rt);
   runtimes.clear();
   pendingExits.clear();
+  resetTomcatSessions();
   useRun.setState({
     configs: [],
     loaded: false,

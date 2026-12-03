@@ -224,6 +224,21 @@ describe("hunkKeys", () => {
     const twice = hunkKeys("B\nB\n", [h("modified", 0, 1, 0, 1, "b\n"), h("modified", 1, 1, 1, 1, "b\n")]);
     expect(twice[0]).not.toBe(twice[1]);
   });
+
+  it("scans the text once, not once per hunk (#6892)", () => {
+    // A generated file with a change on every other line: thousands of hunks over one text.
+    const text = Array.from({ length: 2_000 }, (_, i) => `line ${i}\n`).join("");
+    const hunks = Array.from({ length: 1_000 }, (_, i) => h("modified", i * 2, 1, i * 2, 1, `old ${i}\n`));
+    const indexOf = vi.spyOn(String.prototype, "indexOf");
+    try {
+      const keys = hunkKeys(text, hunks);
+      expect(new Set(keys).size).toBe(hunks.length);
+      // One `indexOf` per line break; rescanning per hunk would make it about 2,000,000.
+      expect(indexOf.mock.calls.length).toBeLessThan(10_000);
+    } finally {
+      indexOf.mockRestore();
+    }
+  });
 });
 
 describe("hunksInSelection (Rollback Lines)", () => {

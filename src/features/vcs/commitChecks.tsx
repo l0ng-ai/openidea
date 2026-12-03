@@ -32,7 +32,7 @@ import { useVcs } from "./store";
 import { commitTodoRules, todoCheckResult, todosForCommit } from "./commitTodo";
 import { commitTestSelection, runCommitTests } from "./commitTests";
 import { stopPendingPostCommitTests } from "./postCommitChecks";
-import { hunkKeys, rollbackEdit } from "./hunks";
+import { hunkKeys, lineStarts, rollbackEdit } from "./hunks";
 import { keepsExcludedChanges, partialCommitProjection } from "./partialCommitProjection";
 import type { CommitCheck, CommitCheckContext, CommitFix } from "./commitCheckRegistry";
 import { getCommitChecks, registerCommitCheck } from "./commitCheckRegistry";
@@ -170,8 +170,9 @@ export async function prepareSnapshotModifications(
     if (accept && !accept(composed)) {
       // Some servers return a full-document replacement for a small edit.
       const hunks = await commands.vcsDiffHunks(updated.toString(), before);
+      const starts = lineStarts(before);
       composed = ChangeSet.of(
-        hunks.map((h) => rollbackEdit(before, h)),
+        hunks.map((h) => rollbackEdit(before, h, starts)),
         original.length,
       );
       if (!accept(composed) || !composed.apply(original).eq(updated)) return;

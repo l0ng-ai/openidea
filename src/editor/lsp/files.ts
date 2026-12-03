@@ -24,13 +24,36 @@ export async function readFileLines(path: string): Promise<string[] | null> {
   }
 }
 
-/** Reads several files with bounded concurrency; missing files map to `null`. */
+/**
+ * Lines of several files; missing ones map to `null`. Files on disk come in one backend call:
+ * a usage list can name thousands, and one call per file is slow where IPC is (WebView2).
+ */
 export async function readManyFileLines(
   paths: readonly string[],
   concurrency = 4,
 ): Promise<Map<string, string[] | null>> {
   const out = new Map<string, string[] | null>();
-  const queue = [...new Set(paths)];
+  const queue: string[] = [];
+  const onDisk: string[] = [];
+  for (const p of new Set(paths)) {
+    if (isTauri() && !editorsFor(p)[0] && !isVirtualUri(p)) onDisk.push(p);
+    else queue.push(p);
+  }
+  if (onDisk.length > 1) {
+    try {
+      const texts = await call(commands.fsReadTexts(onDisk));
+      onDisk.forEach((p, i) => {
+        const text = texts[i];
+        // Opened meanwhile: its editor has the newer text.
+        out.set(
+          p,
+          editorsFor(p)[0] ? editorsFor(p)[0]!.view.state.doc.toJSON() : text == null ? null : text.split(/\r\n?|\n/),
+        );
+      });
+    } catch {
+      queue.push(...onDisk);
+    }
+  } else queue.push(...onDisk);
   const worker = async () => {
     for (let p = queue.shift(); p !== undefined; p = queue.shift()) {
       // oxlint-disable-next-line no-await-in-loop -- workers drain a shared queue; concurrency is bounded by the worker count

@@ -40,6 +40,7 @@ import { activate as notebook } from "./notebook";
 import { activate as plots } from "./plots";
 import { activate as pythonConsole } from "./python-console";
 import { activate as django } from "./django";
+import { activate as jinja } from "./jinja";
 import { activate as pythonPackages } from "./python-packages";
 import { activate as web } from "./web";
 import { activate as analysis } from "./analysis";
@@ -49,7 +50,9 @@ import { activate as httpClient } from "./http-client";
 import { activate as cucumber } from "./cucumber";
 import { activate as pytest } from "./pytest";
 import { activate as rails } from "./rails";
+import { activate as aspnet } from "./aspnet";
 import { activate as thymeleaf } from "./thymeleaf";
+import { activate as jni } from "./jni";
 import { activate as database } from "./database";
 import { activate as graphql } from "./graphql";
 import { activate as deployment } from "./deployment";
@@ -99,6 +102,7 @@ const features: Array<[string, Activate]> = [
   ["plots", plots],
   ["python-console", pythonConsole],
   ["django", django],
+  ["jinja", jinja],
   ["python-packages", pythonPackages],
   ["viewers", viewers],
   ["web", web],
@@ -109,7 +113,9 @@ const features: Array<[string, Activate]> = [
   ["cucumber", cucumber],
   ["pytest", pytest],
   ["rails", rails],
+  ["aspnet", aspnet],
   ["thymeleaf", thymeleaf],
+  ["jni", jni],
   ["database", database],
   ["graphql", graphql],
   ["deployment", deployment],

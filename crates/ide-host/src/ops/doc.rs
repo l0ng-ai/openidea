@@ -26,6 +26,7 @@ pub async fn doc_close(host: &Host, window: &str, doc: DocId) -> IdeResult<()> {
     let project = host.project(window)?;
     blocking(move || {
         project.documents.close(doc);
+        ide_core::memory::release_free_pages_soon();
         Ok(())
     })
     .await
@@ -52,6 +53,20 @@ pub async fn doc_save_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -
             project.watch_light_dir(dir);
         }
         Ok(info)
+    })
+    .await
+}
+
+/// Copies the current buffer, including unsaved edits, without changing the source; false for the source itself.
+#[command(trust = always)]
+pub async fn doc_copy_as(host: &Host, window: &str, doc: DocId, path: PathBuf) -> IdeResult<bool> {
+    let project = host.project(window)?;
+    host.blocking(move || {
+        let copied = project.documents.copy_as(doc, &path)?;
+        if let Some(dir) = path.parent().filter(|_| project.light) {
+            project.watch_light_dir(dir);
+        }
+        Ok(copied)
     })
     .await
 }
@@ -141,6 +156,7 @@ mod tests;
 ide_command::domain!(
     doc:
     doc_close,
+    doc_copy_as,
     doc_edit,
     doc_open,
     doc_open_untitled,

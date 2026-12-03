@@ -35,6 +35,7 @@ pub(crate) struct ProviderSpec {
     pub name: String,
     pub driver: Driver,
     pub command: String,
+    pub managed_cli: Option<String>,
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
@@ -100,6 +101,7 @@ fn builtins() -> Vec<ProviderSpec> {
             name: (*name).into(),
             driver: *driver,
             command: cmd[0].into(),
+            managed_cli: None,
             args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
             additional_args_len: 0,
             env: Vec::new(),
@@ -110,11 +112,15 @@ fn builtins() -> Vec<ProviderSpec> {
 }
 
 impl ProviderSpec {
+    pub(crate) fn executable(&self) -> &str {
+        self.managed_cli.as_deref().unwrap_or(&self.command)
+    }
+
     pub(crate) fn login_hint(&self, program: &Path) -> String {
         if !program.is_absolute() {
             return self.login_hint.clone();
         }
-        let search = ide_core::process::host_var_os("PATH").unwrap_or_default();
+        let search = ide_core::tool_path::search_path();
         let builtin = builtin_spec(&self.id);
         let on_path = builtin.as_ref().and_then(|b| ide_core::process::find_executable(&b.command, &search));
         render_login_hint(self, program, on_path.as_deref(), cfg!(windows))
@@ -135,7 +141,7 @@ impl ProviderSpec {
             .flatten();
         let hint = match terminal_args {
             Some(args) => {
-                let command = render_login_command(program, args, cfg!(windows));
+                let command = render_shell_command(program, args, cfg!(windows));
                 format!("Run `{command}` in a terminal.")
             }
             None => self.login_hint(program),
@@ -179,7 +185,9 @@ impl ProviderSpec {
     }
 
     fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
-        if self.driver != Driver::Acp {
+        if let Some(program) = self.managed_cli.take() {
+            self.command = program;
+        } else if self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
         if is_copilot_provider(&self.id) {
@@ -533,7 +541,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     }
     let (args, suffix) = rest.split_once('`').expect("built-in login hints delimit their command");
-    let command = render_login_command(program, args.split_whitespace(), windows);
+    let command = render_shell_command(program, args.split_whitespace(), windows);
     match suffix {
         " in a terminal." => format!("Run `{command}` in a terminal."),
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
@@ -541,7 +549,11 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
     }
 }
 
-fn render_login_command<'a>(program: &Path, args: impl IntoIterator<Item = &'a str>, windows: bool) -> String {
+pub(crate) fn render_shell_command<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a str>,
+    windows: bool,
+) -> String {
     let quote = |word: &str| {
         if windows { format!("'{}'", word.replace('\'', "''")) } else { format!("'{}'", word.replace('\'', "'\\''")) }
     };
@@ -610,20 +622,21 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
     AgentProvider {
         id: spec.id.clone(),
         name: spec.name.clone(),
-        command: std::iter::once(spec.command.as_str())
+        command: std::iter::once(spec.executable())
             .chain(spec.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" "),
-        program: spec.command.clone(),
+        program: spec.executable().to_owned(),
         args: spec.args.clone(),
         additional_args,
         default_program: builtin.as_ref().map(|b| b.command.clone()),
         default_args: builtin.as_ref().map(|b| b.args.clone()).unwrap_or_default(),
-        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(&spec.command, &spec.env))),
+        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(spec.executable(), &spec.env))),
         command_overridden: builtin.as_ref().is_some_and(|b| b.command != spec.command),
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
-        installed: installed(&spec.command),
+        installed: installed_with_env(spec.executable(), &spec.env),
+        cli_install_command: None,
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),
@@ -747,6 +760,20 @@ fn update_builtin(
     agent.write_with(&file, id, secrets)
 }
 
+/// Project backends can share a config directory. Keep the ID check, credential
+/// changes and file write in the same critical section.
+fn lock_custom_agents(custom_dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(custom_dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(custom_dir.join(".custom-agents.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Saves a new custom agent; refuses built-in and ACP Registry ids, taken ids
 /// and an empty command. The id is also the agent file's name, so it must be
 /// a safe file stem.
@@ -762,6 +789,7 @@ pub(crate) fn save_custom(
     if input.command.trim().is_empty() {
         return Err(IdeError::invalid("the agent command must not be empty"));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     if file.try_exists()? {
         if CustomAgent::read(&file).is_ok_and(|a| a.registry.is_some()) {
@@ -790,6 +818,7 @@ pub(crate) fn remove_custom(custom_dir: &Path, secrets: Option<&dyn EnvSecrets>,
     if builtin_spec(id).is_some() {
         return Err(IdeError::invalid(format!("{id} is a built-in agent and cannot be removed")));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     let agent =
         CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("there is no custom agent '{id}'")))?;
@@ -829,6 +858,7 @@ pub(crate) fn import_acp(
     }
     let parsed: AcpJson =
         serde_json::from_str(text).map_err(|e| IdeError::invalid(format!("not an acp.json file: {e}")))?;
+    let _lock = lock_custom_agents(custom_dir)?;
     let mut outcomes = Vec::with_capacity(parsed.agent_servers.len());
     for (name, server) in parsed.agent_servers {
         let id = slugify_id(&name);
@@ -1024,6 +1054,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             name: agent.name.unwrap_or_else(|| id.clone()),
             driver: agent.driver,
             command: agent.command,
+            managed_cli: None,
             args: agent.args,
             additional_args_len: 0,
             env,
@@ -1057,19 +1088,23 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
     specs
 }
 
-/// Whether `command` resolves to an executable (a path, or a name on `PATH`).
+/// Whether `command` resolves to an executable (a path, or a name on [`ide_core::tool_path::search_path`]).
+#[cfg(test)]
 pub(crate) fn installed(command: &str) -> bool {
+    installed_with_env(command, &[])
+}
+
+pub(crate) fn installed_with_env(command: &str, env: &[(String, String)]) -> bool {
     let p = Path::new(command);
-    if p.components().count() > 1 {
+    if p.components().count() > 1 || p.is_absolute() {
         return is_executable(p);
     }
-    let exts: &[&str] = if cfg!(windows) { &["exe", "cmd", "bat"] } else { &[] };
-    std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| {
-            let c = dir.join(command);
-            is_executable(&c) || exts.iter().any(|e| is_executable(&c.with_extension(e)))
-        })
-    })
+    if let Some((_, path)) = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        && ide_core::process::find_executable(command, std::ffi::OsStr::new(path)).is_some()
+    {
+        return true;
+    }
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path()).is_some()
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -1224,7 +1259,7 @@ mod tests {
             (true, "& '/agent''s tools/$cli' auth login --account 'user name' 'a''b' '$token' ''"),
         ] {
             assert_eq!(
-                render_login_command(
+                render_shell_command(
                     Path::new("/agent's tools/$cli"),
                     ["auth", "login", "--account", "user name", "a'b", "$token", ""],
                     windows
@@ -1324,6 +1359,22 @@ mod tests {
         assert_eq!(specs.iter().filter(|s| s.id == "claude").count(), 1);
         assert!(!installed("/definitely/not/here"));
         assert!(installed("sh"));
+    }
+
+    #[test]
+    fn installed_with_env_resolves_executables_on_provider_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "fake-agent.cmd" } else { "fake-agent" };
+        let exe = dir.path().join(name);
+        std::fs::write(&exe, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(!installed("fake-agent"));
+        let env = vec![("PATH".to_owned(), dir.path().to_string_lossy().into_owned())];
+        assert!(installed_with_env("fake-agent", &env));
     }
 
     #[test]

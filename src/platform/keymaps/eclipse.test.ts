@@ -32,7 +32,7 @@ const owners = (km: Record<string, string[]>, key: string) =>
 // parent collisions are not introduced by this preset; new pairs must be reviewed here.
 const shared = [
   ["navigate.gotoClass", "terminal.new"],
-  ["navigate.gotoLine", "agents.focusInput"],
+  ["navigate.gotoLine", "agents.focusInput", "vcs.log.focusTextFilter"],
   ["navigate.recentLocations", "project.open", "debug.jumpToSource", "diff.jumpToSource", "find.popup.openResult"],
   [
     "navigate.declaration",
@@ -50,7 +50,7 @@ const shared = [
   ["navigate.toggleBookmarkWithMnemonic", "vcs.log.toggleBookmarkWithMnemonic"],
   ["find.previous", "find.popup.previousResult"],
   ["find.usages", "project.findUsages"],
-  ["code.quickDocumentation", "db.quickDoc", "debug.setValue", "vcs.changelist.edit"],
+  ["code.quickDocumentation", "db.quickDoc", "debug.setValue", "vcs.changelist.edit", "vcs.shelf.rename"],
   ["code.reformat", "project.reformatCode", "db.reformatValue"],
   ["code.optimizeImports", "project.optimizeImports"],
   ["code.deleteLine", "db.duplicateSource", "project.compareWith", "vcs.showDiff", "vcs.log.changes.showDiff"],
@@ -70,6 +70,7 @@ const shared = [
     "github.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   [
     "debug.runToCursor",
@@ -77,6 +78,7 @@ const shared = [
     "github.refresh",
     "github.pullRequest.refresh",
     "github.pullRequest.timeline.refresh",
+    "vcs.log.refresh",
   ],
   ["editor.increaseFontSize", "image.zoomIn"],
   ["editor.decreaseFontSize", "image.zoomOut"],
@@ -248,13 +250,14 @@ it("renames in the project view although the preset shares Alt+Shift+R with the 
       id: "vcs.shelf.rename",
       title: "Rename Shelved Changes…",
       when: "vcsAvailable",
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       run: shelfRename,
     }),
     registerAction({
       id: "vcs.changelist.edit",
       title: "Edit Changelist…",
       when: "vcsAvailable",
-      keyWhen: "vcsAvailable && activeToolWindow == commit",
+      keyWhen: "vcsAvailable && activeToolWindow == commit && !shelfFocus",
       run: editChangelist,
     }),
     registerAction({ id: "code.quickDocumentation", title: "Quick Documentation", when: EDITOR, run: quickDoc }),

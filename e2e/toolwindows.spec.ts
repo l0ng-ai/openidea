@@ -234,3 +234,50 @@ test("the Terminal sends typed commands to the shell and shows its output", asyn
   const written = (await ipcCalls(page, "term_write")).map((a) => a.data).join("");
   expect(written).toBe("echo hello from e2e\r");
 });
+
+test("Hide open tool windows on shortcut closes unfocused panels in one stroke", async ({ workbench: page }) => {
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(dialog).toBeVisible();
+  await dialog
+    .locator('[role="treeitem"][aria-level="2"]')
+    .filter({ hasText: /^Appearance$/ })
+    .click();
+  const toggle = dialog.getByRole("checkbox", { name: "Hide open tool windows on shortcut", exact: true });
+  await toggle.scrollIntoViewIfNeeded();
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const project = page.getByRole("region", { name: "Project", exact: true });
+  const projectTree = page.getByRole("tree", { name: "Project" });
+
+  // Open Terminal, then move focus to Project (Project is already visible, so wait — with toggle on,
+  // clicking inside Project focuses it while keeping both open).
+  await page.keyboard.press("Alt+F12");
+  await expect(terminal).toBeVisible();
+  await expect(terminal.getByRole("textbox", { name: "Terminal input" })).toBeFocused();
+
+  await projectTree.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(projectTree).toBeFocused();
+  await expect(terminal).toBeVisible();
+  await expect(project).toBeVisible();
+
+  // Single Alt+F12 closes unfocused Terminal immediately while keeping focus in Project.
+  await page.keyboard.press("Alt+F12");
+  await expect(terminal).toBeHidden();
+  await expect(projectTree).toBeFocused();
+
+  // Single Meta+4 opens Run, clicking Project moves focus away, and a single Meta+4 closes Run.
+  const run = page.getByRole("region", { name: "Run", exact: true });
+  await page.keyboard.press("Meta+4");
+  await expect(run).toBeVisible();
+  await projectTree.getByRole("treeitem", { name: "README.md", exact: true }).click();
+  await expect(projectTree).toBeFocused();
+  await page.keyboard.press("Meta+4");
+  await expect(run).toBeHidden();
+  await expect(projectTree).toBeFocused();
+});

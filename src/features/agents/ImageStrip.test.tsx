@@ -21,7 +21,7 @@ afterEach(() => {
 
 it("offers Copy Image on thumbnail right-click without opening the preview", () => {
   render(<ImageStrip images={[image]} />);
-  fireEvent.contextMenu(screen.getByRole("img"));
+  expect(fireEvent.contextMenu(screen.getByRole("img"))).toBe(false);
   expect(mocks.menu).toHaveBeenCalledWith(expect.anything(), [
     { kind: "action", action: "agents.copyImage", arg: { image } },
   ]);
@@ -47,7 +47,7 @@ it("copies from the full preview and confirms success without closing it", async
   expect(dialog).toBeInTheDocument();
   act(() => vi.advanceTimersByTime(2000));
   expect(screen.getByRole("button", { name: "Copy Image" })).toBeInTheDocument();
-  fireEvent.contextMenu(dialog.querySelector("img")!);
+  expect(fireEvent.contextMenu(dialog.querySelector("img")!)).toBe(false);
   expect(mocks.menu).toHaveBeenCalledWith(expect.anything(), [
     expect.objectContaining({ action: "agents.copyImage", arg: expect.objectContaining({ image }) }),
   ]);

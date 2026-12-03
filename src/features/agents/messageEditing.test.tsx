@@ -43,7 +43,9 @@ vi.mock("@tauri-apps/api/webview", () => ({
   }),
 }));
 
+import { ContextMenuHost } from "@/ui";
 import { SessionEditor } from "./SessionEditor";
+import styles from "./Session.module.css";
 import { textOf, typeIn } from "./composerTesting";
 import { registerActions } from "@/platform/actions";
 import { composerDraft, rollBackTo, rerunFrom, sendMessage, updateComposer, useAgents } from "./store";
@@ -463,6 +465,33 @@ describe("editing a sent agent message", () => {
       expect(textOf(screen.getAllByRole("textbox", { name: "Message" })[0]!)).toBe("Original message");
     },
   );
+
+  it("edits in place inside the user message header and preserves the bubble width", async () => {
+    const { container } = render(
+      <SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />,
+    );
+    const user = userEvent.setup();
+    const editButton = await screen.findByRole("button", { name: "Edit" });
+    const bubble = container.querySelector<HTMLElement>(`.${styles.user}`)!;
+    vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 50, 272, 32));
+    const focusSpy = vi.spyOn(HTMLTextAreaElement.prototype, "focus");
+    try {
+      await user.click(editButton);
+      const message = container.querySelector(`.${styles.userMessage}`)!;
+      expect(message).toBeInTheDocument();
+      expect(message.querySelector(`.${styles.messageHead}`)).toBeInTheDocument();
+      expect(message.querySelector(`.${styles.role}`)).toHaveTextContent("You");
+      const card = message.querySelector<HTMLElement>(`.${styles.editCard}`)!;
+      expect(card).toBeInTheDocument();
+      expect(card.style.getPropertyValue("--edit-width")).toBe("272px");
+      const box = screen.getAllByRole("textbox", { name: "Message" })[0] as HTMLTextAreaElement;
+      expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+      expect(box.selectionStart).toBe("Original message".length);
+      expect(box.selectionEnd).toBe("Original message".length);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
 });
 
 describe("session composer submission", () => {
@@ -493,16 +522,34 @@ describe("session composer submission", () => {
     expect(textOf(box)).toBe("");
   });
 
-  it("keeps Queue named and shows icon-only Stop actions while the agent works", async () => {
+  it("replaces disabled Send with Stop while working and switches the same button to Queue for a draft", async () => {
     useAgents.setState({
       tasks: new Map([[task.id, { ...task, status: "running" }]]),
     });
-    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
-    const queue = screen.getByRole("button", { name: "Queue" });
-    expect(queue.textContent).toBe("");
-    expect(queue).toHaveAttribute("data-tooltip", "Queue");
-    expect(queue).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: "Stop" }).every((button) => button.textContent === "")).toBe(true);
+    render(
+      <>
+        <SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />
+        <ContextMenuHost />
+      </>,
+    );
+    const stop = screen.getByRole("button", { name: "Stop" });
+    expect(stop.textContent).toBe("");
+    expect(stop).toHaveAttribute("data-tooltip", "Stop");
+    expect(stop).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Queue" })).toBeNull();
+    fireEvent.click(stop);
+    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledWith(task.id, null));
+
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "Follow up");
+    expect(screen.getByRole("button", { name: "Queue" })).toBe(stop);
+    expect(stop).toHaveAttribute("data-tooltip", "Queue");
+    expect(stop).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Message Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+    await waitFor(() => expect(ipc.cancel).toHaveBeenCalledTimes(2));
+    expect(textOf(box)).toBe("Follow up");
     await screen.findByText("Original message");
   });
 });

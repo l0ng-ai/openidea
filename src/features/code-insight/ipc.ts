@@ -115,19 +115,7 @@ export async function previewText(path: string): Promise<string> {
   return lines.join("\n");
 }
 
-export async function readManyFileLines(
-  paths: readonly string[],
-  concurrency = 4,
-): Promise<Map<string, string[] | null>> {
-  const out = new Map<string, string[] | null>();
-  const queue = [...new Set(paths)];
-  const worker = async () => {
-    // oxlint-disable-next-line no-await-in-loop -- bounded worker pool: queue.shift() limits fan-out to `concurrency`
-    for (let p = queue.shift(); p !== undefined; p = queue.shift()) out.set(p, await readFileLines(p));
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker));
-  return out;
-}
+export { readManyFileLines } from "@/editor/lsp/files";
 
 /**
  * Runs `fn` with a backend document id for `path`, holding a reference only

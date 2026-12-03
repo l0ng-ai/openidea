@@ -50,6 +50,7 @@ import {
   isLive,
   pinSession,
 } from "./store";
+import { toggleAutoRerun } from "./autoRerun";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
@@ -67,6 +68,7 @@ import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
 import { SERVICES_WINDOW } from "@/workbench/contributions";
+import { TomcatSessionPanel } from "./TomcatSessionPanel";
 
 const TEST_SPLIT_DEFAULTS = {
   horizontal: { tests: 34, console: 66 },
@@ -97,6 +99,13 @@ export function SessionPanel({
   /** False in the Services detail: the window's own toolbar already offers Run/Debug/Stop for the selection. */
   showLifecycle?: boolean;
 }) {
+  if (session.config.kind === "tomcat") {
+    return <TomcatSessionPanel session={session} showLifecycle={showLifecycle} />;
+  }
+  return <DefaultSessionPanel session={session} showLifecycle={showLifecycle} />;
+}
+
+function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSession; showLifecycle?: boolean }) {
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
@@ -428,7 +437,7 @@ export function SessionPanel({
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }
-                    : undefined
+                    : { on: !!session.autoRerun, toggle: () => toggleAutoRerun(session.id), delayed: true }
                 }
               />
             </SplitPanel>

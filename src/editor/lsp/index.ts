@@ -1,3 +1,5 @@
+import { MOVE_TO_FILE_COMMAND, moveToFile } from "./typescriptCommands";
+import { chooseRoslynAction, ROSLYN_NESTED_COMMAND } from "./roslynActions";
 import { serverCodeLenses } from "./serverCodeLens";
 /**
  * LSP-backed editor features: completion, diagnostics, hover / quick docs,
@@ -28,6 +30,7 @@ import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
@@ -53,6 +56,9 @@ import {
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
 
+/** Languages clangd serves: their prototypes without a definition are greyed out. */
+const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
+
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
     lspDoc.of(ctx),
@@ -70,8 +76,9 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     intentionsExtension(),
     inlayExtension(),
     inlineCompletionExtension(),
-    semanticExtension(),
+    semanticExtension(ctx),
     usagesLensExtension(),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     importsOnPasteExtension(),
@@ -108,7 +115,7 @@ export function cellLspExtensions(ctx: EditorDocContext): Extension[] {
  * (revisions) get nothing from the semantic extension (`docOf` is null).
  */
 export function diffLspExtensions(ctx: EditorDocContext): Extension[] {
-  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension()];
+  return [lspDoc.of(ctx), lspTheme, hintExtension(), hoverExtension(), navigationExtension(), semanticExtension(ctx)];
 }
 
 export function activate(): () => void {
@@ -134,6 +141,8 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
+    registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
+    registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
     registerEditorBanner(outsideProjectBanner),
     registerStatusItem({ id: "editor-lsp.usagesStatus", align: "left", priority: 10, component: UsagesStatus }),
     // IDEA's Documentation tool window: right side, listed once F1 moved documentation there.

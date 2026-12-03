@@ -4,16 +4,8 @@ import { executeAction, useActions } from "@/platform/actions";
 import { call, commands, isTauri, type OpenProject, type RecentProject } from "@/platform/ipc";
 import { HighlightedText, Icon, Popup, showContextMenu, type IconName, T } from "@/ui";
 import type { ProjectPopupProps } from "@/workbench/contributions";
-import {
-  askRemoveRecent,
-  ProjectBadge,
-  projectAppearanceMenu,
-  recentMenu,
-  RemoteHostPill,
-  splitRemoteMatch,
-  unavailableTitle,
-} from "./RecentList";
-import { filterRecent, loadRecent, openRecent, recentRows, useRecent, type RecentMatch } from "./recent";
+import { askRemoveRecent, ProjectBadge, projectAppearanceMenu, recentMenu, unavailableTitle } from "./RecentList";
+import { filterRecent, loadRecent, openRecent, useRecent, type RecentMatch } from "./recent";
 import styles from "./ProjectPopup.module.css";
 import { tx } from "@/platform/i18n";
 import { parseRemoteLocation, remoteLocation } from "@/platform/remote";
@@ -21,7 +13,7 @@ import { projectWindowOverride, type ProjectWindowOverride } from "@/workbench/p
 
 type Entry =
   | { kind: "action"; id: string; label: string; icon: IconName }
-  | { kind: "project"; open: boolean; m: RecentMatch; group?: string | null };
+  | { kind: "project"; open: boolean; m: RecentMatch };
 
 const ACTIONS: { id: string; label: string; icon: IconName }[] = [
   { id: "file.newProject", label: "New Project…", icon: "plus" },
@@ -46,13 +38,11 @@ function useOpenProjects(): OpenProject[] {
 }
 
 /**
- * The title bar project widget's popup, after IDEA's ProjectWidget: actions, open projects, recent
- * projects (under the Welcome screen's project groups, then the ungrouped ones); type to filter.
+ * The title bar project widget's popup: actions, open projects and a flat recent list; type to filter.
  */
 export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
   const actions = useActions((s) => s.actions);
   const recent = useRecent((s) => s.projects);
-  const groups = useRecent((s) => s.groups);
   const home = useRecent((s) => s.home);
   const openProjects = useOpenProjects();
   const [query, setQuery] = useState("");
@@ -73,17 +63,14 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
       open: true,
       m,
     }));
-    // Every group lists its projects here, collapsed on the Welcome screen or not; a search is flat.
-    const expanded = groups.map((g) => ({ ...g, expanded: true }));
-    const rest = recentRows(
+    const rest = filterRecent(
       recent.filter((r) => !openPaths.has(r.path)),
-      expanded,
       query,
       home,
-    ).flatMap((r) => (r.kind === "project" ? [{ kind: "project" as const, open: false, m: r.m, group: r.group }] : []));
+    ).map((m) => ({ kind: "project" as const, open: false, m }));
     const acts = query ? [] : ACTIONS.filter((a) => actions.has(a.id)).map((a) => ({ kind: "action" as const, ...a }));
     return [...acts, ...open, ...rest];
-  }, [actions, recent, groups, home, openProjects, query]);
+  }, [actions, recent, home, openProjects, query]);
   const current = Math.min(active, entries.length - 1);
 
   useEffect(() => {
@@ -168,7 +155,6 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
                 <T>Recent Projects</T>
               </Header>
             )}
-            {e.kind === "project" && !e.open && <GroupBoundary entry={e} previous={entries[i - 1]} />}
             <div
               role="option"
               aria-selected={i === current}
@@ -218,29 +204,7 @@ function Header({ first, children }: { first: boolean; children: ReactNode }) {
   );
 }
 
-/** A project group's name above its first project; a separator where the ungrouped projects start. */
-function GroupBoundary({
-  entry,
-  previous,
-}: {
-  entry: Extract<Entry, { kind: "project" }>;
-  previous: Entry | undefined;
-}) {
-  const before = previous?.kind === "project" && !previous.open ? (previous.group ?? null) : null;
-  const group = entry.group ?? null;
-  if (group === before) return null;
-  if (group === null) return <div className={styles.separator} role="separator" />;
-  return (
-    <div className={styles.groupHeader}>
-      <Icon name="folder" size={14} />
-      <span className={styles.label}>{group}</span>
-    </div>
-  );
-}
-
 function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
-  const { hostMatch, locationMatch, locationText } = splitRemoteMatch(m);
-
   return (
     <>
       <ProjectBadge
@@ -256,8 +220,7 @@ function ProjectRow({ m, active }: { m: RecentMatch; active: boolean }) {
           indices={m.nameMatch}
           tone={active ? "accent" : "strong"}
         />
-        {m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
-        <HighlightedText className={styles.path} text={locationText} indices={locationMatch} />
+        <HighlightedText className={styles.path} text={m.displayPath} indices={m.pathMatch} />
         {m.project.branch && (
           <span className={styles.metadata}>
             <Icon name="branch" size={12} />

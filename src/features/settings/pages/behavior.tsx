@@ -595,6 +595,11 @@ function ToolWindowsGrid() {
             label="Remember size for each tool window"
             hint="Off, the tool windows of one side share its size"
           />
+          <BoundToggle
+            k="appearance.toggleToolWindowsOnShortcut"
+            label="Hide open tool windows on shortcut"
+            hint="Off, a shortcut focuses an unfocused tool window before hiding it"
+          />
         </>
       }
     />
@@ -1067,6 +1072,7 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
               "Show tool window names",
               "Widescreen tool window layout",
               "Remember size for each tool window",
+              "Hide open tool windows on shortcut",
               "stripes",
             ],
             component: ToolWindowsGrid,

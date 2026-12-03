@@ -64,6 +64,7 @@ import type { PluginLogEditorData } from "./views/logTab";
 import { bumpView, deliverViewMessage } from "./views/viewStore";
 import { revealWindowView } from "./views/viewWindows";
 import { openPluginDialog } from "./views/dialog";
+import { openPluginSettings } from "./settings";
 import { runPluginCommand, usePlugins } from "./store";
 
 // --- status bar items ---------------------------------------------------------
@@ -676,6 +677,7 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       void maybeEditorService()?.openFile(e.path, {
         focus: true,
         selection: r ? { line: r.start.line, col: r.start.col, endLine: r.end.line, endCol: r.end.col } : undefined,
+        ...(e.asText ? { asText: true } : {}),
       });
       return true;
     }
@@ -756,8 +758,15 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       }
       return true;
     case "openTerminal":
-      // The program was approved (`process:`) and verified by the host.
-      void executeAction("terminal.runCommand", { program: e.program, args: e.args, name: e.title, cwd: e.cwd });
+      // The program was approved (`process:`) and verified by the host. Its tab stays when it
+      // ends: a program that prints and exits would otherwise take its output with it.
+      void executeAction("terminal.runCommand", {
+        program: e.program,
+        args: e.args,
+        name: e.title,
+        cwd: e.cwd,
+        keepOpen: true,
+      });
       return true;
     case "outputChanged":
       setPluginOutput(e.pluginId, e.channel, e.text);
@@ -827,6 +836,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "revealView":
       if (!openPluginDialog(e.pluginId, e.view)) revealWindowView(e.pluginId, e.view);
+      return true;
+    case "openSettings":
+      openPluginSettings(e.pluginId, e.page ?? null, e.permissions);
       return true;
     default:
       return false;

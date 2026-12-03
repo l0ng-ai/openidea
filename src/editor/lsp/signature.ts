@@ -5,7 +5,7 @@
  * ⇥ / ⇧⇥ move to the next / previous argument.
  */
 import { hasLinkedSnippetField } from "@/editor/core/cm/linkedSnippet";
-import { EditorSelection, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { EditorSelection, Prec, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
 import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
 import {
   EditorView,
@@ -50,12 +50,22 @@ export function splitSignature(label: string, params: ReadonlyArray<[number, num
   return { before: label.slice(0, s), param: label.slice(s, e), after: label.slice(e) };
 }
 
-/** Whether an overload can take an argument at `index` (varargs take any number). */
-export function acceptsParameter(sig: { label: string; parameters: ReadonlyArray<[number, number]> }, index: number) {
-  if (index < sig.parameters.length) return true;
-  const last = sig.parameters[sig.parameters.length - 1];
-  return !!last && /\.\.\.|^\s*\*/.test(sig.label.slice(last[0], last[1]));
+type Sig = { label: string; parameters: ReadonlyArray<[number, number]> };
+
+/**
+ * The parameter that takes argument `index`: a variadic last one (`...`, `*args`, C# `params`)
+ * takes all the rest. Roslyn counts arguments past it.
+ */
+export function parameterAt(sig: Sig, index: number) {
+  const last = sig.parameters.length - 1;
+  const range = sig.parameters[last];
+  if (index <= last || !range) return index;
+  const variadic = /\.\.\.|^\s*\*/.test(sig.label.slice(...range)) || /[([,]\s*params\s/.test(sig.label);
+  return variadic ? last : index;
 }
+
+/** Whether an overload can take an argument at `index`. */
+export const acceptsParameter = (sig: Sig, index: number) => parameterAt(sig, index) < sig.parameters.length;
 
 function signatureTooltip(s: SigState): Tooltip {
   return {
@@ -77,7 +87,7 @@ function signatureTooltip(s: SigState): Tooltip {
           row.setAttribute("aria-current", "true");
           active = row;
         } else if (!acceptsParameter(sig, activeParameter)) row.classList.add("cm-lsp-signature-disabled");
-        const parts = splitSignature(sig.label, sig.parameters, activeParameter);
+        const parts = splitSignature(sig.label, sig.parameters, parameterAt(sig, activeParameter));
         row.append(parts.before);
         if (parts.param) {
           const b = document.createElement("b");
@@ -125,22 +135,47 @@ function signatureTooltip(s: SigState): Tooltip {
   };
 }
 
+/** Per view: requests sent, and the tooltip value the newest shown reply set, with the document and caret it was asked at. */
+const requests = new WeakMap<
+  EditorView,
+  { sent: number; shown?: { id: number; value: SigState; doc: Text; head: number } }
+>();
+
 async function fetchSignature(view: EditorView, explicit: boolean) {
   const doc = docOf(view);
   if (!doc) return;
+  let order = requests.get(view);
+  if (!order) requests.set(view, (order = { sent: 0 }));
+  const id = ++order.sent;
   const state = view.state;
   const head = state.selection.main.head;
+  // A late reply asked at another caret never overrides what a newer request still shows for this one.
+  const superseded = () => {
+    const shown = order.shown;
+    return (
+      !!shown &&
+      shown.id > id &&
+      (shown.doc !== state.doc || shown.head !== head) &&
+      shown.value === view.state.field(signatureField, false) &&
+      shown.doc === view.state.doc &&
+      shown.head === view.state.selection.main.head
+    );
+  };
   try {
     const help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, head)));
     if (view.state.doc !== state.doc && !explicit) return;
+    if (superseded()) return;
     const current = view.state.field(signatureField, false);
     if (!help || !help.signatures.length) {
       if (current) view.dispatch({ effects: setSignature.of(null) });
       if (explicit) showHint(view, "No parameters");
       return;
     }
-    view.dispatch({ effects: setSignature.of({ pos: Math.min(head, view.state.doc.length), help }) });
+    const value = { pos: Math.min(head, view.state.doc.length), help };
+    view.dispatch({ effects: setSignature.of(value) });
+    order.shown = { id, value, doc: state.doc, head };
   } catch (e) {
+    if (superseded()) return;
     if (view.state.field(signatureField, false)) view.dispatch({ effects: setSignature.of(null) });
     reportLspError(view, e, explicit);
   }

@@ -246,6 +246,7 @@ pub(crate) async fn resolve_launch(
             append_unique_class_paths(&mut class_paths, std::mem::take(&mut info.class_paths));
         }
         info.class_paths = class_paths;
+        apply_maven_system_classpath(&mut info, root, &model, &module);
         apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
         if build && !delegated {
             match compile::process_launch_resources(root, &model, cache, &info.class_paths, &cancel) {
@@ -334,6 +335,7 @@ impl ServiceBuild<'_> {
             jar: &jar,
             jar_version: &version,
             local_repo: ide_sdk::apply::maven_local_repository(root, settings),
+            ignored_maven_compile_goals: &settings.languages.java.maven.ignored_compile_goals,
             service: self.service,
             jdk: &jdk,
         };
@@ -544,39 +546,28 @@ async fn resolve_launch_without_jdtls(
     let cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
-        match from_server {
-            // The IDE's Java build gave the whole classpath; the server adds its JDK.
-            Some(server) if by_service => {
-                info.project_root = server.classpath.project_root;
-                info.java_home = server.jdk_home.map(Into::into);
-            }
-            None if by_service => {}
-            Some(server) => {
-                info.project_root = server.classpath.project_root;
-                info.module_paths = server.classpath.module_paths;
-                info.java_home = server.jdk_home.map(Into::into);
-                append_unique_class_paths(&mut class_paths, server.classpath.class_paths);
-            }
-            None => {
-                if !is_maven_module(root, &model, &module) {
-                    return Err(IdeError::unavailable(
-                        "Cannot resolve the classpath: the Java language server does not report it \
-                         (java-analyzer/projectClasspath), and the module is not a Maven project",
-                    ));
-                }
+        let is_maven = is_maven_module(root, &model, &module);
+        let delegated_maven = !by_service && settings.languages.java.maven.delegate_build && is_maven;
+        apply_without_jdtls_classpath(
+            &mut class_paths,
+            &mut info,
+            from_server,
+            by_service,
+            is_maven,
+            delegated_maven,
+            || {
                 let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
-                let classpath = if aggregator && policy == BuildPolicy::NoBuild {
-                    compile::module_classpath_without_build(root, &model, &module, test, cache, &cancel)?
+                if aggregator && policy == BuildPolicy::NoBuild {
+                    compile::module_classpath_without_build(root, &model, &module, test, cache, &cancel)
                 } else {
-                    compile::module_classpath(root, &model, &module, test, local_repo, cache, &cancel)?
-                };
-                append_unique_class_paths(
-                    &mut class_paths,
-                    std::env::split_paths(&classpath).map(|p| p.to_string_lossy().into_owned()),
-                );
-            }
-        }
+                    compile::module_classpath(root, &model, &module, test, local_repo, cache, &cancel)
+                }
+            },
+        )?;
         info.class_paths = class_paths;
+        if !by_service {
+            apply_maven_system_classpath(&mut info, root, &model, &module);
+        }
         apply_library_classpath(&mut info, root, &settings.project_structure.libraries, test);
         finish_launch(&mut info, root, &module, settings, &model, &data_dir);
         if cancel.is_cancelled() {
@@ -695,6 +686,15 @@ fn entry_key(path: &str, windows: bool) -> String {
     if windows { key.to_lowercase() } else { key }
 }
 
+fn apply_maven_system_classpath(info: &mut JavaLaunchInfo, root: &Path, model: &BuildModel, module: &Path) {
+    for path in compile::maven_system_classpath(root, model, module) {
+        let path = path.to_string_lossy();
+        if !info.class_paths.iter().chain(&info.module_paths).any(|entry| same_entry(entry, &path, cfg!(windows))) {
+            info.class_paths.push(path.into_owned());
+        }
+    }
+}
+
 fn apply_library_classpath(
     info: &mut JavaLaunchInfo,
     root: &std::path::Path,
@@ -709,8 +709,10 @@ fn apply_library_classpath(
                 DependencyScope::Compile | DependencyScope::Runtime => true,
                 DependencyScope::Test | DependencyScope::Provided => test,
             };
-            lib.classes.iter().filter_map(move |entry| {
-                ide_sdk::apply::setting_path(root, entry).map(|path| (path.to_string_lossy().into_owned(), allowed))
+            lib.classes.iter().flat_map(move |entry| {
+                ide_sdk::libraries::library_class_paths(root, entry)
+                    .into_iter()
+                    .map(move |p| (p.to_string_lossy().into_owned(), allowed))
             })
         })
         .collect();
@@ -823,6 +825,59 @@ fn delegates_to_external_build(
 
 fn same_entry(a: &str, b: &str, windows: bool) -> bool {
     a == b || entry_key(a, windows) == entry_key(b, windows)
+}
+
+/// Resolves the runtime/test classpath for a launch without jdtls (e.g. `java-analyzer` or
+/// no Java language server). When `delegated_maven` is true (`delegateBuild = true` on a Maven
+/// module), delegates classpath resolution to Maven itself (falling back to the language server's
+/// classpath on error, matching the jdtls path) so child POM `<exclusions>` and Maven dependency
+/// mediation are respected (#5586).
+fn apply_without_jdtls_classpath(
+    class_paths: &mut Vec<String>,
+    info: &mut JavaLaunchInfo,
+    from_server: Option<ide_lsp::java_project::ServerClasspath>,
+    by_service: bool,
+    is_maven: bool,
+    delegated_maven: bool,
+    probe_maven: impl FnOnce() -> IdeResult<String>,
+) -> IdeResult<()> {
+    match from_server {
+        // The IDE's Java build gave the whole classpath; the server adds its JDK.
+        Some(server) if by_service => {
+            info.project_root = server.classpath.project_root;
+            info.java_home = server.jdk_home.map(Into::into);
+            Ok(())
+        }
+        None if by_service => Ok(()),
+        Some(server) if delegated_maven => {
+            info.project_root = server.classpath.project_root;
+            info.module_paths = server.classpath.module_paths;
+            info.java_home = server.jdk_home.map(Into::into);
+            info.class_paths = server.classpath.class_paths;
+            merge_maven_launch_classpath(class_paths, info, probe_maven(), &[])
+        }
+        Some(server) => {
+            info.project_root = server.classpath.project_root;
+            info.module_paths = server.classpath.module_paths;
+            info.java_home = server.jdk_home.map(Into::into);
+            append_unique_class_paths(class_paths, server.classpath.class_paths);
+            Ok(())
+        }
+        None => {
+            if !is_maven {
+                return Err(IdeError::unavailable(
+                    "Cannot resolve the classpath: the Java language server does not report it \
+                     (java-analyzer/projectClasspath), and the module is not a Maven project",
+                ));
+            }
+            let classpath = probe_maven()?;
+            append_unique_class_paths(
+                class_paths,
+                std::env::split_paths(&classpath).map(|p| p.to_string_lossy().into_owned()),
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Merge the Maven launch classpath without turning a recoverable probe failure into a
@@ -1234,6 +1289,34 @@ mod tests {
         assert!(info.hints[0].contains("offline dependency"), "{:?}", info.hints);
     }
 
+    #[test]
+    fn java_server_launch_classpath_includes_local_maven_system_jars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let jar = ["src", "main", "resources", "lib", "offline.jar"].iter().fold(root.clone(), |p, c| p.join(c));
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, "").unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>demo</groupId><artifactId>app</artifactId><version>1</version>
+            <dependencies><dependency><groupId>local</groupId><artifactId>offline</artifactId><version>1</version>
+            <scope>system</scope><systemPath>${pom.basedir}/src/main/resources/lib/offline.jar</systemPath>
+            </dependency></dependencies></project>"#,
+        )
+        .unwrap();
+        let model = ide_build::load(&root, &root.join("cache"), None);
+        let jar = jar.to_string_lossy().into_owned();
+        let mut info = JavaLaunchInfo { class_paths: vec!["classes".into()], ..Default::default() };
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        assert_eq!(info.class_paths, ["classes", &jar]);
+
+        info.class_paths.pop();
+        info.module_paths.push(jar);
+        apply_maven_system_classpath(&mut info, &root, &model, &root);
+        assert_eq!(info.class_paths, ["classes"]);
+    }
+
     /// Maven's launch classpath lists the module's and its reactor siblings' outputs, which
     /// the launch already runs from a snapshot: listed twice, MyBatis loads each mapper XML
     /// twice and fails with "XML fragments parsed from previous mappers already contains value".
@@ -1257,6 +1340,55 @@ mod tests {
             class_paths,
             ["/cache/launch-x/0", "/cache/launch-x/1", "/work/haoke/haoke-api/target/classes", "/m2/mybatis.jar"]
         );
+    }
+
+    #[test]
+    fn delegated_maven_without_jdtls_prefers_maven_classpath_over_server_classpath() {
+        let server = ide_lsp::java_project::ServerClasspath {
+            classpath: ide_lsp::jdtls::JavaClasspath {
+                project_root: Some(PathBuf::from("/work/child").into()),
+                // Static server resolver kept an excluded parent transitive jar (#5586).
+                class_paths: vec![
+                    "/work/child/target/classes".into(),
+                    "/m2/log4j-slf4j-impl-2.12.1.jar".into(),
+                    "/m2/logback-classic.jar".into(),
+                ],
+                module_paths: vec![],
+            },
+            jdk_home: Some(PathBuf::from("/jdk8")),
+        };
+        let maven = std::env::join_paths(["/work/child/target/classes", "/m2/logback-classic.jar"])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut class_paths = vec!["/work/child/target/classes".to_owned()];
+        let mut info = JavaLaunchInfo::default();
+        apply_without_jdtls_classpath(&mut class_paths, &mut info, Some(server), false, true, true, || Ok(maven))
+            .unwrap();
+        assert_eq!(class_paths, ["/work/child/target/classes", "/m2/logback-classic.jar"]);
+        assert_eq!(info.project_root, Some(PathBuf::from("/work/child").into()));
+        assert_eq!(info.java_home, Some(PathBuf::from("/jdk8").into()));
+        assert!(info.hints.is_empty(), "{:?}", info.hints);
+    }
+
+    #[test]
+    fn delegated_maven_without_jdtls_falls_back_to_server_classpath_on_probe_error() {
+        let server = ide_lsp::java_project::ServerClasspath {
+            classpath: ide_lsp::jdtls::JavaClasspath {
+                project_root: Some(PathBuf::from("/work/child").into()),
+                class_paths: vec!["/m2/server-fallback.jar".into()],
+                module_paths: vec![],
+            },
+            jdk_home: None,
+        };
+        let mut class_paths = vec!["/work/child/target/classes".to_owned()];
+        let mut info = JavaLaunchInfo::default();
+        apply_without_jdtls_classpath(&mut class_paths, &mut info, Some(server), false, true, true, || {
+            Err(IdeError::internal("maven offline"))
+        })
+        .unwrap();
+        assert_eq!(class_paths, ["/work/child/target/classes", "/m2/server-fallback.jar"]);
+        assert!(info.hints[0].contains("maven offline"), "{:?}", info.hints);
     }
 
     #[test]
@@ -1404,6 +1536,26 @@ mod tests {
         let mut info = JavaLaunchInfo::default();
         apply_library_classpath(&mut info, root.path(), &libraries, false);
         assert_eq!(info.class_paths, &paths[..2]);
+
+        // Directory library roots expand to the JAR files inside them.
+        let web_lib = root.path().join("WebRoot/WEB-INF/lib");
+        std::fs::create_dir_all(&web_lib).unwrap();
+        let a_jar = web_lib.join("a.jar");
+        let b_jar = web_lib.join("b.jar");
+        std::fs::write(&a_jar, b"").unwrap();
+        std::fs::write(&b_jar, b"").unwrap();
+        let dir_libs = vec![ProjectLibrary {
+            name: "web".into(),
+            classes: vec!["WebRoot/WEB-INF/lib".into()],
+            scope: DependencyScope::Compile,
+            ..Default::default()
+        }];
+        let mut dir_info = JavaLaunchInfo::default();
+        apply_library_classpath(&mut dir_info, root.path(), &dir_libs, false);
+        assert_eq!(
+            dir_info.class_paths,
+            vec![a_jar.to_string_lossy().into_owned(), b_jar.to_string_lossy().into_owned()]
+        );
     }
 
     /// JDT LS and our build model spell a module output differently on Windows; the

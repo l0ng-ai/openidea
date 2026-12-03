@@ -303,16 +303,20 @@ export function installDiffEditorHost(): () => void {
   };
 }
 
-/** Opens one diff in a window of this project window (falls back to an editor tab outside Tauri). */
-export function showDiffWindow(data: DiffData, fallback: () => void) {
+/** Opens one diff in a window of this project window; outside Tauri, `fallback` runs instead.
+ * Resolves once the window is on its way (the caller may dismiss a diff dialog it replaces). */
+export async function showDiffWindow(data: DiffData, fallback: () => void): Promise<boolean> {
   if (!isTauri()) {
     fallback();
-    return;
+    return true;
   }
   const launch = toDiffLaunch(data);
-  void call(commands.windowOpenDiff(launch, windowBackgroundHex())).catch((error) =>
-    showError(tx("Cannot show diff in a new window"), error instanceof Error ? error.message : String(error)),
-  );
+  return call(commands.windowOpenDiff(launch, windowBackgroundHex()))
+    .then(() => true)
+    .catch((error) => {
+      showError(tx("Cannot show diff in a new window"), error instanceof Error ? error.message : String(error));
+      return false;
+    });
 }
 
 function toDiffLaunch(data: DiffData): DiffLaunch {
@@ -336,7 +340,7 @@ export function DiffWindow() {
   const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
   return (
     <main className={clsx(styles.comparisonWindow, os === "linux" && styles.comparisonWindowEdge)}>
-      {ownTitleBar && <TitleBar minimal dialog title={title} />}
+      {ownTitleBar && <TitleBar minimal dialog maximize title={title} />}
       {error ? (
         <div className={styles.error} role="alert">
           {error}

@@ -109,6 +109,21 @@ describe("Show Usages popup", () => {
     });
   });
 
+  it("is resizable and opens at the size it was left at", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 120 }));
+    try {
+      open();
+      expect(screen.getByRole("separator", { name: "Resize" })).toBeInTheDocument();
+      const popup = screen.getByRole("dialog", { name: "Usages" });
+      expect(popup).toHaveAttribute("data-resized");
+      // Clamped to the minimum height.
+      expect(popup.style.width).toBe("900px");
+      expect(popup.style.height).toBe("160px");
+    } finally {
+      localStorage.removeItem("openidea.usages.popupSize.v1");
+    }
+  });
+
   it("the preview pane toggles", () => {
     open();
     expect(screen.queryByRole("region", { name: "Preview" })).toBeNull();
@@ -335,6 +350,39 @@ it("jumps to a single usage when all arrive quickly, and otherwise stays open", 
   expect(screen.getAllByRole("option")).toHaveLength(1);
   expect(calls.slice(before)).toEqual([]);
   act(() => dismissUsagesPopup());
+});
+
+it("opens while a slow search has found nothing yet, and closes when it ends with none or one", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  let resolve!: (value: { locations: (typeof loc)[]; incomplete: null }) => void;
+  const slow = async (locations: (typeof loc)[]) => {
+    referenceResponse.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const pending = showUsagesPopup();
+    await act(() => new Promise((r) => setTimeout(r, 350)));
+    expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true, groups: [] });
+    expect(screen.getByText("Searching for usages…")).toBeInTheDocument();
+    await act(async () => {
+      resolve({ locations, incomplete: null });
+      await pending;
+    });
+  };
+  let before = calls.length;
+  await slow([at(1), at(2)]);
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: false });
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+  expect(calls.slice(before)).toEqual([]);
+  act(() => dismissUsagesPopup());
+
+  before = calls.length;
+  await slow([loc]);
+  expect(useUsagesPopup.getState().open).toBe(false);
+  expect(calls.slice(before)).toEqual(["open /p/b.ts:1", "hint Only one usage in Project Files"]);
+
+  before = calls.length;
+  await slow([]);
+  expect(useUsagesPopup.getState().open).toBe(false);
+  expect(calls.slice(before)).toEqual(["hint No usages of 'used' found"]);
 });
 
 it("searches Project Files, and Project and Libraries when invoked again", async () => {

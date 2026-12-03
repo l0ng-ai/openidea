@@ -129,7 +129,7 @@ pub fn gradle_external_roots(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<PathBuf> {
-    let builds = gradle::linked_dirs(root, settings);
+    let builds = gradle::linked_dirs_cached(root, settings);
     let dirs: Vec<String> = builds
         .iter()
         .flat_map(|dir| {
@@ -171,7 +171,7 @@ pub fn gradle_source_roots(
     cache_dir: &Path,
     settings: &ide_core::settings::GradleSettings,
 ) -> Vec<(PathBuf, gradle::ReportedRoot, PathBuf)> {
-    let reported = gradle::linked_dirs(root, settings)
+    let reported = gradle::linked_dirs_cached(root, settings)
         .iter()
         .flat_map(|dir| sync::reported_gradle_projects(&gradle::cache_dir(cache_dir, dir)).as_ref().clone())
         .collect::<Vec<_>>();

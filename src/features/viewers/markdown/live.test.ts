@@ -1,7 +1,7 @@
 import { EditorState } from "@codemirror/state";
 import { BlockType, EditorView, type BlockInfo } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { editorContributions, type EditorDocContext } from "@/editor/api";
+import { _emitEditorEvent, editorContributions, type EditorDocContext } from "@/editor/api";
 import { installMarkdownSourceScroll, registerMarkdownLiveSource, useLiveMarkdown } from "./live";
 
 const ctx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
@@ -31,6 +31,23 @@ describe("Markdown source scroll", () => {
     unregister();
     useLiveMarkdown.setState({}, true);
     vi.restoreAllMocks();
+  });
+
+  it("releases parsed preview source when the document closes, keeping the position", () => {
+    const other = { ...useLiveMarkdown.getState()[ctx.path]!, previewTop: 52 };
+    useLiveMarkdown.setState({ "/p/other.md": other });
+    expect(useLiveMarkdown.getState()[ctx.path]?.text).toBe(view.state.doc);
+    const before = useLiveMarkdown.getState()[ctx.path]!;
+    _emitEditorEvent({ type: "docClosed", doc: ctx.doc, path: ctx.path });
+    const kept = useLiveMarkdown.getState()[ctx.path];
+    // The rendered text is dropped, but the scroll / zoom state survives for a reopen.
+    expect(kept).toEqual({ ...before, text: expect.anything(), edit: null, find: null });
+    expect((kept as { text: { length: number } }).text.length).toBe(0);
+    expect(kept?.topLine).toBe(before.topLine);
+    expect(kept?.previewTop).toBe(before.previewTop);
+    expect(kept?.fontZoom).toBe(before.fontZoom);
+    // A never-opened path gains nothing.
+    expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {
@@ -95,8 +112,13 @@ describe("Markdown source scroll", () => {
     vi.spyOn(view, "viewportLineBlocks", "get").mockReturnValue([block]);
     const measure = vi.spyOn(view, "requestMeasure").mockImplementation(() => {});
     const lineAtHeight = vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(block);
-    const scrollBy = vi.fn();
-    Object.defineProperty(view.scrollDOM, "scrollBy", { value: scrollBy });
+    const scrolled: [string, number][] = [];
+    for (const side of ["scrollTop", "scrollLeft"] as const)
+      Object.defineProperty(view.scrollDOM, side, {
+        configurable: true,
+        get: () => 0,
+        set: (v: number) => scrolled.push([side, v]),
+      });
     const dispose = installMarkdownSourceScroll(view.dom);
     const wheel = (init: WheelEventInit) =>
       view.contentDOM.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init }));
@@ -106,7 +128,10 @@ describe("Markdown source scroll", () => {
       expect(wheel({ deltaY: 100, ctrlKey: true })).toBe(true);
       expect(wheel({ deltaX: 100, deltaY: 10 })).toBe(true);
       expect(wheel({ deltaX: 3, deltaY: 100 })).toBe(false);
-      expect(scrollBy).toHaveBeenCalledExactlyOnceWith(3, 100);
+      expect(scrolled).toEqual([
+        ["scrollLeft", 3],
+        ["scrollTop", 100],
+      ]);
       expect(measure).toHaveBeenCalledTimes(1);
       expect(lineAtHeight).toHaveBeenCalledExactlyOnceWith(100);
     } finally {

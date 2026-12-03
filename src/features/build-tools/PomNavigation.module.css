@@ -1,7 +1,7 @@
 /* IDEA's Navigate to Managing Dependency icon in the shared editor icon area. */
 .managedMarker {
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;

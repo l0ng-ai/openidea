@@ -6,8 +6,9 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
-    ComposeOp, ContainerOp, DockerContainerStats, DockerEndpoint, DockerEvent, DockerImageLayer, DockerLogLine,
-    DockerObject, DockerProcessList, DockerRegistry, DockerSettings, DockerSnapshot, PruneTarget, RegistryAuth,
+    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerEndpoint, DockerEvent, DockerImageLayer,
+    DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings, DockerSnapshot, PruneTarget,
+    RegistryAuth,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -97,6 +98,41 @@ pub async fn docker_container_op(
     host.blocking(move || ide_docker::container_op(&endpoint, &ids, op)).await
 }
 
+/// The containers (running or not) that carry every `label` (`key` or `key=value`).
+pub(crate) async fn containers_with_labels(
+    host: &Host,
+    endpoint: DockerEndpoint,
+    labels: Vec<String>,
+) -> IdeResult<Vec<DockerContainer>> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || ide_docker::containers(&endpoint, &labels)).await
+}
+
+/// The last `tail` lines of a container's log, without following it.
+pub(crate) async fn log_tail(
+    host: &Host,
+    endpoint: DockerEndpoint,
+    id: String,
+    tail: u32,
+    timestamps: bool,
+    cancel: CancellationToken,
+) -> IdeResult<Vec<DockerLogLine>> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || {
+        let lines = std::sync::Mutex::new(Vec::new());
+        ide_docker::logs(&endpoint, &id, tail, false, timestamps, &cancel, &|batch| {
+            lines.lock().unwrap_or_else(|e| e.into_inner()).extend(batch)
+        })?;
+        Ok(lines.into_inner().unwrap_or_else(|e| e.into_inner()))
+    })
+    .await
+}
+
+pub(crate) async fn stop_containers(host: &Host, endpoint: DockerEndpoint, ids: Vec<String>) -> IdeResult<()> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || ide_docker::container_op(&endpoint, &ids, ContainerOp::Stop)).await
+}
+
 #[command(trust = trusted)]
 pub async fn docker_remove(
     host: &Host,
@@ -148,6 +184,27 @@ pub async fn docker_container_stats(
 ) -> IdeResult<DockerContainerStats> {
     let endpoint = resolve(host, endpoint).await?;
     host.blocking(move || ide_docker::container_stats(&endpoint, &id)).await
+}
+
+/// Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state.
+#[command(trust = trusted)]
+pub async fn docker_devcontainer_status(
+    host: &Host,
+    endpoint: DockerEndpoint,
+    folder: String,
+    config: String,
+    container_id: Option<String>,
+) -> IdeResult<crate::ops::devcontainer::DevContainerResourceStatus> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || {
+        crate::ops::devcontainer::inspect_status(
+            &endpoint,
+            std::path::Path::new(&folder),
+            &config,
+            container_id.as_deref(),
+        )
+    })
+    .await
 }
 
 /// Disk usage per volume name (`docker system df -v`).
@@ -311,6 +368,7 @@ ide_command::domain!(
     docker_container_op,
     docker_container_stats,
     docker_container_top,
+    docker_devcontainer_status,
     docker_disconnect,
     docker_events,
     docker_image_history,

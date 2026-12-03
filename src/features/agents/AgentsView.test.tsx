@@ -8,10 +8,11 @@ import { confirm, confirmChecked, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
 import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
-import { GROUP_DRAG, SESSION_KIND, TASK_DRAG } from "./model";
+import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
+import { EMPTY_AUTOMATION_SNAPSHOT, useAutomations } from "./automationsModel";
 import styles from "./Agents.module.css";
 
 const editor = vi.hoisted(() => ({
@@ -143,6 +144,21 @@ function setup() {
   );
 }
 
+it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
+  const settings = vi.fn();
+  const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  try {
+    const { container } = render(<AgentsHeaderActions />);
+    expect(container.querySelectorAll("button")).toHaveLength(2);
+    const gear = screen.getByRole("button", { name: "Agent Settings" });
+    expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
+    fireEvent.click(gear);
+    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+  } finally {
+    unregister();
+  }
+});
+
 describe("Agents selection", () => {
   it.each([SESSION_KIND, "file"])("right-clicking a task keeps the current %s view open", (kind) => {
     editor.active = { kind, key: "current", data: { task: "one" } };
@@ -162,7 +178,7 @@ describe("Agents selection", () => {
     vi.mocked(openTask).mockClear();
     context("two");
     expect(selectedTasks()).toEqual(["one", "two", "three"]);
-    expect(screen.getByRole("menuitem", { name: "Delete (3)…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ })).toBeTruthy();
     expect(openTask).not.toHaveBeenCalled();
   });
 
@@ -279,6 +295,36 @@ describe("Agents docked view", () => {
       { kind: "action", action: "agents.useToolWindow", icon: "", checked: true },
       { kind: "action", action: "agents.useEditor", icon: "", checked: false },
       { kind: "separator" },
+      { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+      {
+        kind: "item",
+        id: "automated-runs-filter",
+        label: "Automated Runs",
+        submenu: [
+          {
+            kind: "action",
+            action: "agents.automatedRunsAttention",
+            label: "Latest & Active",
+            icon: "",
+            checked: true,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsAll",
+            label: "Show All",
+            icon: "",
+            checked: false,
+          },
+          {
+            kind: "action",
+            action: "agents.automatedRunsHidden",
+            label: "Hide All",
+            icon: "",
+            checked: false,
+          },
+        ],
+      },
+      { kind: "separator" },
       { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
       { kind: "action", action: "agents.importSessions", icon: "download" },
     ]);
@@ -298,8 +344,19 @@ describe("Agents docked view", () => {
     setup();
     expect(screen.queryByRole("button", { name: "Open in Editor" })).toBeNull();
     select("two");
-    expect(openTask).toHaveBeenCalledWith("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
     expect(dockTask).not.toHaveBeenCalled();
+  });
+
+  it("keeps focus in the list when a click opens a task, so Delete deletes that task", async () => {
+    setup();
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    tree.focus();
+    select("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    // The shortcut runs the action without an argument: it takes the list's selection.
+    await taskActions.find((a) => a.id === "agents.deleteTasks")!.run({ ctx: {}, arg: undefined });
+    await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("two", false));
   });
 });
 
@@ -311,7 +368,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("three", { shiftKey: true });
     context("two");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete (3)…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete \(3\)…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledTimes(3));
     expect(confirmChecked).toHaveBeenCalledTimes(1);
     expect(confirmChecked).toHaveBeenCalledWith(
@@ -329,7 +386,7 @@ describe("Agents bulk actions", () => {
     select("one");
     select("two", { shiftKey: true });
     context("four");
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete…/ }));
     await waitFor(() => expect(deleteTask).toHaveBeenCalledExactlyOnceWith("four", false));
   });
 
@@ -647,6 +704,36 @@ describe("Agents pinned and grouped tasks", () => {
     }
   };
 
+  it("keeps Pinned and active status groups stable when activity timestamps change", () => {
+    const tasks = new Map(
+      [
+        { ...task("pin-first"), createdMs: 10, updatedMs: 10 },
+        { ...task("pin-second"), createdMs: 20, updatedMs: 20 },
+        { ...task("ready-new"), createdMs: 40, updatedMs: 40 },
+        { ...task("ready-old"), createdMs: 30, updatedMs: 30 },
+      ].map((t) => [t.id, t]),
+    );
+    useAgents.setState({ tasks, organize: { groups: [], groupOf: {}, pinned: ["pin-first", "pin-second"] } });
+    setup();
+
+    const visibleIds = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-tree-key]"))
+        .map((el) => el.dataset.treeKey)
+        .filter((k) => k && !k.startsWith("g:") && k !== "pinned");
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+
+    // Activity updates on older/later-pinned tasks do not reshuffle either section.
+    act(() => {
+      const next = new Map(useAgents.getState().tasks);
+      next.set("pin-second", { ...next.get("pin-second")!, updatedMs: 999 });
+      next.set("ready-old", { ...next.get("ready-old")!, updatedMs: 999 });
+      useAgents.setState({ tasks: next });
+    });
+
+    expect(visibleIds()).toEqual(["pin-first", "pin-second", "ready-new", "ready-old"]);
+  });
+
   it("reorders tasks within a section by dragging before or after a sibling", () => {
     const tasks = new Map(
       [
@@ -784,6 +871,142 @@ describe("Agents pinned and grouped tasks", () => {
     expect(openTask).not.toHaveBeenCalled();
     fireEvent.pointerUp(window, { button: 0, clientX: 10, clientY: 104 });
     fireEvent.click(sourceSpan, { button: 0 });
-    expect(openTask).toHaveBeenCalledWith("two");
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+  });
+});
+
+describe("Agents Automations group", () => {
+  afterEach(() => {
+    useAutomations.setState({
+      loaded: false,
+      automatedRunFilter: "attention",
+      snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+    });
+  });
+
+  it("separates automated tasks into Automations, escalates urgent runs with clock cue, normalizes titles, and tags detached sessions", () => {
+    const now = Date.now();
+    const manualRun = task("m-run", "running");
+    const manualReady = task("m-ready", "ready");
+    const autoAsk: AgentTask = {
+      ...task("a-ask", "needsInput"),
+      title: "PR Labeler (#1)",
+      automation: {
+        automationId: "auto-labeler",
+        automationName: "PR Labeler",
+        runId: "r-3",
+        runNumber: 3,
+        triggerSummary: "Weekdays 09:00",
+      },
+    };
+    const autoFarm: AgentTask = {
+      ...task("a-farm", "running"),
+      title: "Daily Farm (#1)",
+      updatedMs: now - 10_000,
+      automation: {
+        automationId: "auto-farm",
+        automationName: "Daily Farm",
+        runId: "r-4",
+        runNumber: 4,
+        triggerSummary: "One-shot",
+      },
+    };
+    const autoDetached: AgentTask = {
+      ...task("a-detached", "ready"),
+      title: "Old Canary (#2)",
+      updatedMs: now - 60_000,
+      automation: {
+        automationId: "auto-deleted",
+        automationName: "Old Canary",
+        runId: "r-2",
+        runNumber: 2,
+        triggerSummary: "One-shot",
+      },
+    };
+
+    useAgents.setState({
+      tasks: new Map([manualRun, manualReady, autoAsk, autoFarm, autoDetached].map((t) => [t.id, t])),
+    });
+    useAutomations.setState({
+      loaded: true,
+      automatedRunFilter: "attention",
+      snapshot: {
+        ...structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+        automations: [
+          {
+            id: "auto-farm",
+            name: "Daily Farm",
+            enabled: true,
+            prompt: { text: "farm", files: [], images: [] },
+            workspace: { kind: "chatOnly" },
+            continuity: "sameTask",
+            provider: "copilot",
+            config: [],
+            permissions: "allowAll",
+            trigger: { kind: "oneShot", runAtMs: now - 1000 },
+            allowAgentSchedule: true,
+            nextRunMs: now + 3_600_000,
+            nextRunOverrideMs: now + 3_600_000,
+            runCount: 4,
+            unreadRuns: 0,
+            createdMs: now - 10_000,
+            updatedMs: now - 5_000,
+          },
+          {
+            id: "auto-labeler",
+            name: "PR Labeler",
+            enabled: true,
+            prompt: { text: "label", files: [], images: [] },
+            workspace: { kind: "chatOnly" },
+            continuity: "sameTask",
+            provider: "claude",
+            config: [],
+            permissions: "assisted",
+            trigger: { kind: "weekdays", hour: 9, minute: 0, timeZone: "UTC" },
+            allowAgentSchedule: false,
+            runCount: 3,
+            unreadRuns: 1,
+            createdMs: now - 10_000,
+            updatedMs: now - 5_000,
+          },
+        ],
+      },
+    });
+    setup();
+
+    const rows = treeRows();
+    // Escalated automated task sits in Needs Input; manual tasks stay in Running / Ready to Review;
+    // running & ready automated tasks sit in dedicated Automations group.
+    expect(rows.findIndex((r) => r.startsWith("Needs Input"))).toBeLessThan(
+      rows.findIndex((r) => r.startsWith("Running")),
+    );
+    expect(rows.findIndex((r) => r.startsWith("Ready to Review"))).toBeLessThan(
+      rows.findIndex((r) => r.startsWith("Automations")),
+    );
+
+    // Normalized live #runNumber (no stale "(#1)") and Automated clock cue on escalated row.
+    const askRow = document.querySelector<HTMLElement>('[data-tree-key="a-ask"]')!;
+    expect(askRow.textContent).toContain("PR Labeler");
+    expect(askRow.textContent).toContain("#3");
+    expect(askRow.textContent).not.toContain("(#1)");
+    expect(within(askRow).getByLabelText("Automated")).toBeTruthy();
+
+    const farmRow = document.querySelector<HTMLElement>('[data-tree-key="a-farm"]')!;
+    expect(farmRow.textContent).toContain("Daily Farm");
+    expect(farmRow.textContent).toContain("#4");
+    expect(farmRow.textContent).not.toContain("(#1)");
+    expect(within(farmRow).queryByLabelText("Automated")).toBeNull();
+
+    // Detached tag appears only for orphaned automated tasks.
+    const detachedRow = document.querySelector<HTMLElement>('[data-tree-key="a-detached"]')!;
+    expect(detachedRow.textContent).toContain("Detached");
+    expect(farmRow.textContent).not.toContain("Detached");
+
+    // Live automated row menu offers Open Automation + Pause Schedule; detached row omits them.
+    const farmMenu = taskMenu([autoFarm]);
+    expect(farmMenu).toContainEqual(expect.objectContaining({ id: "automation:open", label: "Open Automation" }));
+    expect(farmMenu).toContainEqual(expect.objectContaining({ id: "automation:toggle", label: "Pause Schedule" }));
+    const detachedMenu = taskMenu([autoDetached]);
+    expect(detachedMenu).not.toContainEqual(expect.objectContaining({ id: "automation:open" }));
   });
 });

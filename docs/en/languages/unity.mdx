@@ -76,9 +76,9 @@ When Git asks whether to add a new file you created in the IDE, the `.meta` file
 
 ## Code intelligence
 
-C# in a Unity project uses the same language server as any other C# project, csharp-ls; see [C# and .NET](/en/languages/csharp) for installation. A Unity project is a workspace root for it even before a solution exists.
+C# in a Unity project uses the same language server as any other C# project (Roslyn, or csharp-ls); see [C# and .NET](/en/languages/csharp) for installation. A Unity project is a workspace root for it even before a solution exists.
 
-csharp-ls reads the `.sln` and `.csproj` files that Unity generates. When they are missing, the Unity pane shows:
+The server reads the `.sln` and `.csproj` files that Unity generates. When they are missing, the Unity pane shows:
 
 > C# project files are missing. In Unity, select an external script editor in Preferences > External Tools, then regenerate project files.
 
@@ -86,9 +86,21 @@ The IDE notices when Unity writes those files and picks them up without reopenin
 
 **Navigate › Declaration or Usages** on a Unity type such as `MonoBehaviour` opens the decompiled source read-only. Decompiled files are not checked for errors, since they often use a different C# language version than your project.
 
+## Debugging
+
+OpenIDEA attaches to a running Unity Editor with the [Unity debugger](https://github.com/Unity-Technologies/vscode-unity-debug) (`unity-debug`).
+
+1. In Unity, enable **Editor Attaching** (in **External Tools**) and switch the editor to **Debug Mode**.
+2. In OpenIDEA, choose the **Unity Editor** run configuration, which appears in every Unity project, and click **Debug**. Or run **Attach to Unity Process** from **Find Action…**.
+3. Pick the editor process in the list that opens (**Refresh** if it is empty) and click **Attach**.
+
+If the Unity debugger is missing, the popup offers **Install Unity Debugger**; you can also install it in **Settings › Languages & Frameworks › Language Servers**. Outside Windows it needs [Mono](https://www.mono-project.com) with `mono` on `PATH`.
+
+Breakpoints in your C# scripts work as in any other debug session. Stopping the session disconnects without closing Unity. Only Unity Editor processes are listed; Unity Hub and player builds are not.
+
 ## Limitations
 
 - OpenIDEA does not generate Unity's C# project files; Unity has to.
-- There is no Unity debugger integration: you cannot attach to the Unity editor or a player from OpenIDEA.
+- The debugger attaches to a running Unity Editor only (see above). Attaching to a player build is not supported.
 - There are no Unity-specific inspections, run configurations or ShaderLab support.
 - Opening files from Unity works for local projects only, not projects in WSL.

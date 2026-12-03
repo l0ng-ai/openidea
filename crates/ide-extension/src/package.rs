@@ -27,6 +27,7 @@ use crate::MANIFEST_FILE;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -331,6 +332,9 @@ pub struct IndexEntry {
     pub version: String,
     #[serde(default)]
     pub description: String,
+    /// Localized descriptions keyed by BCP 47 language tag (e.g. `zh-CN`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub description_locales: BTreeMap<String, String>,
     #[serde(default)]
     pub authors: Vec<String>,
     pub publisher: String,
@@ -358,6 +362,9 @@ pub struct IndexEntry {
     /// This version's release notes (the manifest's `change-notes`).
     #[serde(default)]
     pub notes: Option<String>,
+    /// Localized release notes keyed by BCP 47 language tag (e.g. `zh-CN`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub notes_locales: BTreeMap<String, String>,
     /// Downloads of the plugin's packages, as counted by whoever serves them.
     #[serde(default)]
     pub downloads: Option<u64>,
@@ -715,6 +722,7 @@ mod tests {
             name: id.into(),
             version: "1.0.0".into(),
             description: String::new(),
+            description_locales: BTreeMap::new(),
             authors: Vec::new(),
             publisher: publisher.into(),
             download: format!("https://example.com/{id}.oiplugin"),
@@ -725,6 +733,7 @@ mod tests {
             icon: None,
             homepage: None,
             notes: None,
+            notes_locales: BTreeMap::new(),
             downloads: None,
             featured: false,
             suggest: Vec::new(),

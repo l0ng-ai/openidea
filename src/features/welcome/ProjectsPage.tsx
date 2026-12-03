@@ -21,15 +21,7 @@ import {
   showContextMenu,
   T,
 } from "@/ui";
-import {
-  askRemoveRecent,
-  groupMenu,
-  ProjectBadge,
-  recentMenu,
-  RemoteHostPill,
-  splitRemoteMatch,
-  unavailableTitle,
-} from "./RecentList";
+import { askRemoveRecent, groupMenu, ProjectBadge, recentMenu, unavailableTitle } from "./RecentList";
 import { openRecent, recentRows, setGroupExpanded, useRecent, type RecentMatch, type RecentRow } from "./recent";
 import { projectWindowOverride } from "@/workbench/projectWindow";
 import type { RecentProjectGroup } from "@/platform/ipc";
@@ -60,6 +52,13 @@ function HeaderButtons() {
   const secondary: MenuItem[] = [
     { kind: "action", action: "file.newUntitled", label: "New File", disabled: opening },
     { kind: "action", action: "file.openFile", label: "Open File", disabled: opening },
+    { kind: "separator" },
+    {
+      kind: "action",
+      action: "file.importJetBrainsRecentProjects",
+      label: "Import Recent Projects from JetBrains IDE…",
+      disabled: opening,
+    },
   ];
   return (
     <div className={styles.headerButtons} role="group" aria-label={tx("Project actions")}>
@@ -271,7 +270,6 @@ function ProjectRow({
   const stage = progress
     ? tx(stageLabel(progress.stage)) + (progress.fraction == null ? "" : ` ${Math.round(progress.fraction * 100)}%`)
     : null;
-  const { hostMatch, locationMatch, locationText } = splitRemoteMatch(m);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (selected) ref.current?.scrollIntoView?.({ block: "nearest" });
@@ -313,10 +311,7 @@ function ProjectRow({
             {stage}
           </span>
         ) : (
-          <>
-            {m.remote && <RemoteHostPill remote={m.remote} hostMatch={hostMatch} />}
-            <HighlightedText className={styles.projectPath} text={locationText} indices={locationMatch} />
-          </>
+          <HighlightedText className={styles.projectPath} text={m.displayPath} indices={m.pathMatch} />
         )}
         {m.project.branch && (
           <span className={styles.projectBranch}>
@@ -384,10 +379,12 @@ export function ProjectsPage() {
       !input || (input.selectionStart === input.value.length && input.selectionEnd === input.value.length);
     const row = items[current];
     // A group folds with ← / → (and Enter, below), like a tree node.
-    if (row?.kind === "group" && !input && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      e.preventDefault();
-      void setGroupExpanded(row.group.name, e.key === "ArrowRight");
-      return;
+    if ((!input || !input.value) && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (row?.kind === "group") {
+        e.preventDefault();
+        void setGroupExpanded(row.group.name, e.key === "ArrowRight");
+        return;
+      }
     }
     const r = handleListKey(e, { items, current, caretAtEnd });
     if (!r) {

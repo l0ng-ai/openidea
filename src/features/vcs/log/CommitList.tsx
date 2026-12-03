@@ -554,6 +554,8 @@ export function CommitList({ fileHistory = false }: { fileHistory?: boolean }) {
         role="listbox"
         aria-label={tx("Commits")}
         aria-multiselectable
+        data-vcs-log-commits
+        data-active={active ? "" : undefined}
         aria-activedescendant={selectedIndex >= 0 ? `commit-${scope ?? "log"}-${selectedIndex}` : undefined}
         tabIndex={0}
         onFocusCapture={() => {

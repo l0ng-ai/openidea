@@ -28,6 +28,16 @@ pub fn portable_target(os: &str, arch: &str, bundle: Option<tauri::utils::config
     (os == "windows" && bundle.is_none()).then(|| format!("windows-{arch}-portable"))
 }
 
+/// The update source the settings pick (`auto` follows the app's locale, then the system's).
+pub fn configured_source(state: &AppState) -> UpdateSource {
+    let settings = state.global_settings.effective();
+    UpdateSource::resolve(
+        &settings.general.update_source,
+        &settings.appearance.locale,
+        &state.updates.system_locale.lock(),
+    )
+}
+
 #[derive(Default)]
 pub struct Updates {
     started: AtomicBool,
@@ -111,14 +121,7 @@ pub async fn check(app: &AppHandle, source: Option<UpdateSource>) -> IdeResult<U
             return Ok(UpdateCheck { enabled: updates_configured(app), update: None });
         }
     }
-    let settings = state.global_settings.effective();
-    let source = source.unwrap_or_else(|| {
-        UpdateSource::resolve(
-            &settings.general.update_source,
-            &settings.appearance.locale,
-            &state.updates.system_locale.lock(),
-        )
-    });
+    let source = source.unwrap_or_else(|| configured_source(&state));
     state.updates.state.lock().policy.begin(Instant::now());
     emit_status(&state);
     let result = check_update(app, source).await;

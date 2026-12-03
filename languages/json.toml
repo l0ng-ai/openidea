@@ -1,7 +1,7 @@
 id = "json"
 name = "JSON"
 formatter = { tool = "prettier", parser = "json", range = true }
-extensions = ["json", "geojson", "topojson", "webmanifest", "har", "avsc", "jsonl", "ndjson", "json.map", "uproject", "uplugin"]
+extensions = ["json", "geojson", "topojson", "webmanifest", "har", "avsc", "jsonl", "ndjson", "json.map", "uproject", "uplugin", "xcstrings"]
 filenames = [".prettierrc", ".watchmanconfig", "composer.lock", ".arcconfig"]
 indent = { tab-size = 2, insert-spaces = true }
 ui-mode = "JSON"
@@ -69,3 +69,15 @@ root-markers = ["biome.json", "biome.jsonc", "node_modules/@biomejs/biome"]
 require-root-marker = true
 features = ["code-action", "diagnostics"]
 install-hint = "npm i -D @biomejs/biome"
+
+# Phoxite, where it is the project's PHP server, on Laravel's translation files
+# (`lang/en.json`): Find Usages and Rename of a key, with the `__('…')` calls
+# that read it.
+[[language-servers]]
+name = "phoxite"
+command = "phoxite-lsp"
+args = []
+root-markers = ["composer.json", "artisan", "index.php"]
+joins = "php"
+files = ["**/lang/**/*.json"]
+install-hint = "Install Phoxite in Settings › Languages & Frameworks › Language Servers"

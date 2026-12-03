@@ -51,6 +51,12 @@ function apply(filter: string, value: string): string {
         .join("");
     case "lower":
       return value.toLowerCase();
+    case "c99": {
+      const s = value.replace(/[^\p{L}\p{N}_]/gu, "_");
+      return /^\d/.test(s) ? `_${s}` : s;
+    }
+    case "bundle":
+      return value.replace(/[^A-Za-z0-9.-]/g, "-");
     case "json":
       return JSON.stringify(value).slice(1, -1);
     default:

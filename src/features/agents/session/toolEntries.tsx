@@ -2,6 +2,7 @@ import type { AgentEntry, AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T } from "@/ui";
+import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useLayoutEffect } from "react";
 import { AgentReply } from "../AgentReply";
@@ -92,6 +93,32 @@ export function ThoughtEntry({
   );
 }
 
+/**
+ * Where the title names `path`: the whitespace-delimited word that ends with its file name
+ * ("Read src/pom.xml:12" → `src/pom.xml:12`), or null when the title doesn't name it.
+ */
+export function pathInTitle(title: string, path: string): { from: number; to: number } | null {
+  const name = basename(path);
+  if (!name) return null;
+  const at = title.lastIndexOf(name);
+  if (at < 0) return null;
+  const before = title.slice(0, at);
+  const from = Math.max(before.lastIndexOf(" "), before.lastIndexOf("\t")) + 1;
+  const rest = title.slice(at + name.length);
+  const end = rest.search(/\s/);
+  return { from, to: at + name.length + (end < 0 ? rest.length : end) };
+}
+
+function ToolOutput({ text }: { text: string }) {
+  if (!text.includes("\x1b")) return text;
+  return new AnsiStream().parse(text).map((span, index) => (
+    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans follow their order in the output.
+    <span key={index} style={spanStyle(span)}>
+      {span.text}
+    </span>
+  ));
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
@@ -112,9 +139,15 @@ export const ToolEntry = memo(function ToolEntry({
     entry.kind === "execute"
       ? commandTitle(task, fullTitle)
       : { title: shortTitle(task, entry.title || entry.kind), dir: null };
-  // A title that already names the file ("Read pom.xml") needs no second link to it.
-  const links =
-    entry.kind === "execute" ? [] : entry.locations.slice(0, 3).filter((path) => !title.includes(basename(path)));
+  const locations = entry.kind === "execute" ? [] : entry.locations.slice(0, 3);
+  // A title that already names a file ("Read src/pom.xml") links that name instead of repeating it.
+  const named = locations.map((path) => ({ path, span: pathInTitle(title, path) }));
+  const inTitle = named.find((n) => n.span);
+  const links = named.filter((n) => !n.span).map((n) => n.path);
+  const openLocation = (path: string) =>
+    openPathLink({
+      path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
+    });
   const head = (
     <>
       <Icon name={TOOL_ICONS[entry.kind] ?? "run"} size={14} className={styles.toolKindIcon} />
@@ -124,7 +157,25 @@ export const ToolEntry = memo(function ToolEntry({
         </span>
       )}
       <span className={styles.toolTitle} title={fullTitle}>
-        {title}
+        {inTitle?.span ? (
+          <>
+            {title.slice(0, inTitle.span.from)}
+            <button
+              type="button"
+              className={styles.toolTitlePath}
+              title={inTitle.path}
+              onClick={(e) => {
+                e.preventDefault();
+                openLocation(inTitle.path);
+              }}
+            >
+              {title.slice(inTitle.span.from, inTitle.span.to)}
+            </button>
+            {title.slice(inTitle.span.to)}
+          </>
+        ) : (
+          title
+        )}
       </span>
       {links.map((path) => (
         <button
@@ -134,9 +185,7 @@ export const ToolEntry = memo(function ToolEntry({
           title={path}
           onClick={(e) => {
             e.preventDefault();
-            openPathLink({
-              path: isAbsolute(path) ? path : `${task.cwd}/${path}`,
-            });
+            openLocation(path);
           }}
         >
           {basename(path)}
@@ -202,10 +251,16 @@ export const ToolEntry = memo(function ToolEntry({
             <pre className={styles.terminalCommand}>
               <span className={styles.prompt}>$</span> {commandText}
             </pre>
-            {run?.output && <pre className={styles.terminalOutput}>{run.output}</pre>}
+            {run?.output && (
+              <pre className={styles.terminalOutput}>
+                <ToolOutput text={run.output} />
+              </pre>
+            )}
           </div>
         ) : (
-          <pre className={styles.output}>{entry.output}</pre>
+          <pre className={styles.output}>
+            <ToolOutput text={entry.output} />
+          </pre>
         )}
       </Fold>
     </div>

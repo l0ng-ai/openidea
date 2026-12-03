@@ -3,18 +3,76 @@
 
 use crate::model::{Values, When};
 
-/// `template` with each `{{…}}` replaced; unknown fields render empty.
+/// `template` with each `{{…}}` replaced; unknown fields render empty. `{{#if cond}}…{{/if}}`
+/// keeps its body only when `cond` holds: `field` (set and not `false`), `field=value` or
+/// `field!=value`. Blocks nest; one newline right after a block tag is dropped, so a tag on a
+/// line of its own leaves no blank line.
 pub fn render(template: &str, values: &Values) -> String {
     let mut out = String::with_capacity(template.len());
+    render_into(template, values, &mut out);
+    out
+}
+
+fn render_into(template: &str, values: &Values, out: &mut String) {
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
         let Some(len) = rest[start + 2..].find("}}") else { break };
         out.push_str(&rest[..start]);
-        out.push_str(&expand(&rest[start + 2..start + 2 + len], values));
-        rest = &rest[start + 2 + len + 2..];
+        let expr = rest[start + 2..start + 2 + len].trim();
+        let after = &rest[start + 2 + len + 2..];
+        if let Some(cond) = expr.strip_prefix("#if ") {
+            let (body, tail) = block(skip_newline(after));
+            if holds(cond.trim(), values) {
+                render_into(body, values, out);
+            }
+            rest = tail;
+        } else if expr == "/if" {
+            // A stray closing tag.
+            rest = skip_newline(after);
+        } else {
+            out.push_str(&expand(expr, values));
+            rest = after;
+        }
     }
     out.push_str(rest);
-    out
+}
+
+/// A template checked out with CRLF line endings (Git on Windows) ends a tag's line with `\r\n`.
+fn skip_newline(s: &str) -> &str {
+    s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')).unwrap_or(s)
+}
+
+/// The body of an `{{#if}}` block starting at `s`, and the text after its `{{/if}}`.
+fn block(s: &str) -> (&str, &str) {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while let Some(start) = s[at..].find("{{").map(|i| at + i) {
+        let Some(len) = s[start + 2..].find("}}") else { break };
+        let expr = s[start + 2..start + 2 + len].trim();
+        let end = start + 2 + len + 2;
+        if expr.starts_with("#if ") {
+            depth += 1;
+        } else if expr == "/if" {
+            if depth == 0 {
+                return (&s[..start], skip_newline(&s[end..]));
+            }
+            depth -= 1;
+        }
+        at = end;
+    }
+    (s, "")
+}
+
+fn holds(cond: &str, values: &Values) -> bool {
+    let get = |f: &str| values.get(f.trim()).map(String::as_str).unwrap_or_default();
+    if let Some((field, value)) = cond.split_once("!=") {
+        get(field) != value.trim()
+    } else if let Some((field, value)) = cond.split_once('=') {
+        get(field) == value.trim()
+    } else {
+        let v = get(cond);
+        !v.is_empty() && v != "false"
+    }
 }
 
 /// The field ids `template` refers to.
@@ -24,8 +82,12 @@ pub fn references(template: &str) -> Vec<String> {
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
         let Some(len) = rest[start + 2..].find("}}") else { break };
-        let expr = &rest[start + 2..start + 2 + len];
-        out.push(expr.split('|').next().unwrap_or_default().trim().to_owned());
+        let expr = rest[start + 2..start + 2 + len].trim();
+        if let Some(cond) = expr.strip_prefix("#if ") {
+            out.push(cond.split(['!', '=']).next().unwrap_or_default().trim().to_owned());
+        } else if expr != "/if" {
+            out.push(expr.split('|').next().unwrap_or_default().trim().to_owned());
+        }
         rest = &rest[start + 2 + len + 2..];
     }
     out
@@ -38,14 +100,17 @@ pub fn filters(template: &str) -> Vec<String> {
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
         let Some(len) = rest[start + 2..].find("}}") else { break };
-        out.extend(rest[start + 2..start + 2 + len].split('|').skip(1).map(|f| f.trim().to_owned()));
+        let expr = rest[start + 2..start + 2 + len].trim();
+        if !expr.starts_with("#if ") {
+            out.extend(expr.split('|').skip(1).map(|f| f.trim().to_owned()));
+        }
         rest = &rest[start + 2 + len + 2..];
     }
     out
 }
 
 #[cfg(test)]
-pub const FILTERS: &[&str] = &["path", "ident", "kebab", "snake", "pascal", "lower", "json"];
+pub const FILTERS: &[&str] = &["path", "ident", "kebab", "snake", "pascal", "lower", "json", "c99", "bundle"];
 
 fn expand(expr: &str, values: &Values) -> String {
     let mut parts = expr.split('|').map(str::trim);
@@ -104,6 +169,15 @@ fn apply(filter: &str, value: &str) -> String {
             })
             .collect(),
         "lower" => value.to_lowercase(),
+        // Xcode's `c99extidentifier`, a Swift module or type name: `My App` → `My_App`.
+        "c99" => {
+            let s: String = value.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+            if s.starts_with(|c: char| c.is_ascii_digit()) { format!("_{s}") } else { s }
+        }
+        // Xcode's `rfc1034identifier`, a bundle identifier part: `My App` → `My-App`.
+        "bundle" => {
+            value.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' }).collect()
+        }
         // The inside of a JSON string.
         "json" => {
             let quoted = serde_json::to_string(value).unwrap_or_default();
@@ -140,6 +214,31 @@ mod tests {
         assert_eq!(render("a {{ unclosed", &v), "a {{ unclosed");
         assert_eq!(render("{{name|ident}}", &values(&[("name", "1app")])), "_1app");
         assert_eq!(render("{{name|kebab}}", &values(&[("name", "myApp2")])), "my-app2");
+    }
+
+    #[test]
+    fn renders_conditional_blocks() {
+        let v = values(&[("platform", "ios"), ("testing", "none"), ("on", "true"), ("off", "false")]);
+        assert_eq!(render("a{{#if platform=ios}}b{{/if}}c", &v), "abc");
+        assert_eq!(render("a{{#if platform!=ios}}b{{/if}}c", &v), "ac");
+        assert_eq!(render("{{#if on}}1{{/if}}{{#if off}}2{{/if}}{{#if missing}}3{{/if}}", &v), "1");
+        // Nested, and tags on lines of their own leave no blank lines.
+        let t = "x\n{{#if testing!=none}}\nT\n{{#if platform=ios}}\nI\n{{/if}}\n{{/if}}\ny\n";
+        assert_eq!(render(t, &v), "x\ny\n");
+        let v = values(&[("platform", "ios"), ("testing", "xctest")]);
+        assert_eq!(render(t, &v), "x\nT\nI\ny\n");
+        assert_eq!(render("{{#if platform=ios}}{{platform}}", &v), "ios");
+        // The same with CRLF line endings.
+        let crlf = t.replace('\n', "\r\n");
+        assert_eq!(render(&crlf, &v), "x\r\nT\r\nI\r\ny\r\n");
+        assert_eq!(references("{{#if testing!=none}}{{name}}{{/if}}"), ["testing", "name"]);
+    }
+
+    #[test]
+    fn xcode_identifier_filters() {
+        let v = values(&[("name", "My App+2")]);
+        assert_eq!(render("{{name|c99}} {{name|bundle}}", &v), "My_App_2 My-App-2");
+        assert_eq!(render("{{name|c99}}", &values(&[("name", "1st")])), "_1st");
     }
 
     #[test]

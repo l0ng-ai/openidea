@@ -399,13 +399,13 @@ export function entryGutter(
     iconAreaSource.of({
       order: 10,
       markers: (view) =>
-        runIconsShown()
+        runIconsShown(view.state)
           ? RangeSet.of(
               view.state.field(entriesField).map((e) => new ScriptMarker(e, path, menu, title).range(e.pos)),
               true,
             )
           : RangeSet.empty,
-      reserve: (state) => runIconsShown() && state.field(entriesField).length > 0,
+      reserve: (state) => runIconsShown(state) && state.field(entriesField).length > 0,
       // The marker's own click opens the menu; keep the press from moving the caret.
       mousedown: (_view, _block, event) => {
         if (event.button !== 0 || !(event.target as HTMLElement).closest?.(`.${styles.runMarker}`)) return false;

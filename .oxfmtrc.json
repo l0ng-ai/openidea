@@ -15,10 +15,12 @@
     "src/editor/core/cm/jsp/parser*.ts",
     "src/editor/core/cm/astro/parser*.ts",
     "src/editor/core/cm/django/parser*.ts",
+    "src/editor/core/cm/freemarker/parser*.ts",
     "plugins/themes.md",
     "pnpm-lock.yaml",
     "**/*.toml",
     "fixtures",
+    "vendor",
     "plugins/*/web",
     "plugins/official/*/web",
     "crates/**/tests/fixtures"
