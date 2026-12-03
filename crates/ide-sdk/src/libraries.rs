@@ -497,17 +497,17 @@ fn ruby_groups(root: &Path, _project: &Path, s: &Settings, cancel: &Cancellation
 
 // ------------------------------------------------------------------ jdk
 
-fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationToken) -> Vec<LibraryGroup> {
-    // Java modules without a build manifest carry `.classpath` / `.project` /
-    // `.idea` instead; a configured JDK or declared source roots mark one too.
+fn jdk_groups(root: &Path, project: &Path, s: &Settings, cancel: &CancellationToken) -> Vec<LibraryGroup> {
+    // Java modules without a build manifest carry `.classpath` / `.project` / `.idea`, Project
+    // Structure libraries, or `.java` sources instead. The configured JDK only picks which JDK:
+    // it may come from global settings, so it doesn't make a Rust or Go project a Java one.
     let files = match manifests(root, JAVA_MANIFESTS) {
         Some(files) => files,
         None => {
             let java = [".classpath", ".project"].iter().any(|f| root.join(f).is_file())
                 || idea_java_project(root)
-                || !s.languages.java.jdk.trim().is_empty()
-                || !s.project_structure.source_roots.is_empty()
-                || !s.project_structure.libraries.is_empty();
+                || !s.project_structure.libraries.is_empty()
+                || has_java_sources(root, project, s);
             if !java {
                 return Vec::new();
             }
@@ -519,6 +519,21 @@ fn jdk_groups(root: &Path, _project: &Path, s: &Settings, cancel: &CancellationT
             crate::java::pick_jdk(&crate::java::installed_jdks(), crate::java::project_java_version(root)).cloned()
         });
         jdk.and_then(|j| jdk_library(&j)).into_iter().collect()
+    })
+}
+
+/// A `.java` file in a Project Structure source root or in `root`. Source roots are marked in
+/// any project (a Rust crate's `src` too), so only the files they hold say the module is Java.
+/// Bounded like jdtls's trigger search; gitignored and hidden folders (`target`, `.git`) are skipped.
+fn has_java_sources(root: &Path, project: &Path, s: &Settings) -> bool {
+    let source_roots = s.project_structure.source_roots.iter().filter_map(|r| crate::apply::setting_path(project, r));
+    source_roots.chain([root.to_path_buf()]).filter(|dir| dir.is_dir()).any(|dir| {
+        ignore::WalkBuilder::new(dir)
+            .max_depth(Some(32))
+            .build()
+            .take(4000)
+            .filter_map(Result::ok)
+            .any(|e| e.file_type().is_some_and(|t| t.is_file()) && e.path().extension().is_some_and(|x| x == "java"))
     })
 }
 
@@ -1230,6 +1245,63 @@ mod python_tests {
         cancelled.cancel();
         assert_eq!(python_sys_path(&python, &cancelled), None);
         assert_eq!(python_sys_path(Path::new("/no/such/python"), &CancellationToken::new()), None);
+    }
+}
+
+#[cfg(test)]
+mod jdk_tests {
+    use super::*;
+
+    /// The JDK is listed for Java modules only; the configured JDK picks which one.
+    #[test]
+    fn jdk_is_listed_for_java_modules_only() {
+        let write = |root: &Path, rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let java_iml = r#"<module type="JAVA_MODULE" version="4" />"#;
+        // (case, files, module checked, source roots, expects the JDK)
+        type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a [&'a str], bool);
+        let cases: &[Case] = &[
+            ("Rust only", &[("Cargo.toml", "[package]"), ("src/main.rs", "")], ".", &[], false),
+            ("Rust with a source root", &[("Cargo.toml", "[package]"), ("src/main.rs", "")], ".", &["src"], false),
+            ("Rust, .java in a hidden folder", &[("Cargo.toml", ""), (".gen/A.java", "")], ".", &[], false),
+            ("Go .idea (no Java SDK)", &[("go.mod", ""), (".idea/misc.xml", "<project/>")], ".", &[], false),
+            ("Maven", &[("pom.xml", "<project/>")], ".", &[], true),
+            ("Gradle", &[("build.gradle.kts", "")], ".", &[], true),
+            ("Eclipse .classpath only", &[(".classpath", "<classpath/>")], ".", &[], true),
+            ("Eclipse .project only", &[(".project", "<projectDescription/>")], ".", &[], true),
+            (
+                "Java .idea misc.xml",
+                &[(".idea/misc.xml", r#"<component project-jdk-type="JavaSDK"/>"#)],
+                ".",
+                &[],
+                true,
+            ),
+            ("Java .iml", &[(".idea/modules.xml", "<project/>"), ("app.iml", java_iml)], ".", &[], true),
+            ("Bare folder with .java", &[("Main.java", "class Main {}")], ".", &[], true),
+            ("Java source root", &[("code/a/B.java", "")], ".", &["code"], true),
+            ("Monorepo: Rust root", &[("Cargo.toml", ""), ("service/pom.xml", "")], ".", &[], false),
+            ("Monorepo: Java module", &[("Cargo.toml", ""), ("service/pom.xml", "")], "service", &[], true),
+        ];
+        for (case, files, module, source_roots, expected) in cases {
+            let tmp = tempfile::tempdir().unwrap();
+            let project = tmp.path().canonicalize().unwrap();
+            let jdk = project.join("jdk1.8.0_331");
+            std::fs::create_dir_all(jdk.join("bin")).unwrap();
+            crate::java::write_test_java(&jdk);
+            std::fs::write(jdk.join("release"), "JAVA_VERSION=\"1.8.0_331\"\n").unwrap();
+            for (rel, text) in *files {
+                write(&project, rel, text);
+            }
+            let mut s = Settings::default();
+            // As global settings carry it into every project.
+            s.languages.java.jdk = jdk.to_string_lossy().into_owned();
+            s.project_structure.source_roots = source_roots.iter().map(|r| (*r).to_owned()).collect();
+            let groups = jdk_groups(&project.join(module), &project, &s, &CancellationToken::new());
+            assert_eq!(groups.iter().any(|g| g.kind == "jdk"), *expected, "{case}: {groups:?}");
+        }
     }
 }
 
