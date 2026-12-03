@@ -5185,3 +5185,27 @@ mod external_go_routing_tests {
         assert_eq!(manager.servers.lock().len(), 2);
     }
 }
+
+#[cfg(test)]
+mod fsharp_signature_routing_tests {
+    use super::*;
+
+    // `.fsi` files are their own language (own grammar) but belong to the same F# server.
+    #[tokio::test]
+    async fn signature_files_share_the_source_server_and_are_opened_as_fsharp() {
+        let workspace = tempfile::tempdir().unwrap();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(workspace.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let route = |id: &str, file: &str| {
+            let language = LanguageId::new(id);
+            let config = manager.languages.get(&language).unwrap();
+            manager.server_for(&config.language_servers[0], &language, &workspace.path().join(file))
+        };
+
+        let source = route("fsharp", "Library.fs");
+        let signature = route("fsharp.signature", "Library.fsi");
+
+        assert_eq!(source.id, signature.id);
+        assert_eq!(manager.languages.server_language_id(&LanguageId::new("fsharp.signature"), &source.name), "fsharp");
+    }
+}

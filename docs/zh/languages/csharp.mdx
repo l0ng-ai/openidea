@@ -12,6 +12,8 @@ OpenIDEA 通过微软的 [Roslyn 语言服务器](https://github.com/dotnet/rosl
 | C#   | roslyn-language-server 或 csharp-ls | `*.sln`、`*.slnx`、`*.csproj`、`global.json`、`Directory.Build.props`、`ProjectSettings/ProjectVersion.txt` |
 | F#   | fsautocomplete                      | `*.sln`、`*.fsproj`、`global.json`                                                                          |
 
+F# 的语法高亮、折叠、结构视图和项目符号无需语言服务器即可使用。源文件和脚本（`.fs`、`.fsx`）与签名文件（`.fsi`，语言名 **F# Signature**）使用各自的语法，并共用一个 FsAutoComplete。没有写 `interface … end` 的接口在结构视图中显示为类。
+
 C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 VS Code C# 扩展使用的服务器，需要 .NET 10 或更新的 SDK；csharp-ls 在较旧的 SDK 上也能运行。用 Roslyn 时，补全还会列出当前文件尚未导入的命名空间里的类型（附带命名空间），选中后自动加上 `using` 指令。Roslyn 以 `--autoLoadProjects` 启动，会自己找到并打开解决方案或项目。在 macOS 和 Linux 上它只加载 SDK 风格的项目：.NET Framework 项目需要 Mono MSBuild，它不使用。Unity 的 Visual Studio Editor 包生成的就是 SDK 风格的 `.csproj`。
 
 语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。

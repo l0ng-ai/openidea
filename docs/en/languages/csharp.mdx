@@ -12,6 +12,8 @@ OpenIDEA supports C# (`.cs`, `.csx`) through Microsoft's [Roslyn language server
 | C#       | roslyn-language-server or csharp-ls | `*.sln`, `*.slnx`, `*.csproj`, `global.json`, `Directory.Build.props`, `ProjectSettings/ProjectVersion.txt` |
 | F#       | fsautocomplete                      | `*.sln`, `*.fsproj`, `global.json`                                                                          |
 
+Highlighting, folding, the outline and project symbols for F# work without a language server. Source files and scripts (`.fs`, `.fsx`) and signature files (`.fsi`, the language **F# Signature**) have their own grammars and share one FsAutoComplete. An interface written without `interface … end` is listed as a class in the outline.
+
 For C#, the IDE uses the Roslyn language server when it is installed and csharp-ls otherwise. Roslyn is the server of the VS Code C# extension. It needs the .NET 10 SDK or newer; csharp-ls also runs on older SDKs. With Roslyn, completion also lists types from namespaces the file doesn't import yet (shown with their namespace), and accepting one adds the `using` directive. Roslyn starts with `--autoLoadProjects`, so it finds and opens the solution or projects itself. On macOS and Linux it loads SDK-style projects only: .NET Framework projects need Mono MSBuild, which it doesn't use. Unity's Visual Studio Editor package generates SDK-style `.csproj` files.
 
 The server loads the solution or project it finds from these markers. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
