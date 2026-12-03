@@ -924,7 +924,8 @@ pub fn merge(base: &mut Value, layer: Value) {
 /// Excludes project-relative Maven POM paths and the project's excluded folders (everything
 /// below them, such as checkouts in `.worktrees`) from JDTLS import, preserving user exclusions.
 /// `build_files` (`file:` URIs), when given, are the only build files jdtls imports: the
-/// exclusions cannot leave out a module of a reactor jdtls imports.
+/// exclusions cannot leave out a module of a reactor jdtls imports, and its folder scan
+/// doesn't reach a POM linked below another Maven project's folder.
 pub fn configure_maven_import(
     cfg: &mut LanguageServerConfig,
     root: &Path,
@@ -968,11 +969,11 @@ pub fn configure_maven_import(
         exclusions.push(json!(format!("{folder}/**")));
         exclusions.push(json!(folder));
     }
+    if let Some(files) = build_files {
+        merge_init_options(cfg, json!({"projectConfigurations": files}));
+    }
     if !excluded_poms.is_empty() || !excluded_folders.is_empty() {
         merge_init_options(cfg, json!({"settings": {"java": {"import": {"exclusions": exclusions}}}}));
-        if let Some(files) = build_files {
-            merge_init_options(cfg, json!({"projectConfigurations": files}));
-        }
         if let Some(settings) = &mut cfg.settings {
             merge(
                 settings,
@@ -1548,6 +1549,9 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
 
     if name == "phoxite" {
         crate::php::configure_phoxite(cfg, root, s);
+    }
+    if name == "phpantom" {
+        crate::php::configure_phpantom(cfg, s);
     }
 
     // Node-based servers (`#!/usr/bin/env node`) run on the selected Node.js.
@@ -3162,9 +3166,12 @@ mod maven_linkage_tests {
         configure_maven_import(&mut cfg, tmp.path(), &["r/y/pom.xml".into()], &[], Some(&files));
         let options = serde_json::to_value(cfg.initialization_options).unwrap();
         assert_eq!(options["projectConfigurations"], json!(files));
-        // Nothing unlinked: jdtls finds the build files itself.
+        // Nothing unlinked, but a linked POM the folder scan can't reach: still listed.
         let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
         configure_maven_import(&mut cfg, tmp.path(), &[], &[], Some(&files));
+        assert_eq!(serde_json::to_value(cfg.initialization_options).unwrap()["projectConfigurations"], json!(files));
+        let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_maven_import(&mut cfg, tmp.path(), &[], &[], None);
         assert!(serde_json::to_value(cfg.initialization_options).unwrap().get("projectConfigurations").is_none());
     }
 

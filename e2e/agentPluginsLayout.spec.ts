@@ -77,26 +77,18 @@ test("agent plugin metadata stays clear of enable and review controls at narrow 
   const group = dialog.getByRole("region", { name: "Claude Code · User" });
   const rows = group.getByRole("listitem");
   await expect(rows).toHaveCount(2);
-  const review = rows.first().getByRole("button", { name: "Review & Enable…" });
+  const review = dialog.getByRole("button", { name: "Review & Enable…" });
   await expect(review).toBeVisible();
   for (const width of [1120, 780, 580, 520]) {
     await page.setViewportSize({ width, height: 760 });
     await expect(async () => {
       const fit = await rows.evaluateAll((items) =>
         items.every((row) => {
-          const expand = row.querySelector("button[aria-expanded]")!;
-          const action = expand.nextElementSibling!;
+          const btn = row.querySelector("button")!;
           const bounds = row.getBoundingClientRect();
-          const a = expand.getBoundingClientRect();
-          const b = action.getBoundingClientRect();
-          const title = expand.querySelector("[title]")!.getBoundingClientRect();
-          return (
-            title.width > 0 &&
-            a.right <= bounds.right + 1 &&
-            b.right <= bounds.right + 1 &&
-            (a.right <= b.left + 1 || a.bottom <= b.top + 1) &&
-            expand.scrollWidth <= expand.clientWidth + 1
-          );
+          const a = btn.getBoundingClientRect();
+          const title = btn.querySelector("[title]")!.getBoundingClientRect();
+          return title.width > 0 && a.right <= bounds.right + 1 && btn.scrollWidth <= btn.clientWidth + 1;
         }),
       );
       expect(fit).toBe(true);
@@ -112,9 +104,9 @@ test("agent plugin metadata stays clear of enable and review controls at narrow 
     .first()
     .getByRole("button", { name: new RegExp(longName) })
     .click();
-  await expect(rows.first().getByText(catalog.plugins[0]!.plugin.marketplace!)).toBeVisible();
-  await expect(rows.first().getByText(".claude-plugin · .codex-plugin · .plugin")).toBeVisible();
-  await expect(rows.first().getByText(catalog.plugins[0]!.plugin.description, { exact: true })).toBeVisible();
+  await expect(dialog.getByText(catalog.plugins[0]!.plugin.marketplace!)).toBeVisible();
+  await expect(dialog.getByText(".claude-plugin · .codex-plugin · .plugin")).toBeVisible();
+  await expect(dialog.getByText(catalog.plugins[0]!.plugin.description, { exact: true })).toBeVisible();
   if (process.env.SETTINGS_EVIDENCE) {
     await page.setViewportSize({ width: 1120, height: 760 });
     await page.evaluate(async () => {
@@ -215,17 +207,16 @@ test("displays plugin icons when browsing a marketplace in Install Agent Plugin"
 
   const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settingsDialog).toBeVisible();
-  await settingsDialog.getByRole("button", { name: "Browse", exact: true }).first().click();
+  await settingsDialog.getByRole("tab", { name: "Marketplace" }).click();
 
-  const installDlg = page.getByRole("dialog", { name: "Install Agent Plugin" });
-  await expect(installDlg).toBeVisible();
-  await expect(installDlg.getByText("42crunch-api-security-testing")).toBeVisible();
-  await expect(installDlg.getByText("adobe-for-creativity")).toBeVisible();
-  await expect(installDlg.getByText("local-fallback")).toBeVisible();
-  await expect(installDlg.locator("img")).toHaveCount(2);
+  const marketList = settingsDialog.getByRole("list");
+  await expect(marketList.getByText("42crunch-api-security-testing")).toBeVisible();
+  await expect(marketList.getByText("adobe-for-creativity")).toBeVisible();
+  await expect(marketList.getByText("local-fallback")).toBeVisible();
+  await expect(marketList.locator("img")).toHaveCount(2);
 
   if (process.env.SETTINGS_EVIDENCE) {
-    await installDlg.screenshot({
+    await settingsDialog.screenshot({
       path: `${process.env.SETTINGS_EVIDENCE}/plugin-browse-icons-light.png`,
       animations: "disabled",
     });
@@ -234,7 +225,7 @@ test("displays plugin icons when browsing a marketplace in Install Agent Plugin"
       const { setTheme } = await import(/* @vite-ignore */ themePath);
       await setTheme("dark");
     });
-    await installDlg.screenshot({
+    await settingsDialog.screenshot({
       path: `${process.env.SETTINGS_EVIDENCE}/plugin-browse-icons-dark.png`,
       animations: "disabled",
     });

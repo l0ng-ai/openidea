@@ -26,10 +26,18 @@
 .minimal .windowTitle {
   margin-left: var(--space-2);
 }
-/* Dialog window (Settings): the title sits on the dialog surface, no hairline. */
+/* Dialog window (Settings): the title sits on the dialog surface, no hairline. On macOS it uses
+   IDEA's 32px dialog title bar and starts right after the traffic lights; Windows and Linux keep
+   the frameless bar's height for their caption buttons. */
 .dialogBar {
   background: var(--bg-dialog, var(--bg-elev));
   box-shadow: none;
+}
+.overlay.dialogBar {
+  --h-titlebar: var(--h-dialog-titlebar);
+}
+.overlay.dialogBar .windowTitle {
+  margin-left: 0;
 }
 /* IDEA's compact header (Distraction Free, toolbar hidden): the window title, centred. */
 .compactHeader {
