@@ -749,6 +749,23 @@ mod tests {
         reg.detect(Path::new(path), None).0
     }
 
+    /// The .NET files get their SchemaStore schemas in the JSON server (#7729).
+    #[test]
+    fn dotnet_json_files_have_schemas() {
+        let registry = LanguageRegistry::load(None).unwrap();
+        for (path, url) in [
+            ("app/global.json", "https://json.schemastore.org/global.json"),
+            ("app/Properties/launchSettings.json", "https://json.schemastore.org/launchsettings.json"),
+        ] {
+            let language = registry.detect(Path::new(path), None);
+            let config = registry.get(&language).unwrap();
+            let settings = config.language_servers[0].settings.as_ref().unwrap();
+            let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+            let schema = settings["json"]["schemas"].as_array().unwrap().iter().find(|s| s["fileMatch"][0] == name);
+            assert_eq!(schema.unwrap()["url"], url, "{path}");
+        }
+    }
+
     #[test]
     fn builtins_parse_and_detect() {
         let reg = reg();
