@@ -400,8 +400,7 @@
   overflow: hidden;
 }
 .statusCrumbs {
-  /* WebStorm 2026.3 centres the status bar breadcrumbs 2.5px above the bar's middle, the other widgets on it. */
-  margin-block-end: 5px;
+  margin-block-end: var(--statusbar-crumbs-lift);
 }
 .crumbStrip {
   display: flex;

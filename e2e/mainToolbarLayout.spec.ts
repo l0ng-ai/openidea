@@ -69,6 +69,13 @@ test("the main toolbar compresses long labels before a short branch name", async
   }
   expect(Math.abs(narrowed[0]!.shown - narrowed[1]!.shown)).toBeLessThanOrEqual(2);
 
+  // The old 690px width: too narrow for every label, so the branch shrinks as well, but never below the long
+  // labels' equal share.
+  await page.setViewportSize({ width: 690, height: 620 });
+  await expect.poll(async () => (await width(branch)).shown).toBeLessThan((await width(branch)).preferred);
+  const squeezed = await Promise.all(labels.map(width));
+  expect(squeezed[1]!.shown).toBeGreaterThanOrEqual(Math.min(squeezed[0]!.shown, squeezed[2]!.shown) - 1);
+
   await page.setViewportSize({ width: 400, height: 550 });
   const buttons = toolbar.locator("button:visible");
   await expect

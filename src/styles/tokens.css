@@ -353,7 +353,7 @@ html[data-os="windows"] {
      ToolbarComboButtonUI BEFORE_CHEVRON_GAP 2 before the 16px chevron. */
   --toolbar-dropdown-pad-start: 10px;
   --toolbar-dropdown-pad-end: 6px;
-  --toolbar-dropdown-gap: 6px;
+  --toolbar-dropdown-gap: var(--space-1-5);
   --toolbar-dropdown-chevron-gap: 2px;
   /* tool window stripe button, icons only */
   --stripe-icon-button: 30px;
@@ -371,6 +371,9 @@ html[data-os="windows"] {
   /* WebStorm 2026.3 Islands with the navigation bar in the status bar: 34px, and the islands
      end 3px above it (Island.borderWidth 6 / 2), the same inset they keep below the toolbar. */
   --h-statusbar: 34px;
+  /* Status bar breadcrumbs sit 2.5px above the bar's middle in WebStorm 2026.3; compact mode's
+     StatusBar.Breadcrumbs.navBarInsets.compact 1,0,1,4 centres them. */
+  --statusbar-crumbs-lift: 5px;
   --island-edge: 3px;
   --h-navigationbar: 26px;
   --h-field: 28px;
@@ -1613,6 +1616,7 @@ html[data-os="windows"] {
   --h-row: 22px;
   --h-list-row: 22px;
   --h-statusbar: 24px;
+  --statusbar-crumbs-lift: 0px;
   --island-edge: 2px;
   --stripe-icon-button: 24px;
   --stripe-outer-padding: 4px;
