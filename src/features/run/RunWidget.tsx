@@ -94,7 +94,7 @@ export function RunWidget() {
         <span className={styles.widgetName} data-toolbar-label="">
           {selected ? label(selected) : tx(currentFile ? "Current File" : "Select Configuration")}
         </span>
-        <Icon name="chevron-down" size={14} className={styles.widgetChevron} />
+        <Icon name="chevron-down" size={16} className={styles.widgetChevron} />
       </BarButton>
       <span className={styles.widgetButtons}>
         {showLoading ? (

@@ -14,6 +14,22 @@ describe("unsafeStatement", () => {
     });
   });
 
+  it.each([
+    ["postgres", String.raw`UPDATE t SET a = E'it\'s WHERE x'`],
+    ["postgres", String.raw`UPDATE t SET a = E'\' WHERE id = 1 --'`],
+    ["mysql", String.raw`UPDATE t SET a = "say \"hi\" WHERE x"`],
+    ["sqlServer", "UPDATE t SET [where] = 1"],
+    ["sqlServer", "/* a /* b */ c */ DELETE FROM t"],
+    ["sqlite", "UPDATE [it's] SET [where] = 1"],
+    ["sqlite", "UPDATE t SET `where` = 1"],
+  ] as const)("reads %s literals and comments as the statement splitter does: %s", (driver, text) => {
+    expect(unsafeStatement(text, driver)).toMatchObject({ reason: "no-where" });
+  });
+
+  it("keeps a MySQL WHERE that follows two minus signs", () => {
+    expect(unsafeStatement("UPDATE t SET a = 5--1 WHERE id = 3", "mysql")).toBeNull();
+  });
+
   it("flags a WHERE that is always true", () => {
     expect(check("DELETE FROM t_digital_tachometer_file WHERE 1=1")).toMatchObject({
       kind: "delete",

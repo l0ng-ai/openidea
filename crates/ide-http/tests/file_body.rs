@@ -1,0 +1,193 @@
+//! Files included in a request body (`< ./file`), as a server receives them.
+
+use ide_core::CancellationToken;
+use ide_http::{History, HttpExchange, RunInput};
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+/// A PNG signature, every byte value, and the line endings a text include could lose.
+fn png() -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend(0..=255u8);
+    bytes.extend(b"\xff\x00\r\n\n");
+    bytes
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Answers one connection per response with the next of `responses`, returning each request's
+/// head and body.
+async fn serve(listener: TcpListener, responses: Vec<&'static str>) -> Vec<(String, Vec<u8>)> {
+    let mut seen = Vec::new();
+    for response in responses {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let (head, body) = loop {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "request ended before its body");
+            request.extend_from_slice(&buffer[..read]);
+            let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let head = String::from_utf8_lossy(&request[..end]).into_owned();
+            let length = content_length(&head).expect("a Content-Length");
+            if request.len() >= end + 4 + length {
+                break (head, request[end + 4..].to_vec());
+            }
+        };
+        seen.push((head, body));
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+    seen
+}
+
+fn content_length(head: &str) -> Option<usize> {
+    head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().unwrap())
+    })
+}
+
+const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+/// Runs the only request of `text` (`{{url}}` is the server) from a file in `dir`.
+async fn run(dir: &Path, text: &str, responses: Vec<&'static str>) -> (HttpExchange, Vec<(String, Vec<u8>)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let text = format!("@url = http://{}\n{text}", listener.local_addr().unwrap());
+    let server = tokio::spawn(serve(listener, responses));
+    let file = dir.join("requests.http");
+    let input = RunInput { text: &text, index: 0, file: Some(&file), root: Some(dir), env: None };
+    let cancel = CancellationToken::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let exchange = ide_http::run(input, &cancel).await.unwrap();
+        (exchange, server.await.unwrap())
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_file_body_is_sent_byte_for_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    for bytes in [png(), b"{\"id\": \"{{id}}\"}\r\n\n".to_vec(), b"caf\xe9\n".to_vec()] {
+        std::fs::write(dir.path().join("a.bin"), &bytes).unwrap();
+        let (_, seen) =
+            run(dir.path(), "POST {{url}}/\nContent-Type: application/octet-stream\n\n< ./a.bin\n", vec![OK]).await;
+        assert_eq!(content_length(&seen[0].0), Some(bytes.len()));
+        assert_eq!(seen[0].1, bytes);
+    }
+}
+
+const MULTIPART: &str = "POST {{url}}/\nContent-Type: multipart/form-data; boundary=xyz\n\n\
+    --xyz\nContent-Disposition: form-data; name=\"note\"\n\nhi {{name}}\n\
+    --xyz\nContent-Disposition: form-data; name=\"log\"; filename=\"a.log\"\n\n< ./a.log\n\
+    --xyz\nContent-Disposition: form-data; name=\"pic\"; filename=\"a.png\"\nContent-Type: image/png\n\n< ./a.png\n\
+    --xyz--\n";
+
+fn multipart_dir() -> (tempfile::TempDir, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.log"), "one\ntwo\n").unwrap();
+    std::fs::write(dir.path().join("a.png"), png()).unwrap();
+    let mut expected = b"--xyz\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi Ada\r\n\
+        --xyz\r\nContent-Disposition: form-data; name=\"log\"; filename=\"a.log\"\r\n\r\none\ntwo\n\r\n\
+        --xyz\r\nContent-Disposition: form-data; name=\"pic\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n"
+        .to_vec();
+    expected.extend(png());
+    expected.extend(b"\r\n--xyz--");
+    (dir, expected)
+}
+
+#[tokio::test]
+async fn multipart_parts_mix_text_and_files() {
+    let (dir, expected) = multipart_dir();
+    let (_, seen) = run(dir.path(), &format!("@name = Ada\n{MULTIPART}"), vec![OK]).await;
+    assert_eq!(content_length(&seen[0].0), Some(expected.len()));
+    assert_eq!(seen[0].1, expected);
+}
+
+#[tokio::test]
+async fn a_redirect_resends_the_same_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), png()).unwrap();
+    let redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: /b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let (_, seen) = run(dir.path(), "PUT {{url}}/a\n\n< ./a.png\n", vec![redirect, OK]).await;
+    assert_eq!(seen[0].1, png());
+    assert_eq!(seen[1].1, png());
+}
+
+#[tokio::test]
+async fn the_shown_and_saved_request_names_a_binary_file_instead_of_its_bytes() {
+    let (dir, _) = multipart_dir();
+    let (exchange, _) = run(dir.path(), &format!("@name = Ada\n{MULTIPART}"), vec![OK]).await;
+    let shown = serde_json::to_value(&exchange).unwrap()["request"]["body"].as_str().unwrap().to_owned();
+    assert!(shown.contains("hi Ada\r\n") && shown.contains("\r\n\r\none\ntwo\n\r\n"), "{shown}");
+    assert!(shown.ends_with("Content-Type: image/png\r\n\r\n< ./a.png\r\n--xyz--"), "{shown}");
+
+    let history = History::new(dir.path().join("history"));
+    history.add(&exchange).unwrap();
+    let saved = std::fs::read(dir.path().join("history").join(format!("{}.json", exchange.entry.id))).unwrap();
+    assert!(!contains(&saved, b"PNG") && !contains(&saved, "\u{fffd}".as_bytes()));
+    let loaded = history.get(&exchange.entry.id).unwrap();
+    assert_eq!(serde_json::to_value(&loaded).unwrap()["request"]["body"], shown.as_str());
+}
+
+/// A history entry written before the body had parts.
+#[test]
+fn a_saved_text_body_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = r#"{"entry":{"id":"e1","timeMs":1.0,"name":null,"method":"POST","url":"http://x","status":200,"totalMs":3.0,"file":null,"error":null},"request":{"name":null,"method":"POST","url":"http://x","headers":[],"body":"{\"a\": 1}"},"response":null}"#;
+    std::fs::write(dir.path().join("e1.json"), json).unwrap();
+    let exchange = History::new(dir.path().to_path_buf()).get("e1").unwrap();
+    assert_eq!(serde_json::to_string(&exchange).unwrap(), json);
+}
+
+fn to_curl(dir: &Path, text: &str) -> String {
+    let file = dir.join("requests.http");
+    ide_http::curl(&RunInput { text, index: 0, file: Some(&file), root: Some(dir), env: None }).unwrap()
+}
+
+#[test]
+fn curl_reads_a_binary_file_by_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a b.png"), png()).unwrap();
+    std::fs::write(dir.path().join("a.json"), "{}\n").unwrap();
+    assert_eq!(
+        to_curl(dir.path(), "POST http://h/\nContent-Type: image/png\n\n< ./a b.png\n"),
+        "curl -X POST 'http://h/' \\\n  -H 'Content-Type: image/png' \\\n  --data-binary '@./a b.png'"
+    );
+    // Text stays inline, so the command works without the file.
+    assert_eq!(
+        to_curl(dir.path(), "POST http://h/\n\n< ./a.json\n"),
+        "curl -X POST 'http://h/' \\\n  --data-raw '{}\n'"
+    );
+}
+
+/// The copied command sends what the HTTP Client sends, run by a real shell and cURL.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_copied_curl_command_sends_the_same_bytes() {
+    let has_curl = std::process::Command::new("curl").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !has_curl {
+        eprintln!("skipped: no curl on PATH");
+        return;
+    }
+    let (dir, expected) = multipart_dir();
+    for (request, expected) in [
+        (MULTIPART.to_owned(), expected),
+        ("POST {{url}}/\nContent-Type: image/png\n\n< ./a.png\n".to_owned(), png()),
+        ("POST {{url}}/\nContent-Type: text/plain\n\n< ./a.log\n".to_owned(), b"one\ntwo\n".to_vec()),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let text = format!("@name = Ada\n@url = http://{}\n{request}", listener.local_addr().unwrap());
+        let command = to_curl(dir.path(), &text).replace("curl -X", "curl --noproxy '*' -sS -X");
+        let server = tokio::spawn(serve(listener, vec![OK]));
+        let output =
+            tokio::process::Command::new("sh").args(["-c", &command]).current_dir(dir.path()).output().await.unwrap();
+        assert!(output.status.success(), "{command}\n{}", String::from_utf8_lossy(&output.stderr));
+        let seen = tokio::time::timeout(Duration::from_secs(10), server).await.unwrap().unwrap();
+        assert_eq!(seen[0].1, expected, "{command}");
+    }
+}
