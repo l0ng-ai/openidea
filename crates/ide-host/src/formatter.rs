@@ -19,6 +19,54 @@ const BIOME_MARKERS: [&str; 3] = ["biome.json", "biome.jsonc", "node_modules/@bi
 const DPRINT_MARKERS: [&str; 5] =
     ["dprint.json", ".dprint.json", "dprint.jsonc", ".dprint.jsonc", "node_modules/dprint/package.json"];
 
+/// CSharpier's configuration and ignore files.
+const CSHARPIER_CONFIGS: [&str; 5] =
+    [".csharpierrc", ".csharpierrc.json", ".csharpierrc.yaml", ".csharpierrc.yml", ".csharpierignore"];
+
+/// The version of CSharpier in the `dotnet` tool manifest that applies to `file`: the nearest one
+/// in the project that lists it, up to a manifest marked `isRoot` (as `dotnet` searches).
+fn local_csharpier(file: &Path, root: &Path) -> Option<String> {
+    for dir in file.parent()?.ancestors().take_while(|dir| dir.starts_with(root)) {
+        let mut is_root = false;
+        // .NET 10's `dotnet new tool-manifest` writes the second location.
+        for manifest in [dir.join(".config").join("dotnet-tools.json"), dir.join("dotnet-tools.json")] {
+            let Some(json) = std::fs::read_to_string(manifest).ok().and_then(|text| {
+                let text = text.trim_start_matches('\u{feff}');
+                serde_json::from_str::<serde_json::Value>(&ide_core::jsonc::strip(text)).ok()
+            }) else {
+                continue;
+            };
+            let tool = json["tools"].as_object().and_then(|tools| {
+                tools.iter().find(|(name, _)| name.eq_ignore_ascii_case("csharpier")).map(|(_, tool)| tool)
+            });
+            if let Some(tool) = tool {
+                return Some(tool["version"].as_str().unwrap_or_default().to_owned());
+            }
+            is_root |= json["isRoot"] == serde_json::Value::Bool(true);
+        }
+        if is_root {
+            break;
+        }
+    }
+    None
+}
+
+/// CSharpier for a `.cs` file of a project that uses it. `None` keeps the language server: another
+/// language, a project without CSharpier, or only its configuration with no CSharpier installed.
+fn csharpier_for(tools: &Tools, file: &Path, root: &Path) -> Option<IdeResult<formatter::CSharpierCommand>> {
+    if !file.extension().is_some_and(|e| e.eq_ignore_ascii_case("cs")) {
+        return None;
+    }
+    let local = local_csharpier(file, root);
+    if local.is_none() && find_in_project(file, root, &CSHARPIER_CONFIGS).is_none() {
+        return None;
+    }
+    match tools.csharpier_command(file, local.as_deref()) {
+        Err(_) if local.is_none() => None,
+        command => Some(command),
+    }
+}
+
 /// The nearest of `names` in `file`'s folder or above, up to the project `root` (none outside it).
 fn find_in_project(file: &Path, root: &Path, names: &[&str]) -> Option<PathBuf> {
     file.parent()?
@@ -770,6 +818,42 @@ async fn provider_edits(
         }
         return Ok(Some(edits));
     }
+    // CSharpier takes over Reformat Code for C# in projects that use it. It runs the project's
+    // tool, so Restricted Mode keeps the language server.
+    if options.tool.is_none()
+        && project.require_trust().is_ok()
+        && let Some(command) = csharpier_for(&Tools::new(&host.local_data_dir), &snap.path, &project.root)
+    {
+        if options.on_save && !settings.editor.format_on_save {
+            return Ok(None);
+        }
+        if snap.read_only {
+            return Err(IdeError::invalid("The file is read-only"));
+        }
+        let command = command?;
+        let (edits, excluded) = tokio::task::spawn_blocking(move || {
+            let formatted = formatter::run_csharpier(command, &snap.text, &Default::default())?;
+            if excluded_output(&snap.text, &formatted) {
+                return Ok((Vec::new(), true));
+            }
+            Ok::<_, IdeError>((diff_edits(&ide_text::Document::new(&snap.text), &formatted), false))
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))??;
+        let body = if excluded {
+            (!options.on_save).then_some("CSharpier left the file unchanged: its configuration excludes it")
+        } else {
+            range.is_some().then_some("CSharpier does not support selection formatting; formatted the whole file")
+        };
+        if let Some(body) = body {
+            project.sink.emit(IdeEvent::Notify {
+                level: NotifyLevel::Info,
+                title: "CSharpier".into(),
+                body: Some(body.into()),
+            });
+        }
+        return Ok(Some(edits));
+    }
     // dprint formats what its configuration covers, before the language's own formatters.
     let dprint = &settings.languages.dprint;
     let forced_dprint = options.tool == Some(ExternalFormatter::Dprint);
@@ -1057,6 +1141,54 @@ mod tests {
             assert_eq!(selected, configured, "{}", lang.id);
         }
         assert_eq!(external_tool(None, None, file, &settings).unwrap(), None);
+    }
+
+    #[test]
+    fn csharpier_is_found_in_the_projects_tool_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let file = root.join("src/App/A.cs");
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let manifest = |name: &str, version: &str, is_root: bool| {
+            format!(r#"{{"isRoot":{is_root},"tools":{{"{name}":{{"version":"{version}"}}}}}}"#)
+        };
+        // Outside the project it is not the project's.
+        write("dotnet-tools.json", &manifest("csharpier", "1.0.0", true));
+        assert_eq!(local_csharpier(&file, &root), None);
+        // .NET 10 writes the manifest at the root; names are case-insensitive, a BOM is fine.
+        write("repo/dotnet-tools.json", &format!("\u{feff}{}", manifest("CSharpier", "1.4.2", true)));
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+        // A nearer manifest without it passes the search on, unless it is the root one.
+        write("repo/src/.config/dotnet-tools.json", &manifest("dotnet-ef", "10.0.0", false));
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+        write("repo/src/.config/dotnet-tools.json", &manifest("dotnet-ef", "10.0.0", true));
+        assert_eq!(local_csharpier(&file, &root), None);
+        write("repo/src/.config/dotnet-tools.json", "not json");
+        assert_eq!(local_csharpier(&file, &root).as_deref(), Some("1.4.2"));
+    }
+
+    #[test]
+    fn only_csharp_files_of_csharpier_projects_leave_the_language_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tools = Tools::new(&root.join("data"));
+        let uses = |file: &str| csharpier_for(&tools, &root.join(file), root).is_some();
+        assert!(!uses("A.cs"));
+        // A configuration alone takes over only with a CSharpier installed (none on CI), else the
+        // language server keeps formatting.
+        std::fs::write(root.join(".csharpierrc"), "").unwrap();
+        assert_eq!(uses("A.cs"), tools.formatter_command("csharpier", &root.join("A.cs"), None).is_ok());
+        std::fs::write(root.join("dotnet-tools.json"), r#"{"tools":{"csharpier":{"version":"1.4.2"}}}"#).unwrap();
+        // `.csx`, project files and other languages keep their formatter.
+        for other in ["A.csx", "App.csproj", "a.fs"] {
+            assert!(!uses(other), "{other}");
+        }
+        // Without `dotnet` this is the "SDK is not installed" error, still CSharpier's.
+        assert!(uses("A.cs") && uses("B.CS"));
     }
 
     #[test]

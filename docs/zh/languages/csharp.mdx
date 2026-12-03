@@ -37,6 +37,17 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
 
+## 格式化
+
+**Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
+
+- 清单里有它时，用 `dotnet csharpier` 运行项目指定的版本。克隆后需要运行 `dotnet tool restore`，在此之前格式化会报这个错误。
+- 清单里没有时，运行已安装的全局工具：在 **Settings › Languages & Frameworks › Language Servers** 安装，或执行 `dotnet tool install --global csharpier`。没有安装时仍由语言服务器格式化。
+- `.csharpierignore` 中的文件和生成的文件保持不变。CSharpier 只能格式化整个文件，格式化选区时会格式化整个文件。有语法错误的文件不会被修改。
+- Restricted Mode 下不运行 CSharpier。
+
+要对整个解决方案或 C# / VB 项目运行 `dotnet format` 或只做检查，在项目视图中右键选择 **运行 dotnet format** 或 **校验 dotnet format（不改动）**，也可以在 Find Action 中执行。输出和问题位置显示在 **Build** 窗口。
+
 ## 解决方案和项目
 
 **项目**工具窗口会列出找到的 .NET 解决方案和项目，无需手动重新加载。每个解决方案是一个 `Solution '<名称>'` 节点，其下是它的项目；不属于任何解决方案的项目单独成一个节点，位于项目文件夹之上。只有直接位于内容根目录的解决方案和项目文件会这样显示，子文件夹中的 .NET 代码仍留在各自的文件夹里。工作区正在扫描或扫描失败时，项目文件夹之上的 **.NET** 节点会用灰色文字显示状态。

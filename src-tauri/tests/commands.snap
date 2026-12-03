@@ -123,6 +123,7 @@ app_update_status                            always             desktop      bin
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
+build_dotnet_format                          trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async

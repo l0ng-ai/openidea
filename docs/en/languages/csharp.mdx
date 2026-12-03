@@ -58,6 +58,17 @@ Areas (`Areas/<Area>/Controllers`, `Areas/<Area>/Views`, `Areas/<Area>/Pages`) a
 
 Breakpoints can be placed on the C# of views and pages: the views are compiled into the app with their line mappings, and a .NET debug configuration stops in them.
 
+## Formatting
+
+**Reformat Code** and format on save use the language server, unless the project uses [CSharpier](https://csharpier.com): a `.csharpierrc*` or `.csharpierignore` in the file's folder or above (up to the project root), or `csharpier` in the `dotnet` tool manifest (`.config/dotnet-tools.json` or `dotnet-tools.json`). Then `.cs` files are formatted by CSharpier:
+
+- With a manifest entry, `dotnet csharpier` runs the project's version. Run `dotnet tool restore` after cloning; until then formatting reports that error.
+- Without one, an installed global tool runs: install it from **Settings › Languages & Frameworks › Language Servers**, or with `dotnet tool install --global csharpier`. If there is none, the language server keeps formatting.
+- Files in `.csharpierignore` and generated files are left unchanged. CSharpier formats whole files, so reformatting a selection formats the file. A file with syntax errors is not changed.
+- In Restricted Mode CSharpier does not run.
+
+To format or check a whole solution or C# / VB project with `dotnet format`, right-click it in the Project view and choose **Run dotnet format** or **Verify dotnet format (No Changes)**, or run either from Find Action. The output and the reported places are in the **Build** window.
+
 ## Solutions and projects
 
 The **Project** tool window lists the .NET solutions and projects it finds, without a manual reload. Each solution is a `Solution '<name>'` node with its projects under it, and a project that is in no solution is a node of its own, above the project folder. Only solution and project files directly in a content root are listed this way; .NET code in subfolders stays in its folders. While the workspace is being scanned, or when the scan failed, a **.NET** node above the project folder shows that in grey text.
