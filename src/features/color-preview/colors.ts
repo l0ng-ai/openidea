@@ -23,7 +23,7 @@ export interface ColorMatch {
 /** Style sheet languages: named colors and unquoted hex values are colors there. */
 const STYLE_SHEETS = new Set(["css", "scss", "sass", "less", "stylus", "postcss"]);
 /** Markup that embeds style sheets (`<style>`, `style="…"`): unquoted hex values and names too. */
-const MARKUP = new Set(["html", "vue", "svelte", "astro", "xml", "xhtml"]);
+const MARKUP = new Set(["html", "jinja-html", "vue", "svelte", "astro", "xml", "xhtml"]);
 export const isMarkupLanguage = (language: string): boolean => MARKUP.has(language);
 /** Languages whose hex colors put the alpha first: `#AARRGGBB` / `#ARGB` (XAML). */
 const ALPHA_FIRST = new Set(["axaml"]);

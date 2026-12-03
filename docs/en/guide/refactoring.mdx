@@ -15,22 +15,22 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 
 ## Available refactorings
 
-| Refactoring              | macOS | Windows / Linux | Works through                                          |
-| ------------------------ | ----- | --------------- | ------------------------------------------------------ |
-| **Rename…**              | `⇧F6` | `Shift+F6`      | Language server; local variables also without one      |
-| **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java (dialog); other languages: language server        |
-| **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one         |
-| **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one         |
-| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                        |
-| **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                        |
-| **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                        |
-| **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server             |
-| **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server   |
-| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                        |
-| **Move…**                | `F6`  | `F6`            | Language server (symbols); the IDE (files and folders) |
-| **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                 |
-| **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                 |
-| **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                 |
+| Refactoring              | macOS | Windows / Linux | Works through                                              |
+| ------------------------ | ----- | --------------- | ---------------------------------------------------------- |
+| **Rename…**              | `⇧F6` | `Shift+F6`      | Language server; local variables also without one          |
+| **Change Signature…**    | `⌘F6` | `Ctrl+F6`       | Java and Python (dialog); other languages: language server |
+| **Introduce Variable…**  | `⌥⌘V` | `Ctrl+Alt+V`    | Language server; simple cases also without one             |
+| **Introduce Constant…**  | `⌥⌘C` | `Ctrl+Alt+C`    | Language server; simple cases also without one             |
+| **Introduce Field…**     | `⌥⌘F` | `Ctrl+Alt+F`    | Language server                                            |
+| **Introduce Parameter…** | `⌥⌘P` | `Ctrl+Alt+P`    | Language server                                            |
+| **Extract Method…**      | `⌥⌘M` | `Ctrl+Alt+M`    | Language server                                            |
+| **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server                 |
+| **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server       |
+| **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                            |
+| **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)       |
+| **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                     |
+| **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                     |
+| **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                     |
 
 ## Rename
 
@@ -67,6 +67,8 @@ In the Project view, **Rename…** (`⇧F6` / `Shift+F6`), **Move…** (`F6`, dr
 
 In the editor, **Move…** on a symbol runs the server's move refactoring, where the language has one. In Java it asks where to: a top-level class goes to another package (its package declaration, imports and every reference follow), a static member or nested class to another class, an instance method to the class of one of its fields or parameters; warnings are confirmed in **Problems Detected** first.
 
+In Python, **Move…** (`F6`) in a `.py` file moves top-level functions, classes and variables to another module. The dialog lists them (the one at the caret is checked) and takes the destination **To file**, a `.py` path inside the project that may not exist yet. Decorators and the comments above move along, both modules get the imports they need, and `from … import` statements and `module.name` uses across the project, unsaved editors included, point to the new module. A name already defined at the destination is refused; import cycles, `import *`, strings naming the old module and similar cases are listed in a confirmation first. Class methods are not moved. It runs with the Python of **pylsp-rope (Python refactorings)**.
+
 ## Safe Delete
 
 <Steps>
@@ -94,6 +96,8 @@ In TypeScript, select an object type literal (for example `{ name: string; age: 
 
 In Java, **Change Signature…** (`⌘F6`) on a method opens a dialog to change its visibility, return type and name, and to add, remove and reorder its parameters. A new parameter needs a default value, which is passed at every existing call; **Delegate via overloading method** keeps the old signature as an overload that calls the new one. The preview line shows the resulting declaration. **Refactor** updates the method, its overrides and all calls in one step; **Preview** lists the changes first. In other languages it appears when the server offers a signature rewrite as a code action.
 
+In Python, **Change Signature…** on a function, a method or a class (its `__init__`) opens the same dialog with a **Name** field and a table of **Name** and **Default value**. A row can be `*args`, `**kwargs`, or the markers `*` (keyword-only follows) and `/` (positional-only before it); the preview shows the `def`. A new parameter needs a default value, so existing calls stay valid. Renaming a parameter renames it in the body and in keyword arguments. Annotations, return types and decorators are kept. The change reaches the function, the methods that override it and every call, including calls in unsaved editors, in one undoable step; calls rope and the type checker cannot match (`*args` unpacking, calls with comments between arguments) are listed in a confirmation and left as they are. It runs on rope from **pylsp-rope (Python refactorings)** in **Settings › Languages & Frameworks › Language Servers**; the IDE offers to install it when it is missing.
+
 ## Undo
 
 A refactoring is one undo step, even when it changed several files. After a multi-file refactoring, a notification offers **Undo** (and then **Redo**).
@@ -101,5 +105,5 @@ A refactoring is one undo step, even when it changed several files. After a mult
 ## Limits
 
 - Refactorings other than Rename, Safe Delete and the syntax-based fallbacks need a running language server that offers them. Check the **Language Services** widget in the status bar if one is missing.
-- Outside Java, Change Signature appears only when the server offers a signature rewrite as a code action.
+- Outside Java and Python, Change Signature appears only when the server offers a signature rewrite as a code action. In Python, a subclass constructor call (`Child()` with no `__init__` of its own) and calls through names the type checker cannot follow may not be updated.
 - There is no structural search-and-replace refactoring in this menu; see **Edit › Find › Replace Structurally…** in [Inspections](/en/guide/inspections).

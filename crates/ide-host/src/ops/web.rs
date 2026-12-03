@@ -55,7 +55,7 @@ pub async fn web_url(host: &Host, window: &str, path: IpcPath) -> IdeResult<Stri
     let project = host.project(window).ok();
     let root = project.as_ref().map(|p| p.root.as_path());
     let languages = project.as_ref().map_or(&host.languages, |p| &p.languages);
-    if matches!(languages.detect(&path, None).as_str(), "html" | "django-html") {
+    if matches!(languages.detect(&path, None).as_str(), "html" | "django-html" | "jinja-html") {
         host.web.page_url_for(root, &path).await
     } else {
         host.web.url_for(root, &path).await
