@@ -740,7 +740,7 @@ impl Tools {
 
     /// Requirement check for installing `spec` right now.
     fn unavailable_reason(&self, spec: &ToolSpec) -> Option<String> {
-        // netcoredbg 缺预编译包的平台：说明如何自行编译，而不是只说没有发布包
+        // Where netcoredbg has no prebuilt download, say how to get it instead of "no release asset".
         let (os, arch) = (self.platform.os, self.platform.arch);
         if spec.name == "netcoredbg"
             && let Some(why) = ide_core::tool_path::netcoredbg_no_prebuilt(
