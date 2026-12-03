@@ -12,6 +12,7 @@ import {
   letterOf,
   normalizeBinding,
   parseDoubleModifier,
+  PRESETS,
   presetBindings,
   registerExtensionBindings,
   strokeOf,
@@ -389,6 +390,27 @@ describe("keymap", () => {
         expect(general).not.toHaveBeenCalled();
       } finally {
         clearContext("projectViewFocus");
+      }
+    });
+
+    it("prefers a preset's matching keyWhen over a context-free user binding sharing the stroke", async () => {
+      const specific = vi.fn();
+      const general = vi.fn();
+      registerAction({ id: "t.presetKeyWhenMatch", title: "preset specific", keyWhen: "terminalFocus", run: specific });
+      registerAction({ id: "t.userKeyWhenless", title: "general", run: general });
+      PRESETS["__test-keymap-7889"] = { "t.presetKeyWhenMatch": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.userKeyWhenless": ["Ctrl+Shift+T"] } });
+      setContext("terminalFocus", true);
+      uninstall = installKeyboardDispatcher(window);
+      try {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        await Promise.resolve();
+        expect(specific).toHaveBeenCalledOnce();
+        expect(general).not.toHaveBeenCalled();
+      } finally {
+        clearContext("terminalFocus");
+        delete PRESETS["__test-keymap-7889"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
       }
     });
 
