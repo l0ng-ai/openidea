@@ -22,15 +22,15 @@ import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
-import { isTauri } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -573,6 +573,26 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   return key ? { key, path: model.byKey.get(key)?.path ?? parent } : null;
 }
 
+/** A point over `container` but on no row (below the last one): OS folders dropped there attach to the workspace. */
+function blankAt(container: HTMLElement | null, x: number, y: number): boolean {
+  const el = container && document.elementFromPoint(x, y);
+  return !!el && container.contains(el) && !el.closest("[data-row]");
+}
+
+const ATTACH_DROPPED = "project.attachDroppedFolders";
+
+function canAttachDropped(): boolean {
+  const action = getAction(ATTACH_DROPPED);
+  return !!action && isActionEnabled(action);
+}
+
+/** Whether every dragged path is a folder (a mix of files and folders does not attach). */
+async function allFolders(paths: readonly string[]): Promise<boolean> {
+  if (!paths.length) return false;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  return kinds.every((k) => k === "dir");
+}
+
 // ---------------------------------------------------------------------------
 
 export function ProjectView() {
@@ -598,6 +618,7 @@ export function ProjectView() {
   const handle = useRef<TreeHandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
 
   const fileLabel = useCallback(
@@ -991,19 +1012,45 @@ export function ProjectView() {
     if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    // Set on `enter`: the drag can attach (local project, folders only) once the kinds are known.
+    let folders = false;
+    let drag = 0;
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
       getCurrentWebview()
         .onDragDropEvent((event) => {
           if (isDraggingOut()) return;
           const p = event.payload;
-          if (p.type === "leave") return setDropTarget(null);
+          if (p.type === "leave") {
+            setBlankDrop(false);
+            return setDropTarget(null);
+          }
+          if (p.type === "enter") {
+            const id = ++drag;
+            folders = false;
+            if (canAttachDropped())
+              void allFolders(p.paths).then((all) => {
+                if (id === drag) folders = all;
+              });
+          }
           const { x, y } = nativeDropPoint(p.position);
           const target = folderAt(containerRef.current, x, y);
+          const into = target && !isReadOnlyPath(target.path) ? target : null;
+          const blank = canAttachDropped() && blankAt(containerRef.current, x, y);
           if (p.type === "drop") {
             setDropTarget(null);
-            if (target && !isReadOnlyPath(target.path) && p.paths.length) void importExternal(p.paths, target.path);
+            setBlankDrop(false);
+            if (!p.paths.length) return;
+            // Only folders attach; anything else keeps going where it went before (the first root).
+            if (blank)
+              void allFolders(p.paths).then((all) => {
+                if (all) void executeAction(ATTACH_DROPPED, p.paths);
+                else if (into) void importExternal(p.paths, into.path);
+              });
+            else if (into) void importExternal(p.paths, into.path);
           } else {
-            setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
+            const attach = blank && folders;
+            setDropTarget(into && !attach ? into.key : null);
+            setBlankDrop(attach);
           }
         })
         .then((u) => {
@@ -1124,7 +1171,7 @@ export function ProjectView() {
   return (
     <div
       ref={containerRef}
-      className={styles.view}
+      className={clsx(styles.view, blankDrop && styles.viewDropTarget)}
       data-project-view=""
       {...OWNS_FILE_DROP}
       onKeyDown={onKeyDown}
@@ -1153,7 +1200,8 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
-        overlayHorizontalScrollbar
+        // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
+        overlayHorizontalScrollbar={isMacHost()}
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
