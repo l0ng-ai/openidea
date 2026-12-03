@@ -1,23 +1,25 @@
-/* The agent list beside the selected agent, as in Settings › Plugins. */
+/* The agent list beside the selected agent, edge-to-edge like the other Agents Master-Detail pages. */
 .split {
   display: flex;
   flex: 1;
+  height: 100%;
   min-width: 0;
-  min-height: 420px;
-  border-radius: var(--radius-small);
-  box-shadow: inset 0 0 0 1px var(--border);
+  min-height: 0;
+  border-top: 1px solid var(--border);
   overflow: hidden;
 }
 .master {
   display: flex;
-  flex: 0 1 240px;
+  flex: 0 1 250px;
   flex-direction: column;
-  min-width: 150px;
+  min-width: 170px;
   min-height: 0;
   border-right: 1px solid var(--border);
+  -webkit-user-select: none;
+  user-select: none;
 }
 .search {
-  margin: 8px;
+  margin: 10px 12px;
 }
 .list {
   flex: 1;
@@ -66,6 +68,22 @@
   font-size: var(--fs-small);
   text-align: center;
 }
+.loadingList {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+  padding: 10px 12px;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pageError {
+  padding: 16px 20px;
+  border-top: 1px solid var(--border);
+}
+.pageError > .error {
+  margin: 0;
+}
 .registryState {
   display: flex;
   align-items: center;
@@ -78,10 +96,14 @@
 }
 .customActions {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: var(--space-1-5);
-  padding: 8px;
+  padding: 8px 12px;
   border-top: 1px solid var(--border);
+}
+.customActions > button {
+  width: 100%;
+  justify-content: center;
 }
 .customNotice {
   margin: 0;
@@ -94,7 +116,7 @@
 .details {
   flex: 1;
   min-width: 200px;
-  padding: 12px 16px 16px;
+  padding: 16px 20px 20px;
   overflow: auto;
 }
 .header {
@@ -324,8 +346,9 @@
 }
 .select {
   display: flex;
-  width: 280px;
-  max-width: 100%;
+  flex: 1;
+  width: 100%;
+  max-width: 480px;
   min-width: 0;
 }
 /* Every select of a form is as wide as the others, as IDEA lays out combo boxes. */

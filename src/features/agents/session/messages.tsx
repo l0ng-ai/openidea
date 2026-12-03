@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentImage } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { call, commands, isTauri } from "@/platform/ipc";
@@ -33,7 +33,7 @@ import {
   useAgents,
 } from "../store";
 import { PermissionLine, QuestionForm, type QuestionAnswer } from "./QuestionForm";
-import { providerName, samePropsExcept, type UserEntry } from "./shared";
+import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
 /** When a message was sent, or when the turn behind a reply finished, and how long it took. */
@@ -67,7 +67,7 @@ function AgentMessage({
   working,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   text: string;
   turnCount: number;
   reply?: ReplyTurn;
@@ -107,7 +107,7 @@ function AgentMessage({
 }
 
 interface EntryProps {
-  task: AgentTask;
+  task: RowTask;
   entry: AgentEntry;
   /** Number of the turn this message started (from 0), when it started one. */
   turn: number | null;
@@ -254,7 +254,7 @@ export const Entry = memo(
 );
 
 /** Offers recovery for the current writer conflict without replacing the saved conversation. */
-function AgentErrorEntry({ task, message }: { task: AgentTask; message: string }) {
+function AgentErrorEntry({ task, message }: { task: RowTask; message: string }) {
   const [signingIn, setSigningIn] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const text = useAgentErrorText(message);
@@ -342,7 +342,7 @@ function UserMessage({
   turn,
   turnCount,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: UserEntry;
   turn: number | null;
   turnCount: number;
