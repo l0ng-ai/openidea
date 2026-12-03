@@ -1622,6 +1622,63 @@ fn open_paths_at(app: &AppHandle, paths: Vec<PathBuf>, positions: &[FilePosition
     }
 }
 
+/// Local project roots currently open in desktop windows, focused window first.
+pub(crate) fn open_project_roots(app: &AppHandle) -> Vec<PathBuf> {
+    let preferred = target_window(app).map(|w| w.label().to_owned());
+    let mut roots = Vec::new();
+    for (_, held) in window_holds(app, preferred.as_deref()) {
+        if let Holds::Project(root) = held
+            && !roots.contains(&root)
+        {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// Label of the open window holding `project_root`, preferring the focused window.
+pub(crate) fn project_window_label(app: &AppHandle, project_root: &Path) -> Option<String> {
+    let preferred = target_window(app).map(|w| w.label().to_owned());
+    window_holds(app, preferred.as_deref()).into_iter().find_map(|(label, held)| match held {
+        Holds::Project(root) if root == project_root => Some(label),
+        _ => None,
+    })
+}
+
+/// Brings the window `label` to the foreground (runs on the main thread).
+pub(crate) fn focus_window(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = handle.get_webview_window(&label) {
+            focus(&w);
+        }
+    });
+}
+
+/// Focuses the window holding `project_root` and opens `file` at 1-based `line` / `column`.
+pub(crate) fn open_file_in_project_window(
+    app: &AppHandle,
+    project_root: &Path,
+    file: PathBuf,
+    line: Option<u32>,
+    column: Option<u32>,
+) -> IdeResult<()> {
+    let label = project_window_label(app, project_root)
+        .ok_or_else(|| ide_core::IdeError::not_found("Project window is no longer open"))?;
+    let positions = line.map(|l| FilePosition {
+        path: ide_core::IpcPath::from(file.clone()),
+        line: l.saturating_sub(1),
+        column: column.unwrap_or(1).saturating_sub(1),
+    });
+    let slice = positions.as_slice();
+    match app.get_webview_window(&label) {
+        Some(w) => send_files_at(app, &w, vec![file], slice),
+        None => app.state::<WindowsState>().add_files_at(&label, vec![file], slice),
+    }
+    Ok(())
+}
+
 /// What each window holds, `preferred` first.
 fn window_holds(app: &AppHandle, preferred: Option<&str>) -> Vec<(String, Holds)> {
     let mut labels = project_window_labels(app);
