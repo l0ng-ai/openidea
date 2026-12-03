@@ -45,9 +45,9 @@ export function findReportText(tab: FindTab, roots: readonly Node[], marks: Repl
     if (file.kind !== "file") continue;
     const dir = file.dir;
     lines.push(
-      `    ${basename(file.path)}${dir ? `  ${dir}` : ""}  (${rows.length} ${rows.length === 1 ? "match" : "matches"})`,
+      `    ${basename(file.path)}${dir ? `  ${dir}` : ""}  (${rows.length} ${tx(rows.length === 1 ? "match" : "matches")})`,
     );
-    for (const row of rows) if (row.kind === "match") lines.push(`        ${row.line + 1}  ${row.text}`);
+    for (const row of rows) if (row.kind === "match") lines.push(`        ${row.line + 1}  ${row.text.trim()}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -93,7 +93,7 @@ export async function exportFindToTextFile(id?: number): Promise<void> {
     notifications().notify({
       group: "search",
       level: "error",
-      title: "Cannot export the results",
+      title: tx("Cannot export the results"),
       body: e instanceof Error ? e.message : String(e),
       key: "find.export",
     });

@@ -11198,6 +11198,8 @@
   "Save the Find results as a text file": "将查找结果保存为文本文件",
   "Cannot export the usages": "无法导出用法",
   "Cannot export the results": "无法导出结果",
+  "match": "处匹配",
+  "matches": "处匹配",
   "Custom command": "自定义命令",
   "{chosen} (not found)": "{chosen}（未找到）",
   "The interpreter does not exist": "解释器不存在",

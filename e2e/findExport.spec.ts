@@ -40,5 +40,5 @@ test("Find results expose Export to Text File", async ({ workbench: page }) => {
   const menu = page.getByRole("menu").last();
   const item = menu.getByRole("menuitem", { name: /Export to Text File/ });
   await expect(item).toBeVisible();
-  await expect(item).toHaveText(/Alt\+O/);
+  await expect(item).toBeEnabled();
 });

@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { formatBinding, hostBinding, shortcutLabel } from "@/platform/keymap";
-import { exportFindToTextFile, hasExportableMatches, setFindMarks, useFindMarks } from "./findExport";
+import { hasExportableMatches, setFindMarks, useFindMarks } from "./findExport";
 import {
   Button,
   EmptyState,
@@ -373,11 +373,10 @@ function FindTabView({ tab }: { tab: FindTab }) {
                     : []),
                   { kind: "separator" as const },
                   {
-                    id: "exportToTextFile",
-                    label: tx("Export to Text File"),
-                    shortcut: "Alt+O",
+                    kind: "action" as const,
+                    action: "find.exportToTextFile",
+                    context: { activeToolWindow: "find" },
                     disabled: !canExport || busy,
-                    run: () => void exportFindToTextFile(tab.id),
                   },
                 ]);
               }}
