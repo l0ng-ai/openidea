@@ -53,7 +53,14 @@ impl Workspace {
             return Err(IdeError::invalid("Unsupported workspace version"));
         }
         workspace.name = valid_name(&workspace.name)?;
-        workspace.projects = normalize_projects(root, workspace.projects)?;
+        // The file can arrive broken: cloned with its repository or written by an
+        // older release that accepted states no current write path produces. Failing
+        // here would leave its folder impossible to open at all, so the stored
+        // projects are kept as they are; writing still validates them, and Manage
+        // Workspace lets the user repair the file.
+        if let Ok(projects) = normalize_projects(root, workspace.projects.clone()) {
+            workspace.projects = projects;
+        }
         Ok(Some(workspace))
     }
 
@@ -225,6 +232,26 @@ mod tests {
         assert!(Workspace::save(&a, "A", vec![a.clone(), container], false).is_err());
         assert!(Workspace::save(&a, "A", vec![root.clone()], false).is_err());
         assert!(Workspace::save(&root.join("other"), "Other", vec![a, root], true).is_err());
+    }
+
+    #[test]
+    fn open_tolerates_a_workspace_file_stored_inside_its_linked_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let project = base.join("openidea");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        // A manifest no current write path accepts (issue #7728): the workspace lives
+        // inside its linked project. Opening the folder must still work, and the stored
+        // projects survive so Manage Workspace can repair the file.
+        std::fs::write(
+            project.join(FILE),
+            format!(r#"{{"version":1,"name":"openidea","projects":["{}"]}}"#, base.display()),
+        )
+        .unwrap();
+        let loaded = Workspace::load(&project).unwrap().unwrap();
+        assert_eq!(loaded.projects, vec![base.clone()]);
+        // Writing the same shape is still rejected.
+        assert!(Workspace::save(&project, "openidea", vec![base], true).is_err());
     }
 
     #[test]
