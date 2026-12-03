@@ -61,9 +61,16 @@ function setup() {
     }),
   };
   disposers.push(() => view.destroy(), registerEditorActions(), installKeyboardDispatcher());
-  const panel = render(<FindPanel target={target} version={0} replace={false} seq={0} onClose={() => {}} />);
+  const bar = (replace: boolean) => (
+    <FindPanel target={target} version={0} replace={replace} seq={0} onClose={() => {}} />
+  );
+  const panel = render(bar(false));
   disposers.push(panel.unmount);
-  return { view, field: screen.getByRole("textbox", { name: "Find" }) };
+  return {
+    view,
+    field: screen.getByRole("textbox", { name: "Find" }),
+    rerender: (replace: boolean) => panel.rerender(bar(replace)),
+  };
 }
 
 const setSearch = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
@@ -155,6 +162,40 @@ describe("Find bar More actions", () => {
     await waitFor(() => expect(screen.getByText("?/3")).toBeInTheDocument());
     fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
     expect(view.state.selection.main.empty).toBe(false);
+  });
+});
+
+describe("Replace bar", () => {
+  it("reports a replacement with an unknown group and replaces nothing until it is fixed", () => {
+    const { view, rerender } = setup();
+    rerender(true);
+    act(() => useFindOptions.setState({ search: "(o+)", regexp: true, replace: "${2}" }));
+    const field = screen.getByRole("textbox", { name: "Replace" });
+    const all = screen.getByRole("button", { name: "Replace All" });
+    expect(screen.getByText("Bad replacement")).toBeInTheDocument();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAttribute("title", "Invalid replacement: the pattern has no group 2");
+    expect(all).toBeDisabled();
+    fireEvent.keyDown(field, { key: "Enter", code: "Enter" });
+    fireEvent.keyDown(field, { key: "a", code: "KeyA", altKey: true });
+    expect(view.state.doc.toString()).toBe("foo\nFOO\nfoo");
+
+    fireEvent.change(field, { target: { value: "<$1_>" } });
+    expect(screen.queryByText("Bad replacement")).not.toBeInTheDocument();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(all);
+    expect(view.state.doc.toString()).toBe("f<oo_>\nF<OO_>\nf<oo_>");
+  });
+
+  it("ignores the replacement while only finding, or with a bad pattern", () => {
+    const { rerender } = setup();
+    act(() => useFindOptions.setState({ search: "(o+)", regexp: true, replace: "$2" }));
+    expect(screen.queryByText("Bad replacement")).not.toBeInTheDocument();
+    rerender(true);
+    expect(screen.getByText("Bad replacement")).toBeInTheDocument();
+    act(() => useFindOptions.setState({ search: "(o+" }));
+    expect(screen.getByText("Bad regex")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Replace" })).not.toHaveAttribute("aria-invalid");
   });
 });
 
