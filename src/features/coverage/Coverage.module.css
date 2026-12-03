@@ -34,13 +34,14 @@
 .header {
   flex: none;
   height: 24px;
-  padding-inline: 30px 14px;
+  /* The stats columns end where the rows' text does: the tree's inset plus the row's 2px padding. */
+  padding-inline: 30px calc(var(--tree-inset) + 2px);
   border-bottom: 1px solid var(--border);
   overflow: hidden;
 }
-/* Match the Tree scroller's 8px end inset plus the row's 8px padding. */
+/* Match the Tree scroller's 8px end inset plus the row's 2px padding. */
 .view:has(> .tree > [data-scrollbar-shown]) > .header {
-  padding-inline-end: 16px;
+  padding-inline-end: 10px;
 }
 .heading {
   position: relative;

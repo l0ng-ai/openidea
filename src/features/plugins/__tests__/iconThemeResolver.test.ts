@@ -190,6 +190,12 @@ describe("icon theme resolver", () => {
     expect(noPsi.icon("folder")).toBe(name("ui-folder"));
   });
 
+  it("offers file icons for code only when asked, and not while file icons are hidden", () => {
+    expect(resolve().fileIconsForCode).toBe(false);
+    expect(resolve({ fileIconsForCode: true }).fileIconsForCode).toBe(true);
+    expect(resolve({ fileIconsForCode: true, hideFiles: true }).fileIconsForCode).toBe(false);
+  });
+
   it("skips icons the theme does not have and patterns the browser cannot compile", () => {
     const map: IconThemeMap = {
       ...MAP,
@@ -200,6 +206,150 @@ describe("icon theme resolver", () => {
     };
     const theme = iconResolver(map, name, (n) => n !== name("missing"), { hidden: HIDDEN, options: {} });
     expect(theme.file("a.spec.ts")).toBe(name("ts"));
+  });
+
+  describe("groups owned by a choice", () => {
+    const pattern = (ext: string, icon: string, group: string | null): IconThemePattern => ({
+      ...SPEC,
+      pattern: `^.*\\.${ext}$`,
+      icon,
+      group,
+    });
+    const FAMILIES: IconThemeMap = {
+      ...MAP,
+      patterns: [
+        pattern("kt", "kt-alt", "alt-kt"),
+        pattern("kt", "kt-alt-2", "alt-kt-2"),
+        pattern("go", "go-pack", "go"),
+      ],
+      overrides: {},
+      groups: [
+        { id: "alt-kt", name: "Kotlin alt", enabled: true },
+        { id: "alt-kt-2", name: "Kotlin alt 2", enabled: true },
+        { id: "go", name: "Go", enabled: false },
+      ],
+      choices: [
+        {
+          id: "family-kt",
+          name: "Kotlin",
+          default: "base",
+          options: [
+            { id: "base", name: "Base", overrides: {} },
+            { id: "alt", name: "Alt", groups: ["alt-kt"], overrides: {} },
+            { id: "alt-2", name: "Alt 2", groups: ["alt-kt-2"], overrides: {} },
+          ],
+        },
+      ],
+      fileExtensions: { kt: "kt" },
+    };
+    const families = (options = {}) => iconResolver(FAMILIES, name, () => true, { hidden: HIDDEN, options });
+
+    it("turns on the groups the selected option lists, and none for the base option", () => {
+      expect(families().file("a.kt")).toBe(name("kt"));
+      expect(families({ choices: { "family-kt": "alt" } }).file("a.kt")).toBe(name("kt-alt"));
+      expect(families({ choices: { "family-kt": "alt-2" } }).file("a.kt")).toBe(name("kt-alt-2"));
+      expect(families({ choices: { "family-kt": "gone" } }).file("a.kt")).toBe(name("kt"));
+    });
+
+    it("ignores the group's own default and any stored per-group value", () => {
+      // `enabled: true` in the theme does not turn an owned group on.
+      expect(families().file("a.kt")).toBe(name("kt"));
+      expect(families({ groups: { "alt-kt": true } }).file("a.kt")).toBe(name("kt"));
+      expect(families({ choices: { "family-kt": "alt" }, groups: { "alt-kt": false } }).file("a.kt")).toBe(
+        name("kt-alt"),
+      );
+    });
+
+    it("leaves the groups no choice lists to their defaults and the user's value", () => {
+      expect(families().file("a.go")).toBe(name("file"));
+      expect(families({ groups: { go: true } }).file("a.go")).toBe(name("go-pack"));
+      expect(families({ choices: { "family-kt": "alt" }, groups: { go: true } }).file("a.go")).toBe(name("go-pack"));
+    });
+
+    it("follows the choice's default when the stored value is missing", () => {
+      const map: IconThemeMap = {
+        ...FAMILIES,
+        choices: [{ ...FAMILIES.choices![0]!, default: "alt-2" }],
+      };
+      const theme = iconResolver(map, name, () => true, { hidden: HIDDEN, options: {} });
+      expect(theme.file("a.kt")).toBe(name("kt-alt-2"));
+    });
+  });
+
+  describe("default folder choice", () => {
+    const FOLDERS: IconThemeMap = {
+      ...MAP,
+      folder: "folder",
+      folderExpanded: "folder-expanded",
+      folderOpen: "folder-open",
+      choices: [
+        {
+          id: "default-folder",
+          name: "Default folder",
+          default: "plain",
+          options: [
+            { id: "plain", name: "Plain", overrides: {} },
+            {
+              id: "blue",
+              name: "Blue",
+              folder: "folder-blue",
+              folderExpanded: "folder-blue-expanded",
+              folderOpen: "folder-blue-open",
+              overrides: {},
+            },
+            { id: "red", name: "Red", folder: "folder-red", overrides: {} },
+          ],
+        },
+        ...MAP.choices!,
+      ],
+    };
+    const folders = (options = {}) => iconResolver(FOLDERS, name, () => true, { hidden: HIDDEN, options });
+    const pick = (id: string) => ({ choices: { "default-folder": id } });
+
+    it("keeps the theme's folders for the default option and a stale value", () => {
+      for (const theme of [folders(), folders(pick("plain")), folders(pick("gone"))]) {
+        expect(theme.folder("lib", false)).toBe(name("folder"));
+        expect(theme.folder("lib", true)).toBe(name("folder-expanded"));
+      }
+    });
+
+    it("replaces the generic folder, expanded folder and hollow folder with the selected option's", () => {
+      const blue = folders({ ...pick("blue"), hollowFolders: true });
+      expect(blue.folder("lib", false)).toBe(name("folder-blue"));
+      expect(blue.folder("lib", true)).toBe(name("folder-blue-expanded"));
+      expect(blue.folder("lib", false, true)).toBe(name("folder-blue-open"));
+      expect(folders(pick("blue")).folder("lib", false, true)).toBe(name("folder-blue"));
+    });
+
+    it("keeps the theme's value for keys the option omits", () => {
+      const red = folders({ ...pick("red"), hollowFolders: true });
+      expect(red.folder("lib", false)).toBe(name("folder-red"));
+      expect(red.folder("lib", true)).toBe(name("folder-expanded"));
+      expect(red.folder("lib", false, true)).toBe(name("folder-open"));
+    });
+
+    it("leaves named folders and folder patterns alone", () => {
+      const blue = folders({ ...pick("blue"), hollowFolders: true });
+      expect(blue.folder("docs", false)).toBe(name("folder-docs"));
+      expect(blue.folder("src", false)).toBe(name("folder-src"));
+      expect(blue.folder("src", false, true)).toBe(name("folder-src-open"));
+    });
+
+    it("resolves like a missing theme icon when the option's icon is not in the icon set", () => {
+      const theme = iconResolver(FOLDERS, name, (icon) => icon !== name("folder-blue"), {
+        hidden: HIDDEN,
+        options: pick("blue"),
+      });
+      expect(theme.folder("lib", false)).toBeNull();
+      expect(theme.folder("lib", true)).toBe(name("folder-blue-expanded"));
+    });
+
+    it("still hides folders and applies the other choices", () => {
+      expect(folders({ ...pick("blue"), hideFolders: true }).folder("lib", false)).toBe(HIDDEN);
+      const both = folders({ choices: { "default-folder": "blue", arrows: "plus" } });
+      expect(both.icon("chevron-right")).toBe(name("plus"));
+      expect(both.folder("lib", false)).toBe(name("folder-blue"));
+    });
   });
 });
 
