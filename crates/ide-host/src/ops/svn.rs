@@ -670,6 +670,190 @@ pub async fn svn_eligible_revisions(
     result
 }
 
+/// Incoming remote change returned by `svn_incoming`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnIncomingChange {
+    pub path: String,
+    pub rel_path: String,
+    pub item: String,
+    pub props: String,
+    pub revision: Option<u32>,
+    pub author: String,
+    pub time_ms: f64,
+    pub has_local_change: bool,
+    pub locked_by: Option<String>,
+}
+
+impl From<ide_svn::IncomingChange> for SvnIncomingChange {
+    fn from(c: ide_svn::IncomingChange) -> Self {
+        Self {
+            path: c.path,
+            rel_path: c.rel_path,
+            item: c.item,
+            props: c.props,
+            revision: c.revision.and_then(|r| u32::try_from(r).ok()),
+            author: c.author,
+            time_ms: c.time_ms,
+            has_local_change: c.has_local_change,
+            locked_by: c.locked_by,
+        }
+    }
+}
+
+/// Working copy metadata returned by `svn_working_copy_info`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnWorkingCopyInfo {
+    pub root: String,
+    pub url: String,
+    pub repository_root: String,
+    pub uuid: String,
+    pub revision: Option<u32>,
+    pub last_changed_rev: Option<u32>,
+    pub last_changed_author: String,
+    pub last_changed_time_ms: f64,
+    pub depth: String,
+    pub format: Option<String>,
+    pub is_switched: bool,
+}
+
+impl From<ide_svn::WorkingCopyInfo> for SvnWorkingCopyInfo {
+    fn from(w: ide_svn::WorkingCopyInfo) -> Self {
+        Self {
+            root: w.root,
+            url: w.url,
+            repository_root: w.repository_root,
+            uuid: w.uuid,
+            revision: w.revision.and_then(|r| u32::try_from(r).ok()),
+            last_changed_rev: w.last_changed_rev.and_then(|r| u32::try_from(r).ok()),
+            last_changed_author: w.last_changed_author,
+            last_changed_time_ms: w.last_changed_time_ms,
+            depth: w.depth,
+            format: w.format,
+            is_switched: w.is_switched,
+        }
+    }
+}
+
+/// One discovered branch or tag folder returned inside `SvnBranchLayout`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnBranchEntry {
+    pub name: String,
+    pub url: String,
+    pub kind: String,
+    pub revision: Option<u32>,
+    pub time_ms: f64,
+}
+
+/// Repository trunk and branch/tag layout returned by `svn_branch_layout`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnBranchLayout {
+    pub current_url: String,
+    pub repository_root: String,
+    pub trunk_url: Option<String>,
+    pub branch_locations: Vec<String>,
+    pub branches: Vec<SvnBranchEntry>,
+}
+
+/// One entry returned by `svn_compare_with_url`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnBranchCompareEntry {
+    pub path: String,
+    pub item: String,
+    pub props: String,
+    pub kind: String,
+}
+
+/// Lists incoming remote updates for a Subversion working copy (`svn status -u --xml`).
+#[command(trust = trusted)]
+pub async fn svn_incoming(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+) -> IdeResult<Vec<SvnIncomingChange>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            Ok(wc.incoming(&cancel)?.into_iter().map(Into::into).collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project.
+#[command(trust = trusted)]
+pub async fn svn_working_copy_info(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+) -> IdeResult<Vec<SvnWorkingCopyInfo>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    blocking(move || {
+        if let Some(path) = repo.as_deref() {
+            return with_working_copy(&project, Some(path), |wc| Ok(vec![wc.working_copy_info_for(path)?.into()]));
+        }
+        let mut infos: Vec<SvnWorkingCopyInfo> = Vec::new();
+        for backend in project.backends() {
+            if let Some(wc) = as_svn(backend.as_ref()) {
+                infos.extend(wc.working_copy_infos()?.into_iter().map(Into::into));
+            }
+        }
+        infos.sort_by(|a, b| a.root.cmp(&b.root));
+        infos.dedup_by(|a, b| a.root == b.root);
+        Ok(infos)
+    })
+    .await
+}
+
+/// Lists configured or standard-layout branches and tags for a Subversion working copy.
+#[command(trust = trusted)]
+pub async fn svn_branch_layout(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+) -> IdeResult<SvnBranchLayout> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        project.apply_svn_settings();
+        with_working_copy(&project, repo.as_deref(), |wc| {
+            let layout = wc.branch_layout(None, &cancel)?;
+            Ok(SvnBranchLayout {
+                current_url: layout.current_url,
+                repository_root: layout.repository_root,
+                trunk_url: layout.trunk_url,
+                branch_locations: layout.branch_locations,
+                branches: layout
+                    .branches
+                    .into_iter()
+                    .map(|b| SvnBranchEntry {
+                        name: b.name,
+                        url: b.url,
+                        kind: b.kind,
+                        revision: b.revision.and_then(|n| u32::try_from(n).ok()),
+                        time_ms: b.time_ms,
+                    })
+                    .collect(),
+            })
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// VCS › Subversion › Merge From…: runs `svn merge` with streaming output.
 #[command(trust = trusted)]
 pub async fn svn_merge(
@@ -709,6 +893,34 @@ pub async fn svn_merge(
     result
 }
 
+/// Summarizes differences between the selected working-copy item (or the whole working copy) and `target_url`.
+#[command(trust = trusted)]
+pub async fn svn_compare_with_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+    target_url: String,
+    path: Option<PathBuf>,
+) -> IdeResult<Vec<SvnBranchCompareEntry>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let lookup = path.as_deref().or(repo.as_deref());
+        with_working_copy(&project, lookup, |wc| {
+            Ok(wc
+                .compare_with_url(&target_url, path.as_deref(), &cancel)?
+                .into_iter()
+                .map(|e| SvnBranchCompareEntry { path: e.path, item: e.item, props: e.props, kind: e.kind })
+                .collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Subversion Log › Reverse Merge Revision (`svn merge -c -REV`).
 #[command(trust = trusted)]
 pub async fn svn_revert_revision(
@@ -728,6 +940,42 @@ pub async fn svn_revert_revision(
         let res = with_working_copy(&project, repo.as_deref(), |wc| wc.revert_revision(revision, &cancel, &report))?;
         project.vcs_changed();
         Ok(res.into())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
+/// to an arbitrary repository URL with optional revision/depth.
+#[command(trust = trusted)]
+#[allow(clippy::too_many_arguments)]
+pub async fn svn_switch_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: Option<PathBuf>,
+    url: String,
+    revision: Option<String>,
+    depth: Option<SvnDepth>,
+    ignore_ancestry: Option<bool>,
+) -> IdeResult<Option<u32>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let rev = with_working_copy(&project, repo.as_deref(), |wc| {
+            wc.switch_path_with_options(
+                repo.as_deref(),
+                &url,
+                revision.as_deref(),
+                depth.map(Into::into),
+                ignore_ancestry.unwrap_or(false),
+                &cancel,
+            )
+        })?;
+        project.vcs_changed();
+        Ok(rev.and_then(|r| u32::try_from(r).ok()))
     })
     .await;
     host.end_request(request);
@@ -865,12 +1113,15 @@ pub async fn svn_item_url(host: &Host, window: &str, path: PathBuf) -> IdeResult
 ide_command::domain!(
     svn:
     svn_accept_incoming_delete,
+    svn_branch_layout,
     svn_cat_url,
     svn_checkout,
     svn_cleanup,
     svn_cleanup_options,
+    svn_compare_with_url,
     svn_eligible_revisions,
     svn_export,
+    svn_incoming,
     svn_list_url,
     svn_ignore_pattern,
     svn_item_url,
@@ -889,7 +1140,9 @@ ide_command::domain!(
     svn_revert_revision,
     svn_set_property,
     svn_set_property_options,
+    svn_switch_url,
     svn_unlock,
     svn_update_options,
     svn_version,
+    svn_working_copy_info,
 );
