@@ -23,8 +23,7 @@ import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/i
 import { useProject } from "@/platform/project";
 
 export const BUILTIN_MCP_NAME = "openidea";
-export const BUILTIN_MCP_ID = "builtin::openidea";
-export const IDE_MCP_SETTINGS_PAGE = "agents.mcpServer";
+export const IDE_MCP_SETTINGS_PAGE = "agents.mcp.server";
 
 export const MCP_REGISTRY_PRESETS = [
   { id: "github", label: "GitHub MCP Registry", url: "https://api.mcp.github.com" },

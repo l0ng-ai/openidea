@@ -18,8 +18,12 @@ export const REGISTRY_PAGE = "agents.list";
 export const AGENTS_GROUP = "Agents";
 /** Settings › Agents › Agent Plugins: composite agent bundles (skills, MCP, rules, hooks). */
 export const AGENT_PLUGINS_PAGE = "agents.plugins";
-/** Settings › Agents › MCP Connections. */
-export const MCP_PAGE = "agents.mcpServers";
+/** Settings › Agents › MCP parent group. */
+export const MCP_GROUP_PAGE = "agents.mcp";
+/** Settings › Agents › MCP › External Servers. */
+export const MCP_PAGE = "agents.mcp.servers";
+/** Settings › Agents › MCP › IDE Server. */
+export const IDE_MCP_PAGE = "agents.mcp.server";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */
 export const SKILLS_PAGE = "agents.skills";
 /** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */

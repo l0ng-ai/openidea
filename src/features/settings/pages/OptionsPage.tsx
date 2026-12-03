@@ -63,15 +63,16 @@ function ToggleOption({ o, disabled }: { o: Extract<OptionSpec, { kind: "toggle"
 /** Renders a declarative page spec. */
 export function OptionsPage({ spec }: { spec: PageSpec }) {
   const Footer = spec.footer;
+  const sections = spec.sections?.map((section, i) => (
+    <Section key={section.title ?? i} title={section.title} stackFields={spec.alignFields}>
+      {section.options.map((o) => (
+        <Option key={optionKey(o)} o={o} />
+      ))}
+    </Section>
+  ));
   const body = (
     <>
-      {spec.sections?.map((section, i) => (
-        <Section key={section.title ?? i} title={section.title}>
-          {section.options.map((o) => (
-            <Option key={optionKey(o)} o={o} />
-          ))}
-        </Section>
-      ))}
+      {spec.alignFields ? <FormGroup className={styles.alignedFields}>{sections}</FormGroup> : sections}
       {Footer && <Footer />}
     </>
   );
