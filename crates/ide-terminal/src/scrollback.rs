@@ -234,7 +234,19 @@ fn parse_file_url_path(url: &str) -> Option<String> {
     let slash = rest.find('/')?;
     let raw_path = &rest[slash..];
     let decoded = percent_decode(raw_path)?;
+    let decoded = windows_drive_path(&decoded).map_or(decoded.clone(), str::to_owned);
     (!decoded.is_empty()).then_some(decoded)
+}
+
+/// `C:/dir` for a file URL's `/C:/dir` path (a Windows shell's directory).
+fn windows_drive_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix('/')?;
+    let bytes = rest.as_bytes();
+    (bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes.get(2), None | Some(b'/')))
+    .then_some(rest)
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -258,6 +270,18 @@ fn percent_decode(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_directories_lose_the_url_slash() {
+        let mut sb = Scrollback::new("/initial".into());
+        sb.push("\x1b]7;file://host/C:/Users/me/my%20repo\x07");
+        assert_eq!(sb.cwd, "C:/Users/me/my repo");
+        sb.push("\x1b]7;file://host/D:\x07");
+        assert_eq!(sb.cwd, "D:");
+        // Not a drive: kept as the shell sent it.
+        sb.push("\x1b]7;file://host/CD:/x\x07");
+        assert_eq!(sb.cwd, "/CD:/x");
+    }
 
     #[test]
     fn tracks_osc_cwd_title_and_command_across_split_chunks() {
