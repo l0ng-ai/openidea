@@ -155,6 +155,8 @@ export type LspPopup =
       title: string;
       initial: string;
       note?: string;
+      /** Offers "Search in comments and strings" (Python). */
+      commentsOption?: boolean;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }
@@ -163,7 +165,10 @@ export type LspPopup =
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      onConfirm: () => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
+      textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];
       /** Individual occurrences with line previews (single-file syntax-based renames). */

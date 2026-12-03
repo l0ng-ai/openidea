@@ -368,6 +368,11 @@ export const commands = {
 	 *  the new messages are published as `build` diagnostics.
 	 */
 	buildCompileFile: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_compile_file", { file, request, clear, onEvent })),
+	/**
+	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
+	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetFormat: (file: string, verify: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_format", { file, verify, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**
@@ -1882,6 +1887,12 @@ export const commands = {
 	 *  files and notifies the servers. Returns the id for [`refactor_undo_file_move`].
 	 */
 	refactorMoveFiles: (moves: FileMove[], edit: WorkspaceEdit, label: string) => typedError<number, IdeError>(__TAURI_INVOKE("refactor_move_files", { moves, edit, label })),
+	/**
+	 *  Rename's "Search in comments and strings" for Python: adds the whole-word mentions of
+	 *  `old_name` to the server's rename `edit`, so they preview, apply and undo with it. A local
+	 *  symbol or parameter is searched in its function, anything else in the project's Python files.
+	 */
+	refactorPythonMentionEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<PythonMentionEdits, IdeError>(__TAURI_INVOKE("refactor_python_mention_edits", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
@@ -2016,6 +2027,11 @@ export const commands = {
 	 *  such file.
 	 */
 	runContainerPath: (path: string, target: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("run_container_path", { path, target })),
+	/**
+	 *  What debugging PHP in a container of the Docker or Compose run target `target` needs before
+	 *  the run starts: the debugger listens first, then Xdebug connects to it.
+	 */
+	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -7047,6 +7063,17 @@ export type ContainerPython = {
 	packages: PythonPackage[],
 	/**  A snapshot is being taken. */
 	updating: boolean,
+};
+
+/**
+ *  Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+ *  folders the container mounts.
+ */
+export type ContainerXdebug = {
+	/**  A free port on this machine. */
+	port: number,
+	/**  `(folder in the container, folder here)`, the project's first. */
+	mounts: ([string, IpcPath])[],
 };
 
 /**  ContentAction data exchanged with the IDE. */
@@ -15164,6 +15191,20 @@ export type PythonFacts = {
 export type PythonImportCandidate = {
 	module: string,
 	name: string | null,
+};
+
+/**  A comment or string match added to a rename, with its line for the preview. */
+export type PythonMention = {
+	path: IpcPath,
+	range: Range,
+	line: string,
+};
+
+export type PythonMentionEdits = {
+	/**  The server's edit with the mentions merged in. */
+	edit: WorkspaceEdit,
+	/**  What was merged in, so the preview can show and drop each one. */
+	mentions: PythonMention[],
 };
 
 /**  A method definition the inspections can reason about. */

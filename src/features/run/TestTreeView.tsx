@@ -27,6 +27,7 @@ import {
 } from "./testing";
 import { parseComparison } from "./testing/comparison";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
+import { AUTO_TEST_DELAYS, autoTestDelay, setAutoTestDelay } from "./autoRerun";
 import { ExportTestResultsDialog } from "./ExportTestResultsDialog";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
@@ -215,7 +216,8 @@ export interface TestTreeViewProps {
   onRunTests?: (ids: string[], debug: boolean) => void;
   canRunTests?: (ids: string[]) => boolean | Promise<boolean>;
   /** Jest / Vitest runs: the "Rerun Automatically" (watch mode) toggle. */
-  rerunAutomatically?: { on: boolean; toggle: () => void };
+  /** `delayed`: the IDE reruns after saves, with a settable delay (not a runner's watch mode). */
+  rerunAutomatically?: { on: boolean; toggle: () => void; delayed?: boolean };
 }
 
 export function TestTreeView({
@@ -540,6 +542,18 @@ export function TestTreeView({
               run: () => setExporting(true),
             },
             { kind: "separator" },
+            ...(rerunAutomatically?.delayed
+              ? [
+                  {
+                    label: "Set AutoTest Delay",
+                    submenu: AUTO_TEST_DELAYS.map((seconds) => ({
+                      label: seconds === 1 ? "1 second" : tx`${seconds} seconds`,
+                      checked: seconds === autoTestDelay(),
+                      run: () => setAutoTestDelay(seconds),
+                    })),
+                  },
+                ]
+              : []),
             {
               label: "Test Runner Options",
               icon: "settings",
