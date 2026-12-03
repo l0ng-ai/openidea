@@ -47,7 +47,12 @@ import { MemberChooserDialog } from "./MemberChooserDialog";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
-import { implementationGutter, pythonStubGutter, registerNavigationActions } from "@/editor/navigation";
+import {
+  implementationGutter,
+  pythonStubGutter,
+  registerNavigationActions,
+  springBeanGutter,
+} from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
   ExtractInterfaceDialog,
@@ -134,6 +139,7 @@ export function activate(): () => void {
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
+    registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),

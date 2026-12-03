@@ -12,6 +12,7 @@ import { isTauri, type BuildPolicy, type RunConfig } from "@/platform/ipc";
 import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { relativePath, useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
+import { choosePath, choosePaths as chooseHostPaths } from "@/platform/choosePath";
 import { txPart, useTx, useTxTemplate } from "@/platform/i18n";
 import {
   Button,
@@ -214,15 +215,15 @@ export interface ConfigFormProps {
   modifyRequest: number;
 }
 
-/** Picks files or a directory in the local file dialog, opened at `from`; empty when cancelled. */
+/**
+ * Picks files or a directory on the project host, opened at `from`; empty when cancelled.
+ * A remote window browses the remote host.
+ */
 async function choosePaths(opts: { directory?: boolean; multiple?: boolean; from: string | null }): Promise<string[]> {
-  const { open } = await import("@/platform/dialog");
-  const picked = await open({
-    directory: !!opts.directory,
-    multiple: !!opts.multiple,
-    defaultPath: opts.from ?? undefined,
-  });
-  return picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+  const options = { directory: !!opts.directory, defaultPath: opts.from ?? undefined };
+  if (opts.multiple) return chooseHostPaths(options);
+  const picked = await choosePath(options);
+  return picked === null ? [] : [picked];
 }
 
 /** `path` relative to the project root when inside it; the root itself is "". */
@@ -231,7 +232,7 @@ function projectRelative(root: string | null, path: string): string {
   return path === root ? "" : relativePath(root, path);
 }
 
-/** Browse button next to a path field; local windows only (the dialog shows this machine's files). */
+/** Browse button next to a path field; it browses the project host. */
 function BrowseButton({
   directory,
   title,
@@ -243,7 +244,7 @@ function BrowseButton({
   from: string | null;
   onPick: (path: string) => void;
 }) {
-  if (!isTauri() || isRemoteWindow()) return null;
+  if (!isTauri()) return null;
   return (
     <IconButton
       icon="folder-open"
@@ -666,7 +667,7 @@ export function ConfigForm({
                       title="Edit Environment Variables"
                       onClick={() => setEnvOpen(true)}
                     />
-                    {isTauri() && !isRemoteWindow() && (
+                    {isTauri() && (
                       <IconButton
                         icon="folder-open"
                         size="small"

@@ -1318,6 +1318,11 @@ export const commands = {
 	 *  instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
+	/**
+	 *  The document's Spring bean markers (injection points and bean declarations with their
+	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
+	 */
+	lspSpringBeanMarkers: (request: RequestId, doc: DocId) => typedError<SpringBeanMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_bean_markers", { request, doc })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -3767,6 +3772,8 @@ export type AgentMarketplaceCandidate_Deserialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -3783,6 +3790,8 @@ export type AgentMarketplaceCandidate_Serialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -4304,6 +4313,8 @@ export type AgentPluginPreview_Deserialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Deserialize,
 	files: RemoteSkillFile[],
@@ -4330,6 +4341,8 @@ export type AgentPluginPreview_Serialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Serialize,
 	files: RemoteSkillFile[],
@@ -12656,7 +12669,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
 /**  The Dart server published a document's Flutter outline. */
-"flutterOutline";
+"flutterOutline" | 
+/**  Spring bean markers of open documents may have changed. */
+"springBeanMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -17060,6 +17075,30 @@ export type SpellingSettings = {
 	 *  project when one is open, application otherwise.
 	 */
 	defaultDictionary?: string | null,
+};
+
+export type SpringBeanDirection = "toBean" | "toInjectionPoint";
+
+/**
+ *  A Spring bean navigation marker on a name in a Java document: an injection point
+ *  (`ToBean`) or a bean declaration (`ToInjectionPoint`), whichever server found it.
+ */
+export type SpringBeanMarker = {
+	/**  The name the marker is on. */
+	range: Range,
+	name: string,
+	direction: SpringBeanDirection,
+	/**  Never empty. */
+	targets: SpringBeanTarget[],
+};
+
+/**  `Candidate`: one of several beans the injection point could receive. */
+export type SpringBeanResolution = "resolved" | "candidate";
+
+export type SpringBeanTarget = {
+	location: Location,
+	label: string,
+	resolution: SpringBeanResolution,
 };
 
 /**  One row of SQL Resolution Scopes. */

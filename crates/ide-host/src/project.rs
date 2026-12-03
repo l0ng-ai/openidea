@@ -955,6 +955,11 @@ impl Host {
             let weak = Arc::downgrade(&project);
             project.agents.set_git_enabled_hook(Arc::new(move || weak.upgrade().is_some_and(|p| p.git_enabled())));
         }
+        project.agents.set_skills_policy_hook(self.make_skills_policy_hook(
+            project.settings.clone(),
+            project.root.clone(),
+            Some(Arc::downgrade(&project.index)),
+        ));
         // Before anything starts a language server or a tool in the project; a trusted project only.
         crate::xcode_env::apply(&project);
         self.insert_project(window, project.clone());
@@ -1114,27 +1119,7 @@ impl Host {
         let approvals = self.mcp_approvals.clone();
         let secrets = self.agent_secrets.clone();
         let root = root.to_path_buf();
-        // The skill policies sessions resolve against: both settings layers and the
-        // workspace's trust as it stands when a session starts.
-        let skill_settings = settings.clone();
-        let skill_root = root.clone();
-        let trust = self.trust.clone();
-        let plugin_host = self.plugin_host.read().clone();
-        agents.set_skills_policy_hook(Box::new(move || {
-            let layer = |scope| skill_settings.layer(scope).agents.skills.clone();
-            let workspace_trusted = trust.window_trusted(&skill_root).unwrap_or(false);
-            let plugin_dirs = plugin_host
-                .upgrade()
-                .map(|plugins| plugins.skill_dirs(Some(&skill_root), workspace_trusted))
-                .unwrap_or_default();
-            ide_agent::SkillsPolicy {
-                user: layer(ide_workspace::settings::SettingsScope::Global),
-                workspace: layer(ide_workspace::settings::SettingsScope::Project),
-                workspace_trusted,
-                workspace_roots: crate::ops::agent::workspace_skill_roots(&skill_root),
-                plugin_dirs,
-            }
-        }));
+        agents.set_skills_policy_hook(self.make_skills_policy_hook(settings.clone(), root.clone(), None));
         let mem_settings = settings.clone();
         let mem_root = root.clone();
         let mem_trust = self.trust.clone();
@@ -1171,6 +1156,40 @@ impl Host {
             agents.set_mcp_executable_hook(Box::new(move || mcp_executable.read().clone()));
         }
         agents
+    }
+
+    /// Builds the skill-policy hook sessions resolve against: both settings layers, current
+    /// workspace trust, plugin skill dirs, and (when a project index exists) all non-ignored
+    /// indexed `SKILL.md` files for deep monorepo discovery.
+    fn make_skills_policy_hook(
+        &self,
+        settings: Arc<SettingsStore>,
+        root: PathBuf,
+        index: Option<std::sync::Weak<ProjectIndex>>,
+    ) -> Box<ide_agent::SkillsPolicyFn> {
+        let trust = self.trust.clone();
+        let plugin_host = self.plugin_host.read().clone();
+        Box::new(move || {
+            let layer = |scope| settings.layer(scope).agents.skills.clone();
+            let workspace_trusted = trust.window_trusted(&root).unwrap_or(false);
+            let plugin_dirs = plugin_host
+                .upgrade()
+                .map(|plugins| plugins.skill_dirs(Some(&root), workspace_trusted))
+                .unwrap_or_default();
+            let indexed_skill_files = index
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+                .map(|idx| crate::ops::agent::indexed_skill_files(&idx))
+                .unwrap_or_default();
+            ide_agent::SkillsPolicy {
+                user: layer(ide_workspace::settings::SettingsScope::Global),
+                workspace: layer(ide_workspace::settings::SettingsScope::Project),
+                workspace_trusted,
+                workspace_roots: crate::ops::agent::workspace_skill_roots(&root),
+                plugin_dirs,
+                indexed_skill_files,
+            }
+        })
     }
 }
 

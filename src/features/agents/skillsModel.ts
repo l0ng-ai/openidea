@@ -169,6 +169,11 @@ export function useSkillsCatalogSync(eager: boolean, backend: SkillsBackend = de
           void refreshSkillsCatalog(backend);
         }
       });
+      onIdeEvent("indexState", (e) => {
+        if (!e.indexing) {
+          void refreshSkillsCatalog(backend);
+        }
+      });
     }
     return () => window.removeEventListener("focus", onFocus);
   }, [eager, root, backend]);
