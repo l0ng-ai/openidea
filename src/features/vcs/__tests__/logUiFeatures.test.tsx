@@ -18,6 +18,7 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsTags: () => ok([]),
       vcsBranchInfo: () => ok({ upstream: null }),
       vcsConfigGet: () => ok(null),
+      fsEntryKind: () => ok("file"),
       vcsCommitFiles: () => ok([{ path: "src/a.ts", kind: "modified", oldPath: null }]),
       vcsLogDetails: () => api.details(),
       vcsInvalidateLogSignatures: (...args: unknown[]) => api.invalidate(...args),
@@ -490,6 +491,19 @@ describe("log controls", () => {
     expect(useLogOptions.getState().columnOrder).toEqual(["hash", "author", "unknown", "date", "subject"]);
     fireEvent.keyDown(list, { key: "b" });
     expect(useGitLog.getState().selected).toBe("/repo\0base");
+  });
+});
+
+describe("file history layout", () => {
+  // #6406: Show History for a file used to put the commit details below the revisions;
+  // it now shares the Log's right-hand details pane.
+  it("puts the commit details to the right of the revisions, like the Log", async () => {
+    const id = openLogTab("history", "/repo/src/a.ts");
+    selectGitTab(id);
+    useLogOptions.setState({ showBranches: false, showDetails: true });
+    render(<LogView />);
+    await screen.findByRole("listbox", { name: "Commits" });
+    expect(await screen.findByRole("separator", { name: "Details" })).toHaveAttribute("aria-orientation", "vertical");
   });
 });
 

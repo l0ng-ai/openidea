@@ -1,6 +1,6 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("file history puts commit details below the revisions and keeps directory history in the log layout", async ({
+test("file history puts commit details to the right of the revisions and keeps directory history in the log layout", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 760 });
@@ -58,7 +58,7 @@ test("file history puts commit details below the revisions and keeps directory h
   await expect(historyTab).toHaveAttribute("aria-selected", "true");
   const newest = revisions.getByRole("option", { name: /Update the reviewed totals/ });
   await expect(newest).toBeVisible();
-  await expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+  await expect(separator).toHaveAttribute("aria-orientation", "vertical");
   await expect(page.getByRole("toolbar", { name: "Branches", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Show Branches", exact: true })).toHaveCount(0);
 
@@ -70,15 +70,16 @@ test("file history puts commit details below the revisions and keeps directory h
   await expect(details).toContainText("Add the weekly total");
   await expect(details).toContainText("Revision notes for the release review.");
   const listBox = (await revisions.boundingBox())!;
-  expect((await details.boundingBox())!.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 1);
+  // The details pane is the Log's right-hand pane, not a strip below the revisions.
+  expect((await details.boundingBox())!.x).toBeGreaterThanOrEqual(listBox.x + listBox.width - 1);
   await expect(
     page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", { name: "build.gradle.kts" }),
   ).toBeVisible();
 
-  await separator.press("ArrowUp");
-  await expect.poll(async () => (await revisions.boundingBox())!.height).toBeLessThan(listBox.height);
+  await separator.press("ArrowLeft");
+  await expect.poll(async () => (await revisions.boundingBox())!.width).toBeLessThan(listBox.width);
   await expect(earlier).toHaveAttribute("aria-selected", "true");
-  const resized = (await revisions.boundingBox())!.height;
+  const resized = (await revisions.boundingBox())!.width;
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
@@ -90,7 +91,7 @@ test("file history puts commit details below the revisions and keeps directory h
 
   await historyTab.click();
   await expect(earlier).toHaveAttribute("aria-selected", "true");
-  await expect.poll(async () => (await revisions.boundingBox())!.height).toBeCloseTo(resized, 0);
+  await expect.poll(async () => (await revisions.boundingBox())!.width).toBeCloseTo(resized, 0);
   await expect(details).toContainText("Add the weekly total");
 
   await page.evaluate(async () => {

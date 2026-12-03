@@ -380,8 +380,10 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     </SplitPanel>
   );
   const details = (
+    // The details pane is the Log's right-hand pane (file history included): a file
+    // history stacks the message above its changed files, as in IDEA's Log.
     <SplitGroup
-      orientation={fileHistory ? "horizontal" : "vertical"}
+      orientation="vertical"
       id={fileHistory ? "git-file-history-details" : "git-log-details"}
       storageKey={fileHistory ? "openidea.vcs.fileHistoryDetailsSplit" : "openidea.vcs.logDetailsSplit"}
     >

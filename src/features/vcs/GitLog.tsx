@@ -260,27 +260,31 @@ export function LogView() {
 
   if (historyPath && historyPath === filePath)
     return (
-      <div className={styles.log}>
-        <FilterBar fileHistory />
-        <SplitGroup
-          orientation="vertical"
-          id="git-file-history"
-          storageKey={`openidea.vcs.fileHistorySplit.${showDetails ? "details" : "noDetails"}`}
-          className={styles.split}
-        >
-          <SplitPanel id="revisions" defaultSize="70%" minSize="25%">
+      // A file's history keeps the commit list and its details side by side, as the
+      // repository's Log does: the details pane is the same right-hand pane, not a
+      // pane below the revisions (#6406). The filter bar travels with the revisions,
+      // as it does in the Log.
+      <SplitGroup
+        orientation="horizontal"
+        id="git-file-history"
+        storageKey={`openidea.vcs.fileHistorySplit.${showDetails ? "details" : "noDetails"}`}
+        className={styles.split}
+      >
+        <SplitPanel id="revisions" style={PANE_STYLE} defaultSize="72%" minSize="25%">
+          <div className={styles.log}>
+            <FilterBar fileHistory />
             <CommitList fileHistory />
-          </SplitPanel>
-          {showDetails && (
-            <>
-              <SplitHandle aria-label={tx("Details")} />
-              <SplitPanel id="details" defaultSize="30%" minSize="20%">
-                <CommitDetails key={selection.join(" ") || "none"} commits={commits} fileHistory />
-              </SplitPanel>
-            </>
-          )}
-        </SplitGroup>
-      </div>
+          </div>
+        </SplitPanel>
+        {showDetails && (
+          <>
+            <SplitHandle aria-label={tx("Details")} />
+            <SplitPanel id="details" style={PANE_STYLE} defaultSize="28%" minSize="15%">
+              <CommitDetails key={selection.join(" ") || "none"} commits={commits} fileHistory />
+            </SplitPanel>
+          </>
+        )}
+      </SplitGroup>
     );
 
   return (
