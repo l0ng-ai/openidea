@@ -39,6 +39,7 @@ const DETAILS: IconThemeDetails = {
       items: [
         { option: "hideFiles", label: "Files on", hint: "Shows file icons", invert: true },
         { option: "hidePsiIcons", label: "Hide symbols" },
+        { option: "fileIconsForCode", label: "File icons for code", hint: "Kotlin and Java files use file icons" },
       ],
     },
     { title: "Packs", items: [{ option: "groups", columns: 2 }] },
@@ -158,6 +159,8 @@ describe("icon theme settings page", () => {
     expect(screen.queryByRole("checkbox", { name: /saturation/i })).toBeNull();
     expect(screen.getByRole("checkbox", { name: "Files on" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Hide symbols" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "File icons for code" })).not.toBeChecked();
+    expect(screen.getByText("Kotlin and Java files use file icons")).toBeInTheDocument();
   });
 
   it("stages the options with the theme's defaults, keeping other themes' options", async () => {
@@ -168,6 +171,8 @@ describe("icon theme settings page", () => {
     expect(staged()["p/t"]).toMatchObject({ hideFiles: true });
     fireEvent.click(screen.getByRole("checkbox", { name: "Hide symbols" }));
     expect(staged()["p/t"]).toMatchObject({ hidePsiIcons: true });
+    fireEvent.click(screen.getByRole("checkbox", { name: "File icons for code" }));
+    expect(staged()["p/t"]).toMatchObject({ fileIconsForCode: true });
     fireEvent.click(screen.getByRole("checkbox", { name: "Tests" }));
     expect(staged()["p/t"]).toMatchObject({ groups: { tests: true } });
     fireEvent.click(screen.getByRole("button", { name: "Arrows style" }));

@@ -15,6 +15,7 @@ pub(super) enum SettingOption {
     HideUiIcons,
     HidePsiIcons,
     HollowFolders,
+    FileIconsForCode,
     Groups,
     Choice,
     Accent,
@@ -102,6 +103,7 @@ fn is_flag(option: SettingOption) -> bool {
             | SettingOption::HideUiIcons
             | SettingOption::HidePsiIcons
             | SettingOption::HollowFolders
+            | SettingOption::FileIconsForCode
     )
 }
 

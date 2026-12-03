@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { presentationIcon } from "./filePresentation";
+import { afterEach, describe, expect, it } from "vitest";
+import { presentationBadge, presentationIcon } from "./filePresentation";
 import { iconMarkup, registerExternalIcons, setFileIconTheme } from "./icons";
 import type { RootFolder } from "@/platform/languageSettings";
 import type { JvmPresentation } from "@/platform/ipc";
@@ -110,5 +110,52 @@ describe("JVM file presentation", () => {
   });
   it("uses the entire Boot icon on application classes", () => {
     expect(icon("App.java", { ...type("class"), springBoot: true, runnable: true })).toBe("spring-boot");
+  });
+});
+
+describe("file icons for code", () => {
+  const theme = (fileIconsForCode: boolean | undefined) =>
+    setFileIconTheme({
+      file: (name) => (name.endsWith(".kt") ? "ext:t/kotlin" : name.endsWith(".java") ? "ext:t/java" : null),
+      folder: () => null,
+      fileIconsForCode,
+    });
+  const badge = (path: string, info: JvmPresentation | null) => presentationBadge(`/p/${path}`, info, roots, "/p");
+  const boot = { ...type("class"), springBoot: true };
+  const cases = [
+    ["Foo.kt", type("class"), "class", "ext:t/kotlin"],
+    ["Api.java", type("interface"), "interface", "ext:t/java"],
+    ["FooTest.java", type("class"), "jvm-test", "ext:t/java"],
+    ["App.java", boot, "spring-boot", "ext:t/java"],
+    ["Mode.kt", type("enum"), "enum", "ext:t/kotlin"],
+    ["Registry.kt", type("object"), "kotlin-object", "ext:t/kotlin"],
+  ] as const;
+  afterEach(() => setFileIconTheme(null));
+
+  it.each(cases)("with the option on, %s shows the theme's file icon and a %s badge", (path, info, code, themed) => {
+    theme(true);
+    expect(icon(path, info)).toBe(themed);
+    expect(badge(path, info)).toBe(code);
+  });
+  it.each(cases)("with the option off or unset, %s keeps its code icon", (path, info, code) => {
+    theme(false);
+    expect(icon(path, info)).toBe(code);
+    expect(badge(path, info)).toBeNull();
+    theme(undefined);
+    expect(icon(path, info)).toBe(code);
+  });
+  it.each(cases)("without an icon theme, %s keeps its code icon", (path, info, code) => {
+    expect(icon(path, info)).toBe(code);
+    expect(badge(path, info)).toBeNull();
+  });
+  it("has no badge for files without a declaration or before the presentation loads", () => {
+    theme(true);
+    expect(icon("Foo.kt")).toBe("ext:t/kotlin");
+    expect(badge("Foo.kt", null)).toBeNull();
+    expect(badge("Foo.kt", type(null))).toBeNull();
+  });
+  it("leaves Spring configuration files alone", () => {
+    theme(true);
+    expect(icon("src/main/resources/application.yml")).toBe("spring-config-yaml");
   });
 });

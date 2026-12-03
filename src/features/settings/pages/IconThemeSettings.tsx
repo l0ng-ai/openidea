@@ -8,7 +8,7 @@ import { ColorSwatches, NumberInput, Row, Section, Toggle } from "../components/
 import { useSetting } from "../components/context";
 import styles from "./Behavior.module.css";
 
-type Flag = "hideFiles" | "hideFolders" | "hideUiIcons" | "hidePsiIcons" | "hollowFolders";
+type Flag = "hideFiles" | "hideFolders" | "hideUiIcons" | "hidePsiIcons" | "hollowFolders" | "fileIconsForCode";
 type Colour = "accent" | "monochrome";
 type Amount = keyof typeof ICON_THEME_LIMITS;
 
@@ -150,6 +150,7 @@ function Item(props: ItemProps) {
     case "hideUiIcons":
     case "hidePsiIcons":
     case "hollowFolders":
+    case "fileIconsForCode":
       return <FlagItem {...props} flag={option} />;
     case "groups":
       return <GroupsItem {...props} />;

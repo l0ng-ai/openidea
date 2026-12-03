@@ -143,15 +143,17 @@ path = "icons/theme.json"
 
 每个分区有 `title` 和 `items`。每一项指定一个由 IDE 实现的 `option`，附上主题提供的 `label`、可选的 `hint`，以及该选项需要时的 `default`：
 
-| `option`                                                                                | 控件               | 字段                                                 |
-| --------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------- |
-| `hideFiles`、`hideFolders`、`hideUiIcons`、`hidePsiIcons`、`hollowFolders`              | 复选框             | `invert`：勾选表示关闭                               |
-| `groups`                                                                                | 每个分组一个复选框 | `columns`（1–4）、`label?`（显示分组名）             |
-| `choice`                                                                                | 该变体的选项       | `choice`（其 id）、`label?`（默认为其名称）          |
-| `accent`、`monochrome`                                                                  | 复选框和颜色       | `default`（`#rrggbb`）；`accent` 需要 `accent: true` |
-| `saturation`（0–20）、`opacity`（10–100）、`iconSize`（12–32）、`rowHeight`（16–48 px） | 复选框和数字       | `default`，须在范围内                                |
+| `option`                                                                                       | 控件               | 字段                                                 |
+| ---------------------------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------- |
+| `hideFiles`、`hideFolders`、`hideUiIcons`、`hidePsiIcons`、`hollowFolders`、`fileIconsForCode` | 复选框             | `invert`：勾选表示关闭                               |
+| `groups`                                                                                       | 每个分组一个复选框 | `columns`（1–4）、`label?`（显示分组名）             |
+| `choice`                                                                                       | 该变体的选项       | `choice`（其 id）、`label?`（默认为其名称）          |
+| `accent`、`monochrome`                                                                         | 复选框和颜色       | `default`（`#rrggbb`）；`accent` 需要 `accent: true` |
+| `saturation`（0–20）、`opacity`（10–100）、`iconSize`（12–32）、`rowHeight`（16–48 px）        | 复选框和数字       | `default`，须在范围内                                |
 
 这些值按主题保存在 `appearance.fileIconThemeOptions` 设置中，在该主题被选中时生效。
+
+`fileIconsForCode` 默认关闭。用户开启后，项目树中的 Java 和 Kotlin 文件会显示主题的文件图标，而不是代码元素图标（类、接口、枚举、测试、Spring Boot 等），并在图标上以小角标标出元素类型。`hideFiles` 开启时不起作用。
 
 ## 为插件自己的文件类型提供图标
 

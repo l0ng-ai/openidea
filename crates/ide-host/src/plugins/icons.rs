@@ -946,7 +946,8 @@ mod tests {
     const SETTINGS: &str = r##","settings":[
         {"title":"Toggle","items":[
             {"option":"hideFiles","label":"Enable file icons","hint":"Files","invert":true},
-            {"option":"hollowFolders","label":"Hollow"}]},
+            {"option":"hollowFolders","label":"Hollow"},
+            {"option":"fileIconsForCode","label":"File icons for code","hint":"Kotlin and Java"}]},
         {"title":"Packs","items":[{"option":"groups","columns":2}]},
         {"title":"Other","items":[
             {"option":"choice","choice":"arrows"},
@@ -975,9 +976,26 @@ mod tests {
             serde_json::json!({"option":"hideFiles","label":"Enable file icons","hint":"Files","invert":true,
                 "choice":null,"columns":null,"default":null})
         );
+        assert_eq!(
+            s["settings"][0]["items"][2],
+            serde_json::json!({"option":"fileIconsForCode","label":"File icons for code","hint":"Kotlin and Java",
+                "invert":false,"choice":null,"columns":null,"default":null})
+        );
         assert_eq!(s["settings"][2]["items"][1]["default"], "#009688");
         assert_eq!(s["settings"][2]["items"][2]["default"], 10);
         assert!(settings_of(&load(&with(EXTENSIONS)).unwrap()).is_none());
+    }
+
+    #[test]
+    fn file_icons_for_code_is_a_flag_option() {
+        let section = |items: &str| with(&format!(r#"{EXTENSIONS},"settings":[{{"title":"T","items":[{items}]}}]"#));
+        load(&section(r#"{"option":"fileIconsForCode","label":"F"}"#)).unwrap();
+        let inverted = load(&section(r#"{"option":"fileIconsForCode","label":"F","invert":true}"#)).unwrap();
+        assert_eq!(settings_of(&inverted).unwrap()["settings"][0]["items"][0]["invert"], true);
+        assert!(load(&section(r#"{"option":"fileIconsForCode"}"#)).unwrap_err().contains("label"));
+        assert!(
+            load(&section(r#"{"option":"fileIconsForCode","label":"F","default":1}"#)).unwrap_err().contains("default")
+        );
     }
 
     #[test]

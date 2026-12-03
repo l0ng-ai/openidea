@@ -168,6 +168,7 @@ export type IconThemeSettingOption =
   | "hideUiIcons"
   | "hidePsiIcons"
   | "hollowFolders"
+  | "fileIconsForCode"
   | "groups"
   | "choice"
   | "accent"

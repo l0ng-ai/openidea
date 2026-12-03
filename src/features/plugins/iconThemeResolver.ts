@@ -152,6 +152,8 @@ export function iconResolver(
     return pick(map.file);
   });
   return {
+    // Hidden file icons would blank the JVM files, so the code element icons stay then.
+    fileIconsForCode: !!options.fileIconsForCode && !options.hideFiles,
     file(fileName, path) {
       if (options.hideFiles && hidden) return hidden;
       return fileIcon(fileName, normalizePath(path));

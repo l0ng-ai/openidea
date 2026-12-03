@@ -3519,16 +3519,19 @@ Optional fields:
   item names an `option` the IDE implements, with the theme's `label`,
   optional `hint` and, where the option needs one, `default`:
 
-  | `option`                                                                   | Control              | Item fields                                          |
-  | -------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
-  | `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders` | checkbox             | `invert`: checked means off                          |
-  | `groups`                                                                   | a checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
-  | `choice`                                                                   | the choice's options | `choice` (its id), `label?` (default: its name)      |
-  | `accent`, `monochrome`                                                     | checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
-  | `saturation` (0–20), `opacity` (10–100), `iconSize`, `rowHeight` (px)      | checkbox and number  | `default` within the range                           |
+  | `option`                                                                                       | Control              | Item fields                                          |
+  | ---------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
+  | `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`, `fileIconsForCode` | checkbox             | `invert`: checked means off                          |
+  | `groups`                                                                                       | a checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
+  | `choice`                                                                                       | the choice's options | `choice` (its id), `label?` (default: its name)      |
+  | `accent`, `monochrome`                                                                         | checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
+  | `saturation` (0–20), `opacity` (10–100), `iconSize`, `rowHeight` (px)                          | checkbox and number  | `default` within the range                           |
 
   `iconSize` is 12–32 and `rowHeight` 16–48. Values are kept per theme in
   `appearance.fileIconThemeOptions` and apply while the theme is selected.
+  `fileIconsForCode` (off by default) makes Java and Kotlin files in the Project
+  tree show the theme's file icon, with the element kind as a badge, instead of
+  the code element icon; it has no effect while `hideFiles` is on.
 
 The first icon theme of a plugin is selected when the plugin is installed or
 enabled while no icon theme is.
