@@ -16,6 +16,7 @@ const RecognizedFileTypes = lazyPage("editor.files", () => import("./FileTypes")
 const AssociatedApplicationsRow = lazyPage("editor.files", () =>
   import("./FileTypes").then((m) => m.AssociatedApplicationsRow),
 );
+const HiddenLanguagesRow = lazyPage("editor.files", () => import("./editor/general").then((m) => m.HiddenLanguagesRow));
 
 function ExcludeRow() {
   const [exclude, setExclude] = useSetting<string[]>("files.exclude");
@@ -73,6 +74,23 @@ const FILE_TYPE_TABS: { id: string; label: string; sections: SectionSpec[] }[] =
     ],
   },
   {
+    id: "menus",
+    label: "Languages in Menus",
+    sections: [
+      {
+        title: "Languages in Menus",
+        options: [
+          {
+            kind: "custom",
+            label: "Languages in menus",
+            keywords: ["hidden", "visibility", "scratch", "picker", "declutter"],
+            component: HiddenLanguagesRow,
+          },
+        ],
+      },
+    ],
+  },
+  {
     id: "ignored",
     label: "Ignored Files and Folders",
     sections: [
@@ -93,7 +111,19 @@ const FILE_TYPES: PageSpec = {
   group: EDITOR_GROUP,
   order: 29,
   projectScope: true,
-  keywords: ["ignore", "ignored", "excluded", "glob", "exclude patterns", "associate", "association", "extension"],
+  keywords: [
+    "ignore",
+    "ignored",
+    "excluded",
+    "glob",
+    "exclude patterns",
+    "associate",
+    "association",
+    "extension",
+    "hidden",
+    "visibility",
+    "menus",
+  ],
   sections: FILE_TYPE_TABS.flatMap((tab) => tab.sections),
   component: FileTypesPage,
 };

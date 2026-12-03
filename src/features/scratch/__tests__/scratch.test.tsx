@@ -7,6 +7,7 @@ import { contributedIntentions, editorContributions } from "@/editor/api";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { getAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { bindingsFor } from "@/platform/keymap";
 import { useRemote } from "@/platform/remote";
@@ -30,7 +31,7 @@ import {
 } from "../scratches";
 import { useScratch } from "../store";
 import { ScratchChooserHost } from "../ScratchChooser";
-import { activate, newScratchBuffer, scratchFromSelectionIntentions } from "..";
+import { activate, newScratchBuffer, newScratchFile, scratchFromSelectionIntentions } from "..";
 
 const LANGS: ScratchLanguage[] = scratchLanguages([
   {
@@ -222,6 +223,19 @@ describe("creating scratch files", () => {
     expect(files.has("/data/scratches/scratch_1.java")).toBe(true);
     expect(events).toEqual([["/data/scratches/scratch_1.java"]]);
     expect(opened).toEqual(["/data/scratches/scratch_1.java"]);
+  });
+
+  it("leaves languages hidden from menus out of the New Scratch File chooser", async () => {
+    const initialSettings = useProject.getState().settings;
+    act(() => useProject.setState({ settings: { files: { hiddenLanguages: ["java"] } } as never }));
+    try {
+      await newScratchFile();
+      const listed = useScratch.getState().languages ?? [];
+      expect(listed.map((l) => l.id)).not.toContain("java");
+      expect(listed.map((l) => l.id)).toContain("python");
+    } finally {
+      act(() => useProject.setState({ settings: initialSettings }));
+    }
   });
 
   it("fills a new scratch from its language's template, caret in the body; others start empty", async () => {

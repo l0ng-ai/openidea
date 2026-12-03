@@ -9723,6 +9723,11 @@ export type FileSettings = {
 	exclude?: string[],
 	/**  Ignored Files and Folders: name patterns hidden everywhere; see [`crate::ignored`]. */
 	ignoredNames?: string[],
+	/**
+	 *  Languages hidden from creation and selection menus (New Scratch File, language
+	 *  pickers) by id; opening a file of the language keeps full support.
+	 */
+	hiddenLanguages?: string[],
 	trimTrailingWhitespace?: boolean,
 	ensureFinalNewline?: boolean,
 	/**  Local History keeps changes from this many working days (days with changes), like IDEA. */

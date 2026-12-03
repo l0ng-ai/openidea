@@ -103,6 +103,39 @@ function InlineCompletionLanguages() {
   );
 }
 
+/** File Types › Languages in Menus: the languages New Scratch File and pickers list; the
+ * unchecked ones keep their files working, they only leave the creation menus. */
+export function HiddenLanguagesRow() {
+  const [hidden, setHidden] = useSetting<string[]>("files.hiddenLanguages");
+  const matched = useLabelMatch("Languages in menus");
+  const langs = useLanguages();
+  if (!langs.length) return null;
+  return (
+    <div className={matched ? styles.matched : undefined}>
+      <div className={styles.note}>
+        <SearchLabel text="Show in New Scratch File and language pickers:" />
+      </div>
+      <div className={styles.grid}>
+        {[0, 1].map((col) => (
+          <div key={col} className={styles.column}>
+            {langs
+              .filter((_, i) => i % 2 === col)
+              .map((l) => (
+                <div key={l.id} className={styles.check}>
+                  <Checkbox
+                    checked={!hidden.includes(l.id)}
+                    label={l.name}
+                    onChange={(on) => setHidden(on ? hidden.filter((x) => x !== l.id) : [...hidden, l.id])}
+                  />
+                </div>
+              ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const WHEEL_ZOOM_LABEL = "Change font size with Ctrl/Command+Mouse Wheel";
 
 const GENERAL = editorPage({

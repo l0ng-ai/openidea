@@ -9,6 +9,7 @@ import { registerActions } from "@/platform/actions";
 import { onFileOperation } from "@/platform/fileOps";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
+import { visibleLanguages } from "@/platform/hiddenLanguages";
 import { useRemote } from "@/platform/remote";
 import { registerMenuGroup, registerOverlay, registerProjectViewRoot } from "@/workbench/contributions";
 import { ScratchChooserHost } from "./ScratchChooser";
@@ -26,7 +27,8 @@ export { newScratchBuffer };
 export const SCRATCHES_ROOT_LABEL = "Scratches";
 
 export async function newScratchFile() {
-  openChooser(await scratchBackend().languages());
+  // Languages hidden from menus (Settings › Editor › File Types) keep their files working.
+  openChooser(visibleLanguages(await scratchBackend().languages()));
 }
 
 /** IDEA's Create New Scratch File from Selection, available only for a non-empty selection. */

@@ -56,7 +56,11 @@ test("File Types keeps association editors usable and opens ignored rules from s
   await expect(patterns).toBeHidden();
   await ignored.click();
   await search.clear();
+  // The Languages in Menus tab sits between the ignored rules and the recognized types.
   await ignored.press("ArrowLeft");
+  const menus = tabs.getByRole("tab", { name: "Languages in Menus" });
+  await expect(menus).toHaveAttribute("aria-selected", "true");
+  await menus.press("ArrowLeft");
   await expect(recognized).toHaveAttribute("aria-selected", "true");
   await expect(patterns.getByRole("option", { name: "*.layout-demo", exact: true })).toBeVisible();
 });

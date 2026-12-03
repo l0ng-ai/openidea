@@ -125,6 +125,8 @@ export interface ValidSettings extends WorkflowSettings {
     syncOnFocus: boolean;
     exclude: string[];
     ignoredNames: string[];
+    /** Languages hidden from creation and selection menus, by id; files keep full support. */
+    hiddenLanguages: string[];
     trimTrailingWhitespace: boolean;
     ensureFinalNewline: boolean;
     /** Local History keeps this many working days (days with changes). */
@@ -260,6 +262,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
     syncOnFocus: true,
     exclude: ["**/.git", "**/node_modules", "**/target"],
     ignoredNames: [...DEFAULT_IGNORED_NAMES],
+    hiddenLanguages: [],
     trimTrailingWhitespace: true,
     ensureFinalNewline: true,
     localHistoryDays: 5,
@@ -551,6 +554,9 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
       ignoredNames: Array.isArray(f.ignoredNames)
         ? f.ignoredNames.filter((x): x is string => typeof x === "string" && !!x.trim())
         : [...d.files.ignoredNames],
+      hiddenLanguages: Array.isArray(f.hiddenLanguages)
+        ? f.hiddenLanguages.filter((x): x is string => typeof x === "string" && !!x.trim())
+        : [...d.files.hiddenLanguages],
       trimTrailingWhitespace: bool(f.trimTrailingWhitespace, d.files.trimTrailingWhitespace),
       ensureFinalNewline: bool(f.ensureFinalNewline, d.files.ensureFinalNewline),
       localHistoryDays: num(f.localHistoryDays, d.files.localHistoryDays, LIMITS.localHistoryDays, true),

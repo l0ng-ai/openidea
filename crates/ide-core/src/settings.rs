@@ -1571,6 +1571,9 @@ pub struct FileSettings {
     pub exclude: Vec<String>,
     /// Ignored Files and Folders: name patterns hidden everywhere; see [`crate::ignored`].
     pub ignored_names: Vec<String>,
+    /// Languages hidden from creation and selection menus (New Scratch File, language
+    /// pickers) by id; opening a file of the language keeps full support.
+    pub hidden_languages: Vec<String>,
     pub trim_trailing_whitespace: bool,
     pub ensure_final_newline: bool,
     /// Local History keeps changes from this many working days (days with changes), like IDEA.
@@ -1614,6 +1617,7 @@ impl Default for FileSettings {
             sync_on_focus: true,
             exclude: vec!["**/.git".into(), "**/node_modules".into(), "**/target".into()],
             ignored_names: crate::ignored::DEFAULT_IGNORED_NAMES.iter().map(|s| (*s).into()).collect(),
+            hidden_languages: vec![],
             trim_trailing_whitespace: true,
             ensure_final_newline: true,
             local_history_days: 5,
