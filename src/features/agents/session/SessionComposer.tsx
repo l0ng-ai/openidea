@@ -411,7 +411,7 @@ export function SessionComposer({
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
         updateComposer(task.id, emptyDraft());
-        openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillTask: task });
+        openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
         return;
       }
       setSending(true);
@@ -831,7 +831,7 @@ function ScheduleSendButton({
       run: () => {
         const prefill = draftText.trim();
         if (prefill) updateComposer(task.id, emptyDraft());
-        openAutomationDialog({ prefillPrompt: prefill, prefillTask: task });
+        openAutomationDialog({ prefillPrompt: prefill, prefillSettings: task });
       },
     },
   ];

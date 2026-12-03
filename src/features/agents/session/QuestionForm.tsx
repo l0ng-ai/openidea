@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentQuestion, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentQuestion } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { Button, Checkbox, Icon, Input, Radio, T, Tabs } from "@/ui";
 import clsx from "clsx";
@@ -14,21 +14,13 @@ import {
   type PermissionEntry,
 } from "../permission";
 import { answerQuestion, respond } from "../store";
-import { providerName, shortTitle } from "./shared";
+import { providerName, type RowTask, shortTitle } from "./shared";
 
 /**
  * The answers to an open permission request. A request without options (some agents send
  * none) can still be cancelled, so the agent doesn't wait for an answer it can't get.
  */
-function PermissionAnswers({
-  task,
-  entry,
-  className,
-}: {
-  task: AgentTask;
-  entry: PermissionEntry;
-  className?: string;
-}) {
+function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: PermissionEntry; className?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
@@ -80,7 +72,7 @@ function PermissionAnswers({
 }
 
 /** A single inline decision, reduced to a compact record after it is answered. */
-export function PermissionLine({ task, entry }: { task: AgentTask; entry: PermissionEntry }) {
+export function PermissionLine({ task, entry }: { task: RowTask; entry: PermissionEntry }) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
@@ -156,7 +148,7 @@ export function QuestionCard({
   entries,
   drafts,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entries: AgentEntry[] | null;
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }) {
@@ -199,7 +191,7 @@ export function QuestionForm({
   drafts,
   pinned = false,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: PermissionEntry | AsyncQuestionEntry;
   questions: AgentQuestion[];
   drafts: RefObject<Map<string, QuestionAnswer[]>>;

@@ -41,7 +41,7 @@ export function activate() {
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",
-      icon: "library",
+      icon: "toolwindow-nuget",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects are not .NET ones.
       stripe: "onUse",
