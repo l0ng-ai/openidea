@@ -61,6 +61,7 @@ import tagStyles from "./TagDialog.module.css";
 import { ComparisonTree, chainedDiff } from "./ComparisonTree";
 import { showWorktreeComparison } from "./compareTool";
 import { buildFileTree, type FileTreeNode } from "./fileTree";
+import { filesUnder } from "./logChanges";
 import { tx, txPart } from "@/platform/i18n";
 import { displayPath } from "./compareData";
 import { repositoryPath } from "./repositoryPaths";
@@ -1159,6 +1160,7 @@ export function ChangesBetweenDialog({
   onShowDiff,
   swapped = false,
   onSelect,
+  onFiles,
   listOnly = false,
 }: {
   from: Revision;
@@ -1176,6 +1178,8 @@ export function ChangesBetweenDialog({
   swapped?: boolean;
   /** Reports the selected file (the Compare tool window's Jump to Source / Swap Sides). */
   onSelect?: (file: ComparisonFile | null) => void;
+  /** Reports the comparison's files in tree order (the Compare tool window's Swap Sides). */
+  onFiles?: (files: readonly ComparisonFile[]) => void;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
 }) {
@@ -1260,6 +1264,10 @@ export function ChangesBetweenDialog({
       };
     });
   }, [files, result, grouped, scope]);
+  const ordered = useMemo(() => filesUnder(tree), [tree]);
+  useEffect(() => {
+    onFiles?.(ordered);
+  }, [onFiles, ordered]);
   const diffFor = (f: ComparisonFile): DiffData => comparisonDiffData(f, from, to, swapped);
   const input = current ? diffInput(diffFor(current)) : null;
   const title = to
