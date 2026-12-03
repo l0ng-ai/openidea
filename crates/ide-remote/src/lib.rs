@@ -4,6 +4,7 @@
 
 pub mod container_tunnel;
 pub mod deploy;
+pub mod deploy_host;
 pub mod devcontainer;
 pub mod docker;
 pub mod import;

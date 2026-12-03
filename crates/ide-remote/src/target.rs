@@ -19,6 +19,30 @@ type OutputFn = Arc<dyn Fn(OutputChunk) + Send + Sync>;
 /// Uploads local changes before the run; reports progress lines.
 pub type SyncFn = Box<dyn FnOnce(OutputFn) -> Pin<Box<dyn Future<Output = IdeResult<()>> + Send>> + Send>;
 
+/// Handle passed to a background task managed by [`RemoteRuns::start_managed`].
+#[derive(Clone)]
+pub struct ManagedRunHandle {
+    run: Arc<RemoteRun>,
+}
+
+impl ManagedRunHandle {
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.run.cancel
+    }
+
+    pub fn abandon_token(&self) -> &CancellationToken {
+        &self.run.abandon
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.run.stopping.load(Ordering::Acquire)
+    }
+
+    pub fn set_process(&self, process: Option<Arc<RemoteProcess>>) {
+        *self.run.process.lock() = process;
+    }
+}
+
 /// The remote program, arguments, folder and environment of a configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteCommand {
@@ -440,6 +464,59 @@ impl RemoteRuns {
             run.info.lock().running = false;
             run.process.lock().take();
             let code = code.ok().flatten().and_then(|c| i32::try_from(c).ok());
+            sink.emit(IdeEvent::RunExited { run: id, code });
+        });
+        info
+    }
+
+    /// Registers a custom multi-step remote workflow (e.g. Deploy to Host) in the Run lifecycle
+    /// so Stop / exit events work identically to native remote runs.
+    pub fn start_managed<F, Fut>(
+        &self,
+        config: &RunConfig,
+        sink: SharedSink,
+        on_output: Box<dyn Fn(OutputChunk) + Send + Sync>,
+        task: F,
+    ) -> RunInfo
+    where
+        F: FnOnce(ManagedRunHandle, OutputFn) -> Fut + Send + 'static,
+        Fut: Future<Output = IdeResult<i32>> + Send + 'static,
+    {
+        let id = RunId::next();
+        let info = RunInfo {
+            id,
+            config_id: config.id.clone(),
+            name: config.name.clone(),
+            pid: None,
+            running: true,
+            pty: false,
+        };
+        let run = Arc::new(RemoteRun {
+            info: Mutex::new(info.clone()),
+            process: Mutex::new(None),
+            cancel: CancellationToken::new(),
+            abandon: CancellationToken::new(),
+            stopping: AtomicBool::new(false),
+            runtime: tokio::runtime::Handle::current(),
+        });
+        self.runs.lock().insert(id, run.clone());
+        let on_output: OutputFn = Arc::from(on_output);
+        let handle = ManagedRunHandle { run: run.clone() };
+        tokio::spawn(async move {
+            let result = task(handle, on_output.clone()).await;
+            let code = match result {
+                Ok(c) => Some(c),
+                Err(e) if e.kind == ide_core::error::ErrorKind::Cancelled || run.stopping.load(Ordering::Acquire) => {
+                    on_output(OutputChunk::System { text: "\nDeployment stopped\n".to_owned() });
+                    None
+                }
+                Err(e) => {
+                    on_output(OutputChunk::Stderr { text: format!("\nDeployment failed: {}\n", e.message) });
+                    Some(1)
+                }
+            };
+            run.info.lock().running = false;
+            run.process.lock().take();
             sink.emit(IdeEvent::RunExited { run: id, code });
         });
         info

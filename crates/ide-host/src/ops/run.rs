@@ -403,6 +403,78 @@ async fn start_inner(
     if let Some(agent) = agent {
         sink = agent.wrap_sink(sink);
     }
+    if config.kind == ide_remote::deploy_host::DEPLOY_TO_HOST_KIND {
+        if config.extras.target.as_deref().is_some_and(|t| !t.is_empty()) {
+            return Err(IdeError::invalid("Deploy to Host manages target hosts directly"));
+        }
+        let spec = ide_remote::deploy_host::parse_deploy_spec(&config)?;
+        let settings = project.settings.effective();
+        let build_cmd = if matches!(
+            spec.mode,
+            ide_remote::deploy_host::DeployMode::Maven | ide_remote::deploy_host::DeployMode::Gradle
+        ) {
+            let is_maven = spec.mode == ide_remote::deploy_host::DeployMode::Maven;
+            let default_args = if is_maven { "clean package -DskipTests" } else { "build -x test" };
+            let args_line = if spec.build_args.is_empty() { default_args } else { spec.build_args.as_str() };
+            let cwd_rel = (!spec.build_project_dir.is_empty()).then(|| PathBuf::from(&spec.build_project_dir).into());
+            let mut build_cfg = RunConfig {
+                id: format!("deploy-build:{}", config.id),
+                name: config.name.clone(),
+                kind: if is_maven { "maven" } else { "gradle" }.into(),
+                command: if is_maven { "mvn" } else { "gradle" }.into(),
+                args: ide_run::import::split_args(args_line),
+                cwd: cwd_rel,
+                env: config.env.clone(),
+                detected: false,
+                is_test: false,
+                debug_adapter: None,
+                allow_parallel: false,
+                extras: ide_run::RunExtras {
+                    include_system_env: config.extras.include_system_env,
+                    env_files: config.extras.env_files.clone(),
+                    ..Default::default()
+                },
+            };
+            let (root, build_settings, fallback) = settings_for(host, &project, &mut build_cfg)?;
+            if is_maven {
+                ide_sdk::apply::prepare_maven_run(&mut build_cfg, &root, &build_settings);
+            } else {
+                ide_sdk::apply::apply_to_run_configs_in(
+                    std::slice::from_mut(&mut build_cfg),
+                    &root,
+                    fallback.as_deref(),
+                    &build_settings,
+                );
+            }
+            let cwd = build_cfg
+                .cwd
+                .as_deref()
+                .map(|p| ide_core::project_roots::resolve(&project.root, p))
+                .unwrap_or_else(|| project.root.clone());
+            let env = ide_run::resolved_env(&project.root, &build_cfg)?;
+            Some(ide_remote::deploy_host::DeployBuildCommand {
+                program: build_cfg.command,
+                args: build_cfg.args,
+                cwd,
+                env,
+            })
+        } else {
+            None
+        };
+        project.require_trust()?;
+        let out = on_output.clone();
+        return Ok(host.remote.run_deploy_to_host(
+            &project.root,
+            &config,
+            ide_remote::deploy_host::DeployToHostRequest {
+                spec,
+                build_cmd,
+                preserve_timestamps: settings.deployment.preserve_timestamps,
+            },
+            sink,
+            Box::new(move |c| out(c)),
+        ));
+    }
     if config.command.is_empty() {
         return Err(IdeError::invalid("run configuration has no command"));
     }

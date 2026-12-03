@@ -23,11 +23,20 @@ pub struct SshTarget {
     pub auth: SshAuth,
     /// Private key for [`SshAuth::KeyPair`]; `~/` is the home directory.
     pub key_file: String,
+    /// Optional jump host / SSH proxy (`[user@]host[:port]` or `~/.ssh/config` alias).
+    pub proxy_jump: String,
 }
 
 impl From<&SshConfiguration> for SshTarget {
     fn from(c: &SshConfiguration) -> Self {
-        Self { host: c.host.clone(), port: c.port, user: c.user.clone(), auth: c.auth, key_file: c.key_file.clone() }
+        Self {
+            host: c.host.clone(),
+            port: c.port,
+            user: c.user.clone(),
+            auth: c.auth,
+            key_file: c.key_file.clone(),
+            proxy_jump: c.proxy_jump.clone(),
+        }
     }
 }
 
@@ -711,10 +720,12 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
             None,
         )
     };
-    let mut hops: Vec<Hop> = if hop.proxy_command.is_some() {
+    let explicit_jump = (!target.proxy_jump.trim().is_empty()).then(|| target.proxy_jump.trim().to_owned());
+    let mut hops: Vec<Hop> = if explicit_jump.is_none() && hop.proxy_command.is_some() {
         Vec::new()
     } else {
-        proxy_jump
+        explicit_jump
+            .or(proxy_jump)
             .map(|j| j.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| jump_hop(config, s)).collect())
             .unwrap_or_default()
     };
@@ -734,6 +745,9 @@ pub fn openssh_args(target: &SshTarget) -> Vec<String> {
     }
     if target.auth == SshAuth::Password {
         args.extend(["-o".into(), "PreferredAuthentications=password,keyboard-interactive".into()]);
+    }
+    if !target.proxy_jump.trim().is_empty() {
+        args.extend(["-J".into(), target.proxy_jump.trim().to_owned()]);
     }
     let host = target.host.trim();
     // A host starting with `-` must not be read as an option.
@@ -1018,5 +1032,21 @@ mod tests {
             std::fs::write(&config, format!("Host alias\n  HostName {value}\n")).unwrap();
             assert_eq!(resolve_ssh_remote_url_with(url, Some(&config)), url, "{value:?}");
         }
+    }
+
+    #[test]
+    fn explicit_proxy_jump_applies_to_password_auth() {
+        let target = SshTarget {
+            host: "10.0.0.9".into(),
+            port: Some(22),
+            user: "deploy".into(),
+            auth: SshAuth::Password,
+            proxy_jump: "bastion@gw.example.com:2222".into(),
+            ..Default::default()
+        };
+        let hops = resolve_hops(&target, None).unwrap();
+        let labels: Vec<String> = hops.iter().map(Hop::label).collect();
+        assert_eq!(labels, ["bastion@gw.example.com:2222", "deploy@10.0.0.9:22"]);
+        assert!(openssh_args(&target).windows(2).any(|w| w == ["-J", "bastion@gw.example.com:2222"]));
     }
 }

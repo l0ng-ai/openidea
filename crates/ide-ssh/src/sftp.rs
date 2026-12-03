@@ -186,6 +186,63 @@ impl SftpFs {
         self.write(remote, &data, mtime).await
     }
 
+    /// Streams `local` to `remote`, creating parent folders and reporting `(sent_bytes, total_bytes)`.
+    pub async fn upload_stream<F>(
+        &self,
+        local: &Path,
+        remote: &str,
+        preserve_time: bool,
+        cancel: &CancellationToken,
+        mut on_progress: F,
+    ) -> IdeResult<u64>
+    where
+        F: FnMut(u64, u64) + Send,
+    {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        if let Some(dir) = parent(remote) {
+            self.mkdir_all(dir).await?;
+        }
+        let mut input = tokio::fs::File::open(local).await?;
+        let total = input.metadata().await?.len();
+        let mut output = self.sftp.create(remote).await.map_err(|e| err(remote, e))?;
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut sent = 0u64;
+        let copy = async {
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                let n = input.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                if cancel.is_cancelled() {
+                    return Err(IdeError::cancelled());
+                }
+                output.write_all(&buf[..n]).await?;
+                sent += n as u64;
+                on_progress(sent, total);
+            }
+            output.shutdown().await?;
+            Ok(())
+        }
+        .await;
+        drop(output);
+        if let Err(e) = copy {
+            let _ = self.sftp.remove_file(remote).await;
+            return Err(e);
+        }
+        if preserve_time && let Some(t) = mtime_of(local) {
+            let attrs = FileAttributes { atime: Some(t), mtime: Some(t), ..FileAttributes::empty() };
+            if let Err(e) = self.sftp.set_metadata(remote, attrs).await {
+                tracing::debug!("SFTP: cannot set the time of {remote}: {e}");
+            }
+        }
+        Ok(total)
+    }
+
     /// Imports a local file without replacing an existing remote entry.
     pub async fn upload_new(&self, local: &Path, remote: &str, cancel: &CancellationToken) -> IdeResult<()> {
         let mut input = tokio::fs::File::open(local).await?;

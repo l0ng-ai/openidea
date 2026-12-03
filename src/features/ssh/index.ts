@@ -9,7 +9,7 @@ import { registerOverlay } from "@/workbench/contributions";
 import { dropAskpass, enqueueAskpass, useAskpass } from "./askpass";
 import { AskpassHost } from "./AskpassDialog";
 import { startPasswordMigrationNotice } from "./passwordMigration";
-import { chooseSshSession, SSH_SETTINGS_PAGE, startSshSession } from "./session";
+import { chooseSshSession, SSH_SETTINGS_PAGE, startSshSession, type SshSessionRequest } from "./session";
 
 export function activate(): () => void {
   const disposers = [
@@ -26,7 +26,18 @@ export function activate(): () => void {
         icon: "terminal",
         when: "projectOpen",
         keywords: ["ssh", "remote", "terminal", "shell", "connect"],
-        run: ({ arg }) => (typeof arg === "string" && arg ? startSshSession(arg) : chooseSshSession()),
+        run: ({ arg }) => {
+          if (typeof arg === "string" && arg) return startSshSession(arg);
+          if (
+            arg &&
+            typeof arg === "object" &&
+            typeof (arg as SshSessionRequest).id === "string" &&
+            (arg as SshSessionRequest).id
+          ) {
+            return startSshSession(arg as SshSessionRequest);
+          }
+          chooseSshSession();
+        },
       },
       {
         id: "ssh.configurations",

@@ -782,8 +782,11 @@ spell_save_to_dictionary                     always             project_host bin
 spell_suggest                                always             project_host bindings async
 spring_route_sources                         trusted            desktop      bindings async
 ssh_askpass_answer                           always             desktop      bindings sync
+ssh_connect                                  always             project_host bindings async
 ssh_connected                                always             project_host bindings sync
+ssh_diagnose                                 trusted            project_host bindings async
 ssh_disconnect                               always             project_host bindings sync
+ssh_exec                                     trusted            project_host bindings async
 ssh_legacy_passwords                         always             project_host bindings async
 ssh_needs_secret                             always             project_host bindings sync
 ssh_open_terminal                            always             desktop      bindings async

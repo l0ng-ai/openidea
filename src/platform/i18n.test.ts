@@ -408,6 +408,15 @@ describe("catalogs", () => {
     "add",
     // Protocol acronym used as the Settings › Agents › MCP page title.
     "MCP",
+    // Deploy to Host: CLI commands, artifact path, and SSH placeholders.
+    "sh /opt/scripts/restart.sh",
+    "target/app.war",
+    "clean package -DskipTests",
+    "build -x test",
+    "tail -f /opt/tomcat/logs/catalina.out",
+    "deploy",
+    "user@bastion:22",
+    "uname -a",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

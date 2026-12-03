@@ -875,6 +875,15 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.configure", "Configuration…"),
             ],
         ),
+        sub(
+            "deployToHost",
+            "Deploy to Host",
+            vec![
+                act("run.deployToHost.open", "Deploy to Host…"),
+                act("run.deployToHost.manageHosts", "Manage Hosts…"),
+                act("run.deployToHost.manageCommands", "Manage Commands…"),
+            ],
+        ),
         SEP,
         act("vim.toggle", "Vim"),
         Entry::Dynamic(DYNAMIC_PLUGIN_TOOLS),

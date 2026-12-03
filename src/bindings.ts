@@ -2371,9 +2371,15 @@ export const commands = {
 	springRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("spring_route_sources")),
 	/**  Answers an `IdeEvent::Askpass` prompt (`None`: cancelled); every window drops it. */
 	sshAskpassAnswer: (id: number, answer: string | null, remember: boolean) => __TAURI_INVOKE<void>("ssh_askpass_answer", { id, answer, remember }),
+	/**  Ensures an SSH session for configuration `id` is connected (reusing the cached session). */
+	sshConnect: (id: string) => typedError<string, IdeError>(__TAURI_INVOKE("ssh_connect", { id })),
 	/**  Ids of the configurations with an open connection. */
 	sshConnected: () => __TAURI_INVOKE<string[]>("ssh_connected"),
+	/**  Runs connectivity, SFTP, and system diagnostics on SSH configuration `id`. */
+	sshDiagnose: (id: string, request: RequestId) => typedError<SshDiagnosticResult, IdeError>(__TAURI_INVOKE("ssh_diagnose", { id, request })),
 	sshDisconnect: (id: string) => __TAURI_INVOKE<void>("ssh_disconnect", { id }),
+	/**  Executes a one-off remote shell command on SSH configuration `id`. */
+	sshExec: (id: string, command: string, request: RequestId) => typedError<SshExecResult, IdeError>(__TAURI_INVOKE("ssh_exec", { id, command, request })),
 	/**  `Some` means legacy credentials remain in plaintext on this host. */
 	sshLegacyPasswords: (action: LegacyPasswordAction) => typedError<string | null, IdeError>(__TAURI_INVOKE("ssh_legacy_passwords", { action })),
 	/**  Whether connecting with configuration `id` needs a password first. */
@@ -8421,6 +8427,13 @@ export type DeployedPath = {
 	webUrl: string | null,
 };
 
+/**  A named shell command saved for remote deployment workflows. */
+export type DeploymentCommand = {
+	id?: string,
+	name?: string,
+	command?: string,
+};
+
 /**
  *  Mapping eligibility uses a common synthetic server root: mapping and exclusion
  *  paths are both relative to that root, so checking never opens a connection.
@@ -8493,6 +8506,8 @@ export type DeploymentSettings = {
 	preserveTimestamps?: boolean,
 	/**  File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI). */
 	exclude?: string[],
+	/**  Reusable remote shell commands (e.g. Deploy to Host "After deploy"). */
+	commands?: DeploymentCommand[],
 };
 
 export type DeploymentType = "sftp" | "ftp" | 
@@ -17206,6 +17221,28 @@ export type SshConfiguration = {
 	keyFile?: string,
 	/**  Keep the password / key passphrase in the saved passwords. */
 	saveSecret?: boolean,
+	/**  Optional grouping/filter tag (e.g. `staging`, `prod`). */
+	tag?: string,
+	/**  Optional jump host / SSH proxy (`[user@]host[:port]` or `~/.ssh/config` alias). */
+	proxyJump?: string,
+};
+
+export type SshDiagnosticResult = {
+	sshOk: boolean,
+	sftpOk: boolean,
+	latencyMs: number,
+	osInfo: string,
+	hostname: string,
+	uptime: string,
+	disk: string,
+	memory: string,
+	error: string | null,
+};
+
+export type SshExecResult = {
+	code: number | null,
+	stdout: string,
+	stderr: string,
 };
 
 /**  Tools › SSH Configurations. */
