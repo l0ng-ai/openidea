@@ -16,6 +16,7 @@ import {
   onEndpointsChanged,
   provideNotificationService,
   searchEndpoints,
+  useContributions,
   type NotificationService,
 } from "@/workbench/contributions";
 import { applyThemeAttributes, previewTheme, useThemeOverride } from "@/workbench/theme";
@@ -667,6 +668,78 @@ describe("bridge events", () => {
     handleRuntimeEvent({ type: "windowStatusItemChanged", pluginId: "scope", id: "state", item: null });
     expect(usePluginStatusItems.getState().items.get("scope/state")?.item.text).toBe("updated");
     handleRuntimeEvent({ type: "statusItemChanged", pluginId: "scope", id: "state", item: null });
+  });
+
+  it("renders icon-only declared status items and keeps the icon across runtime updates", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+    setPluginsBackend({
+      ...backend,
+      assets: vi.fn(async (_id: string, prefix: string): Promise<[string, string][]> =>
+        prefix === "statusBarIcon/tool/" ? [[`${prefix}light`, svg]] : [],
+      ),
+    });
+    usePlugins.setState({
+      plugins: [plugin({ id: "acme", name: "Acme" })],
+      ui: [
+        {
+          pluginId: "acme",
+          point: "statusBar",
+          key: "tool",
+          decl: {
+            id: "tool",
+            text: "",
+            icon: "icons/tool.svg",
+            tooltip: "Acme Tool",
+            command: "open",
+            align: "right",
+            priority: 90,
+          },
+        },
+      ],
+    });
+    const stopProjection = syncProjection();
+    const stopRuntime = startRuntimeUi();
+    try {
+      const entry = useContributions.getState().statusItems.get("plugin.acme/tool");
+      expect(entry).toBeDefined();
+      const StatusComponent = entry!.component;
+      render(<StatusComponent />);
+      const button = screen.getByRole("button", { name: "Acme Tool" });
+      await waitFor(() => expect(button.querySelector("svg circle")).not.toBeNull());
+      expect(button.textContent).toBe("");
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: {
+            text: "",
+            tooltip: "Acme Running",
+            command: "open",
+            menu: [{ kind: "action", label: "Open Panel", description: null, command: "open", argument: null }],
+          },
+        });
+      });
+      expect(screen.getByRole("button", { name: "Acme Running" }).textContent).toBe("");
+      expect(button.querySelector("svg circle")).not.toBeNull();
+
+      act(() => {
+        handleRuntimeEvent({
+          type: "statusItemChanged",
+          pluginId: "acme",
+          id: "tool",
+          item: { text: "04:59", tooltip: "Acme Timer", command: "open" },
+        });
+      });
+      const withText = screen.getByRole("button", { name: "Acme Timer" });
+      expect(withText.textContent).toBe("04:59");
+      expect(withText.querySelector("svg circle")).not.toBeNull();
+    } finally {
+      handleRuntimeEvent({ type: "statusItemChanged", pluginId: "acme", id: "tool", item: null });
+      stopRuntime();
+      stopProjection();
+    }
   });
 
   it("executes host command requests through actions and returns plugin command results", async () => {
