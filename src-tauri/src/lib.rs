@@ -340,11 +340,9 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        let keep_for_automations = settings.agents.automations.auto_start_service
-                            && settings.agents.automations.keep_alive_in_background
-                            && state.host.automations.has_enabled_schedules();
+                        let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
+                            should_keep_alive_on_macos(settings.general.close_without_welcome, keep_for_automations),
                             std::sync::atomic::Ordering::SeqCst,
                         );
                     }
@@ -373,8 +371,10 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         match &event {
             tauri::RunEvent::ExitRequested { code: None, api, .. }
-                if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
-                    && !app.state::<WindowsState>().quitting() =>
+                if should_prevent_exit(
+                    app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst),
+                    app.state::<WindowsState>().quitting(),
+                ) =>
             {
                 api.prevent_exit();
             }
@@ -567,4 +567,37 @@ fn run_headless_scheduler(identifier: &str) -> i32 {
         host.mcp.stop(&host);
         0
     })
+}
+
+/// Whether macOS should keep the desktop app alive in the Dock after closing the last window.
+#[cfg(any(target_os = "macos", test))]
+fn should_keep_alive_on_macos(close_without_welcome: bool, automations_keep_alive: bool) -> bool {
+    close_without_welcome || automations_keep_alive
+}
+
+/// Whether `RunEvent::ExitRequested { code: None }` should call `api.prevent_exit()`.
+#[cfg(any(target_os = "macos", test))]
+fn should_prevent_exit(keep_alive: bool, quitting: bool) -> bool {
+    keep_alive && !quitting
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{should_keep_alive_on_macos, should_prevent_exit};
+
+    #[test]
+    fn macos_keep_alive_honors_close_without_welcome_and_automations_independently() {
+        assert!(!should_keep_alive_on_macos(false, false));
+        assert!(should_keep_alive_on_macos(true, false));
+        assert!(should_keep_alive_on_macos(false, true));
+        assert!(should_keep_alive_on_macos(true, true));
+    }
+
+    #[test]
+    fn explicit_quit_always_allows_exit_even_when_keep_alive_is_set() {
+        assert!(!should_prevent_exit(false, false));
+        assert!(!should_prevent_exit(false, true));
+        assert!(should_prevent_exit(true, false));
+        assert!(!should_prevent_exit(true, true));
+    }
 }
