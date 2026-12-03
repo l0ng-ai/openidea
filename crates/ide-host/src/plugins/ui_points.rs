@@ -127,7 +127,9 @@ const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 const OPEN_IN_MENU: &str = "openIn";
 /// Context menu of tables/views in the Database tool window (API 1.20).
 const DATABASE_TABLE_MENU: &str = "database.table.context";
-const MENU_IDS: [&str; 14] = [
+/// Toolbar of the Run and Debug consoles (API 1.21).
+const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
+const MENU_IDS: [&str; 15] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -142,6 +144,7 @@ const MENU_IDS: [&str; 14] = [
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
     DATABASE_TABLE_MENU,
+    RUN_CONSOLE_TOOLBAR_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -214,6 +217,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
+    }
+    if d.menu == RUN_CONSOLE_TOOLBAR_MENU {
+        pkg.manifest.needs_api(&format!("contributes.menus: {RUN_CONSOLE_TOOLBAR_MENU}"), 21)?;
     }
     if let Some(w) = &d.when {
         validate_when(w).map_err(|e| format!("contributes.menus: {e}"))?;
@@ -1071,6 +1077,8 @@ struct RunConfigTypeDecl {
     owns_working_directory: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     owns_environment: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    owns_before_launch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepare_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1086,6 +1094,9 @@ const RUN_CONFIG_HEIGHT: std::ops::RangeInclusive<u32> = 120..=1200;
 pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: RunConfigTypeDecl = decode(RUN_CONFIG_TYPES, decl)?;
     pkg.manifest.needs_api(&format!("contributes.{RUN_CONFIG_TYPES}"), 20)?;
+    if d.owns_before_launch {
+        pkg.manifest.needs_api("runConfigTypes.ownsBeforeLaunch", 21)?;
+    }
     validate_item_id(&d.id, "run config type id")?;
     let what = format!("run config type {:?}", d.id);
     for point in [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS] {
@@ -2161,5 +2172,49 @@ title = \"Prepare\"\n"
             let (_dir, pkg) = package_with_catalogs(&[(name, text)]);
             assert!(locales(&pkg, toml::Value::Table(Default::default())).is_err(), "{name}: {text}");
         }
+    }
+
+    #[test]
+    fn run_console_toolbar_and_owns_before_launch_require_api_21() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/form.html"), "<html></html>").unwrap();
+
+        let bad_menu = ide_extension::Manifest::parse(
+            "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.20\"\n\
+             [[contributes.commands]]\nid = \"redeploy\"\ntitle = \"Redeploy\"\n\
+             [[contributes.menus]]\nmenu = \"runConsole.toolbar\"\ncommand = \"redeploy\"\n",
+        )
+        .unwrap();
+        let decl = bad_menu.declarations(MENUS).into_iter().next().unwrap();
+        assert!(menu(&Package::new(bad_menu, dir.path().to_path_buf()), decl).is_err());
+
+        let good_menu = ide_extension::Manifest::parse(
+            "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n\
+             [[contributes.commands]]\nid = \"redeploy\"\ntitle = \"Redeploy\"\n\
+             [[contributes.menus]]\nmenu = \"runConsole.toolbar\"\ncommand = \"redeploy\"\n",
+        )
+        .unwrap();
+        let decl = good_menu.declarations(MENUS).into_iter().next().unwrap();
+        assert!(menu(&Package::new(good_menu, dir.path().to_path_buf()), decl).is_ok());
+
+        let bad_rc = ide_extension::Manifest::parse(
+            "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.20\"\n\
+             [[contributes.runConfigTypes]]\nid = \"t\"\nlabel = \"T\"\nweb = \"web/form.html\"\nownsBeforeLaunch = true\n",
+        )
+        .unwrap();
+        let decl = bad_rc.declarations(RUN_CONFIG_TYPES).into_iter().next().unwrap();
+        assert!(run_config_type(&Package::new(bad_rc, dir.path().to_path_buf()), decl).is_err());
+
+        let good_rc = ide_extension::Manifest::parse(
+            "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n\
+             [[contributes.runConfigTypes]]\nid = \"t\"\nlabel = \"T\"\nweb = \"web/form.html\"\nownsBeforeLaunch = true\n",
+        )
+        .unwrap();
+        let decl = good_rc.declarations(RUN_CONFIG_TYPES).into_iter().next().unwrap();
+        assert!(
+            run_config_type(&Package::new(good_rc, dir.path().to_path_buf()), decl).unwrap().json["ownsBeforeLaunch"]
+                == true
+        );
     }
 }

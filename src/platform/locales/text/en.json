@@ -1826,6 +1826,8 @@
   "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing": "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing",
   "Run Plugin Configuration": "Run Plugin Configuration",
   "Open Plugin Terminal Session": "Open Plugin Terminal Session",
+  "Stop Plugin Run": "Stop Plugin Run",
+  "Save Plugin Run Configuration": "Save Plugin Run Configuration",
   "Constructor…": "Constructor…",
   "Getter…": "Getter…",
   "Setter…": "Setter…",

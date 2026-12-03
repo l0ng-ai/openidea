@@ -3,6 +3,10 @@ import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { registerExternalIcons } from "@/ui";
 import {
+  PLUGIN_DEBUG_PARAM,
+  PLUGIN_JAVA_DEBUG_PARAM,
+  PLUGIN_LOG_FILES_PARAM,
+  isLoopbackHost,
   registerRunConfigType,
   type RunConfigFormProps,
   type RunConfigTypeContribution,
@@ -31,6 +35,7 @@ export interface RunConfigTypeDecl {
   terminal?: boolean | null;
   ownsWorkingDirectory?: boolean;
   ownsEnvironment?: boolean;
+  ownsBeforeLaunch?: boolean;
   prepareCommand?: string | null;
   matchConfigPrefix?: string | null;
   defaults?: Record<string, string>;
@@ -54,6 +59,7 @@ export interface RunConfigFormSnapshot {
   detected: boolean;
   template: boolean;
   projectRoot: string | null;
+  mode?: "run" | "debug";
 }
 
 export function pluginRunConfigKind(pluginId: string, typeId: string): string {
@@ -65,6 +71,7 @@ export function runConfigSnapshot(
   typeId: string,
   template: boolean,
   projectRoot: string | null,
+  mode?: "run" | "debug",
 ): RunConfigFormSnapshot {
   return {
     id: config.id,
@@ -84,6 +91,7 @@ export function runConfigSnapshot(
     detected: config.detected,
     template,
     projectRoot,
+    ...(mode ? { mode } : {}),
   };
 }
 
@@ -176,6 +184,63 @@ export function applyRunConfigPatch(config: RunConfig, rawPatch: unknown, templa
       const stop = requireText(rawPatch.stopCommand, "stopCommand", 4096);
       next.stopCommand = stop.trim() ? stop : null;
     }
+  }
+  if ("javaDebug" in rawPatch) {
+    const params: Record<string, string> = { ...(next.params ?? {}) };
+    if (rawPatch.javaDebug === null || rawPatch.javaDebug === undefined) {
+      delete params[PLUGIN_JAVA_DEBUG_PARAM];
+    } else {
+      if (!isPlainObject(rawPatch.javaDebug)) throw new Error("javaDebug must be an object");
+      const hostRaw =
+        rawPatch.javaDebug.host === undefined
+          ? "127.0.0.1"
+          : requireText(rawPatch.javaDebug.host, "javaDebug.host", 128, true);
+      if (!isLoopbackHost(hostRaw)) {
+        throw new Error("javaDebug.host must be a loopback address (127.0.0.1, localhost, or ::1)");
+      }
+      const javaDebug: { host: string; port?: number; timeoutMs?: number } = { host: hostRaw.trim() };
+      if (rawPatch.javaDebug.port !== undefined) {
+        const port = rawPatch.javaDebug.port;
+        if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error("javaDebug.port must be an integer between 1 and 65535");
+        }
+        javaDebug.port = port;
+      }
+      if (rawPatch.javaDebug.timeoutMs !== undefined) {
+        const timeoutMs = rawPatch.javaDebug.timeoutMs;
+        if (typeof timeoutMs !== "number" || !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+          throw new Error("javaDebug.timeoutMs must be an integer between 1000 and 60000");
+        }
+        javaDebug.timeoutMs = timeoutMs;
+      }
+      params[PLUGIN_JAVA_DEBUG_PARAM] = JSON.stringify(javaDebug);
+    }
+    next.params = params;
+  }
+  if ("logFiles" in rawPatch) {
+    const params: Record<string, string> = { ...(next.params ?? {}) };
+    if (rawPatch.logFiles === null || rawPatch.logFiles === undefined) {
+      delete params[PLUGIN_LOG_FILES_PARAM];
+    } else {
+      if (!Array.isArray(rawPatch.logFiles) || rawPatch.logFiles.length > 8) {
+        throw new Error("logFiles must be an array of at most 8 entries");
+      }
+      const normalized = rawPatch.logFiles.map((entry, idx) => {
+        if (!isPlainObject(entry)) throw new Error(`logFiles[${idx}] must be an object`);
+        const title = requireText(entry.title, `logFiles[${idx}].title`, 128, true).trim();
+        if (!title) throw new Error(`logFiles[${idx}].title must not be empty`);
+        const path = requireText(entry.path, `logFiles[${idx}].path`, 4096, true).trim();
+        if (!path) throw new Error(`logFiles[${idx}].path must not be empty`);
+        const id =
+          entry.id !== undefined
+            ? requireText(entry.id, `logFiles[${idx}].id`, 128, true).trim() || `log-${idx}`
+            : `log-${idx}`;
+        return { id, title, path };
+      });
+      if (normalized.length) params[PLUGIN_LOG_FILES_PARAM] = JSON.stringify(normalized);
+      else delete params[PLUGIN_LOG_FILES_PARAM];
+    }
+    next.params = params;
   }
 
   return next;
@@ -290,15 +355,17 @@ export function projectRunConfigType(pluginId: string, decl: RunConfigTypeDecl):
     customFormLayout: decl.layout === "full" ? "full" : "embedded",
     ownsWorkingDirectory: decl.ownsWorkingDirectory || undefined,
     ownsEnvironment: decl.ownsEnvironment || undefined,
+    ownsBeforeLaunch: decl.ownsBeforeLaunch || undefined,
     commandOptional: !!decl.prepareCommand,
     terminal: decl.terminal ?? undefined,
     debugAdapter: decl.debugAdapter ?? undefined,
     commandLine: () => (decl.command ? { command: decl.command, args: [...(decl.args ?? [])] } : null),
     matches: matchPrefix !== null ? (c) => c.kind === "plugin" && c.id.startsWith(matchPrefix) : undefined,
     prepareLaunch: decl.prepareCommand
-      ? async (config) => {
+      ? async (config, options) => {
+          const mode = options?.mode ?? "run";
           const projectRoot = useProject.getState().project?.root ?? null;
-          const snap = runConfigSnapshot(config, decl.id, false, projectRoot);
+          const snap = runConfigSnapshot(config, decl.id, false, projectRoot, mode);
           const reply = await pluginsBackend().runCommand(
             pluginId,
             decl.prepareCommand!,
@@ -306,14 +373,20 @@ export function projectRunConfigType(pluginId: string, decl: RunConfigTypeDecl):
             null,
             [],
           );
-          if (!reply?.trim()) return config;
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(reply);
-          } catch {
-            throw new Error(`Invalid launch configuration returned by '${decl.prepareCommand}'`);
+          let next = config;
+          if (reply?.trim()) {
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(reply);
+            } catch {
+              throw new Error(`Invalid launch configuration returned by '${decl.prepareCommand}'`);
+            }
+            next = applyRunConfigPatch(config, parsed, true);
           }
-          return applyRunConfigPatch(config, parsed, true);
+          if (mode === "debug") {
+            next = { ...next, params: { ...(next.params ?? {}), [PLUGIN_DEBUG_PARAM]: "1" } };
+          }
+          return next;
         }
       : undefined,
   };
