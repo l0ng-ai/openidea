@@ -111,7 +111,7 @@ See [Debugging](/en/guide/debugging).
 - Builds always use the `Debug` configuration; there is no setting to build `Release` from the Project view.
 - Test configurations run without a debugger; there is no Debug action for .NET tests.
 - There is no Visual Basic language server.
-- netcoredbg has no prebuilt download for Windows on Arm.
+- netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

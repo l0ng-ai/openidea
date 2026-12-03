@@ -43,6 +43,7 @@ agent_mcp_discover_sources                   always             project_host bin
 agent_mcp_import                             always             project_host bindings sync
 agent_mcp_import_selected                    always             project_host bindings async
 agent_mcp_list                               always             project_host bindings sync
+agent_mcp_registry_search                    always             project_host bindings async
 agent_mcp_remove                             always             project_host bindings sync
 agent_mcp_save                               always             project_host bindings sync
 agent_mcp_save_json                          always             project_host bindings sync
