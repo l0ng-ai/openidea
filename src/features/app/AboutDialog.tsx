@@ -8,6 +8,7 @@ import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc"
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
 import { Dialog, IconButton, selectableText } from "@/ui";
+import logo from "@/assets/openidea-logo.png";
 import { buildInfo, guessOs } from "./host";
 import styles from "./app.module.css";
 
@@ -83,7 +84,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
       buttons={[{ label: t("common.close"), role: "default", onClick: onClose, autoFocus: true }]}
     >
       <div className={styles.about}>
-        <img className={styles.logo} src="/openidea-dark.png" alt="" width={64} height={64} />
+        <img className={styles.logo} src={logo} alt="" width={64} height={64} />
         <div className={styles.aboutBody}>
           <div className={clsx(styles.productName, selectableText)}>OpenIDEA {build?.version ?? ""}</div>
           {build && (

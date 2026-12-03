@@ -12,6 +12,7 @@ import { remoteLocation, useRemote } from "@/platform/remote";
 import { isUntitledUri, untitledTitle } from "@/platform/virtualDocs";
 import { useT } from "@/platform/i18n";
 import { ProgressBar } from "@/ui";
+import logo from "@/assets/openidea-logo.png";
 import { useDistractionFree } from "./distractionFree";
 import { EditorArea } from "./EditorArea";
 import { OverlayHost } from "./OverlayHost";
@@ -67,7 +68,7 @@ function ProjectOpening({ path }: { path: string }) {
       <WindowGroupTabs />
       <div className={styles.openingBody} role="status" aria-label={label}>
         <div className={styles.openingBrand} aria-hidden="true">
-          <img className={styles.openingLogo} src="/openidea-dark.png" alt="" draggable={false} />
+          <img className={styles.openingLogo} src={logo} alt="" draggable={false} />
           <span>OpenIDEA</span>
         </div>
         <ProgressBar className={styles.openingProgress} aria-label={label} />
