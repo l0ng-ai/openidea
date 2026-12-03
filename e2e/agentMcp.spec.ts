@@ -4,7 +4,9 @@ import type {
   AgentTask,
   McpExternalSource,
   McpProbeResult,
+  McpRegistryPage,
   McpServer,
+  McpServerInput,
 } from "../src/bindings";
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
@@ -359,7 +361,7 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
 
   if (screenshotDir) {
     await settingsDialog.screenshot({ path: `${screenshotDir}/mcp-hub-levels.png` });
-    await settingsDialog.getByRole("button", { name: "More Actions" }).click();
+    await settingsDialog.getByRole("button", { name: "More Actions", exact: true }).click();
     await page.getByRole("menuitem", { name: "Add from JSON…" }).click();
     const addDialog = page.getByRole("dialog", { name: "Add MCP Server" });
     await expect(addDialog).toBeVisible();
@@ -379,4 +381,218 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
   await settingsDialog.getByRole("checkbox", { name: "Select linear" }).click();
   await settingsDialog.getByRole("button", { name: "Import Selected (1)" }).click();
   await expect(settingsDialog.getByText("Imported 1 MCP servers into Global settings.")).toBeVisible();
+});
+
+const registryPage: McpRegistryPage = {
+  registryUrl: "https://api.mcp.github.com",
+  total: 981,
+  nextCursor: "cursor-page-2",
+  servers: [
+    {
+      name: "microsoft/playwright-mcp",
+      displayName: "Playwright MCP",
+      suggestedName: "playwright-mcp",
+      description: "Automate web browsers using accessibility trees for testing and data extraction.",
+      version: "0.0.1-seed",
+      publisher: "microsoft",
+      repositoryUrl: "https://github.com/microsoft/playwright-mcp",
+      websiteUrl: null,
+      license: "Apache-2.0",
+      stars: 40441,
+      installOptions: [
+        {
+          id: "pkg:0",
+          label: "npm (npx)",
+          transport: "stdio",
+          registryType: "npm",
+          packageIdentifier: "@playwright/mcp",
+          command: "npx",
+          args: ["-y", "@playwright/mcp"],
+          url: null,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: true,
+        },
+      ],
+    },
+    {
+      name: "io.github.netdata/mcp-server",
+      displayName: "Netdata",
+      suggestedName: "netdata",
+      description: "Real-time infrastructure monitoring with metrics, logs, alerts, and ML-based anomaly detection.",
+      version: "2.13.0",
+      publisher: "netdata",
+      repositoryUrl: "https://github.com/netdata/netdata",
+      websiteUrl: "https://www.netdata.cloud",
+      license: "GPL-3.0",
+      stars: 74200,
+      installOptions: [
+        {
+          id: "remote:0",
+          label: "Streamable HTTP",
+          transport: "http",
+          registryType: "streamable-http",
+          packageIdentifier: null,
+          command: null,
+          args: [],
+          url: "https://app.netdata.cloud/api/v1/mcp",
+          headers: [{ name: "Authorization", value: "Bearer {NETDATA_CLOUD_API_TOKEN}" }],
+          inputs: [
+            {
+              key: "header:Authorization:NETDATA_CLOUD_API_TOKEN",
+              label: "NETDATA_CLOUD_API_TOKEN",
+              kind: "header",
+              description: "Netdata Cloud API token with scope:mcp",
+              required: true,
+              secret: true,
+              defaultValue: null,
+              placeholder: null,
+              choices: [],
+              headerName: "Authorization",
+              flag: null,
+              templateToken: "{NETDATA_CLOUD_API_TOKEN}",
+            },
+          ],
+          runtimeAvailable: true,
+        },
+      ],
+    },
+    {
+      name: "microsoft/markitdown",
+      displayName: "MarkItDown",
+      suggestedName: "markitdown",
+      description: "Convert various file formats (PDF, Word, Excel, images, audio) to Markdown.",
+      version: "1.0.0",
+      publisher: "microsoft",
+      repositoryUrl: "https://github.com/microsoft/markitdown",
+      websiteUrl: null,
+      license: "MIT License",
+      stars: 199509,
+      installOptions: [
+        {
+          id: "pkg:0",
+          label: "PyPI (uvx)",
+          transport: "stdio",
+          registryType: "pypi",
+          packageIdentifier: "markitdown-mcp",
+          command: "uvx",
+          args: ["markitdown-mcp==0.0.1a4"],
+          url: null,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: false,
+        },
+      ],
+    },
+  ],
+};
+
+test("browses the MCP Registry and performs one-click install and uninstall", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await stubDesktop(page);
+
+  await page.evaluate(
+    async ({ initialServers, registryPage }) => {
+      let servers = structuredClone(initialServers);
+      const handlers = window.__ipc.handlers;
+      handlers.window_open_settings = () => {
+        throw { kind: "unavailable", message: "separate settings window disabled in browser test", detail: null };
+      };
+      handlers.agent_mcp_list = () => servers;
+      handlers.agent_mcp_discover_sources = () => [];
+      handlers.agent_mcp_registry_search = ({ query }) => {
+        const q = String(query ?? "")
+          .trim()
+          .toLowerCase();
+        return {
+          ...registryPage,
+          servers: q
+            ? registryPage.servers.filter(
+                (s) => s.displayName.toLowerCase().includes(q) || s.name.toLowerCase().includes(q),
+              )
+            : registryPage.servers,
+        };
+      };
+      handlers.agent_mcp_save = ({ input }) => {
+        const req = input as McpServerInput;
+        const id = `${req.scope}::${req.name}`;
+        servers = [
+          ...servers.filter((s) => s.id !== id),
+          {
+            id,
+            name: req.name,
+            scope: req.scope,
+            transport: req.transport,
+            enabled: req.enabled ?? true,
+            command: req.command ?? null,
+            args: req.args ?? [],
+            env: req.env ?? [],
+            url: req.url ?? null,
+            headers: req.headers ?? [],
+            agents: req.agents ?? [],
+            unapproved: false,
+            registryName: req.registryName ?? null,
+            registryUrl: req.registryUrl ?? null,
+          },
+        ];
+        return servers;
+      };
+      handlers.agent_mcp_remove = ({ id }) => {
+        servers = servers.filter((s) => s.id !== id);
+        return servers;
+      };
+      const actionsModule = "/src/platform/actions.ts";
+      const { executeAction } = await import(/* @vite-ignore */ actionsModule);
+      await executeAction("file.settings", "agents.mcpServers");
+    },
+    { initialServers, registryPage },
+  );
+
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await expect(settingsDialog).toBeVisible();
+  await settingsDialog.getByRole("tab", { name: "Browse", exact: true }).click();
+  await expect(settingsDialog.getByText("Playwright MCP", { exact: true })).toBeVisible();
+  await expect(settingsDialog.getByText("Netdata", { exact: true })).toBeVisible();
+  await expect(settingsDialog.getByText("Needs uvx", { exact: true })).toBeVisible();
+
+  const screenshotDir = process.env.CAPTURE_MCP_SCREENSHOTS;
+  if (screenshotDir) {
+    await settingsDialog.screenshot({ path: `${screenshotDir}/mcp-browse-light.png`, animations: "disabled" });
+  }
+
+  // One-click install Playwright MCP.
+  const pwRow = settingsDialog.getByRole("listitem").filter({ hasText: "Playwright MCP" });
+  await pwRow.getByRole("button", { name: "Install", exact: true }).click();
+  await expect(pwRow.getByText("Installed")).toBeVisible();
+  await expect(pwRow.getByRole("button", { name: "Uninstall", exact: true })).toBeVisible();
+
+  if (screenshotDir) {
+    await settingsDialog.screenshot({
+      path: `${screenshotDir}/mcp-browse-installed-light.png`,
+      animations: "disabled",
+    });
+
+    // Open Install dialog for Netdata (required secret header).
+    const ndRow = settingsDialog.getByRole("listitem").filter({ hasText: "Netdata" });
+    await ndRow.getByRole("button", { name: "Install…" }).click();
+    const installDlg = page.getByRole("dialog", { name: "Install MCP Server — Netdata" });
+    await expect(installDlg).toBeVisible();
+    await installDlg.screenshot({
+      path: `${screenshotDir}/mcp-browse-install-dialog-light.png`,
+      animations: "disabled",
+    });
+    await installDlg.getByRole("button", { name: "Cancel" }).click();
+
+    // Dark theme screenshot.
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      const { setTheme } = await import(/* @vite-ignore */ themePath);
+      await setTheme("dark");
+    });
+    await settingsDialog.screenshot({ path: `${screenshotDir}/mcp-browse-dark.png`, animations: "disabled" });
+  }
+
+  // One-click uninstall Playwright MCP.
+  await pwRow.getByRole("button", { name: "Uninstall", exact: true }).click();
+  await expect(pwRow.getByRole("button", { name: "Install", exact: true })).toBeVisible();
 });

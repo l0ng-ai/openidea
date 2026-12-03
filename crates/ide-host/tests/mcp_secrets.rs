@@ -46,6 +46,8 @@ fn input(name: &str, scope: McpScope) -> McpServerInput {
         url: Some("https://mcp.example/v1".into()),
         headers: vec![McpKeyValue { name: "Authorization".into(), value: format!("Bearer {VALUE}") }],
         agents: vec![],
+        registry_name: None,
+        registry_url: None,
     }
 }
 
