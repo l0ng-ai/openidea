@@ -122,10 +122,26 @@ export const useSettingsDialog = create<SettingsDialogState>(() => ({
 
 const stageKey = (scope: Scope, key: string) => `${scope}|${key}`;
 
+/** Legacy settings page ids redirected into their consolidated targets. */
+const PAGE_ALIASES: Record<string, string> = {
+  "agents.mcpServers": "agents.mcp.servers",
+  "agents.mcpServer": "agents.mcp.server",
+};
+
 /** `page#focus` → the page and what to select on it. */
 export function splitPageTarget(target: string): { pageId: string; focus: string | null } {
   const i = target.indexOf("#");
-  return i < 0 ? { pageId: target, focus: null } : { pageId: target.slice(0, i), focus: target.slice(i + 1) || null };
+  const rawId = i < 0 ? target : target.slice(0, i);
+  const rawFocus = i < 0 ? null : target.slice(i + 1) || null;
+  const alias = PAGE_ALIASES[rawId];
+  if (alias) {
+    const ai = alias.indexOf("#");
+    return {
+      pageId: ai < 0 ? alias : alias.slice(0, ai),
+      focus: rawFocus ?? (ai < 0 ? null : alias.slice(ai + 1) || null),
+    };
+  }
+  return { pageId: rawId, focus: rawFocus };
 }
 
 export function openSettings(pageId?: string, opts: { newProjects?: boolean; globalBase?: ValidSettings } = {}) {

@@ -148,6 +148,7 @@ fn search_dirs(
         dirs.extend(USER_DIRS.iter().map(|d| home.join(d)));
         dirs.extend(nvm_bins(&home.join(".nvm/versions/node")));
     }
+    dirs.extend(RUSTUP_PROXY_DIRS.iter().map(PathBuf::from));
     // Version managers' shims after real tool directories: a shim exists for a command any
     // installed version has, and fails when the selected one lacks it. Before the system's,
     // as the managers' shell setup puts them.
@@ -179,6 +180,11 @@ const USER_DIRS: &[&str] = &[
     "Library/pnpm/bin",
     "Library/pnpm",
 ];
+
+/// Homebrew's `rustup` keeps its toolchain proxies (`cargo`, `rust-analyzer`, …) in its own
+/// prefix, off `PATH` unless the shell adds it: these play the part of `~/.cargo/bin`.
+pub const RUSTUP_PROXY_DIRS: &[&str] =
+    &["/opt/homebrew/opt/rustup/bin", "/usr/local/opt/rustup/bin", "/home/linuxbrew/.linuxbrew/opt/rustup/bin"];
 
 const SYSTEM_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/go/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 
@@ -265,13 +271,16 @@ mod tests {
         assert!(at("/home/me/.npm-global/bin") < at("/home/me/.pyenv/shims"));
         // Global .NET tools (fsautocomplete, csharp-ls) install here, off PATH.
         assert!(at("/home/me/.dotnet/tools") < at("/usr/local/bin"));
+        // Homebrew rustup's proxies, after rustup-init's.
+        assert!(at("/home/me/.cargo/bin") < at("/opt/homebrew/opt/rustup/bin"));
+        assert!(at("/opt/homebrew/opt/rustup/bin") < at("/opt/homebrew/bin"));
         assert!(at("/home/me/.local/share/mise/shims") < at("/usr/local/bin"));
         assert!(dirs.iter().all(|d| d.is_absolute()));
         let unique: HashSet<&PathBuf> = dirs.iter().collect();
         assert_eq!(unique.len(), dirs.len());
         // A `:` can't be in a `PATH` entry: those below such a home are left out.
         let dirs = search_dirs(Some(OsStr::new("/usr/bin")), None, None, Some(Path::new("/home/a:b")), &[]);
-        assert!(dirs.contains(&PathBuf::from("/usr/bin")) && !dirs.iter().any(|d| d.starts_with("/home")));
+        assert!(dirs.contains(&PathBuf::from("/usr/bin")) && !dirs.iter().any(|d| d.starts_with("/home/a:b")));
     }
 
     #[test]

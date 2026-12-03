@@ -36,6 +36,26 @@ pub const POINT_ID: &str = "iconThemes";
 const MAX_ICONS: usize = 5000;
 pub(super) const MAX_SVG: usize = 64 << 10;
 const MAX_MAPPINGS: usize = 20_000;
+/// Role icons of folders a theme may also name (`roleFolderNames`): source roots, packages, modules, …
+const FOLDER_ROLES: &[&str] = &[
+    "folder-source",
+    "folder-test",
+    "folder-resources",
+    "folder-test-resources",
+    "folder-generated-source",
+    "folder-generated-test",
+    "folder-excluded",
+    "folder-compiled",
+    "folder-javadoc",
+    "folder-library",
+    "folder-github",
+    "package",
+    "module",
+    "gradle-project",
+    "gradle-module",
+    "maven-project",
+    "maven-module",
+];
 /// A plugin's own icon is inline in every plugin listing and index entry.
 pub const MAX_PLUGIN_ICON: usize = 16 << 10;
 
@@ -65,6 +85,8 @@ struct ThemeFile {
     file_names: BTreeMap<String, String>,
     #[serde(default)]
     folder_names: BTreeMap<String, String>,
+    #[serde(default)]
+    role_folder_names: Vec<String>,
     #[serde(default)]
     patterns: Vec<Pattern>,
     #[serde(default)]
@@ -130,8 +152,11 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
     if theme.icon_definitions.len() > MAX_ICONS {
         return Err(format!("{}: more than {MAX_ICONS} icons", d.path.display()));
     }
-    let mappings =
-        theme.file_extensions.len() + theme.file_names.len() + theme.folder_names.len() + extensions.mappings();
+    let mappings = theme.file_extensions.len()
+        + theme.file_names.len()
+        + theme.folder_names.len()
+        + theme.role_folder_names.len()
+        + extensions.mappings();
     if mappings > MAX_MAPPINGS {
         return Err(format!("{}: more than {MAX_MAPPINGS} mappings", d.path.display()));
     }
@@ -171,6 +196,15 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
     let file_extensions = lower(&theme.file_extensions, "fileExtensions")?;
     let file_names = lower(&theme.file_names, "fileNames")?;
     let folder_names = lower(&theme.folder_names, "folderNames")?;
+    let mut seen_roles = BTreeSet::new();
+    for role in &theme.role_folder_names {
+        if !FOLDER_ROLES.contains(&role.as_str()) {
+            return Err(format!("{}: unknown folder role {role:?}", at("roleFolderNames")));
+        }
+        if !seen_roles.insert(role.as_str()) {
+            return Err(format!("{}: duplicate folder role {role:?}", at("roleFolderNames")));
+        }
+    }
 
     let mut assets = Vec::with_capacity(theme.icon_definitions.len() + 1);
     let mut files = vec![d.path.clone()];
@@ -190,6 +224,7 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
         "fileExtensions": file_extensions,
         "fileNames": file_names,
         "folderNames": folder_names,
+        "roleFolderNames": theme.role_folder_names,
         "patterns": extensions.patterns,
         "overrides": extensions.overrides,
         "groups": extensions.groups,
@@ -755,6 +790,179 @@ mod tests {
         assert!(d.files.iter().any(|f| f.ends_with("icons/rust-dark.svg")));
     }
 
+    const SETTINGS_PAGE: &str =
+        r#","settings":[{"title":"Packs","items":[{"option":"groups"},{"option":"choice","choice":"arrows"}]}]"#;
+
+    const PREVIEWS: &str = r#","groups":[{"id":"tests","name":"Tests","icon":"tests"},{"id":"plain","name":"Plain"}],
+        "choices":[{"id":"arrows","name":"Arrows","default":"plain","options":[
+            {"id":"plain","name":"Default","icon":"arrow"},{"id":"material","name":"Material"}]}]"#;
+
+    #[test]
+    fn setting_icons_reach_the_mapping_and_the_summary() {
+        let d = load(&with(&format!("{PREVIEWS}{SETTINGS_PAGE}"))).unwrap();
+        let groups = serde_json::json!([{"id":"tests","name":"Tests","enabled":true,"icon":"tests"},
+            {"id":"plain","name":"Plain","enabled":true}]);
+        let options =
+            serde_json::json!([{"id":"plain","name":"Default","icon":"arrow"},{"id":"material","name":"Material"}]);
+        let map = map_of(&d);
+        assert_eq!(map["groups"], groups);
+        assert_eq!(map["choices"][0]["options"][0]["icon"], "arrow");
+        assert!(map["choices"][0]["options"][1].get("icon").is_none());
+        let s = settings_of(&d).unwrap();
+        assert_eq!(s["groups"], groups);
+        assert_eq!(s["choices"][0]["options"], options);
+    }
+
+    #[test]
+    fn setting_icons_must_be_icons_of_the_theme() {
+        let cases = [
+            (r#","groups":[{"id":"a","name":"A","icon":"nope"}]"#, "unknown icon"),
+            (
+                r#","choices":[{"id":"c","name":"C","default":"y","options":[{"id":"y","name":"Y","icon":"nope"}]}]"#,
+                "unknown icon",
+            ),
+        ];
+        for (extra, needle) in cases {
+            let err = load(&with(extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains(needle), "{extra}: {err}");
+        }
+    }
+
+    const FAMILIES: &str = r#","groups":[{"id":"alt-kt","name":"Kotlin alt","enabled":false},
+            {"id":"alt-kt-2","name":"Kotlin alt 2"},{"id":"tests","name":"Tests"}],
+        "choices":[{"id":"family-kt","name":"Kotlin","default":"base","options":[
+            {"id":"base","name":"Base","icon":"rust"},
+            {"id":"alt","name":"Alt","groups":["alt-kt"]},
+            {"id":"alt-2","name":"Alt 2","groups":["alt-kt-2"]},
+            {"id":"alt-again","name":"Alt 3","groups":["alt-kt"]}]}]"#;
+
+    fn families_with(items: &str) -> Result<UiDecl, String> {
+        load(&with(&format!(r#"{FAMILIES},"settings":[{{"title":"T","items":[{items}]}}]"#)))
+    }
+
+    #[test]
+    fn choice_options_turn_groups_on() {
+        let d = families_with(r#"{"option":"groups"},{"option":"choice","choice":"family-kt","presentation":"radio"}"#)
+            .unwrap();
+        let map = map_of(&d);
+        assert_eq!(map["choices"][0]["options"][1]["groups"], serde_json::json!(["alt-kt"]));
+        assert!(map["choices"][0]["options"][0].get("groups").is_none());
+        assert_eq!(map["groups"].as_array().unwrap().len(), 3, "the mapping keeps every group");
+        let s = settings_of(&d).unwrap();
+        assert_eq!(s["groups"], serde_json::json!([{"id":"tests","name":"Tests","enabled":true}]));
+        assert_eq!(s["settings"][0]["items"][1]["presentation"], "radio");
+        assert!(s["settings"][0]["items"][0].get("presentation").is_none());
+    }
+
+    #[test]
+    fn choice_option_groups_are_validated() {
+        let choices = |a: &str, b: &str| {
+            format!(
+                r#","groups":[{{"id":"a","name":"A"}},{{"id":"b","name":"B"}}],"choices":[
+                {{"id":"c1","name":"C1","default":"x","options":[{{"id":"x","name":"X","groups":{a}}}]}},
+                {{"id":"c2","name":"C2","default":"y","options":[{{"id":"y","name":"Y","groups":{b}}}]}}]"#
+            )
+        };
+        let one_choice = r#","groups":[{"id":"a","name":"A"}],"choices":[{"id":"c","name":"C","default":"x","options":[
+            {"id":"x","name":"X","groups":["a"]},{"id":"y","name":"Y","groups":["a"]},{"id":"z","name":"Z"}]}]"#;
+        assert!(load(&with(one_choice)).is_ok(), "several options of one choice may list a group");
+        assert!(load(&with(&choices(r#"["a"]"#, r#"["b"]"#))).is_ok());
+        let unknown =
+            r#","choices":[{"id":"c","name":"C","default":"x","options":[{"id":"x","name":"X","groups":["a"]}]}]"#;
+        let cases = [
+            (choices(r#"["nope"]"#, "[]"), "unknown group"),
+            (choices(r#"["a"]"#, r#"["a"]"#), "one choice"),
+            (choices(r#"["a","a"]"#, "[]"), "duplicate"),
+            (unknown.to_string(), "unknown group"),
+        ];
+        for (extra, needle) in cases {
+            let err = load(&with(&extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains(needle), "{extra}: {err}");
+        }
+    }
+
+    #[test]
+    fn choices_are_limited_to_64() {
+        let choices = |n: usize| {
+            let one =
+                |i: usize| format!(r#"{{"id":"c{i}","name":"C","default":"x","options":[{{"id":"x","name":"X"}}]}}"#);
+            let all: Vec<String> = (0..n).map(one).collect();
+            format!(r#","choices":[{}]"#, all.join(","))
+        };
+        assert!(load(&with(&choices(64))).is_ok());
+        assert!(load(&with(&choices(65))).err().unwrap().contains("too many groups or choices"));
+    }
+
+    #[test]
+    fn choice_presentation_is_validated() {
+        for presentation in ["select", "radio", "segmented"] {
+            let item = format!(r#"{{"option":"choice","choice":"family-kt","presentation":"{presentation}"}}"#);
+            assert!(families_with(&item).is_ok(), "{presentation}");
+        }
+        let cases = [
+            (r#"{"option":"choice","choice":"family-kt","presentation":"slider"}"#, "unknown variant"),
+            (r#"{"option":"choice","choice":"family-kt","presentation":"Radio"}"#, "unknown variant"),
+            (r#"{"option":"groups","presentation":"radio"}"#, "only for choice"),
+            (r#"{"option":"hideFiles","label":"F","presentation":"radio"}"#, "only for choice"),
+        ];
+        for (item, needle) in cases {
+            let err = families_with(item).err().unwrap_or_else(|| panic!("accepted: {item}"));
+            assert!(err.contains(needle), "{item}: {err}");
+        }
+    }
+
+    const FOLDER_CHOICE: &str = r#","choices":[{"id":"default-folder","name":"Default folder","default":"plain","options":[
+            {"id":"plain","name":"Plain","icon":"folder"},
+            {"id":"src","name":"Src","folder":"folder-src","folderExpanded":"folder-src-open","folderOpen":"folder-src-open"},
+            {"id":"only","name":"Only","folder":"folder-src"}]}]"#;
+
+    #[test]
+    fn choice_options_set_the_default_folder_icons() {
+        let map = map_of(&load(&with(FOLDER_CHOICE)).unwrap());
+        let options = &map["choices"][0]["options"];
+        assert_eq!(options[1]["folder"], "folder-src");
+        assert_eq!(options[1]["folderExpanded"], "folder-src-open");
+        assert_eq!(options[1]["folderOpen"], "folder-src-open");
+        assert_eq!(options[2]["folder"], "folder-src");
+        for key in ["folder", "folderExpanded", "folderOpen"] {
+            assert!(options[0].get(key).is_none(), "{key} is only serialized when set");
+        }
+        assert!(options[2].get("folderExpanded").is_none());
+        assert!(options[2].get("folderOpen").is_none());
+    }
+
+    #[test]
+    fn choice_option_folder_icons_are_validated() {
+        let option = |key: &str| {
+            format!(
+                r#","choices":[{{"id":"c","name":"C","default":"x","options":[{{"id":"x","name":"X","{key}":"nope"}}]}}]"#
+            )
+        };
+        for key in ["folder", "folderExpanded", "folderOpen"] {
+            let err = load(&with(&option(key))).err().unwrap_or_else(|| panic!("accepted {key}"));
+            assert!(err.contains("unknown icon"), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_one_choice_sets_folder_icons() {
+        let two = |a: &str, b: &str| {
+            format!(
+                r#","choices":[
+                {{"id":"c1","name":"C1","default":"x","options":[{{"id":"x","name":"X"{a}}}]}},
+                {{"id":"c2","name":"C2","default":"y","options":[{{"id":"y","name":"Y"{b}}}]}}]"#
+            )
+        };
+        let folder = r#","folder":"folder-src""#;
+        let expanded = r#","folderExpanded":"folder-src-open""#;
+        assert!(load(&with(&two(folder, ""))).is_ok());
+        assert!(load(&with(&two("", folder))).is_ok());
+        for (a, b) in [(folder, folder), (folder, expanded), (expanded, folder)] {
+            let err = load(&with(&two(a, b))).err().unwrap_or_else(|| panic!("accepted: {a} {b}"));
+            assert!(err.contains("only one choice") && err.contains("c1") && err.contains("c2"), "{err}");
+        }
+    }
+
     #[test]
     fn themes_without_extensions_keep_their_mapping() {
         let map = map_of(&load(&with("")).unwrap());
@@ -763,6 +971,81 @@ mod tests {
         assert_eq!(map["groups"], serde_json::json!([]));
         assert_eq!(map["choices"], serde_json::json!([]));
         assert_eq!(map["accent"], false);
+        assert_eq!(map["roleFolderNames"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn role_folder_names_are_checked_and_reach_the_mapping() {
+        let map = map_of(&load(&with(r#","roleFolderNames":["package","folder-source","gradle-module"]"#)).unwrap());
+        assert_eq!(map["roleFolderNames"], serde_json::json!(["package", "folder-source", "gradle-module"]));
+        let err = load(&with(r#","roleFolderNames":["folder-sources"]"#)).unwrap_err();
+        assert!(err.contains("unknown folder role \"folder-sources\""), "{err}");
+    }
+
+    #[test]
+    fn role_folder_names_reject_duplicates() {
+        let err = load(&with(r#","roleFolderNames":["package","folder-source","package"]"#)).unwrap_err();
+        assert!(err.contains("duplicate folder role \"package\""), "{err}");
+    }
+
+    #[test]
+    fn role_folder_names_errors_name_the_file_and_key() {
+        let err = load(&with(r#","roleFolderNames":["nope"]"#)).unwrap_err();
+        assert!(err.contains("theme.json (roleFolderNames)"), "{err}");
+        let err = load(&with(r#","roleFolderNames":["package","package"]"#)).unwrap_err();
+        assert!(err.contains("theme.json (roleFolderNames)"), "{err}");
+        // Role names are exact: no trimming, no case folding.
+        for bad in ["", " package", "Package", "folder-source "] {
+            let err = load(&with(&format!(r#","roleFolderNames":[{bad:?}]"#))).unwrap_err();
+            assert!(err.contains("unknown folder role"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn role_folder_names_must_be_a_list_of_strings() {
+        for extra in [
+            r#","roleFolderNames":"package""#,
+            r#","roleFolderNames":{"package":true}"#,
+            r#","roleFolderNames":[1]"#,
+            r#","roleFolderNames":[null]"#,
+            r#","roleFolderNames":[["package"]]"#,
+            r#","roleFolderNames":null"#,
+            r#","roleFolderNames":true"#,
+        ] {
+            let err = load(&with(extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains("theme.json"), "{extra}: {err}");
+            assert!(err.contains("invalid type"), "{extra}: {err}");
+        }
+        // The key is camelCase only.
+        let err = load(&with(r#","role_folder_names":["package"]"#)).unwrap_err();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn every_folder_role_is_accepted() {
+        let all = serde_json::to_string(FOLDER_ROLES).unwrap();
+        let map = map_of(&load(&with(&format!(r#","roleFolderNames":{all}"#))).unwrap());
+        assert_eq!(map["roleFolderNames"], serde_json::json!(FOLDER_ROLES));
+        let unique: BTreeSet<_> = FOLDER_ROLES.iter().collect();
+        assert_eq!(unique.len(), FOLDER_ROLES.len(), "FOLDER_ROLES has duplicates");
+        assert!(load(&with(r#","roleFolderNames":[]"#)).is_ok());
+    }
+
+    #[test]
+    fn role_folder_names_count_toward_the_mapping_limit() {
+        let names: Vec<String> = (0..MAX_MAPPINGS).map(|i| format!("n{i}")).collect();
+        let folder_names: String = names.iter().map(|n| format!("{n:?}:\"folder\"")).collect::<Vec<_>>().join(",");
+        // Exactly at the limit with one role over it.
+        let theme = with(&format!(r#","folderNames":{{{folder_names}}},"roleFolderNames":["package"]"#));
+        let err = load(&theme).unwrap_err();
+        assert!(err.contains("more than 20000 mappings"), "{err}");
+        // One mapping fewer fits.
+        let fewer: String = names[1..].iter().map(|n| format!("{n:?}:\"folder\"")).collect::<Vec<_>>().join(",");
+        assert!(load(&with(&format!(r#","folderNames":{{{fewer}}},"roleFolderNames":["package"]"#))).is_ok());
+        // A huge list is rejected (by the limit or as duplicates) rather than accepted.
+        let big = vec!["package"; MAX_MAPPINGS + 1].join("\",\"");
+        let err = load(&with(&format!(r#","roleFolderNames":["{big}"]"#))).unwrap_err();
+        assert!(err.contains("more than 20000 mappings"), "{err}");
     }
 
     #[test]
@@ -798,7 +1081,8 @@ mod tests {
     const SETTINGS: &str = r##","settings":[
         {"title":"Toggle","items":[
             {"option":"hideFiles","label":"Enable file icons","hint":"Files","invert":true},
-            {"option":"hollowFolders","label":"Hollow"}]},
+            {"option":"hollowFolders","label":"Hollow"},
+            {"option":"fileIconsForCode","label":"File icons for code","hint":"Kotlin and Java"}]},
         {"title":"Packs","items":[{"option":"groups","columns":2}]},
         {"title":"Other","items":[
             {"option":"choice","choice":"arrows"},
@@ -820,15 +1104,33 @@ mod tests {
             serde_json::json!([{"id":"arrows","name":"Arrows","default":"plain","options":[
                 {"id":"plain","name":"Default"},{"id":"material","name":"Material"}]}])
         );
+        assert!(s["groups"][0].get("icon").is_none());
         assert_eq!(s["settings"][0]["title"], "Toggle");
         assert_eq!(
             s["settings"][0]["items"][0],
             serde_json::json!({"option":"hideFiles","label":"Enable file icons","hint":"Files","invert":true,
                 "choice":null,"columns":null,"default":null})
         );
+        assert_eq!(
+            s["settings"][0]["items"][2],
+            serde_json::json!({"option":"fileIconsForCode","label":"File icons for code","hint":"Kotlin and Java",
+                "invert":false,"choice":null,"columns":null,"default":null})
+        );
         assert_eq!(s["settings"][2]["items"][1]["default"], "#009688");
         assert_eq!(s["settings"][2]["items"][2]["default"], 10);
         assert!(settings_of(&load(&with(EXTENSIONS)).unwrap()).is_none());
+    }
+
+    #[test]
+    fn file_icons_for_code_is_a_flag_option() {
+        let section = |items: &str| with(&format!(r#"{EXTENSIONS},"settings":[{{"title":"T","items":[{items}]}}]"#));
+        load(&section(r#"{"option":"fileIconsForCode","label":"F"}"#)).unwrap();
+        let inverted = load(&section(r#"{"option":"fileIconsForCode","label":"F","invert":true}"#)).unwrap();
+        assert_eq!(settings_of(&inverted).unwrap()["settings"][0]["items"][0]["invert"], true);
+        assert!(load(&section(r#"{"option":"fileIconsForCode"}"#)).unwrap_err().contains("label"));
+        assert!(
+            load(&section(r#"{"option":"fileIconsForCode","label":"F","default":1}"#)).unwrap_err().contains("default")
+        );
     }
 
     #[test]
