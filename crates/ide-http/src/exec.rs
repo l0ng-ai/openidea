@@ -1,5 +1,6 @@
 //! Preparing (substitution, body includes) and executing requests.
 
+use crate::body::RequestBody;
 use crate::client::{describe, with_scheme};
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
@@ -34,7 +35,8 @@ pub struct PreparedRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    #[specta(type = Option<String>)]
+    pub body: Option<RequestBody>,
 }
 
 /// One followed redirect: the response and the `Location` it pointed to.
@@ -82,10 +84,20 @@ pub fn prepare(
     let url = resolver.substitute(&raw.block.url, &mut missing);
     let headers: Vec<(String, String)> =
         raw.headers.iter().map(|(k, v)| (k.clone(), resolver.substitute(v, &mut missing))).collect();
-    let mut body_lines: Vec<String> = Vec::new();
-    for part in &raw.body {
+    // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
+    // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
+    let is_multipart = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .is_some_and(|(_, v)| v.to_ascii_lowercase().starts_with("multipart/"));
+    let eol = if is_multipart { "\r\n" } else { "\n" };
+    let mut body = RequestBody::default();
+    for (i, part) in raw.body.iter().enumerate() {
+        if i > 0 {
+            body.push_text(eol);
+        }
         match part {
-            BodyPart::Text(t) => body_lines.push(resolver.substitute(t, &mut missing)),
+            BodyPart::Text(t) => body.push_text(&resolver.substitute(t, &mut missing)),
             BodyPart::File(p) => {
                 let p = resolver.substitute(p, &mut missing);
                 let path = match base_dir {
@@ -94,7 +106,7 @@ pub fn prepare(
                 };
                 let bytes = std::fs::read(&path)
                     .map_err(|e| IdeError::not_found(format!("cannot read body file {}: {e}", path.display())))?;
-                body_lines.push(String::from_utf8_lossy(&bytes).trim_end_matches(['\r', '\n']).to_owned());
+                body.push_file(&p, bytes);
             }
         }
     }
@@ -112,19 +124,12 @@ pub fn prepare(
     } else {
         with_scheme(&url)
     };
-    // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
-    // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
-    let is_multipart = headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-        .is_some_and(|(_, v)| v.to_ascii_lowercase().starts_with("multipart/"));
-    let eol = if is_multipart { "\r\n" } else { "\n" };
     Ok(PreparedRequest {
         name: raw.block.name.clone(),
         method: raw.block.method.clone(),
         url,
         headers,
-        body: (!body_lines.is_empty()).then(|| body_lines.join(eol)),
+        body: (!raw.body.is_empty()).then_some(body),
     })
 }
 
@@ -159,7 +164,7 @@ fn request_to(
     client: &reqwest::Client,
     method: &reqwest::Method,
     req: &PreparedRequest,
-    body: Option<&str>,
+    body: Option<&RequestBody>,
     original: &reqwest::Url,
     url: &reqwest::Url,
 ) -> IdeResult<reqwest::Request> {
@@ -171,7 +176,7 @@ fn request_to(
         }
     }
     if let Some(body) = body {
-        builder = builder.body(body.to_owned());
+        builder = builder.body(body.to_bytes());
     }
     builder.build().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))
 }
@@ -203,12 +208,12 @@ pub async fn execute(req: &PreparedRequest, cancel: &CancellationToken) -> IdeRe
     let original = req.url.parse::<reqwest::Url>().map_err(|e| IdeError::invalid(format!("invalid request: {e}")))?;
     let mut url = original.clone();
     let mut method = method;
-    let mut body = req.body.clone();
+    let mut body = req.body.as_ref();
     let mut redirects = Vec::new();
     let started = Instant::now();
     let mut response;
     loop {
-        let request = request_to(&client, &method, req, body.as_deref(), &original, &url)?;
+        let request = request_to(&client, &method, req, body, &original, &url)?;
         response = send(&client, request, cancel).await?;
         let status = response.status();
         if redirects.len() >= MAX_REDIRECTS || !REDIRECT_STATUSES.contains(&status.as_u16()) {
@@ -287,7 +292,7 @@ mod tests {
         assert_eq!(p.url, "https://api.test/items");
         assert_eq!(p.headers, vec![("Authorization".into(), "Bearer abc".into())]);
         // Included files are inserted verbatim (no substitution inside them).
-        assert_eq!(p.body.as_deref(), Some("{\"id\": \"{{id}}\"}"));
+        assert_eq!(p.body, Some("{\"id\": \"{{id}}\"}\n".into()));
     }
 
     #[test]
@@ -315,14 +320,14 @@ mod tests {
             "POST https://api.test/upload\nContent-Type: multipart/form-data; boundary=xyz\n\n--xyz\nfield\n--xyz--\n",
         );
         let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
-        assert_eq!(p.body.as_deref(), Some("--xyz\r\nfield\r\n--xyz--"));
+        assert_eq!(p.body, Some("--xyz\r\nfield\r\n--xyz--".into()));
     }
 
     #[test]
     fn non_multipart_bodies_join_lines_with_lf() {
         let f = parse("POST https://api.test/x\nContent-Type: application/json\n\n{\n\"a\": 1\n}\n");
         let p = prepare(&f.requests[0], &f.variables, &Environments::default(), None, None).unwrap();
-        assert_eq!(p.body.as_deref(), Some("{\n\"a\": 1\n}"));
+        assert_eq!(p.body, Some("{\n\"a\": 1\n}".into()));
     }
 
     #[test]
@@ -445,7 +450,7 @@ mod tests {
         assert_eq!(headers.lines().next().unwrap(), "POST /echo?id=123456789012345678901234567890 HTTP/1.1");
         assert!(headers.lines().any(|line| line.eq_ignore_ascii_case("x-exact-amount: 1.0000000000000000002")));
         assert_eq!(body, expected);
-        assert_eq!(exchange.request.body.as_deref(), Some(expected));
+        assert_eq!(exchange.request.body, Some(expected.into()));
         assert_eq!(exchange.response.unwrap().body.as_deref(), Some(expected));
     }
 
