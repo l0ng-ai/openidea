@@ -1212,6 +1212,31 @@ mod tests {
     }
 
     #[test]
+    fn html_in_templates_of_a_jinja_project_is_jinja_html() {
+        let registry = reg();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let detect = |rel: &str| registry.detect(&root.join(rel), None).as_str().to_owned();
+        for dir in ["web/app/templates/auth", "web/static", "other/templates", "site/templates"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        assert_eq!(detect("web/app/templates/index.html"), "html");
+        std::fs::write(root.join("web/pyproject.toml"), "[project]\ndependencies = [\"flask>=3\"]\n").unwrap();
+        assert!(registry.is_framework_marker(&root.join("web/pyproject.toml")));
+        assert_eq!(detect("web/app/templates/index.html"), "jinja-html");
+        assert_eq!(detect("web/app/templates/auth/login.HTM"), "jinja-html");
+        // Only HTML under `templates`, only below the project that declares the package.
+        assert_eq!(detect("web/static/index.html"), "html");
+        assert_eq!(detect("web/app/templates/mail.txt"), "plaintext");
+        assert_eq!(detect("other/templates/index.html"), "html");
+        // Django's wins, even with Jinja2 installed beside it.
+        std::fs::write(root.join("site/requirements.txt"), "django\njinja2\n").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "jinja-html");
+        std::fs::write(root.join("site/manage.py"), "").unwrap();
+        assert_eq!(detect("site/templates/index.html"), "django-html");
+    }
+
+    #[test]
     fn jinja_templates_are_html_only_by_inner_extension() {
         let reg = reg();
         let detect = |file: &str| reg.detect(Path::new(file), None).as_str().to_owned();

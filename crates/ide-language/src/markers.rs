@@ -59,8 +59,14 @@ pub fn arduino_sketch_root(project: &Path, path: &Path) -> Option<PathBuf> {
 /// `dir` contains `marker`: a relative path, a file name pattern with one
 /// `*` (`*.csproj`), or a TOML or JSON file name (no pattern) and a dotted table
 /// or JSON key it must contain (`pyproject.toml#tool.ruff`, `package.json#eslintConfig`,
-/// `package.json#devDependencies.tailwindcss`).
+/// `package.json#devDependencies.tailwindcss`), or a Python dependency file (a name or
+/// pattern) and the packages of which it must declare one (`requirements*.txt::flask,jinja2`).
 fn has_marker(dir: &Path, marker: &str) -> bool {
+    if let Some((file, packages)) = marker.split_once("::") {
+        return marker_files(dir, file).any(|file| {
+            std::fs::read_to_string(file).is_ok_and(|text| packages.split(',').any(|p| declares(&text, p)))
+        });
+    }
     if let Some((file, table)) = marker.split_once('#') {
         return if file.ends_with(".json") {
             has_json_key(&dir.join(file), table)
@@ -68,11 +74,33 @@ fn has_marker(dir: &Path, marker: &str) -> bool {
             has_toml_table(&dir.join(file), table)
         };
     }
+    marker_files(dir, marker).next().is_some()
+}
+
+/// The paths in `dir` that `marker` (a relative path or a pattern with one `*`) names.
+fn marker_files<'a>(dir: &Path, marker: &'a str) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
     let Some((prefix, suffix)) = marker.split_once('*') else {
-        return dir.join(marker).exists();
+        return Box::new(Some(dir.join(marker)).filter(|p| p.exists()).into_iter());
     };
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|e| matches_pattern(&e.file_name().to_string_lossy(), prefix, suffix))
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    Box::new(
+        entries.filter(move |e| matches_pattern(&e.file_name().to_string_lossy(), prefix, suffix)).map(|e| e.path()),
+    )
+}
+
+/// `package` (lower case, no separators) is declared in `text`: it starts a line
+/// (`Flask>=3`, Poetry's and Pipenv's `flask = "*"`) or a quoted requirement
+/// (`"flask[async]"`), and the name ends there (`flask-cors` is another package).
+// ponytail: a text match, so `keywords = ["flask"]` counts too; parse each format if that bites.
+fn declares(text: &str, package: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start().to_ascii_lowercase();
+        !line.starts_with('#')
+            && line.match_indices(package).any(|(at, _)| {
+                (at == 0 || line[..at].ends_with(['"', '\'']))
+                    && !line[at + package.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
     })
 }
 
@@ -130,7 +158,7 @@ fn json_key(file: &Path, key: &str, depth: usize) -> Option<serde_json::Value> {
 /// `path` is (or, after its creation or removal, was) a root marker of the
 /// directory above it.
 pub(crate) fn is_marker_path(path: &Path, marker: &str) -> bool {
-    let marker = marker.split_once('#').map_or(marker, |(file, _)| file);
+    let marker = marker.split_once("::").or_else(|| marker.split_once('#')).map_or(marker, |(file, _)| file);
     match marker.split_once('*') {
         None => path.ends_with(marker),
         Some((prefix, suffix)) => {
@@ -243,6 +271,50 @@ mod tests {
         assert!(!has_marker(&dir.join("app"), cmk));
         std::fs::write(dir.join("app/tsconfig.json"), r#"{ "extends": "./tsconfig.json" }"#).unwrap();
         assert!(!has_marker(&dir.join("app"), cmk), "a cycle ends");
+    }
+
+    #[test]
+    fn dependency_markers_need_a_declared_package() {
+        for declared in [
+            "flask",
+            "Flask==3.1.0",
+            "  flask>=3  # web",
+            "flask[async] ; python_version >= '3.10'",
+            "flask @ https://example.com/flask.whl",
+            "dependencies = [\"requests\", \"Flask>=3\"]",
+            "    'flask',",
+            "flask = \"^3.0\"",
+            "[options]\ninstall_requires =\n    flask\n",
+            "a\r\nflask\r\n",
+        ] {
+            assert!(declares(declared, "flask"), "{declared:?}");
+        }
+        for other in [
+            "",
+            "flask-cors==5",
+            "flask_login",
+            "flask.ext",
+            "flaskr",
+            "pytest-flask",
+            "# flask",
+            "    # \"flask\",",
+            "name = \"my-flask\"",
+            "-r flask.txt",
+            "description = \"A flask app\"",
+        ] {
+            assert!(!declares(other, "flask"), "{other:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let marker = "requirements*.txt::flask,jinja2";
+        assert!(!has_marker(dir, marker));
+        std::fs::write(dir.join("requirements.txt"), "requests\n").unwrap();
+        assert!(!has_marker(dir, marker));
+        std::fs::write(dir.join("requirements-dev.txt"), "Jinja2\n").unwrap();
+        assert!(has_marker(dir, marker));
+        assert!(is_marker_path(&dir.join("requirements-dev.txt"), marker));
+        assert!(is_marker_path(&dir.join("Pipfile"), "Pipfile::flask"));
+        assert!(!is_marker_path(&dir.join("setup.py"), marker));
     }
 
     #[test]

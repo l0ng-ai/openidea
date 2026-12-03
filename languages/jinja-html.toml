@@ -6,6 +6,19 @@ indent = { tab-size = 2, insert-spaces = true }
 ui-mode = "Jinja HTML"
 tree-sitter = "html"
 
+# Flask and other projects that render with Jinja2: the HTML files in a
+# `templates` folder. A Django project's stay Django templates.
+[[framework-files]]
+folder = "templates"
+extensions = ["html", "htm"]
+root-markers = [
+  "pyproject.toml::flask,quart,fastapi,starlette,jinja2",
+  "requirements*.txt::flask,quart,fastapi,starlette,jinja2",
+  "Pipfile::flask,quart,fastapi,starlette,jinja2",
+  "setup.cfg::flask,quart,fastapi,starlette,jinja2",
+  "setup.py::flask,quart,fastapi,starlette,jinja2",
+]
+
 # The markup between the template tags: completion and hover of tags and
 # attributes. No formatter: HTML formatters reflow template tags.
 [[language-servers]]
