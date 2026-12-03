@@ -52,7 +52,7 @@ test.beforeEach(async ({ workbench: page }) => {
     });
   });
   await page.getByRole("button", { name: "Agents", exact: true }).click();
-  await page.getByRole("button", { name: "New Agent Task", exact: true }).click();
+  await page.getByLabel("New Agent Task", { exact: true }).click();
   await expectVersion(page, "18.20.0");
 });
 
@@ -71,7 +71,7 @@ test("refreshes an upgraded agent's version on window focus without losing the d
 test("refreshes an upgraded agent's version when New Task is reopened", async ({ workbench: page }) => {
   await page.getByRole("button", { name: "Close Tab", exact: true }).click();
   await page.evaluate(() => window.dispatchEvent(new Event("test:agent-upgraded")));
-  await page.getByRole("button", { name: "New Agent Task", exact: true }).click();
+  await page.getByLabel("New Agent Task", { exact: true }).click();
   await expectVersion(page, "18.20.2");
 });
 

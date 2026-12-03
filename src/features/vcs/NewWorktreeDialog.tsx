@@ -247,7 +247,7 @@ function WorktreeForm({
     }
     void loadBranches().catch(() => undefined);
     onCreated?.(target);
-    if (openAfter) await openWorktree(target, true);
+    if (openAfter) await openWorktree(target);
   };
 
   const editInclude = async () => {

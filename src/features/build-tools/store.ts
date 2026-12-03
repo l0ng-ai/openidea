@@ -285,7 +285,10 @@ async function setLinked(root: string, poms: string[], linked: boolean) {
     } else if (extra.includes(pom)) extra = extra.filter((p) => p !== pom);
     else if (!unlinked.includes(pom)) unlinked = [...unlinked, pom];
   }
-  if (linked) setPomsSkipped(poms, false);
+  if (linked) {
+    setPomsSkipped(poms, false);
+    linkedByUser.add("maven");
+  }
   if (unlinked === unlinkedBefore && extra === linkedBefore) return;
   if (unlinked !== unlinkedBefore)
     await call(commands.settingsSet("project", UNLINKED_PROJECTS, JSON.stringify(unlinked)));
@@ -633,8 +636,10 @@ export async function linkGradleProjects() {
 async function linkGradleBuildFiles(root: string, paths: string[]) {
   const gen = generation;
   if (useProject.getState().project?.trusted === false) return;
+  const before = new Set(useBuild.getState().model?.gradle?.map((g) => g.dir));
   const model = await call(commands.gradleLinkProjects(paths));
   if (useProject.getState().project?.root !== root || gen !== generation) return;
+  for (const build of model.gradle ?? []) if (!before.has(build.dir)) linkedByUser.add(`gradle:${build.dir}`);
   const configs = await call(commands.runConfigs()).catch(() => useBuild.getState().configs);
   if (useProject.getState().project?.root === root && gen === generation)
     useBuild.setState((s) => ({
@@ -686,6 +691,9 @@ const TITLES: Record<BuildTool, string> = { maven: "Syncing Maven projects", gra
 
 /** Tools to sync again once their running sync ends: its options changed meanwhile. */
 const queuedSyncs = new Map<BuildTool, Set<string | null>>();
+
+/** Builds linked this session (`maven`, `gradle:<dir>`): their first sync starts like a root build's. */
+export const linkedByUser = new Set<string>();
 
 /** Syncs `tool` now, or right after the sync in progress (which used the previous options). */
 export function requestSync(tool: BuildTool, buildDir: string | null = null) {
@@ -797,6 +805,7 @@ export function resetBuild() {
   profileReload = undefined;
   profileRoots.clear();
   queuedSyncs.clear();
+  linkedByUser.clear();
   useAnalyzer.setState({ module: null });
   for (const tool of ["maven", "gradle"] as const) {
     cancelSync(tool);

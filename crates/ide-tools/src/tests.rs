@@ -1170,6 +1170,28 @@ fn rust_analyzer_prefers_rustup_and_installs_component() {
 
 #[cfg(unix)]
 #[test]
+fn rustup_checks_and_installs_the_component_for_the_projects_toolchain() {
+    let _guard = RUST_ANALYZER_INSTALL.lock();
+    let env = Env::new();
+    let project = env.sys.parent().unwrap().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
+    // Both act on the toolchain `rust-toolchain.toml` selects, so they must run in the project.
+    env.script(
+        &env.sys,
+        "rustup",
+        "test -f rust-toolchain.toml && test \"$*\" = 'component add rust-analyzer' && : > added",
+    );
+    env.script(&env.sys, "rust-analyzer", "test -f added && echo 'rust-analyzer 1.100.1'");
+    let tools = env.tools().with_work_dir(Some(project.clone()));
+    assert_eq!(tools.info("rust-analyzer", &langs()).unwrap().status, ToolStatus::Missing);
+    tools.install("rust-analyzer", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("rust-analyzer", &langs()).unwrap();
+    assert_eq!((info.status, info.version.as_deref()), (ToolStatus::Installed, Some("1.100.1")));
+}
+
+#[cfg(unix)]
+#[test]
 fn rust_analyzer_managed_copy_survives_rustup_becoming_available() {
     let _guard = RUST_ANALYZER_INSTALL.lock();
     let env = Env::new();

@@ -48,6 +48,8 @@ import {
   afterRemove,
   matchesQuery,
   sortAgents,
+  tauriCommands,
+  tauriRegistry,
   type CommandsBackend,
   type RegistryBackend,
 } from "./registry";
@@ -61,6 +63,10 @@ const launchEnv = (env: Record<string, string>) =>
 
 /** How often the page checks on installs it did not start. */
 const BACKGROUND_POLL_MS = 1500;
+
+/** Last-known snapshots for the real Tauri backends so reopening Coding Agents renders immediately. */
+let cachedProviders: AgentProvider[] | null = null;
+let cachedRegistry: AgentRegistry | null = null;
 
 /** An agent of the list: one this machine knows (`provider`), one of the registry, or both. */
 interface Agent {
@@ -167,9 +173,16 @@ export function AgentList({
   registry: RegistryBackend;
   onChanged?: () => void;
 }) {
-  const [providers, setProviders] = useState<AgentProvider[] | null>(null);
+  const [providers, setProviders] = useState<AgentProvider[] | null>(() => {
+    if (backend !== tauriCommands) return null;
+    if (cachedProviders) return cachedProviders;
+    const live = useAgents.getState().providers;
+    return live.length > 0 ? live : null;
+  });
   const [error, setError] = useState<string | null>(null);
-  const [registry, setRegistry] = useState<AgentRegistry | null>(null);
+  const [registry, setRegistry] = useState<AgentRegistry | null>(() =>
+    registryBackend === tauriRegistry ? cachedRegistry : null,
+  );
   const [registryError, setRegistryError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -183,7 +196,11 @@ export function AgentList({
   useEffect(() => {
     let live = true;
     backend.providers().then(
-      (list) => live && setProviders(list),
+      (list) => {
+        if (!live) return;
+        if (backend === tauriCommands) cachedProviders = list;
+        setProviders(list);
+      },
       (e: unknown) => live && setError(errorText(e)),
     );
     return () => {
@@ -195,7 +212,11 @@ export function AgentList({
     let live = true;
     registryBackend
       .list(request)
-      .then((r) => live && setRegistry(r))
+      .then((r) => {
+        if (!live) return;
+        if (registryBackend === tauriRegistry) cachedRegistry = r;
+        setRegistry(r);
+      })
       .catch((e: unknown) => live && !isCancelled(e) && setRegistryError(errorText(e)));
     return () => {
       live = false;
@@ -203,7 +224,9 @@ export function AgentList({
     };
   }, [registryBackend]);
   const refresh = useCallback(async () => {
-    setProviders(await backend.providers());
+    const list = await backend.providers();
+    if (backend === tauriCommands) cachedProviders = list;
+    setProviders(list);
   }, [backend]);
   const changed = useCallback(() => {
     void refresh().catch((e: unknown) => setError(errorText(e)));
@@ -245,11 +268,12 @@ export function AgentList({
 
   if (error)
     return (
-      <p className={styles.error} role="alert">
-        {error}
-      </p>
+      <div className={styles.pageError}>
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      </div>
     );
-  if (!providers) return <Spinner size={14} />;
 
   const setAgentError = (id: string, message: string | null) =>
     setErrors((all) => {
@@ -401,6 +425,11 @@ export function AgentList({
             aria-label={tx("Agents")}
             renderItem={(r) => <AgentItem agent={r as Agent} working={jobOf(r as Agent) != null} />}
           />
+        ) : !providers ? (
+          <div className={styles.loadingList}>
+            <Spinner size={12} />
+            <T>Loading…</T>
+          </div>
         ) : (
           query && (
             <p className={styles.empty}>

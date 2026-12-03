@@ -49,6 +49,7 @@ export const vscodeWindows: Record<string, string[]> = {
   "project.copyAbsolutePath": ["Alt+Shift+C"],
   "project.open": [],
   "project.openInRightSplit": ["Ctrl+Enter"],
+  "notebook.runCell": ["Ctrl+Enter"],
   // Editing extras, image viewer (keyWhen: image focused) and Markdown editor layouts
   "code.cyclicExpandWord": [],
   "code.cyclicExpandWordBackward": [],

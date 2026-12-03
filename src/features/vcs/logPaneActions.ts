@@ -6,7 +6,6 @@ import { create } from "zustand";
 import { gateByVcsKind } from "./vcsKind";
 import type { Branch, Commit } from "@/bindings";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
-import { relativePath } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
   deleteBranches,
@@ -24,6 +23,7 @@ import {
   changesArg,
   compareChangesWithLocal,
   getFromRevision,
+  historyFileChanges,
   openChangeSource,
   revertSelectedChanges,
   showChangesDiff,
@@ -32,7 +32,7 @@ import {
 } from "./logChanges";
 import { logOptions } from "./logOptions";
 import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
-import { commitKey, commitRepo } from "./multiRoot";
+import { commitKey } from "./multiRoot";
 import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
 import { copyLogChangesAsPatch, showCreatePatchForLogChanges } from "./patches";
 import { openRevisionFile } from "./revisionInput";
@@ -68,15 +68,7 @@ function showFocusedHistoryDiff() {
     return;
   }
 
-  const root = commitRepo(commit) ?? currentRepoRoot();
-  const targetPath = root ? relativePath(root, tab.target) : tab.target;
-  const historyPath = "historyPath" in commit && typeof commit.historyPath === "string" ? commit.historyPath : null;
-  const relevant = changes.all.filter(
-    (change) =>
-      change.path === targetPath ||
-      change.oldPath === targetPath ||
-      (historyPath !== null && (change.path === historyPath || change.oldPath === historyPath)),
-  );
+  const relevant = historyFileChanges(commit, tab.target, changes.all);
   if (relevant.length) void showChangesDiff(relevant, false, relevant);
 }
 
