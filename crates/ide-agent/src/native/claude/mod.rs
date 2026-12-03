@@ -982,7 +982,7 @@ impl Session {
     fn steer(&self, prompt: Value) -> Result<(), String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("now");
+        message["priority"] = json!("next");
         let mut st = self.st.lock();
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;

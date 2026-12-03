@@ -2,17 +2,41 @@
 //! `curl …` command into a request.
 
 use crate::PreparedRequest;
+use crate::body::BodyChunk;
 
-/// `req` as a cURL command line, one option per line (POSIX shell quoting).
+/// `req` as a cURL command line, one option per line (POSIX shell quoting). Binary files of the
+/// body are read by their path, relative to the request file.
 pub fn to_curl(req: &PreparedRequest) -> String {
     let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
     for (k, v) in &req.headers {
         parts.push(format!("-H {}", quote(&format!("{k}: {v}"))));
     }
-    if let Some(body) = &req.body {
-        parts.push(format!("--data-raw {}", quote(body)));
+    let mut input = None;
+    match req.body.as_ref().map(|b| (b.chunks(), b)) {
+        None => {}
+        Some(([BodyChunk::Binary { path, .. }], _)) => {
+            parts.push(format!("--data-binary {}", quote(&format!("@{path}"))));
+        }
+        Some(([] | [BodyChunk::Text(_)], body)) => parts.push(format!("--data-raw {}", quote(&body.display()))),
+        // cURL joins several data options with `&`, so a mixed body is piped in.
+        Some((chunks, _)) => {
+            input = Some(chunks.iter().map(piped).collect::<String>());
+            parts.push("--data-binary @-".to_owned());
+        }
     }
-    parts.join(" \\\n  ")
+    let curl = parts.join(" \\\n  ");
+    match input {
+        Some(input) => format!("{{ {input}}} | {curl}"),
+        None => curl,
+    }
+}
+
+/// The shell command writing `chunk` to stdout, with its `;`.
+fn piped(chunk: &BodyChunk) -> String {
+    match chunk {
+        BodyChunk::Text(text) => format!("printf %s {}; ", quote(text)),
+        BodyChunk::Binary { path, .. } => format!("cat {}; ", quote(path)),
+    }
 }
 
 /// `s` in single quotes, as POSIX shells read it.

@@ -93,17 +93,17 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
   it("builds a tree per test binary and module", () => {
     const r = results(cargoParser(), fixture);
-    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs", "tests/api.rs"]);
-    expect(leaf(r, "src/lib.rs", "tests", "adds")?.own).toBe("passed");
-    expect(leaf(r, "src/lib.rs", "tests", "slow")?.own).toBe("skipped");
-    expect(leaf(r, "tests/api.rs", "health")?.own).toBe("passed");
+    expect(r.roots.map((n) => n.name)).toEqual(["src/lib.rs (app)", "tests/api.rs (api)"]);
+    expect(leaf(r, "src/lib.rs (app)", "tests", "adds")?.own).toBe("passed");
+    expect(leaf(r, "src/lib.rs (app)", "tests", "slow")?.own).toBe("skipped");
+    expect(leaf(r, "tests/api.rs (api)", "health")?.own).toBe("passed");
     expect(nodeStatus(r.roots[0]!)).toBe("failed");
     expect(nodeStatus(r.roots[1]!)).toBe("passed");
   });
 
   it("captures failure output and panic location", () => {
     const r = results(cargoParser(), fixture);
-    const failed = leaf(r, "src/lib.rs", "tests", "subtracts")!;
+    const failed = leaf(r, "src/lib.rs (app)", "tests", "subtracts")!;
     expect(failed.own).toBe("failed");
     expect(failed.location).toEqual({ path: "src/lib.rs", line: 20, col: 9, resolve: "path" });
     expect(failed.output.join("\n")).toContain("left: 1");

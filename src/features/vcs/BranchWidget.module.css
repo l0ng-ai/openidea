@@ -1,7 +1,6 @@
 .widget {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 280px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -19,8 +18,9 @@
   flex: none;
   color: var(--fg-icon);
 }
-.chevron {
+.widgetChevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
 }
 .name {
