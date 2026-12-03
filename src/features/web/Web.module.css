@@ -45,7 +45,7 @@
 .confirmPath {
   padding: 6px 8px;
   border-radius: 4px;
-  background: var(--bg-input, var(--bg-surface));
+  background: var(--bg-input);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
   font-size: 12px;
