@@ -3,6 +3,7 @@
 //! and the arguments. The language server adds the call sites rope can't resolve without types.
 //! Nothing is written here: the answer is a workspace edit for the preview and undo.
 use crate::Host;
+use ide_core::TextEdit;
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, DocId, FileEdit, IdeError, IdeResult, IpcPath, Pos, WorkspaceEdit};
 use ide_lsp::types::{MethodSignature, ProblemSeverity, RefactoringProblem, ServerRefactored, SignatureParameter};
@@ -15,6 +16,10 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
 const HELPER: &str = include_str!("python_signature.py");
+/// Windows limits a command line to 32767 characters, so the helper arrives on stdin: its length
+/// on the first line, the script, then the request.
+const BOOTSTRAP: &str = "import sys; r = sys.stdin.buffer; \
+    exec(compile(r.read(int(r.readline())), 'python_signature.py', 'exec'))";
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// What the dialog sends back to accept the warnings of the first answer.
 const CONFIRMATION: &str = "python-signature";
@@ -33,6 +38,9 @@ struct Info {
     params: Vec<Row>,
     #[serde(rename = "returnType")]
     return_type: String,
+    file: PathBuf,
+    line: u32,
+    col: u32,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +56,8 @@ struct Row {
 #[derive(Deserialize)]
 struct Changed {
     files: BTreeMap<PathBuf, String>,
+    /// The text each file had when the new one was computed from it.
+    before: BTreeMap<PathBuf, String>,
     warnings: Vec<String>,
 }
 
@@ -88,7 +98,7 @@ async fn run(host: &Host, mut request: Value, cx: &Context, cancel: &Cancellatio
     request["overlay"] = json!(cx.overlay);
     let tools = ide_tools::Tools::new(&host.local_data_dir);
     let mut command = tools.rope_command()?;
-    command.arg("-c").arg(format!("import sys; exec(compile({HELPER:?}, 'python_signature.py', 'exec'))"));
+    command.arg("-c").arg(BOOTSTRAP);
     ide_core::process::prepare(&mut command);
     ide_core::process::own_group(&mut command);
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -97,7 +107,7 @@ async fn run(host: &Host, mut request: Value, cx: &Context, cancel: &Cancellatio
     let mut child = command.spawn().map_err(|e| IdeError::unavailable(format!("cannot start Python: {e}")))?;
     let pid = child.id();
     let mut stdin = child.stdin.take().expect("piped");
-    let payload = request.to_string();
+    let payload = format!("{}\n{HELPER}{request}", HELPER.len());
     tokio::spawn(async move {
         let _ = stdin.write_all(payload.as_bytes()).await;
     });
@@ -172,8 +182,12 @@ pub async fn change_signature(
     cancel: CancellationToken,
 ) -> IdeResult<ServerRefactored> {
     let (project, cx) = context(host, window, doc, pos)?;
-    // Calls a type-aware server resolves and rope can't (`def f(o: Base): o.run()`).
-    let sites = match project.lsp.references_streaming(doc, pos, false, true, false, cancel.clone(), None).await {
+    // Calls a type-aware server resolves and rope can't (`def f(o: Base): o.run()`). They are asked
+    // for at the function's own name: the caret may be on something else in its header.
+    let info: Info = serde_json::from_value(run(host, json!({ "op": "info" }), &cx, &cancel).await?)
+        .map_err(|e| IdeError::new(ErrorKind::Protocol, e.to_string()))?;
+    let at = if info.file == cx.file { Pos::new(info.line, info.col) } else { pos };
+    let sites = match project.lsp.references_streaming(doc, at, false, true, false, cancel.clone(), None).await {
         Ok(found) => found
             .locations
             .iter()
@@ -208,7 +222,7 @@ pub async fn change_signature(
     if !problems.is_empty() && confirmation.as_deref() != Some(CONFIRMATION) {
         return Ok(ServerRefactored { problems, edit: None, confirmation: Some(CONFIRMATION.into()) });
     }
-    let edit = to_edit(&project, changed.files)?;
+    let edit = to_edit(&project, changed.files, &changed.before)?;
     Ok(ServerRefactored { problems: Vec::new(), edit: Some(edit), confirmation: None })
 }
 
@@ -226,14 +240,65 @@ fn current_text(project: &crate::Project, path: &std::path::Path) -> IdeResult<S
         .replace("\r\n", "\n"))
 }
 
-fn to_edit(project: &crate::Project, files: BTreeMap<PathBuf, String>) -> IdeResult<WorkspaceEdit> {
+/// Editor text and the helper's compare without byte order mark and line ending differences.
+fn same_text(a: &str, b: &str) -> bool {
+    let plain = |t: &str| t.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    plain(a) == plain(b)
+}
+
+/// One edit per changed line when no line is added or removed, so the preview counts each changed
+/// call instead of one block of adjacent lines.
+fn line_edits(before: &str, after: &str) -> Vec<TextEdit> {
+    let (old, new): (Vec<_>, Vec<_>) = (before.split('\n').collect(), after.split('\n').collect());
+    if old.len() != new.len() {
+        return crate::formatter::diff_edits(&ide_text::Document::new(before), after);
+    }
+    let mut edits = Vec::new();
+    for (line, (a, b)) in old.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b) {
+        for mut edit in crate::formatter::diff_edits(&ide_text::Document::new(a), b) {
+            edit.range.start.line = line as u32;
+            edit.range.end.line = line as u32;
+            edits.push(edit);
+        }
+    }
+    edits
+}
+
+fn to_edit(
+    project: &crate::Project,
+    files: BTreeMap<PathBuf, String>,
+    computed_from: &BTreeMap<PathBuf, String>,
+) -> IdeResult<WorkspaceEdit> {
     let mut edit = WorkspaceEdit::default();
     for (path, after) in files {
         let before = current_text(project, &path)?;
-        let edits = crate::formatter::diff_edits(&ide_text::Document::new(&before), &after);
+        if computed_from.get(&path).is_some_and(|seen| !same_text(seen, &before)) {
+            return Err(IdeError::invalid(format!(
+                "{} changed while the refactoring was being computed; run it again",
+                path.display()
+            )));
+        }
+        let edits = line_edits(&before, &after);
         if !edits.is_empty() {
             edit.files.push(FileEdit::Edit { path: IpcPath(path), edits, version: None });
         }
     }
     Ok(edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_changed_lines_stay_separate_edits() {
+        let edits = line_edits("f(1, 2)\nf(3, 4)\n", "f(2, 1)\nf(4, 3)\n");
+        assert_eq!(edits.iter().map(|e| e.range.start.line).collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn a_text_changed_meanwhile_is_told_apart_from_line_endings() {
+        assert!(same_text("\u{feff}a\r\n", "a\n"));
+        assert!(!same_text("a\n", "b\n"));
+    }
 }

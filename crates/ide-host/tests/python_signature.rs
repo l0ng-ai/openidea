@@ -48,6 +48,8 @@ impl Project {
     fn run(&self, request: Value) -> Value {
         let mut child = Command::new(python())
             .arg(HELPER)
+            // what a Windows console would decode stdin with
+            .env("PYTHONIOENCODING", "cp1252")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -341,11 +343,12 @@ fn variadic_parameters_move_with_their_arguments() {
 #[test]
 #[ignore = "needs rope"]
 fn dropping_args_drops_the_extra_positional_arguments() {
-    check(
+    let warnings = check(
         &[("m.py", "def f(a, *args):\n    pass\n\n\nf(1, 2, 3)\n")],
         change("m.py", "def f(", "f(", "f", vec![("a", "", 0)]),
         &[("m.py", "def f(a):\n    pass\n\n\nf(1)\n")],
     );
+    assert!(warnings[0].contains("removed '*' parameter"), "{warnings:?}");
 }
 
 #[test]
@@ -671,4 +674,138 @@ fn unchanged_signatures_change_nothing() {
 fn a_function_defined_in_a_file_with_a_syntax_error_is_refused_with_the_reason() {
     let e = refused(&[("m.py", "def f(a:\n    pass\n")], change("m.py", "def f(", "f(", "f", vec![("a", "", 0)]));
     assert!(!e.is_empty());
+}
+
+const AB: &str = "def f(a, b):\n    return a\n\n\n";
+
+fn swap() -> Vec<Row> {
+    vec![("b", "", 1), ("a", "", 0)]
+}
+
+/// `AB` plus `calls` becomes the new header plus `after`.
+#[track_caller]
+fn check_calls(calls: &str, rows: Vec<Row>, header: &str, after: &str) -> Vec<String> {
+    let before = format!("{AB}{calls}\n");
+    let want = format!("def f({header}):\n    return a\n\n\n{after}\n");
+    check(&[("m.py", &before)], change("m.py", "def f(", "f(", "f", rows), &[("m.py", &want)])
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn nested_calls_are_rewritten_inside_out() {
+    check_calls("f(f(1, 2), 3)", swap(), "b, a", "f(3, f(2, 1))");
+    check_calls("f(f(1, 22), 3)", vec![("a", "", 0)], "a", "f(f(1))");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn parentheses_around_arguments_and_defaults_stay_with_them() {
+    check_calls("f((x), (y))", swap(), "b, a", "f((y), (x))");
+    check_calls("f((p + q), c)", swap(), "b, a", "f(c, (p + q))");
+    check(
+        &[("m.py", "def f(a, b=(1+2)):\n    pass\n")],
+        change("m.py", "def f(", "f(", "f", vec![("a", "", 0), ("b", "(1+2)", 1), ("c", "3", -1)]),
+        &[("m.py", "def f(a, b=(1+2), c=3):\n    pass\n")],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn removing_every_argument_removes_the_trailing_comma() {
+    check_calls("f(1, 2,)", vec![], "", "f()");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn references_of_something_else_are_not_rewritten() {
+    // the caret on `fn`: a server reports the references of the parameter, not of `apply`
+    let mut c = change("m.py", "def apply(fn", "fn", "apply", vec![("x", "", 1), ("fn", "", 0)]);
+    c.sites = vec![("m.py", "return fn(x)", "fn")];
+    check(
+        &[("m.py", "def apply(fn, x):\n    return fn(x)\n\n\napply(print, 1)\n")],
+        c,
+        &[("m.py", "def apply(x, fn):\n    return fn(x)\n\n\napply(1, print)\n")],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn renaming_the_function_renames_the_calls_only_a_server_finds() {
+    let text = "class B:\n    def run(self):\n        pass\n\n\nclass C(B):\n    def go(self):\n        super().run()\n\n\ndef g(o: B):\n    o.run()\n";
+    let mut c = change("m.py", "def run", "run", "walk", vec![("self", "", 0)]);
+    c.sites = vec![("m.py", "super().run()", "run"), ("m.py", "    o.run()", "run")];
+    check(&[("m.py", text)], c, &[("m.py", &text.replace("run", "walk"))]);
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn overrides_keep_their_defaults_and_follow_parameter_renames() {
+    let text = "class B:\n    def m(self, a, b=1):\n        return a\n\n\nclass C(B):\n    def m(self, a, b=2):\n        return a\n\n\nC().m(a=0)\n";
+    check(
+        &[("m.py", text)],
+        change("m.py", "def m(self, a, b=1", "m", "m", vec![("self", "", 0), ("y", "", 1), ("b", "1", 2)]),
+        &[("m.py", &text.replace("a, b=", "y, b=").replace("return a", "return y").replace("a=0", "y=0"))],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn star_parameters_are_renamed_by_their_names() {
+    check(
+        &[("m.py", "def f(*args, **kw):\n    return args, kw\n")],
+        change("m.py", "def f(", "f(", "f", vec![("*xs", "", 0), ("**opts", "", 1)]),
+        &[("m.py", "def f(*xs, **opts):\n    return xs, opts\n")],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn a_changed_parameter_kind_never_loses_arguments_silently() {
+    let warnings = check(
+        &[("m.py", "def f(*args):\n    pass\n\n\nf(1, 2)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("args", "", 0)]),
+        &[("m.py", "def f(args):\n    pass\n\n\nf(1, 2)\n")],
+    );
+    assert!(warnings[0].contains("after its kind changes"), "{warnings:?}");
+    let warnings = check_calls("f(1, 2)", vec![("a", "", 0), ("*b", "", 1)], "a, *b", "f(1, 2)");
+    assert!(warnings[0].contains("after its kind changes"), "{warnings:?}");
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn rows_that_would_not_parse_are_refused_or_cleaned() {
+    let files = [("m.py", "def f(a, b=1):\n    pass\n")];
+    let at = |rows| change("m.py", "def f(", "f(", "f", rows);
+    for default in ["1, 3", "1 # x", "x=1", "*y"] {
+        let why = refused(&files, at(vec![("a", "", 0), ("b", default, 1)]));
+        assert!(why.contains("not a valid expression"), "{default}: {why}");
+    }
+    let why = refused(&files, at(vec![("a", "", 0), ("*", "", -1), ("/", "", -1), ("b", "1", 1)]));
+    assert!(why.contains("'/' must come before '*'"), "{why}");
+    // the dialog hides the default of a star row, so the old one is dropped
+    check(&files, at(vec![("a", "", 0), ("*b", "1", 1)]), &[("m.py", "def f(a, *b):\n    pass\n")]);
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn keyword_only_parameters_without_positional_ones_can_change() {
+    check(
+        &[("m.py", "def f(*, a, b):\n    pass\n\n\nf(a=1, b=2)\n")],
+        change("m.py", "def f(", "f(", "f", vec![("*", "", 0), ("b", "", 2), ("a", "", 1)]),
+        &[("m.py", "def f(*, b, a):\n    pass\n\n\nf(b=2, a=1)\n")],
+    );
+}
+
+#[test]
+#[ignore = "needs rope"]
+fn calls_through_type_self_and_stored_methods_are_not_misaligned() {
+    let text = "class C:\n    def run(self, a, b):\n        pass\n\n    def go(self):\n        type(self).run(self, 1, 2)\n\n\nm = C().run\nm(1, 2)\n";
+    let mut c = change("m.py", "def run", "run", "run", vec![("self", "", 0), ("b", "", 2), ("a", "", 1)]);
+    c.sites = vec![("m.py", "type(self).run(", "run("), ("m.py", "m(1, 2)", "m(")];
+    let warnings = check(
+        &[("m.py", text)],
+        c,
+        &[("m.py", &text.replace("self, a, b", "self, b, a").replace("self, 1, 2", "self, 2, 1"))],
+    );
+    assert!(warnings.iter().any(|w| w.contains("used as a value")), "{warnings:?}");
 }

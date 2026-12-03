@@ -12,12 +12,14 @@ rewriting drops annotations, keyword-only markers and positional arguments after
 
 import ast
 import bisect
+import io
 import json
 import keyword
 import re
 import sys
+import tokenize
 
-from rope.base import libutils, pyobjects
+from rope.base import evaluate, libutils, pyobjects
 from rope.base.change import ChangeContents
 from rope.base.exceptions import RopeError
 from rope.base.project import Project
@@ -79,6 +81,18 @@ class Src:
             units += 2 if ord(ch) > 0xFFFF else 1
         return self.starts[line] + len(text.rstrip("\r\n"))
 
+    def wrap(self, start, end, lo, hi):
+        """Widens an expression's span over the parentheses around it, which `ast` leaves out."""
+        while True:
+            i, j = start - 1, end
+            while i >= lo and self.text[i] in " \t\r\n\\":
+                i -= 1
+            while j < hi and self.text[j] in " \t\r\n\\":
+                j += 1
+            if not (i >= lo and j < hi and self.text[i] == "(" and self.text[j] == ")"):
+                return start, end
+            start, end = i, j + 1
+
     def line_of(self, offset):
         return bisect.bisect_right(self.starts, offset)
 
@@ -112,15 +126,16 @@ class Def:
 
         def add(arg, default, kind, stars=""):
             start, end = src.span(arg)
+            name_end, size = start + len(arg.arg), len(src.text)
+            annotation = value = ""
+            if arg.annotation is not None:
+                a_start, a_end = src.wrap(*src.span(arg.annotation), name_end, size)
+                annotation, end = src.text[a_start:a_end], max(end, a_end)
             if default is not None:
-                end = max(end, src.span(default)[1])
+                d_start, d_end = src.wrap(*src.span(default), name_end, size)
+                value, end = src.text[d_start:d_end], max(end, d_end)
             text = stars + src.text[start:end]
-            row = Row(
-                len(self.rows), stars + arg.arg, kind, text,
-                src.text[slice(*src.span(default))] if default is not None else "",
-                src.text[slice(*src.span(arg.annotation))] if arg.annotation is not None else "",
-                (start - len(stars), end),
-            )
+            row = Row(len(self.rows), stars + arg.arg, kind, text, value, annotation, (start - len(stars), end))
             self.rows.append(row)
 
         for i, (arg, default) in enumerate(zip(positional, defaults)):
@@ -158,8 +173,9 @@ class Def:
         names = {n.split(".")[-1] for n in self.decorators()}
         return "static" if "staticmethod" in names else "class" if "classmethod" in names else "method"
 
-    def region(self):
-        """The text range between the parentheses, without the outer blanks and a trailing comma."""
+    def region(self, whole=False):
+        """The text range between the parentheses, without the outer blanks and a trailing comma
+        unless `whole`."""
         text = self.src.text
         i = self.name_offset + len(self.node.name)
         while text[i] != "(":  # PEP 695 `def f[T](…)`
@@ -184,6 +200,8 @@ class Def:
         inner = text[open_at + 1 : scan]
         if "#" in inner:
             raise Refused("The parameter list contains comments; edit it by hand")
+        if whole:
+            return open_at + 1, scan
         end = scan
         while end > open_at + 1 and text[end - 1] in " \t\r\n\\":
             end -= 1
@@ -225,6 +243,21 @@ def classify(rows):
     return kinds
 
 
+def is_expression(text):
+    """One expression that can stand as a default: no top-level comma, comment or assignment."""
+    try:
+        call = ast.parse(f"_({text}\n)", mode="eval").body
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+        ast.parse(f"def _(_={text}\n): pass")
+    except (SyntaxError, tokenize.TokenError):
+        return False
+    return (
+        isinstance(call, ast.Call) and len(call.args) == 1 and not call.keywords
+        and not isinstance(call.args[0], ast.Starred)
+        and not any(t.type == tokenize.COMMENT for t in tokens)
+    )
+
+
 def validate(rows, old, method_kind):
     names = set()
     kinds = classify(rows)
@@ -237,6 +270,8 @@ def validate(rows, old, method_kind):
         n = r["name"]
         if n in ("/", "*"):
             continue
+        if n.startswith("*"):
+            r["defaultValue"] = ""  # the dialog has no default field for these rows
         base = n.lstrip("*")
         if len(n) - len(base) > 2 or not base.isidentifier() or keyword.iskeyword(base):
             raise Refused(f"'{n}' is not a valid parameter name")
@@ -245,8 +280,11 @@ def validate(rows, old, method_kind):
         names.add(base)
         if n.startswith("**") and i != len(rows) - 1:
             raise Refused("'**' parameter must be last")
-    if rows and rows[0]["name"] in ("/", "*"):
-        raise Refused(f"'{rows[0]['name']}' needs a parameter before it" if rows[0]["name"] == "/" else "Keyword-only marker '*' cannot come first without parameters after it")
+    if rows and rows[0]["name"] == "/":
+        raise Refused("'/' needs a parameter before it")
+    slash = next((i for i, r in enumerate(rows) if r["name"] == "/"), None)
+    if slash is not None and any(r["name"].startswith("*") for r in rows[:slash]):
+        raise Refused("'/' must come before '*'")
     for i, r in enumerate(rows):
         if r["name"] == "*" and not any(k == "kwonly" for k in kinds[i:]):
             raise Refused("'*' needs a keyword-only parameter after it")
@@ -262,9 +300,7 @@ def validate(rows, old, method_kind):
         if r["originalIndex"] < 0 and not r["defaultValue"].strip() and k in ("posonly", "normal", "kwonly"):
             raise Refused("Default value is not specified for a new parameter")
         if r["defaultValue"].strip():
-            try:
-                ast.parse(r["defaultValue"].strip(), mode="eval")
-            except SyntaxError:
+            if not is_expression(r["defaultValue"].strip()):
                 raise Refused(f"Default value of '{r['name']}' is not a valid expression")
     implicit = 0 if method_kind in ("function", "static") else 1
     for i in range(implicit):
@@ -290,8 +326,8 @@ def param_text(row, old_row):
 
 
 def definition_edit(d, rows):
-    start, end = d.region()
     items = [param_text(r, d.rows[r["originalIndex"]] if r["originalIndex"] >= 0 else None) for r in rows]
+    start, end = d.region(whole=not items)
     return start, end, join_items(d.src, start, end, items)
 
 
@@ -303,8 +339,28 @@ class Arg:
         self.value, self.raw, self.keyword = value, raw, keyword
 
 
-def read_call(call, src, implicit, d):
-    """Binds the arguments of `call` to the parameters of `d` (post-rename names)."""
+def call_parts(src, call):
+    """The range between a call's parentheses and the span of every argument in it, wrapping
+    parentheses included: (lo, hi, positional spans, [(keyword span, value span)])."""
+    i = src.span(call.func)[1]
+    while src.text[i] != "(":
+        if src.text[i] == "#":
+            i = src.text.index("\n", i)
+        i += 1
+    lo, hi = i + 1, src.span(call)[1] - 1
+    positional = [src.wrap(*src.span(a), lo, hi) for a in call.args]
+    keywords = []
+    for k in call.keywords:
+        start, end = src.span(k)
+        after = src.text.index("=", start) + 1 if k.arg else start
+        value = src.wrap(*src.span(k.value), after, hi)
+        keywords.append(((start, max(end, value[1])), value))
+    return lo, hi, positional, keywords
+
+
+def read_call(call, src, parts, render, implicit, d):
+    """Binds the arguments of `call` to the parameters of `d` (post-rename names). `render` gives
+    a span's text with the calls inside it already rewritten."""
     if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
         raise Skip("uses * or ** unpacking")
     if len(call.args) == 1 and not call.keywords and isinstance(call.args[0], ast.GeneratorExp):
@@ -315,17 +371,18 @@ def read_call(call, src, implicit, d):
     named = {r.base(): r for r in d.rows if r.kind in ("normal", "kwonly")}
     has_varargs = any(r.kind == "vararg" for r in d.rows)
     has_kwargs = any(r.kind == "kwarg" for r in d.rows)
+    _, _, spans, keyword_spans = parts
     bound, extras, kwextra = {}, [], []
-    for i, a in enumerate(call.args):
-        arg = Arg(src.text[slice(*src.span(a))], None)
+    for i, span in enumerate(spans):
+        arg = Arg(render(*span), None)
         if i < len(positional):
             bound[positional[i].index] = arg
         elif has_varargs:
             extras.append(arg)
         else:
             raise Skip("passes too many arguments")
-    for k in call.keywords:
-        arg = Arg(src.text[slice(*src.span(k.value))], src.text[slice(*src.span(k))], k.arg)
+    for k, (whole, value) in zip(call.keywords, keyword_spans):
+        arg = Arg(render(*value), render(*whole), k.arg)
         row = named.get(k.arg)
         if row is not None:
             if row.index in bound:
@@ -335,13 +392,24 @@ def read_call(call, src, implicit, d):
             kwextra.append(arg)
         else:
             raise Skip(f"passes an unknown keyword '{k.arg}'")
-    items = [src.text[slice(*src.span(a))] for a in call.args]
-    items += [src.text[slice(*src.span(k))] for k in call.keywords]
+    items = [render(*span) for span in spans] + [render(*whole) for whole, _ in keyword_spans]
     return bound, extras, kwextra, items
 
 
 def keyword_item(name, arg):
     return arg.raw if arg.raw is not None and arg.keyword == name else f"{name}={arg.value}"
+
+
+def check_kinds(rows, kinds, old_rows, bound, extras, kwextra):
+    """Refuses a call whose values a kept parameter can't take any more because its kind changed."""
+    now = {r["originalIndex"]: k for r, k in zip(rows, kinds) if r["originalIndex"] >= 0}
+    lost = [old_rows[i].name for i in bound if now.get(i) in ("vararg", "kwarg")]
+    for kind, values in (("vararg", extras), ("kwarg", kwextra)):
+        old = next((r for r in old_rows if r.kind == kind), None)
+        if values and old is not None and old.index in now and now[old.index] != kind:
+            lost.append(old.name)
+    if lost:
+        raise Skip(f"passes values that '{lost[0].lstrip('*')}' can't take after its kind changes")
 
 
 def emit_call(rows, kinds, implicit, bound, extras, kwextra):
@@ -386,6 +454,89 @@ def emit_call(rows, kinds, implicit, bound, extras, kwextra):
 
 
 # ---------------------------------------------------------------- project
+
+
+def override_rows(rows, base, own):
+    """The new rows for an override: a default the dialog didn't change stays the override's own."""
+    out = []
+    for r in rows:
+        i = r["originalIndex"]
+        if i >= 0 and r["defaultValue"].strip() == base.rows[i].default.strip():
+            r = dict(r, defaultValue=own.rows[i].default)
+        out.append(r)
+    return out
+
+
+def shape(d):
+    return [(r.kind, r.name) for r in d.rows]
+
+
+def splice(text, lo, hi, found):
+    """`text[lo:hi]` with the edits inside it applied; one inside another edit is already part of it."""
+    out, pos = [], lo
+    for start, end, new in sorted(found, key=lambda e: (e[0], -e[1])):
+        if start < pos or end > hi:
+            continue
+        out += [text[pos:start], new]
+        pos = end
+    return "".join(out) + text[pos:hi]
+
+
+def calls_of(tree):
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+
+
+def value_uses(src, tree):
+    """End offsets of names and attributes that are read but not called."""
+    called = {id(c.func) for c in calls_of(tree)}
+    return {
+        src.span(n)[1] for n in ast.walk(tree)
+        if isinstance(n, (ast.Name, ast.Attribute)) and isinstance(n.ctx, ast.Load) and id(n) not in called
+    }
+
+
+def passes_class(func):
+    """`type(self).m(self)` and `self.__class__.m(self)` call through the class."""
+    value = func.value if isinstance(func, ast.Attribute) else None
+    if isinstance(value, ast.Call):
+        return isinstance(value.func, ast.Name) and value.func.id == "type"
+    return isinstance(value, ast.Attribute) and value.attr == "__class__"
+
+
+def read_sites(project, req, names, ctor):
+    """The references a type-aware server reported, read before anything is renamed. Only those
+    naming the function (or its class, or an import alias of either) count. Calls are kept by their
+    position among the file's calls, which renames don't move."""
+    calls, values = {}, []
+    grouped = {}
+    for site in req.get("sites", []):
+        grouped.setdefault(site["path"], []).append(site)
+    for path, found in grouped.items():
+        src = Src(to_resource(project, path).read())
+        try:
+            tree = ast.parse(src.text)
+        except SyntaxError:
+            continue
+        aliases = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for a in node.names:
+                    if a.asname and a.name.split(".")[-1] in names:
+                        aliases[a.asname] = a.name.split(".")[-1]
+        by_end = {src.span(c.func)[1]: i for i, c in enumerate(calls_of(tree))}
+        uses = value_uses(src, tree)
+        for site in found:
+            begin = src.pos(site["line"], site["col"])
+            end = begin + site["len"]
+            word = src.text[begin:end]
+            target = aliases.get(word, word)
+            if target not in names:
+                continue
+            if end in by_end:
+                calls.setdefault(path, {})[by_end[end]] = target == ctor
+            elif end in uses and target != ctor:
+                values.append((path, src.line_of(begin)))
+    return calls, values
 
 
 def open_project(root):
@@ -491,7 +642,8 @@ def info(req):
             "decorators": decorators,
             "implicit": 0 if kind in ("function", "static") else 1,
             "file": res.real_path,
-            "offset": d.name_offset,
+            "line": d.src.line_of(d.name_offset) - 1,
+            "col": len(d.src.text[d.src.starts[d.src.line_of(d.name_offset) - 1] : d.name_offset].encode("utf-16-le")) // 2,
         }
     finally:
         project.close()
@@ -539,47 +691,65 @@ def change(req):
         for n in d.decorators():
             if n.split(".")[-1] not in TRANSPARENT:
                 warnings.append(f"'{old_name}' is decorated with @{n}: calls through the decorator may not match the new signature.")
-        original = {}
-        renamed = [(r["originalIndex"], r["name"]) for r in rows if r["originalIndex"] >= 0 and r["name"] != d.rows[r["originalIndex"]].name]
-        olds = {d.rows[i].name for i in range(len(d.rows))}
+        renamed = [
+            (r["originalIndex"], r["name"].lstrip("*"))
+            for r in rows
+            if r["originalIndex"] >= 0 and r["name"] not in ("/", "*")
+            and r["name"].lstrip("*") != d.rows[r["originalIndex"]].base()
+        ]
+        olds = {r.base() for r in d.rows if r.kind != "marker"}
         in_body = used | {a.arg for stmt in d.node.body for a in ast.walk(stmt) if isinstance(a, ast.arg)}
         for i, name in renamed:
-            if name in in_body and name not in olds:
-                warnings.append(f"'{name}' is already used in the body of '{old_name}': the renamed parameter '{d.rows[i].name}' will share it.")
-        for i, name in renamed:
-            if name in olds - {d.rows[i].name}:
-                raise Refused(f"Cannot rename '{d.rows[i].name}' to '{name}': another parameter has that name")
-        # the files as the editor has them, for restoring line endings at the end
-        before = {}
-        for resource in project.get_python_files():
-            before[resource.real_path] = None
+            if name in olds - {d.rows[i].base()}:
+                raise Refused(f"Cannot rename '{d.rows[i].base()}' to '{name}': another parameter has that name")
+            if name in in_body:
+                warnings.append(f"'{name}' is already used in the body of '{old_name}': the renamed parameter '{d.rows[i].base()}' will share it.")
+
+        ctor = cs.others[0] if cs.others else None
+        names = {old_name, ctor} - {None}
+        site_calls, site_values = read_sites(project, req, names, ctor)
+        # the function and, for a method, the overrides that take the same parameters
+        targets = [(path, def_line)]
+        if hierarchy and renamed and cs.is_method():
+            finder = occurrences.create_finder(project, cs.name, cs.pyname, instance=cs.primary, in_hierarchy=True)
+            for resource in project.get_python_files():
+                if old_name not in resource.read():
+                    continue
+                try:
+                    file_defs, _ = defs_by_name_offset(Src(resource.read()))
+                except SyntaxError:
+                    continue
+                for occ in finder.find_occurrences(resource):
+                    entry = file_defs.get(occ.get_word_range()[0]) if occ.is_defined() else None
+                    key = entry and (resource.real_path, entry[1].lineno)
+                    if entry and key not in targets and shape(entry[0]) == shape(d):
+                        targets.append(key)
         project.close()
 
-        if new_name != old_name or renamed:
-            steps = []
-            if new_name != old_name:
-                steps.append(("function", None))
-            for i, name in renamed:
-                steps.append(("param", (i, name)))
-            for step, arg in steps:
-                project = open_project(req["root"])
-                try:
-                    r = to_resource(project, path)
-                    text = r.read()
-                    src = Src(text)
-                    defs, _ = defs_by_name_offset(src)
-                    target = next(v for v in defs.values() if v[0].node.lineno == def_line)[0]
-                    if step == "function":
-                        rename = Rename(project, r, target.name_offset)
-                        apply_changes(rename.get_changes(new_name, in_hierarchy=hierarchy, docs=True))
-                    else:
-                        i, name = arg
-                        row = target.rows[i]
-                        offset = row.span[0] + (len(row.name) - len(row.base()))
-                        rename = Rename(project, r, offset)
-                        apply_changes(rename.get_changes(name, in_hierarchy=False, docs=False))
-                finally:
-                    project.close()
+        def find_def(project, file, line):
+            r = to_resource(project, file)
+            defs, _ = defs_by_name_offset(Src(r.read()))
+            return r, next(v for v in defs.values() if v[0].node.lineno == line)[0]
+
+        steps = [(path, def_line, None)] if new_name != old_name else []
+        steps += [(file, line, one) for file, line in targets for one in renamed]
+        for file, line, step in steps:
+            project = open_project(req["root"])
+            try:
+                r, target = find_def(project, file, line)
+                if step is None:
+                    rename = Rename(project, r, target.name_offset)
+                    apply_changes(rename.get_changes(new_name, in_hierarchy=hierarchy, docs=True))
+                else:
+                    i, name = step
+                    row = target.rows[i]
+                    if row.base() == name:
+                        continue
+                    offset = row.span[0] + (len(row.name) - len(row.base()))
+                    rename = Rename(project, r, offset)
+                    apply_changes(rename.get_changes(name, in_hierarchy=False, docs=False))
+            finally:
+                project.close()
 
         project = open_project(req["root"])
         try:
@@ -600,42 +770,36 @@ def change(req):
             if cs.others:
                 finders.append((occurrences.create_finder(project, cs.others[0], cs.others[1], only_calls=True), True))
             implicit_default = 0 if kind in ("function", "static") else 1
-            sites = {}
-            for site in req.get("sites", []):
-                sites.setdefault(site["path"], []).append(site)
-            done = set()
-            same_shape = [(r.kind, r.name) for r in target.rows]
+            same_shape = shape(target)
+            # appending parameters leaves a call through a stored reference valid; anything else may not
+            reshaped = [(r["originalIndex"], k) for r, k in zip(rows, kinds)][: len(target.rows)] != [
+                (r.index, r.kind) for r in target.rows
+            ]
+
+            def used_as_value(file, line):
+                if reshaped:
+                    message = f"{rel(req, file)}:{line}: '{new_name}' is used as a value; calls through it were not updated."
+                    if message not in warnings:
+                        warnings.append(message)
+
+            for file, line in site_values:
+                used_as_value(file, line)
             for resource in project.get_python_files():
                 text = resource.read()
-                if not any(w in text for w in (cs.name, cs.others[0] if cs.others else cs.name)) and resource.real_path not in sites:
+                words = (cs.name, ctor or cs.name, old_name)
+                if not any(w in text for w in words) and resource.real_path not in site_calls:
                     continue
                 s = Src(text)
                 try:
                     tree = ast.parse(text)
                 except SyntaxError:
                     continue
-                calls = {}
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Call):
-                        calls[s.span(node.func)[1]] = node
+                every = calls_of(tree)
+                calls = {s.span(node.func)[1]: node for node in every}
+                uses = value_uses(s, tree)
                 file_defs, _ = defs_by_name_offset(s)
-                def rewrite(node, is_ctor, receiver_is_class):
-                    where = f"{rel(req, resource.real_path)}:{node.lineno}"
-                    try:
-                        implicit = implicit_default
-                        if kind == "method" and not is_ctor and (isinstance(node.func, ast.Name) or receiver_is_class):
-                            implicit = 0
-                        bound, extras, kwextra, old_items = read_call(node, s, implicit, target)
-                        items = emit_call(rows, kinds, implicit, bound, extras, kwextra)
-                        if items == old_items:
-                            return
-                        spans = [s.span(a) for a in node.args] + [s.span(k) for k in node.keywords]
-                        cs_, ce_ = min(x[0] for x in spans), max(x[1] for x in spans)
-                        if "#" in s.text[cs_:ce_]:
-                            raise Skip("has comments between its arguments")
-                        add(resource.real_path, cs_, ce_, join_items(s, cs_, ce_, items))
-                    except Skip as why:
-                        warnings.append(f"{where}: the call {why} and was not updated.")
+                found_calls = {}  # end of the callee -> (node, is_ctor, receiver_is_class)
+                definitions = []
 
                 for f, is_ctor in finders:
                     for occ in f.find_occurrences(resource):
@@ -645,61 +809,102 @@ def change(req):
                             if entry is None:
                                 continue
                             od = entry[0]
-                            if [(x.kind, x.name) for x in od.rows] != same_shape:
-                                if not (resource.real_path == path and od.node.lineno == target.node.lineno):
-                                    warnings.append(f"{rel(req, resource.real_path)}:{od.node.lineno}: the override has a different parameter list and was not updated.")
-                                    continue
-                            es, ee, et = definition_edit(od, rows)
+                            own = resource.real_path == path and od.node.lineno == target.node.lineno
+                            if not own and shape(od) != same_shape:
+                                warnings.append(f"{rel(req, resource.real_path)}:{od.node.lineno}: the override has a different parameter list and was not updated.")
+                                continue
+                            es, ee, et = definition_edit(od, rows if own else override_rows(rows, target, od))
                             if et != s.text[es:ee]:
-                                add(resource.real_path, es, ee, et)
+                                definitions.append((es, ee, et))
                         elif occ.is_called():
                             node = calls.get(end)
                             if node is None:
                                 continue
-                            done.add((resource.real_path, end))
                             primary, _ = occ.get_primary_and_pyname()
-                            rewrite(node, is_ctor, primary is not None and isinstance(primary.get_object(), pyobjects.PyClass))
-                for site in sites.get(resource.real_path, []):
-                    begin = s.pos(site["line"], site["col"])
-                    end = begin + site["len"]
-                    is_ctor_site = bool(cs.others) and s.text[begin:end] == cs.others[0]
-                    node = calls.get(end)
-                    if node is None or (resource.real_path, end) in done:
-                        continue
-                    done.add((resource.real_path, end))
-                    recv_is_class = False
+                            is_class = primary is not None and isinstance(primary.get_object(), pyobjects.PyClass)
+                            found_calls.setdefault(end, (node, is_ctor, is_class))
+                        elif not is_ctor and end in uses:
+                            used_as_value(resource.real_path, s.line_of(start))
+                for index, is_ctor in site_calls.get(resource.real_path, {}).items():
+                    node = every[index]
+                    end = s.span(node.func)[1]
+                    is_class = False
                     if isinstance(node.func, ast.Attribute):
                         try:
-                            from rope.base import evaluate
                             py = evaluate.eval_location(project.get_pymodule(resource), s.span(node.func.value)[1] - 1)
-                            recv_is_class = py is not None and isinstance(py.get_object(), pyobjects.PyClass)
+                            is_class = py is not None and isinstance(py.get_object(), pyobjects.PyClass)
                         except RopeError:
                             pass
-                    rewrite(node, is_ctor_site, recv_is_class)
+                    found_calls.setdefault(end, (node, is_ctor, is_class))
+                    # rope renames only the calls it resolves
+                    callee = getattr(node.func, "attr", getattr(node.func, "id", None))
+                    if new_name != old_name and callee == old_name and not is_ctor:
+                        add(resource.real_path, end - len(old_name), end, new_name)
+
+                def render(lo, hi):
+                    return splice(s.text, lo, hi, edits.get(resource.real_path, []))
+
+                def rewrite(node, is_ctor, receiver_is_class):
+                    where = f"{rel(req, resource.real_path)}:{node.lineno}"
+                    try:
+                        implicit = implicit_default
+                        through_class = receiver_is_class or passes_class(node.func)
+                        if kind == "method" and not is_ctor and (isinstance(node.func, ast.Name) or through_class):
+                            implicit = 0
+                        parts = call_parts(s, node)
+                        bound, extras, kwextra, old_items = read_call(node, s, parts, render, implicit, target)
+                        check_kinds(rows, kinds, target.rows, bound, extras, kwextra)
+                        items = emit_call(rows, kinds, implicit, bound, extras, kwextra)
+                        if items == old_items:
+                            return
+                        lo, hi, positional, keywords = parts
+                        spans = positional + [whole for whole, _ in keywords]
+                        start, end = lo, hi
+                        if items and spans:
+                            start, end = min(x[0] for x in spans), max(x[1] for x in spans)
+                        if "#" in s.text[start:end]:
+                            raise Skip("has comments between its arguments")
+                        for kind_, values in (("vararg", extras), ("kwarg", kwextra)):
+                            if values and kind_ not in kinds:
+                                warnings.append(f"{where}: the values passed to the removed '{'*' if kind_ == 'vararg' else '**'}' parameter are dropped from the call.")
+                        add(resource.real_path, start, end, join_items(s, start, end, items))
+                    except Skip as why:
+                        warnings.append(f"{where}: the call {why} and was not updated.")
+
+                # innermost first, so an outer call carries the rewritten inner ones
+                for node, is_ctor, is_class in sorted(
+                    found_calls.values(), key=lambda c: s.span(c[0])[1] - s.span(c[0])[0]
+                ):
+                    rewrite(node, is_ctor, is_class)
+                for es, ee, et in definitions:
+                    if any(es <= a and b <= ee for a, b, _ in edits.get(resource.real_path, [])):
+                        raise Refused("A default value calls the function itself; edit it by hand")
+                    add(resource.real_path, es, ee, et)
             files = {}
             for p, found in edits.items():
                 text = to_resource(project, p).read()
                 BEFORE.setdefault(p, text)
-                seen = set()
-                for start, end, new in sorted(found, reverse=True):
-                    if (start, end) in seen:
-                        continue
-                    seen.add((start, end))
-                    text = text[:start] + new + text[end:]
-                files[p] = text
+                files[p] = splice(text, 0, len(text), set(found))
             for p, text in OVERLAY.items():  # files only the renames touched
                 files.setdefault(p, text)
+            before = {}
             for p in list(files):
-                before = BEFORE.get(p)
-                if before is None:
-                    before = to_resource(project, p).read() if p not in req["original"] else Src(req["original"][p]).text.replace("\r\n", "\n")
-                if files[p] == before:
+                old = BEFORE.get(p)
+                if old is None:
+                    old = req["original"][p] if p in req["original"] else to_resource(project, p).read()
+                if files[p] == old:
                     del files[p]
-            return {"files": files, "warnings": warnings}
+                    continue
+                try:
+                    ast.parse(files[p])
+                except SyntaxError as e:
+                    raise Refused(f"The new signature would make {rel(req, p)} invalid: {e.msg} (line {e.lineno})")
+                before[p] = old
+            return {"files": files, "before": before, "warnings": warnings}
         finally:
             project.close()
     finally:
-        pass
+        project.close()
 
 
 def rel(req, path):
@@ -708,7 +913,7 @@ def rel(req, path):
 
 
 def main():
-    req = json.load(sys.stdin)
+    req = json.loads(sys.stdin.buffer.read())  # not the ANSI code page of Windows
     overlay = req.get("overlay", {})
     install_overlay(overlay)
     # what the editor shows before any change, to compare and to restore CRLF
