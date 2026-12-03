@@ -4,6 +4,8 @@ use crate::body::RequestBody;
 use crate::client::{describe, with_scheme};
 use crate::env::{Environments, Resolver};
 use crate::parse::{BodyPart, RawRequest};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -82,8 +84,15 @@ pub fn prepare(
     let resolver = Resolver { file_vars, env: envs.variables(env), env_first: env.is_some() };
     let mut missing = BTreeSet::new();
     let url = resolver.substitute(&raw.block.url, &mut missing);
-    let headers: Vec<(String, String)> =
-        raw.headers.iter().map(|(k, v)| (k.clone(), resolver.substitute(v, &mut missing))).collect();
+    let mut substitute = |text: &str| resolver.substitute(text, &mut missing);
+    let headers: Vec<(String, String)> = raw
+        .headers
+        .iter()
+        .map(|(k, v)| {
+            let basic = k.eq_ignore_ascii_case("authorization").then(|| basic_credentials(v, &mut substitute));
+            (k.clone(), basic.flatten().unwrap_or_else(|| substitute(v)))
+        })
+        .collect();
     // Multipart bodies delimit parts with CRLF per RFC 2046 §5.1; joining
     // with bare LF leaves servers (e.g. Tomcat) unable to find the boundary.
     let is_multipart = headers
@@ -131,6 +140,28 @@ pub fn prepare(
         headers,
         body: (!raw.body.is_empty()).then_some(body),
     })
+}
+
+/// `Basic user password` encoded for the wire, as IntelliJ's HTTP Client does. Split before
+/// substitution: the value of a variable may contain spaces.
+fn basic_credentials(value: &str, mut substitute: impl FnMut(&str) -> String) -> Option<String> {
+    let mut words = vec![String::new()];
+    let mut rest = value;
+    while let Some(c) = rest.chars().next() {
+        let variable = rest.starts_with("{{").then(|| rest.find("}}")).flatten().map(|end| end + 2);
+        let (text, after) = rest.split_at(variable.unwrap_or(c.len_utf8()));
+        rest = after;
+        match words.last_mut() {
+            Some(word) if !c.is_whitespace() => word.push_str(text),
+            Some(word) if word.is_empty() => {}
+            _ => words.push(String::new()),
+        }
+    }
+    let [scheme, user, password] = words.as_slice() else { return None };
+    if !substitute(scheme).eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    Some(format!("Basic {}", STANDARD.encode(format!("{}:{}", substitute(user), substitute(password)))))
 }
 
 fn looks_textual(content_type: Option<&str>, bytes: &[u8]) -> bool {
@@ -305,6 +336,28 @@ mod tests {
         assert_eq!(url(Some("dev")), "http://dev.test/v1/x?env=none");
         // No environment: the file's value wins over `$shared`.
         assert_eq!(url(None), "http://localhost:8080/v1/x?env=none");
+    }
+
+    #[test]
+    fn basic_authorization_is_encoded() {
+        let envs =
+            Environments::from_json(r#"{"dev":{"user":"bob","password":"se cret","encoded":"Ym9iOng="}}"#, "").unwrap();
+        for (header, sent) in [
+            ("Authorization: Basic bob secret", "Basic Ym9iOnNlY3JldA=="),
+            ("authorization: basic  bob   secret", "Basic Ym9iOnNlY3JldA=="),
+            ("Authorization: Basic {{user}} {{ password }}", "Basic Ym9iOnNlIGNyZXQ="),
+            ("Authorization: Basic {{encoded}}", "Basic Ym9iOng="),
+            ("Authorization: Basic Ym9iOng=", "Basic Ym9iOng="),
+            ("Authorization: Bearer a b", "Bearer a b"),
+            ("X-Other: Basic bob secret", "Basic bob secret"),
+        ] {
+            let f = parse(&format!("GET https://api.test/\n{header}\n"));
+            let p = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap();
+            assert_eq!(p.headers[0].1, sent, "{header}");
+        }
+        let f = parse("GET https://api.test/\nAuthorization: Basic {{user}} {{nope}}\n");
+        let err = prepare(&f.requests[0], &f.variables, &envs, Some("dev"), None).unwrap_err();
+        assert!(err.message.contains("nope"), "{}", err.message);
     }
 
     #[test]

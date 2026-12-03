@@ -42,7 +42,7 @@ Content-Type: application/json
 | Request line  | `METHOD URL [HTTP/version]`, or just a URL for `GET`. Methods: `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD`, `OPTIONS`, `TRACE`, `CONNECT`. |
 | Long URLs     | Indented lines starting with `?`, `&` or `/` continue the URL.                                                                                 |
 | Relative URLs | `GET /path` needs a `Host:` header. A URL without a scheme gets `http://`.                                                                     |
-| Headers       | `Name: value` lines up to the first blank line.                                                                                                |
+| Headers       | `Name: value` lines up to the first blank line. `Authorization: Basic user password` is sent Base64-encoded.                                   |
 | Body          | Everything after the blank line. `< ./file` sends a file's bytes as they are, relative to the `.http` file.                                    |
 | Multipart     | With a `multipart/*` `Content-Type`, body lines are joined with CRLF. Write the boundaries yourself.                                           |
 
