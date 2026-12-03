@@ -22,10 +22,10 @@ import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
-import { isTauri } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
@@ -561,9 +561,10 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   if (!container) return null;
   const el = document.elementFromPoint(x, y);
   if (!el || !container.contains(el)) return null;
+  // Below the last row the point is on the tree itself: no folder (its first row is not the target).
   const row = el.closest("[data-row]");
   const content =
-    (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
+    row?.querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
   if (!content) return null;
   const path = content.dataset.projectPath!;
   if (content.dataset.dir) return { key: content.dataset.projectKey!, path };
@@ -571,6 +572,26 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   const model = selectModel(useProjectTree.getState());
   const key = model.keyOfPath.get(parent);
   return key ? { key, path: model.byKey.get(key)?.path ?? parent } : null;
+}
+
+/** A point over `container` that no row's folder claims: dropped OS folders attach to the workspace there. */
+function blankAt(container: HTMLElement | null, x: number, y: number): boolean {
+  const el = container && document.elementFromPoint(x, y);
+  return !!el && container.contains(el) && !folderAt(container, x, y);
+}
+
+const ATTACH_DROPPED = "project.attachDroppedFolders";
+
+function canAttachDropped(): boolean {
+  const action = getAction(ATTACH_DROPPED);
+  return !!action && isActionEnabled(action);
+}
+
+/** Whether every dragged path is a folder (a mix of files and folders does not attach). */
+async function allFolders(paths: readonly string[]): Promise<boolean> {
+  if (!paths.length) return false;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  return kinds.every((k) => k === "dir");
 }
 
 // ---------------------------------------------------------------------------
@@ -598,6 +619,7 @@ export function ProjectView() {
   const handle = useRef<TreeHandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
 
   const fileLabel = useCallback(
@@ -991,19 +1013,37 @@ export function ProjectView() {
     if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    // Set on `enter`: the drag can attach (local project, folders only) once the kinds are known.
+    let folders = false;
+    let drag = 0;
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
       getCurrentWebview()
         .onDragDropEvent((event) => {
           if (isDraggingOut()) return;
           const p = event.payload;
-          if (p.type === "leave") return setDropTarget(null);
+          if (p.type === "leave") {
+            setBlankDrop(false);
+            return setDropTarget(null);
+          }
+          if (p.type === "enter") {
+            const id = ++drag;
+            folders = false;
+            if (canAttachDropped())
+              void allFolders(p.paths).then((all) => {
+                if (id === drag) folders = all;
+              });
+          }
           const { x, y } = nativeDropPoint(p.position);
           const target = folderAt(containerRef.current, x, y);
+          const blank = canAttachDropped() && blankAt(containerRef.current, x, y);
           if (p.type === "drop") {
             setDropTarget(null);
+            setBlankDrop(false);
             if (target && !isReadOnlyPath(target.path) && p.paths.length) void importExternal(p.paths, target.path);
+            else if (blank && p.paths.length) void executeAction(ATTACH_DROPPED, p.paths);
           } else {
             setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
+            setBlankDrop(blank && folders);
           }
         })
         .then((u) => {
@@ -1124,7 +1164,7 @@ export function ProjectView() {
   return (
     <div
       ref={containerRef}
-      className={styles.view}
+      className={clsx(styles.view, blankDrop && styles.viewDropTarget)}
       data-project-view=""
       {...OWNS_FILE_DROP}
       onKeyDown={onKeyDown}
