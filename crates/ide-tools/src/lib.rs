@@ -949,8 +949,9 @@ impl Tools {
         match self.install_method(spec) {
             Method::Rustup { .. } => {
                 let Some(path) = self.which(main) else { return (ToolStatus::Missing, None, None) };
-                // The rustup proxy exists even without the component; it only answers when installed.
-                let mut c = self.command(&path);
+                // The rustup proxy exists even without the component; it only answers when installed
+                // for the toolchain the project selects (`rust-toolchain.toml`).
+                let mut c = self.command_in_project(&path);
                 c.arg("--version");
                 match run_quiet(c, Duration::from_secs(5)) {
                     Some((true, out)) => (ToolStatus::Installed, Some(path), parse_version(&out)),
@@ -1100,7 +1101,8 @@ impl Tools {
                     bundled::install(&self.root, spec)?;
                 }
                 Method::Rustup { component } => {
-                    let mut c = self.command(self.which("rustup").expect("checked"));
+                    // In the project: the component goes to the toolchain it selects.
+                    let mut c = self.command_in_project(self.which("rustup").expect("checked"));
                     c.args(["component", "add", component]);
                     run_streamed(c, cancel, emit)?;
                 }
@@ -1885,7 +1887,7 @@ impl Tools {
             Method::Bundled { .. } => {}
             Method::Rustup { component } => {
                 let rustup = self.which("rustup").ok_or_else(|| IdeError::unavailable("rustup not found"))?;
-                let mut c = self.command(rustup);
+                let mut c = self.command_in_project(rustup);
                 c.args(["component", "remove", component]);
                 run_streamed(c, &cancel, &quiet)?;
             }
