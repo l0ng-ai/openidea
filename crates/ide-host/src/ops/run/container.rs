@@ -9,7 +9,7 @@ use ide_remote::docker::{
     ComposeService, ContainerDebug, ContainerRun, DEBUG_BOOTSTRAP, DEBUG_BOOTSTRAP_NAME, NODE_DEBUG_FOLDER,
     compose_container_root, compose_service, container_config, container_name, default_container_root, node_debug,
 };
-use ide_remote::target::DEBUG_PARAM;
+use ide_remote::target::{DEBUG_PARAM, XDEBUG_PORT_PARAM};
 use ide_run::RunConfig;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -28,12 +28,24 @@ pub(super) async fn prepare(
         return Err(IdeError::invalid(".NET Project requires the local machine"));
     }
     let debug = config.extras.params.get(DEBUG_PARAM).is_some_and(|v| v == "true");
-    if debug && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
+    let php = debug && config.debug_adapter.as_deref() == Some("php-debug");
+    if debug && !php && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged in a container: only Python and Node.js run configurations can",
+            "'{}' can't be debugged in a container: only Python, Node.js and PHP run configurations can",
             config.name
         )));
     }
+    // Xdebug connects to the debugger, which listens already: nothing is mounted or published.
+    let xdebug = match config.extras.params.get(XDEBUG_PORT_PARAM).map(|p| p.parse::<u16>()) {
+        Some(Ok(port)) if php => Some(port),
+        _ if php => {
+            return Err(IdeError::invalid(format!(
+                "'{}' has no port for Xdebug to connect to: debug it with the Debug action",
+                config.name
+            )));
+        }
+        _ => None,
+    };
     let endpoint = endpoint(&host.data_dir, &target)?;
     let root = root.to_path_buf();
     let data_dir = host.data_dir.clone();
@@ -46,7 +58,7 @@ pub(super) async fn prepare(
         let file_env = env_files(&root, &config)?;
         let (service_env, service_ports) = server_context(&data_dir, &root, &target, &config);
         let name = container_name(&config.id, &unique());
-        let debugging = if debug { Some(Debugging::prepare(&data_dir)?) } else { None };
+        let debugging = if debug && !php { Some(Debugging::prepare(&data_dir)?) } else { None };
         let note = (debug && node_debug(&config)).then(|| format!("{NODE_DEBUG_FOLDER}{container_root}"));
         let config = container_config(
             &config,
@@ -66,6 +78,7 @@ pub(super) async fn prepare(
                     bootstrap_dir: &d.bootstrap_dir,
                     debugpy: d.debugpy.as_deref(),
                 }),
+                xdebug,
             },
         )?;
         Ok((config, note))
@@ -322,8 +335,8 @@ pub(super) fn ide_debugpy(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// A port nobody listens on here: debugpy listens on the same port in the container,
-/// published on the loopback interface.
-fn free_port() -> IdeResult<u16> {
+/// published on the loopback interface; the PHP debugger listens on it for Xdebug.
+pub(super) fn free_port() -> IdeResult<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
 }
