@@ -16,6 +16,7 @@ const symbol = (
   path,
   relPath: path.replace(/^\/repo\//, ""),
   range: { start: { line: 3, col: 6 }, end: { line: 3, col: 6 + name.length } },
+  definition: true,
   score: 0,
   indices: [],
 });
