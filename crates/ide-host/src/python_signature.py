@@ -50,7 +50,11 @@ def install_overlay(overlay):
 
     def patched(self):
         text = OVERLAY.get(self.real_path)
-        return text.encode("utf-8") if text is not None else read_bytes(self)
+        if text is not None:
+            return text.encode("utf-8")
+        # a byte order mark would be a syntax error to `ast`; the IDE's text has none either
+        data = read_bytes(self)
+        return data[3:] if data.startswith(b"\xef\xbb\xbf") else data
 
     File.read_bytes = patched
 

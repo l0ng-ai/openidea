@@ -77,7 +77,11 @@ impl Project {
 
     /// Writes the editors' texts out and runs `main.py`.
     async fn output(&self) -> String {
-        for file in walk(&self.root) {
+        self.output_without(&[]).await
+    }
+
+    async fn output_without(&self, skipped: &[&str]) -> String {
+        for file in walk(&self.root).into_iter().filter(|f| !skipped.contains(&f.as_str())) {
             let text = self.text(&file).await;
             std::fs::write(self.root.join(file), text).unwrap();
         }
@@ -302,4 +306,95 @@ async fn lists_the_movable_names_and_marks_the_one_at_the_caret() {
     assert_eq!(names, ["SEP", "LIMIT", "helper", "double", "Box", "keep"]);
     let selected: Vec<_> = found.iter().filter(|s| s["selected"] == true).map(|s| &s["name"]).collect();
     assert_eq!(selected, ["double"]);
+}
+
+/// Order at import time: moved code goes after what it needs and before what needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn places_the_code_where_the_destination_still_runs() {
+    let p = Project::new(&[
+        ("a.py", "def f():\n    return 1\n    # end of f\n\n\nclass C(__import__('b').Base):\n    pass\n"),
+        (
+            "b.py",
+            "class Base:\n    pass\n\n\ndef main():\n    print(f())\n\n\nif __name__ == '__main__':\n    main()\n\n\ndef lazy():\n    from a import f\n    return f()\n",
+        ),
+        ("main.py", "import runpy\n\nimport b\n\nrunpy.run_path('b.py', run_name='__main__')\nprint(b.lazy())\n"),
+    ])
+    .await;
+    p.try_move("a.py", &["f"], "b.py").await.unwrap();
+    let b = p.text("b.py").await;
+    assert!(b.find("def f").unwrap() < b.find("if __name__").unwrap(), "{b}");
+    assert!(b.contains("# end of f") && !p.text("a.py").await.contains("end of f"), "{b}");
+    assert_eq!(p.output().await, "1\n1\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn every_import_of_the_module_gets_the_new_one() {
+    let p = Project::new(&[
+        ("a.py", "import urllib.parse\nimport urllib.request\n\n\ndef f():\n    return urllib.parse.quote(' '), urllib.request.__name__\n"),
+        (
+            "main.py",
+            "def g():\n    import a\n    return a.f()\n\n\ndef h():\n    import a\n    return a.f()\n\n\nimport a; print(a.f())\ntry: import a\nexcept ImportError: pass\nprint(g(), h(), a.f())\n",
+        ),
+    ])
+    .await;
+    let before = p.output().await;
+    p.try_move("a.py", &["f"], "b.py").await.unwrap();
+    assert_eq!(p.output().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_shadowed_names_and_shadowed_destinations() {
+    let source = "def f():\n    pass\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("use.py", "import a\n\n\ndef g(b):\n    return a.f(), b\n"),
+        ("utils/__init__.py", ""),
+        ("pkg.py", ""),
+        ("early.py", "X = f()\n\n\nclass Base:\n    pass\n"),
+        ("c.py", "from early import Base\n\n\nclass D(Base):\n    pass\n"),
+    ])
+    .await;
+    for (dest, reason) in [("b.py", "already uses the name 'b'"), ("utils.py", "same name"), ("pkg/x.py", "same name")]
+    {
+        let error = p.try_move("a.py", &["f"], dest).await.unwrap_err();
+        assert!(error.contains(reason), "{dest}: {error}");
+    }
+    p.try_move("c.py", &["D"], "early.py").await.unwrap();
+    assert!(p.text("early.py").await.find("class Base").unwrap() < p.text("early.py").await.find("class D").unwrap());
+    assert_eq!(p.text("a.py").await, source);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_a_destination_behind_a_link_out_of_the_project() {
+    let p = Project::new(&[("a.py", "def f():\n    pass\n")]).await;
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), p.root.join("linked")).unwrap();
+    let error = p.try_move("a.py", &["f"], "linked/b.py").await.unwrap_err();
+    assert!(error.contains("inside the project"), "{error}");
+}
+
+/// Closed files keep their byte order mark and encoding; a package's `from . import name` follows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn closed_files_in_other_encodings_and_package_imports() {
+    let p = Project::new(&[
+        ("pkg/__init__.py", "# Copyright ACME\ndef helper():\n    return 1\n"),
+        ("pkg/rel.py", "from . import helper\n\nX = helper()\n"),
+        ("bom.py", "\u{feff}import os\nfrom pkg import helper\nprint(helper(), os.sep != '')\n"),
+        ("main.py", "import bom\nfrom pkg.rel import X\nprint(X)\n"),
+    ])
+    .await;
+    // GBK, not UTF-8
+    std::fs::write(p.root.join("gbk.py"), b"# -*- coding: gbk -*-\n# \xd6\xd0\nimport os\n").unwrap();
+    let before = p.output_without(&["gbk.py"]).await;
+    p.try_move("pkg/__init__.py", &["helper"], "pkg/tools.py").await.unwrap();
+    assert!(std::fs::read(p.root.join("bom.py")).unwrap().starts_with("\u{feff}import os\n".as_bytes()));
+    assert!(p.text("pkg/__init__.py").await.starts_with("# Copyright ACME"));
+    assert!(p.text("pkg/rel.py").await.contains("tools import helper"), "{}", p.text("pkg/rel.py").await);
+    assert_eq!(p.output_without(&["gbk.py"]).await, before);
 }

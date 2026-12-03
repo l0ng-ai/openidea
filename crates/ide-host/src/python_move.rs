@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -70,6 +71,18 @@ fn destination(root: &Path, file: &str) -> IdeResult<PathBuf> {
     if !inside || path.extension().is_none_or(|e| e != "py") {
         return Err(IdeError::invalid("The destination must be a .py file inside the project"));
     }
+    // a linked folder may lead outside the project
+    let real = path.ancestors().find_map(|p| dunce::canonicalize(p).ok());
+    if !real.zip(dunce::canonicalize(root).ok()).is_some_and(|(real, root)| real.starts_with(root)) {
+        return Err(IdeError::invalid("The destination must be a .py file inside the project"));
+    }
+    // `utils.py` next to the package `utils/` (or inside a folder shadowed by `pkg.py`) is never imported
+    let package = |p: &Path| p.join("__init__.py").is_file();
+    let shadowed =
+        path.ancestors().skip(1).take_while(|p| *p != root).any(|p| p.with_extension("py").is_file() && !package(p));
+    if package(&path.with_extension("")) || shadowed {
+        return Err(IdeError::invalid("A package and a module of the same name exist there"));
+    }
     Ok(path)
 }
 
@@ -112,6 +125,7 @@ fn request(
     let moves: Vec<(String, String)> =
         args.names.iter().map(|n| (format!("{old}.{n}"), format!("{new}.{n}"))).collect();
     let last = old.rsplit('.').next().unwrap_or(&old);
+    let init = source.file_stem().is_some_and(|s| s == "__init__");
     // (path, the file as it is, the file with its `from … import` updated)
     let found: Mutex<Vec<(PathBuf, String, String)>> = Mutex::new(Vec::new());
     ide_vfs::walk_files(root, &project.exclude_globs(), |path| {
@@ -120,11 +134,17 @@ fn request(
         }
         // An unsaved buffer may mention the module although the file on disk doesn't.
         let open = project.documents.text_of(path);
-        if open.is_none() && !std::fs::read(path).is_ok_and(|b| String::from_utf8_lossy(&b).contains(last)) {
+        // Names a package defines are also reached as `from . import name`.
+        let mentions = |text: &str| text.contains(last) || (init && args.names.iter().any(|n| text.contains(n)));
+        // UTF-16 can't be searched as bytes.
+        let may = |b: Vec<u8>| {
+            b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]) || mentions(&String::from_utf8_lossy(&b))
+        };
+        if open.is_none() && !std::fs::read(path).is_ok_and(may) {
             return;
         }
         let Ok(text) = open.map_or_else(|| read_text(&project.documents, path), Ok) else { return };
-        if !text.contains(last) {
+        if !mentions(&text) {
             return;
         }
         let package = python_package(root, &roots, path);
@@ -184,8 +204,12 @@ pub async fn move_symbols(
         .into_iter()
         .map(|message| RefactoringProblem { severity: ProblemSeverity::Warning, message })
         .collect();
-    if !problems.is_empty() && confirmation.as_deref() != Some(CONFIRMATION) {
-        return Ok(ServerRefactored { problems, edit: None, confirmation: Some(CONFIRMATION.into()) });
+    // The token names the warnings shown: others that appear meanwhile are asked about again.
+    let mut hasher = std::hash::DefaultHasher::new();
+    problems.iter().for_each(|p| p.message.hash(&mut hasher));
+    let token = format!("{CONFIRMATION}:{:x}", hasher.finish());
+    if !problems.is_empty() && confirmation.as_deref() != Some(&token) {
+        return Ok(ServerRefactored { problems, edit: None, confirmation: Some(token) });
     }
     let mut edit = WorkspaceEdit::default();
     if let Some(dest) = built.create {

@@ -17,11 +17,15 @@ class Refused(Exception):
     """A move that can't be carried out; the message is shown to the user."""
 
 
+class Unparsable(Refused):
+    """A file with a syntax error."""
+
+
 def parse(text, path):
     try:
         return ast.parse(text)
     except SyntaxError as e:
-        raise Refused(f"Syntax error in {path}: {e.msg} (line {e.lineno})")
+        raise Unparsable(f"Syntax error in {path}: {e.msg} (line {e.lineno})")
 
 
 def lines_of(text):
@@ -83,6 +87,7 @@ class Binding:
     def __init__(self, statement=None, defined=False, conditional=False):
         # `statement`: the import that recreates the name elsewhere
         self.statement, self.defined, self.conditional = statement, defined, conditional
+        self.statements = []  # `import a.b` and `import a.c` both bind `a`
         self.count = 0
 
 
@@ -93,6 +98,8 @@ def bindings(tree, package):
     def add(name, conditional, statement=None, defined=False):
         b = found.setdefault(name, Binding(statement, defined, conditional))
         b.count += 1
+        if statement and statement not in b.statements:
+            b.statements.append(statement)
 
     def walk(node, conditional):
         if isinstance(node, ast.Import):
@@ -185,8 +192,21 @@ def cut_blocks(src, tree, nodes):
         for other in tree.body:
             if other is not node and first_line(other) <= end and other.end_lineno > start:
                 raise Refused("A statement shares its line with another one; split them first")
-        while start > 0 and src.lines[start - 1].startswith("#") and not re.match(r"#!|#.*coding[:=]", src.lines[start - 1]):
-            start -= 1
+        above = max((o.end_lineno for o in tree.body if o.end_lineno <= start), default=0)
+        top = start
+        while top > above and src.lines[top - 1].startswith("#") and not re.match(r"#!|#.*coding[:=]", src.lines[top - 1]):
+            top -= 1
+        # comments reaching the top of the file are its header (copyright, license), not the node's
+        if top and any(line.strip() and not line.startswith("#") for line in src.lines[:top]):
+            start = top
+        # indented comments after the body belong to it
+        probe = end
+        while probe < len(src.lines) and (not src.lines[probe].strip() or src.lines[probe][0] in " \t"):
+            if src.lines[probe].strip().startswith("#"):
+                end = probe + 1
+            elif src.lines[probe].strip():
+                break
+            probe += 1
         ranges.append((start, end))
         texts.append("".join(src.lines[start:end]).rstrip("\n"))
     return ranges, texts
@@ -215,16 +235,33 @@ def chain(node):
     return ".".join([node.id] + parts[::-1]) if isinstance(node, ast.Name) else None
 
 
+def takes(tree, module):
+    """Whether the first part of `module` is already bound here to something else."""
+    root = module.split(".")[0]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id == root:
+            return True
+        if isinstance(node, ast.arg) and node.arg == root:
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == root:
+            return True
+        if isinstance(node, ast.ImportFrom) and any((a.asname or a.name) == root for a in node.names):
+            return True
+        if isinstance(node, ast.Import) and any(a.asname == root and a.name != root for a in node.names):
+            return True
+    return False
+
+
 def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, show):
     """`source.name` uses become `dest.name` (a bare `name` in the destination itself)."""
     src, tree = Src(text), parse(text, path)
-    modules = {}  # how this file spells the source module -> the import statement
+    modules = {}  # how this file spells the source module -> its import statements
     stars = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 if a.name == source:
-                    modules[a.asname or a.name] = node
+                    modules.setdefault(a.asname or a.name, []).append(node)
         elif isinstance(node, ast.ImportFrom):
             try:
                 module = resolve(node.level, node.module, package)
@@ -234,7 +271,7 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
                 if a.name == "*" and module == source:
                     stars.append(node)
                 elif a.name != "*" and f"{module}.{a.name}".lstrip(".") == source:
-                    modules[a.asname or a.name] = node
+                    modules.setdefault(a.asname or a.name, []).append(node)
     rebound = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     rebound |= {n.arg for n in ast.walk(tree) if isinstance(n, ast.arg)}
     edits, after = [], {}  # after: import node -> statements to put behind it
@@ -254,8 +291,11 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
         if is_dest:
             edits.append((start, end, node.attr))
         else:
+            if takes(tree, dest):
+                raise Refused(f"{show} already uses the name '{dest.split('.')[0]}' for something else")
             edits.append((start, end, f"{dest}.{node.attr}"))
-            after.setdefault(modules[spelled], set()).add(f"import {dest}")
+            for statement in modules[spelled]:
+                after.setdefault(statement, set()).add(f"import {dest}")
     used = names_read([tree])
     for node in stars:
         wanted = sorted(used & set(names))
@@ -263,10 +303,73 @@ def rewrite_uses(path, text, package, names, source, dest, is_dest, warnings, sh
             after.setdefault(node, set()).add(f"from {dest} import {', '.join(wanted)}")
             warnings.append(f"{show}:{node.lineno}: 'import *' no longer brings {', '.join(wanted)}; an explicit import was added.")
     for node, statements in after.items():
-        end = src.starts[node.end_lineno - 1] + len(src.lines[node.end_lineno - 1].rstrip("\r\n"))
-        indent = " " * node.col_offset
-        edits.append((end, end, "".join(f"\n{indent}{s}" for s in sorted(statements))))
+        start, end = src.span(node)
+        before = src.text[src.starts[node.lineno - 1]:start]
+        rest = src.text[end:src.starts[node.end_lineno]].strip()
+        if before.strip() or (rest and not rest.startswith("#")):
+            # shares its line (`import a; a.f()`, `try: import a`)
+            edits.append((end, end, "".join(f"; {s}" for s in sorted(statements))))
+        else:
+            end = src.starts[node.end_lineno - 1] + len(src.lines[node.end_lineno - 1].rstrip("\r\n"))
+            edits.append((end, end, "".join(f"\n{before}{s}" for s in sorted(statements))))
     return splice(text, edits)
+
+
+# ---------------------------------------------------------------- where the code goes
+
+DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def import_time(node):
+    """The parts of a statement that run when its module is imported."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        args = node.args
+        notes = [a.annotation for a in args.posonlyargs + args.args + args.kwonlyargs + [args.vararg, args.kwarg] if a]
+        return [n for n in node.decorator_list + args.defaults + args.kw_defaults + notes + [node.returns] if n]
+    if isinstance(node, ast.ClassDef):
+        head = node.decorator_list + node.bases + [k.value for k in node.keywords]
+        return head + [part for child in node.body for part in import_time(child)]
+    return [node]
+
+
+def is_main_guard(node):
+    return isinstance(node, ast.If) and "__name__" in names_read([node.test])
+
+
+def place(text, code, moved_nodes, names, path):
+    """`text` with `code` after what it needs to be defined and before what needs it at import."""
+    src, tree = Src(text), parse(text, path)
+    needs = names_read([part for n in moved_nodes for part in import_time(n)]) - set(names)
+    # local functions and classes that read a moved name: calling them at import needs it too
+    users, grew = set(names), True
+    while grew:
+        grew = False
+        for node in tree.body:
+            if isinstance(node, DEFS) and node.name not in users and names_read([node]) & users:
+                users.add(node.name)
+                grew = True
+    lower, upper = 0, None
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            bound = {(a.asname or a.name).split(".")[0] for a in node.names}
+        elif isinstance(node, DEFS):
+            bound = {node.name}
+        else:
+            bound = {n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        if upper is None and (is_main_guard(node) or names_read(import_time(node)) & users):
+            upper = first_line(node) - 1
+        if bound & needs:
+            if upper is not None:
+                raise Refused(f"{path} uses a moved name before what the moved code needs is defined")
+            lower = node.end_lineno
+    if upper is None:
+        return (text.rstrip("\n") + "\n\n\n" if text.strip() else "") + code + "\n"
+    while upper > lower and src.lines[upper - 1].startswith("#"):
+        upper -= 1
+    # as early as the imports and the needed definitions allow when something below uses it
+    at = upper
+    head, tail = "".join(src.lines[:at]).rstrip("\n"), "".join(src.lines[at:]).lstrip("\n")
+    return (head + "\n\n\n" if head else "") + code + "\n\n\n" + tail
 
 
 # ---------------------------------------------------------------- the move
@@ -325,17 +428,21 @@ def move(req):
         b = here.get(name)
         if b is None:
             continue
-        statement = f"from {source['module']} import {name}" if b.defined else b.statement
-        if statement.startswith(f"from {dest['module']} import "):
+        wanted = [f"from {source['module']} import {name}"] if b.defined else b.statements
+        if any(w.startswith(f"from {dest['module']} import ") for w in wanted):
             continue  # it comes from the destination itself
+        if not b.defined and b.conditional and len(wanted) > 1 and not all(w.startswith("import ") for w in wanted):
+            wanted = wanted[:1]  # `try: import ujson as json` / `except: import json`
         other = there.get(name)
         if other:
-            if other.statement != statement:
+            # `import a.b` and `import a.c` agree on what `a` is
+            plain = all(w.startswith("import ") and " as " not in w for w in wanted + other.statements)
+            if other.defined or not (plain or set(wanted) & set(other.statements)):
                 raise Refused(f"'{name}' means something else in {dest['show']}")
-            continue
-        if b.conditional and not b.defined:
+            wanted = [w for w in wanted if w not in other.statements]
+        if wanted and b.conditional and not b.defined:
             warnings.append(f"'{name}' is imported conditionally; {dest['show']} imports it unconditionally.")
-        (from_source if b.defined else needed).append(statement)
+        (from_source if b.defined else needed).extend(wanted)
     for node in tree.body:
         if isinstance(node, ast.ImportFrom):
             if node.module == "__future__":
@@ -366,7 +473,7 @@ def move(req):
 
     # the destination: drop its imports of the moved names, add what is needed, then the code
     edits, dest_src = [], Src(dest_text)
-    for node in dest_tree.body:
+    for node in ast.walk(dest_tree):
         if isinstance(node, ast.ImportFrom) and resolve(node.level, node.module, dest["package"]) == source["module"]:
             if any(a.name in names and a.asname for a in node.names):
                 raise Refused(f"{dest['show']} imports a moved name under another name; remove the alias first")
@@ -374,27 +481,18 @@ def move(req):
             if len(kept) == len(node.names):
                 continue
             start, end = dest_src.span(node)
+            alone = node in dest_tree.body and not dest_src.text[end:dest_src.starts[node.end_lineno]].strip()
             if kept:
                 node.names = kept
                 edits.append((start, end, ast.unparse(node)))
-            else:
+            elif alone and not node.col_offset:
                 edits.append((dest_src.starts[node.lineno - 1], dest_src.starts[node.end_lineno], ""))
+            else:
+                edits.append((start, end, "pass"))
     new = splice(dest_text, edits)
     new = rewrite_uses(dest["show"], new, dest["package"], names, source["module"], dest["module"], True, warnings, dest["show"])
     new = add_imports(new, needed + from_source, dest["show"])
-    code = "\n\n\n".join(blocks)
-    # code that runs on import and already uses a moved name needs it defined above
-    new_tree = parse(new, dest["show"])
-    early = any(
-        names_read([n]) & set(names)
-        for n in new_tree.body if not isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
-    )
-    if early:
-        at = import_position(Src(new), new_tree)
-        head, tail = "".join(lines_of(new)[:at]).rstrip("\n"), "".join(lines_of(new)[at:]).lstrip("\n")
-        new = (head + "\n\n\n" if head else "") + code + "\n\n\n" + tail
-    else:
-        new = (new.rstrip("\n") + "\n\n\n" if new.strip() else "") + code + "\n"
+    new = place(new, "\n\n\n".join(blocks), nodes, names, dest["show"])
 
     files = {source["path"]: left, dest["path"]: new}
     for path, other in req["others"].items():
@@ -402,7 +500,7 @@ def move(req):
             files[path] = rewrite_uses(
                 path, other["text"], other["package"], names, source["module"], dest["module"], False, warnings, other["show"]
             )
-        except Refused:
+        except Unparsable:
             warnings.append(f"{other['show']} has a syntax error and was not checked.")
     for path, text in files.items():
         original = other_text(req, path)
