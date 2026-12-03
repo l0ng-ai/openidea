@@ -440,7 +440,7 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.19
 
-API 1.19.0 is in development on `main`. Use `engines.openidea = "^1.19"` and the
+API 1.19.0 shipped with OpenIDEA 0.1.56. Use `engines.openidea = "^1.19"` and the
 matching SDK. Plugins for 1.18 and earlier keep working. New in 1.19:
 
 - **`[capabilities.reasons]`.** One sentence per declared capability on why the
