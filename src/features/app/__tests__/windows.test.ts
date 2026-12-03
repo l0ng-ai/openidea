@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const projectTrustStatus = vi.fn();
 vi.mock("@/platform/projectTrust", () => ({ confirmProjectTrust: vi.fn(async () => {}) }));
-vi.mock("@/workbench/messages", () => ({ ask: vi.fn() }));
+vi.mock("@/workbench/messages", () => ({ ask: vi.fn(), confirm: vi.fn() }));
 const workspaceAttach = vi.fn();
 const workspaceUpdate = vi.fn();
 const projectCurrent = vi.fn();
@@ -28,6 +28,12 @@ vi.mock("@/platform/remote", async (original) => ({
 }));
 // The backend answers with the global settings, here: whatever the test set up.
 const lightEditOpen = vi.fn(async (_path: string) => ({ status: "ok", data: useProject.getState().settings ?? {} }));
+// Paths ending in `.txt` are files, the rest folders; `/gone` does not exist.
+const fsEntryKind = vi.fn(async (p: string) =>
+  p === "/gone"
+    ? { status: "error", error: { kind: "notFound", message: "gone" } }
+    : ok(p.endsWith(".txt") ? "file" : "dir"),
+);
 const fsReadDir = vi.fn(async (_path: string) => ({ status: "ok", data: [] }));
 const openProject = vi.fn(async (path: string) => {
   const project = { root: path, name: path, trusted: true, isGit: false, settings: {} };
@@ -55,6 +61,7 @@ vi.mock("@/platform/ipc", async (orig) => {
       windowOpenRemote: (...a: unknown[]) => windowOpenRemote(...a),
       lightEditOpen: (p: string) => lightEditOpen(p),
       fsReadDir: (p: string) => fsReadDir(p),
+      fsEntryKind: (p: string) => fsEntryKind(p),
     },
   };
 });
@@ -79,7 +86,7 @@ const {
 const { useProject, startupLaunchHandled, confirmLeaveProject } = await import("@/platform/project");
 const { provideEditorService, provideNotificationService } = await import("@/workbench/contributions");
 const { isRemoteWindow, connectRemote } = await import("@/platform/remote");
-const { ask } = await import("@/workbench/messages");
+const { ask, confirm } = await import("@/workbench/messages");
 const { confirmProjectTrust } = await import("@/platform/projectTrust");
 const { IpcError } = await import("@/platform/ipc");
 provideNotificationService({ notify });
@@ -112,6 +119,7 @@ function deferred() {
 
 beforeEach(() => {
   vi.mocked(ask).mockReset().mockResolvedValue({ button: "attach", checked: false });
+  vi.mocked(confirm).mockReset().mockResolvedValue(true);
   vi.mocked(confirmProjectTrust).mockReset().mockResolvedValue();
   projectTrustStatus.mockReset().mockResolvedValue(ok({ trusted: true }));
   workspaceAttach.mockReset();
@@ -865,6 +873,89 @@ it("confirms detaching an attachment and never removes the primary", async () =>
   await action.run({ arg: "/b" } as never);
   expect(workspaceUpdate).toHaveBeenCalledWith("A", ["/a"]);
   expect(useProject.getState().project?.workspace).toBeUndefined();
+});
+
+describe("folders dropped on the Project view's blank area", () => {
+  const drop = (paths: unknown) =>
+    windowActions()
+      .find((a) => a.id === "project.attachDroppedFolders")!
+      .run({ arg: paths } as never);
+  const workspace = (projects: string[]) => {
+    const project = { ...projectState("/p/a").project, workspace: { version: 1, name: "a", projects } };
+    useProject.setState({ project } as never);
+    projectCurrent.mockResolvedValue(project);
+    workspaceAttach.mockResolvedValue(ok("/p/a"));
+  };
+
+  it("follows File › Attach Project's rules: local projects only, hidden from Find Action", () => {
+    const action = windowActions().find((a) => a.id === "project.attachDroppedFolders")!;
+    const attach = windowActions().find((a) => a.id === "project.attachFolder")!;
+    expect(action.when).toBe(attach.when);
+    expect(action.hidden).toBe(true);
+    expect(action.title).toBe("Attach Project…");
+  });
+  it("asks once, then attaches one folder", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b"]);
+    expect(confirm).toHaveBeenCalledWith({
+      title: "Attach Project",
+      message: "Would you like to attach the project b?",
+      ok: "Attach",
+    });
+    expect(workspaceAttach).toHaveBeenCalledWith("/p/b");
+    expect(confirmProjectTrust).toHaveBeenCalledWith("/p/b", "local");
+  });
+  it("asks once for several folders and attaches each in order", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b", "/p/c"]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(confirm).mock.calls[0]![0].message).toBe("Would you like to attach 2 projects?\nb\nc");
+    expect(workspaceAttach.mock.calls).toEqual([["/p/b"], ["/p/c"]]);
+  });
+  it("attaches nothing when cancelled", async () => {
+    workspace(["/p/a"]);
+    vi.mocked(confirm).mockResolvedValueOnce(false);
+    await drop(["/p/b"]);
+    expect(workspaceAttach).not.toHaveBeenCalled();
+  });
+  it("ignores a drop that mixes files and folders", async () => {
+    workspace(["/p/a"]);
+    await drop(["/p/b", "/p/notes.txt"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(workspaceAttach).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it("ignores a path that no longer exists", async () => {
+    workspace(["/p/a"]);
+    await drop(["/gone"]);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("skips the primary project and folders already attached, saying which", async () => {
+    workspace(["/p/a", "/p/b"]);
+    await drop(["/p/a", "/p/b", "/p/c"]);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Project not attached", body: "a is the project opened in this window." }),
+    );
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: "b is already attached." }));
+    expect(vi.mocked(confirm).mock.calls[0]![0].message).toBe("Would you like to attach the project c?");
+    expect(workspaceAttach.mock.calls).toEqual([["/p/c"]]);
+  });
+  it("does not ask when every folder is already in the workspace", async () => {
+    workspace(["/p/a", "/p/b"]);
+    await drop(["/p/b"]);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(workspaceAttach).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+  it("reports a folder the backend rejects and goes on with the rest", async () => {
+    workspace(["/p/a"]);
+    workspaceAttach.mockRejectedValueOnce(new Error("Project folder does not exist: /p/b"));
+    await drop(["/p/b", "/p/c"]);
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", title: "Cannot open b", body: "Project folder does not exist: /p/b" }),
+    );
+    expect(workspaceAttach.mock.calls).toEqual([["/p/b"], ["/p/c"]]);
+  });
 });
 
 describe("explicit project-window requests", () => {

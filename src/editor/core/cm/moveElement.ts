@@ -15,7 +15,9 @@ const MAX_SCAN = 20_000;
 
 function inCode(state: EditorState, pos: number): boolean {
   const tree = syntaxTree(state);
-  return !tree.length || !NOT_CODE.test(tree.resolveInner(pos, 1).name);
+  const node = tree.resolveInner(pos, 1);
+  // The document node is code even when named like a string (PHP's `Template`).
+  return !tree.length || node.type.isTop || !NOT_CODE.test(node.name);
 }
 
 /** `[open, close]` offsets of the innermost bracket pair around `pos` that holds a comma list. */

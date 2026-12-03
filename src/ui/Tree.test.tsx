@@ -653,12 +653,37 @@ describe("Tree scroll following", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
+  const tall: N[] = Array.from({ length: 100 }, (_, i) => ({ id: `row ${i}` }));
+
   it("explicitly reveals an unchanged lead", () => {
     const handle = createRef<TreeHandle>();
-    setup({ handleRef: handle, defaultSelected: ["README.md"] });
+    setup({ roots: tall, handleRef: handle, defaultSelected: ["row 60"] });
     scrollTo.mockClear();
-    act(() => handle.current!.reveal("README.md"));
+    act(() => handle.current!.reveal("row 60"));
     expect(scrollTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("reveals a row already in view without scrolling", () => {
+    const handle = createRef<TreeHandle>();
+    const { lead } = setup({ roots: tall, handleRef: handle });
+    fireEvent.mouseDown(screen.getByRole("treeitem", { name: "row 20" }), { button: 0 });
+    expect(lead()).toBe("row 20");
+    scrollTo.mockClear();
+    act(() => handle.current!.reveal("row 20"));
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(lead()).toBe("row 20");
+  });
+
+  it("reveals a row at the bottom edge without centering it when the offset is rounded to a device pixel", () => {
+    const handle = createRef<TreeHandle>();
+    const { tree } = setup({ roots: tall, handleRef: handle });
+    const row = screen.getByRole("treeitem", { name: "row 30" });
+    const end = Number(/translateY\(([\d.]+)px\)/.exec(row.style.transform)![1]) + parseFloat(row.style.height);
+    tree.scrollTop = end - tree.clientHeight - 0.4;
+    fireEvent.mouseDown(row, { button: 0 });
+    scrollTo.mockClear();
+    act(() => handle.current!.reveal("row 30"));
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it("centers the focused tree's selection without changing it", () => {

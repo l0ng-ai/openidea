@@ -89,11 +89,20 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
   useEffect(() => {
     load();
     if (backend !== defaultSkillsBackend || !isTauri() || typeof onIdeEvent !== "function") return;
-    return onIdeEvent("settingsChanged", (e) => {
+    const offSettings = onIdeEvent("settingsChanged", (e) => {
       if (!e.key || e.key.startsWith("agents.skills")) {
         load();
       }
     });
+    const offIndex = onIdeEvent("indexState", (e) => {
+      if (!e.indexing) {
+        load();
+      }
+    });
+    return () => {
+      offSettings();
+      offIndex();
+    };
   }, [load, backend]);
 
   const filtered = useMemo(() => {

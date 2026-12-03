@@ -27,6 +27,7 @@ import {
 import { notifications, type EditorInput } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import {
+  compareAutomationsBySchedule,
   defaultAutomationsBackend,
   describeTrigger,
   formatShortTimestamp,
@@ -99,14 +100,16 @@ export function AutomationsEditor({
 
   const filteredAutomations = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return snapshot.automations.filter((a) => {
-      if (!q) return true;
-      return (
-        a.name.toLowerCase().includes(q) ||
-        a.prompt.text.toLowerCase().includes(q) ||
-        a.provider.toLowerCase().includes(q)
-      );
-    });
+    return snapshot.automations
+      .filter((a) => {
+        if (!q) return true;
+        return (
+          a.name.toLowerCase().includes(q) ||
+          a.prompt.text.toLowerCase().includes(q) ||
+          a.provider.toLowerCase().includes(q)
+        );
+      })
+      .sort(compareAutomationsBySchedule);
   }, [snapshot.automations, query]);
 
   const filteredRuns = useMemo(() => {

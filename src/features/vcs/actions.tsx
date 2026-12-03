@@ -63,6 +63,7 @@ import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showCo
 import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import { closeOpenDiffDialog } from "./diffDialog";
 import {
   changeNodeDiff,
   changeNodeDiffData,
@@ -139,7 +140,7 @@ import { addToIgnore } from "./ignore";
 import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
-import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock } from "./svn";
+import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -324,14 +325,19 @@ async function showSourceDiff(source: DiffSource) {
   else notifySelectChangedFile();
 }
 
-/** Show Diff in New Window in the focused view; a view without a plain diff shows its own. */
+/** Show Diff in New Window in the focused view; a view without a plain diff shows its own.
+ * A diff dialog still open in front (the modal commit interface) closes: the diff moved. */
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
-  if (data) showDiffWindow(data, () => void openDiff(data, { preview: true }));
+  if (data) await movedToDiffWindow(data);
   else if (source.show) await source.show();
   else notifySelectChangedFile();
 }
 
+/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
+async function movedToDiffWindow(data: DiffData) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+}
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
  * focus or owns the context: over the editor the active file wins.
@@ -954,7 +960,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
-        showDiffWindow(data, () => void openDiff(data, { preview: true }));
+        return movedToDiffWindow(data);
       },
     },
     {
@@ -1317,6 +1323,15 @@ export function registerVcsActions(): () => void {
         const repo = rootOfKind(commitRepo(c) ?? operationRepo(arg), "subversion");
         void svnRevertRevision(repo, c.id);
       },
+    },
+    {
+      id: "svn.updateFiles",
+      title: "Update Files",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn update", "file", "directory", "folder"],
+      run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
     },
     {
       id: "svn.cleanup",

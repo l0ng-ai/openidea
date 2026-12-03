@@ -4,7 +4,9 @@
 //!
 //! A shim speaks ACP v1 as the agent side, plus:
 //! - `agentCapabilities.sessionCapabilities.fork` and `session/fork`
-//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy);
+//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy). With
+//!   `_meta.openidea.forkTurns`, the copy keeps only the source's first that many turns;
+//!   the result repeats it in its `_meta.openidea.forkTurns` when the shim cut the copy;
 //! - `agentCapabilities._meta.openidea.rollback` and `_openidea/rollback`
 //!   (`{ sessionId, turns }`: drops the last `turns` user turns from the session);
 //! - `agentCapabilities._meta.openidea.steer` and `_openidea/steer`

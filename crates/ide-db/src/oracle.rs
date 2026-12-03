@@ -203,7 +203,12 @@ impl OraclePool {
     /// A connection taken out of the pool for one statement or a held session.
     pub async fn get(&self) -> IdeResult<OracleConnection> {
         let pooled = self.pool.get_owned().await.map_err(|e| pool_err(e).into_ide())?;
-        Ok(OracleConnection { state: self.state.clone(), pooled })
+        Ok(OracleConnection { state: self.state.clone(), pooled: crate::conn::Lease::Pooled(pooled) })
+    }
+
+    pub(crate) async fn open_own(&self) -> IdeResult<OracleConnection> {
+        let own = self.pool.dedicated_connection().await.map_err(OracleError::into_ide)?;
+        Ok(OracleConnection { state: self.state.clone(), pooled: crate::conn::Lease::Own(own) })
     }
 
     pub fn is_closed(&self) -> bool {
@@ -273,7 +278,7 @@ impl ManageConnection for OracleConnectionManager {
 /// unless its statement was cancelled (then it is discarded).
 pub struct OracleConnection {
     state: Arc<State>,
-    pooled: bb8::PooledConnection<'static, OracleConnectionManager>,
+    pooled: crate::conn::Lease<OracleConnectionManager>,
 }
 
 impl OracleConnection {
