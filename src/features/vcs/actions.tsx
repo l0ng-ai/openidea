@@ -141,6 +141,7 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1379,6 +1380,52 @@ export function registerVcsActions(): () => void {
       run: ({ arg, ctx }) => {
         const [path] = focusedPaths(arg, ctx);
         if (path) showSvnProperties(path);
+      },
+    },
+    {
+      id: "svn.updateOptions",
+      title: "Update Directory…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "update", "depth", "revision"],
+      run: ({ arg, ctx }) => {
+        const paths = focusedPaths(arg, ctx);
+        openSvnUpdateOptionsDialog(rootOfKind(operationRepo(arg), "subversion"), paths);
+      },
+    },
+    {
+      id: "svn.copyUrl",
+      title: "Copy URL",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "url", "clipboard"],
+      run: ({ arg, ctx }) => {
+        const [path] = focusedPaths(arg, ctx);
+        if (path) void svnCopyUrl(path);
+      },
+    },
+    {
+      id: "svn.ignoreName",
+      title: "Ignore in svn:ignore",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "ignore"],
+      run: ({ arg, ctx }) => {
+        void svnIgnoreNames(focusedPaths(arg, ctx));
+      },
+    },
+    {
+      id: "svn.ignoreExtension",
+      title: "Ignore Extension in svn:ignore",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "extension"],
+      run: ({ arg, ctx }) => {
+        void svnIgnoreSharedExtension(focusedPaths(arg, ctx));
       },
     },
     {

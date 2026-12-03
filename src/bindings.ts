@@ -2417,8 +2417,14 @@ export const commands = {
 	 *  releases the working copy's lock.
 	 */
 	svnCleanup: (repo: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup", { repo })),
+	/**  VCS › Subversion › Cleanup with unversioned/ignored removal, externals, and pristine vacuuming. */
+	svnCleanupOptions: (repo: string | null, options: SvnCleanupOptions) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup_options", { repo, options })),
 	/**  VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`. */
 	svnEligibleRevisions: (repo: string | null, sourceUrl: string, limit: number | null, beforeRevision: number | null, request: RequestId) => typedError<SvnEligibleRevisionsPage, IdeError>(__TAURI_INVOKE("svn_eligible_revisions", { repo, sourceUrl, limit, beforeRevision, request })),
+	/**  Adds `pattern` to the `svn:ignore` property of `path`'s parent directory. */
+	svnIgnorePattern: (path: string, pattern: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_ignore_pattern", { path, pattern })),
+	/**  Repository URL of `path` inside a Subversion working copy. */
+	svnItemUrl: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_item_url", { path })),
 	/**  VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds. */
 	svnLock: (paths: string[], comment: string, steal: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_lock", { paths, comment, steal })),
 	/**  VCS › Subversion › Merge From…: runs `svn merge` with streaming output. */
@@ -2427,6 +2433,8 @@ export const commands = {
 	svnMergeSources: (repo: string | null) => typedError<SvnMergeSource[], IdeError>(__TAURI_INVOKE("svn_merge_sources", { repo })),
 	/**  VCS › Subversion › Properties: the properties of a file or folder. */
 	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
+	/**  Working copy vs `BASE` Subversion properties of `path`. */
+	svnPropertiesDiff: (path: string) => typedError<SvnPropertyDiff[], IdeError>(__TAURI_INVOKE("svn_properties_diff", { path })),
 	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
 	svnRelocate: (repo: string | null, url: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_relocate", { repo, url })),
 	/**  Reads a changed path at a fixed revision without requiring a checkout of that path. */
@@ -2436,8 +2444,12 @@ export const commands = {
 	svnRevertRevision: (repo: string | null, request: RequestId, revision: number, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_revert_revision", { repo, request, revision, onOutput })),
 	/**  Sets property `name` of `path`, or deletes it when `value` is `None`. */
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
+	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
+	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
 	/**  VCS › Subversion › Unlock; `force` breaks a lock this working copy does not hold. */
 	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
+	/**  VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals. */
+	svnUpdateOptions: (repo: string | null, request: RequestId, paths: string[], options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("svn_update_options", { repo, request, paths, options, onOutput })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -17472,6 +17484,13 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+export type SvnCleanupOptions = {
+	removeUnversioned?: boolean,
+	removeIgnored?: boolean,
+	includeExternals?: boolean,
+	vacuumPristines?: boolean,
+};
+
 /**  Checkout / merge depth for Subversion commands. */
 export type SvnDepth = "empty" | "files" | "immediates" | "infinity";
 
@@ -17525,6 +17544,13 @@ export type SvnProperty = {
 	value: string,
 };
 
+/**  Working copy vs `BASE` comparison of one Subversion property. */
+export type SvnPropertyDiff = {
+	name: string,
+	value: string | null,
+	baseValue: string | null,
+};
+
 /**
  *  Where a working copy points (VCS › Subversion › Relocate shows the current URL), and what
  *  the Working Copies tab shows of it.
@@ -17551,6 +17577,23 @@ export type SvnSettings = {
 	/**  Pass `--config-dir config_dir` to every svn command. */
 	useCustomConfigDir?: boolean,
 	configDir?: string,
+};
+
+export type SvnUpdateOptions = {
+	revision?: string | null,
+	depth?: SvnDepth | null,
+	setDepth?: boolean,
+	ignoreExternals?: boolean,
+};
+
+export type SvnUpdateResult = {
+	revision: number | null,
+	updated: number,
+	added: number,
+	deleted: number,
+	merged: number,
+	conflicted: number,
+	output: string[],
 };
 
 /**
