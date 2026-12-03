@@ -30,7 +30,9 @@ import { clearLineTokens } from "@/editor/lineTokens";
 import { ProjectHeaderActions, useProjectHeaderMenu } from "./HeaderActions";
 import { executeAction, getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
-import { FILES_DRAG, registerDropTarget, type MenuItem } from "@/ui";
+import { useBuildPresentation } from "@/platform/projectPresentation";
+import { iconResolver } from "@/features/plugins/iconThemeResolver";
+import { FILES_DRAG, registerDropTarget, setFileIconTheme, type MenuItem } from "@/ui";
 import { loadOutline } from "./store";
 
 const ipc = vi.hoisted(() => ({
@@ -1736,4 +1738,107 @@ it("marks file and folder symlinks with the link arrow, leaving real folders and
   expect(within(row("dir1")).queryByLabelText("Symbolic link")).toBeNull();
   expect(within(row("dir2")).queryByLabelText("Symbolic link")).toBeNull();
   expect(within(row("note.txt")).queryByLabelText("Symbolic link")).toBeNull();
+});
+
+describe("icon theme names for folders with a role", () => {
+  const source = `${ROOT}/src/main/java`;
+  const themed = (icon: string) => `ext:t/${icon}`;
+  const useTheme = (roleFolderNames?: string[], overrides: Record<string, string> = {}) =>
+    setFileIconTheme(
+      iconResolver(
+        {
+          file: "file",
+          folder: "folder",
+          fileExtensions: {},
+          fileNames: {},
+          folderNames: { java: "folder-java", example: "folder-example", build: "folder-build", app: "folder-app" },
+          roleFolderNames,
+          overrides,
+        },
+        themed,
+        () => true,
+      ),
+    );
+  const iconAt = (path: string) =>
+    document.querySelector(`[data-project-path="${path}"]`)?.getAttribute("data-project-icon");
+
+  beforeEach(() => {
+    fs = new MemoryFs(
+      {
+        [`${source}/com/example/A.java`]: "x",
+        [`${ROOT}/app/notes.txt`]: "x",
+        [`${ROOT}/build/out.class`]: "x",
+        [`${ROOT}/docs/index.md`]: "x",
+      },
+      ROOT,
+    );
+    fs.ignored.add(`${ROOT}/build`);
+    setProjectFsForTests(fs, ROOT);
+    useProject.setState({ settings: { projectStructure: { sourceRoots: ["src/main/java"] } } });
+    initProjectTree(ROOT, "acme");
+  });
+
+  afterEach(() => {
+    setFileIconTheme(null);
+    useBuildPresentation.setState({ modules: new Map(), spring: false });
+  });
+
+  const rows = async (compact: boolean) => {
+    setViewOption("compact", compact);
+    const view = setup();
+    const expanded = [ROOT, `${ROOT}/src`, `${ROOT}/src/main`, source, `${source}/com`, `${source}/com/example`];
+    act(() => useProjectTree.setState({ expanded: new Set(expanded) }));
+    // The mounted tree resets the build presentation, so the Gradle module is set after rendering.
+    act(() => useBuildPresentation.setState({ modules: new Map([["app", "gradle"]]), spring: false }));
+    await waitFor(() => expect(iconAt(`${ROOT}/docs`)).toBeTruthy());
+    return view;
+  };
+
+  it("shows the themed name for every listed role and the role icon for unlisted roles", async () => {
+    useTheme(["package", "folder-source", "folder-excluded"]);
+    await rows(false);
+    // The Gradle module is a role folder: it shows its role icon until the theme lists `gradle-module`.
+    await waitFor(() => expect(iconAt(`${ROOT}/app`)).toBe("gradle-module"));
+    useTheme(["package", "folder-source", "folder-excluded", "gradle-module"]);
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    expect(iconAt(source)).toBe(themed("folder-java"));
+    expect(iconAt(`${ROOT}/build`)).toBe(themed("folder-build"));
+    expect(iconAt(`${ROOT}/app`)).toBe(themed("folder-app"));
+    // A listed role whose folder name the theme does not know shows the theme's folder, like a plain one.
+    expect(iconAt(`${source}/com`)).toBe(themed("folder"));
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+  });
+
+  it("keeps the role icon of an unnamed folder when the theme overrides that role", async () => {
+    useTheme(["package", "folder-source"], { package: "custom-package" });
+    await rows(false);
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    // `com` is unnamed: `package` is overridden by the theme, `folder-source` is not.
+    expect(iconAt(`${source}/com`)).toBe("package");
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+    useTheme(["package", "folder-source"], { "folder-source": "custom-source" });
+    await waitFor(() => expect(iconAt(`${source}/com`)).toBe(themed("folder")));
+  });
+
+  it.each([
+    ["roles the theme does not list", ["folder-library"]],
+    ["an empty roleFolderNames", []],
+    ["no roleFolderNames", undefined],
+  ])("keeps the role icons for %s", async (_label, roles) => {
+    useTheme(roles);
+    await rows(false);
+    await waitFor(() => expect(iconAt(`${ROOT}/app`)).toBe("gradle-module"));
+    expect(iconAt(`${source}/com/example`)).toBe("package");
+    expect(iconAt(source)).toBe("folder-source");
+    expect(iconAt(`${ROOT}/build`)).toBe("folder-excluded");
+    expect(iconAt(`${ROOT}/docs`)).toBe(themed("folder"));
+  });
+
+  it("matches a compacted row by its last folder name", async () => {
+    useTheme(["package"]);
+    const { row } = await rows(true);
+    await waitFor(() => expect(row("com.example")).toBeTruthy());
+    await waitFor(() => expect(iconAt(`${source}/com/example`)).toBe(themed("folder-example")));
+    expect(iconAt(source)).toBe("folder-source");
+  });
 });
