@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
+import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
   NotebookCellDoc,
@@ -165,6 +166,8 @@ export class NotebookSession {
   /** The cell whose editor holds DOM focus, tracked so history can put its caret back. */
   focusedCell: string | null = null;
   scrollTop = 0;
+  /** Measured cell heights must travel with the scroll offset when a tab remounts. */
+  measurements: VirtualItem[] = [];
   /** The last `reveal` request a cell editor carried out. */
   revealed = 0;
 
