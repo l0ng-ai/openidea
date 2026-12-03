@@ -6,3 +6,4 @@ export { ChangeSignatureDialog } from "./ChangeSignatureDialog";
 export { JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand } from "./javaMove";
 export { HierarchyDialog } from "./HierarchyDialog";
 export { ExtractInterfaceDialog } from "./ExtractInterfaceDialog";
+export { PythonMoveDialog } from "./PythonMoveDialog";
