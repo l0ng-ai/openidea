@@ -12134,6 +12134,8 @@ export type LanguageInfo_Deserialize = {
 	indent: IndentConfig_Deserialize | null,
 	/**  A debug adapter is configured (breakpoints make sense in these files). */
 	debuggable?: boolean,
+	/**  The configured debug adapter (`[debugger] adapter`), offered for run configurations. */
+	debugAdapter?: string | null,
 	/**  Names of the configured language servers (Settings › Inspections). */
 	languageServers?: string[],
 	/**  Exact file names and file-name patterns of the definition (Settings › File Types). */
@@ -12157,6 +12159,8 @@ export type LanguageInfo_Serialize = {
 	indent: IndentConfig_Serialize | null,
 	/**  A debug adapter is configured (breakpoints make sense in these files). */
 	debuggable?: boolean,
+	/**  The configured debug adapter (`[debugger] adapter`), offered for run configurations. */
+	debugAdapter?: string | null,
 	/**  Names of the configured language servers (Settings › Inspections). */
 	languageServers?: string[],
 	/**  Exact file names and file-name patterns of the definition (Settings › File Types). */
