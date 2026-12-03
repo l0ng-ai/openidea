@@ -291,6 +291,9 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
+        // Keep the editor focused: a press that blurs it would fail the action's
+        // `editorTextFocus` guard and the click would silently do nothing.
+        onMouseDown={(e) => e.preventDefault()}
       />
     </div>
   );

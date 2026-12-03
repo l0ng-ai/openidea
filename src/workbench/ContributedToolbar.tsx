@@ -19,6 +19,9 @@ export function ContributedToolbar({ slot }: { slot: string }) {
             actionArg={i.arg}
             title={i.label}
             size="small"
+            // Keep the editor focused: a press that blurs it would fail the action's
+            // `editorTextFocus` guard and the click would silently do nothing.
+            onMouseDown={(e) => e.preventDefault()}
           />
         ))}
     </>

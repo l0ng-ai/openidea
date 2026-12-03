@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, createEvent, fireEvent } from "@testing-library/react";
 import { ContributedToolbar } from "./ContributedToolbar";
 import { registerMenuSlotItem } from "./contributions";
 import { registerAction } from "@/platform/actions";
-import { setContext } from "@/platform/context";
+import { TEXT_WHEN } from "@/editor/core/actions";
+import { clearContext, setContext } from "@/platform/context";
 const offs: (() => void)[] = [];
 afterEach(() =>
   offs
@@ -30,4 +31,21 @@ it("renders toolbar slots with command icons and honors when clauses", () => {
   setContext("editorLang", "text");
   render(<ContributedToolbar slot="editor.title" />);
   expect(screen.queryByRole("button")).toBeNull();
+});
+it("keeps the editor's focus on mousedown, so a text action's click still runs", () => {
+  const run = vi.fn();
+  offs.push(registerAction({ id: "test.pluginFold", title: "Plugin Fold", when: TEXT_WHEN, run }));
+  offs.push(registerMenuSlotItem("mainToolbar", { action: "test.pluginFold", label: "Plugin Fold" }));
+  setContext("editorTextFocus", true);
+  const r = render(<ContributedToolbar slot="mainToolbar" />);
+  const button = screen.getByRole("button", { name: /Plugin Fold/ });
+  // A press that moves focus blurs the editor, and the action's `editorTextFocus`
+  // guard then rejects the click: the button silently does nothing.
+  const down = createEvent.mouseDown(button);
+  fireEvent(button, down);
+  expect(down.defaultPrevented).toBe(true);
+  fireEvent.click(button);
+  expect(run).toHaveBeenCalledOnce();
+  r.unmount();
+  clearContext("editorTextFocus");
 });
