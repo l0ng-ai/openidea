@@ -33,12 +33,21 @@ describe("Markdown source scroll", () => {
     vi.restoreAllMocks();
   });
 
-  it("releases parsed preview source when the document closes", () => {
+  it("releases parsed preview source when the document closes, keeping the position", () => {
     const other = { ...useLiveMarkdown.getState()[ctx.path]!, previewTop: 52 };
     useLiveMarkdown.setState({ "/p/other.md": other });
     expect(useLiveMarkdown.getState()[ctx.path]?.text).toBe(view.state.doc);
+    const before = useLiveMarkdown.getState()[ctx.path]!;
     _emitEditorEvent({ type: "docClosed", doc: ctx.doc, path: ctx.path });
-    expect(useLiveMarkdown.getState()).toEqual({ "/p/other.md": other });
+    const kept = useLiveMarkdown.getState()[ctx.path];
+    // The rendered text is dropped, but the scroll / zoom state survives for a reopen.
+    expect(kept).toEqual({ ...before, text: expect.anything(), edit: null, find: null });
+    expect((kept as { text: { length: number } }).text.length).toBe(0);
+    expect(kept?.topLine).toBe(before.topLine);
+    expect(kept?.previewTop).toBe(before.previewTop);
+    expect(kept?.fontZoom).toBe(before.fontZoom);
+    // A never-opened path gains nothing.
+    expect(useLiveMarkdown.getState()["/p/none.md"]).toBeUndefined();
   });
 
   function sourceBlock(lineNumber: number, top: number, height: number): BlockInfo {

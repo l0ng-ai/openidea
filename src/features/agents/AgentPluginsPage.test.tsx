@@ -114,10 +114,27 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
   const calls = {
     setEnabled: [] as Array<{ id: string; scope: McpScope; enabled: boolean; approve: boolean }>,
     install: [] as InstallAgentPluginRequest[],
+    addMarketplace: [] as Array<{ scope: McpScope; source: string }>,
+    browsed: [] as string[],
   };
 
   const backend: PluginsBackend = {
     list: async () => structuredClone(state),
+    addMarketplace: async (scope, source) => {
+      calls.addMarketplace.push({ scope, source });
+      state = {
+        ...state,
+        marketplaces: [
+          ...state.marketplaces,
+          { id: source, name: source.split("/").pop() ?? source, source, scope, discovered: false },
+        ],
+      };
+      return structuredClone(state);
+    },
+    removeMarketplace: async (_scope, source) => {
+      state = { ...state, marketplaces: state.marketplaces.filter((m) => m.source !== source) };
+      return structuredClone(state);
+    },
     setEnabled: async (id, scope, enabled, approveCapabilities = false) => {
       calls.setEnabled.push({ id, scope, enabled, approve: approveCapabilities });
       state = {
@@ -135,27 +152,30 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
       };
       return structuredClone(state);
     },
-    browseMarketplace: async (source) => ({
-      source,
-      marketplaceName: "acme-mkt",
-      owner: "acme",
-      repo: "plugins",
-      gitRef: "main",
-      treeSha: "1111111111111111111111111111111111111111",
-      candidates: [
-        {
-          name: "k8s-ops",
-          displayName: "k8s-ops",
-          version: "2.1.0",
-          description: "Kubernetes cluster diagnostics",
-          marketplace: "acme-mkt",
-          sourceSpec: "acme/plugins/k8s-ops#main",
-          subpath: "k8s-ops",
-          alreadyInstalledUser: false,
-          alreadyInstalledWorkspace: false,
-        },
-      ],
-    }),
+    browseMarketplace: async (source) => {
+      calls.browsed.push(source);
+      return {
+        source,
+        marketplaceName: "acme-mkt",
+        owner: "acme",
+        repo: "plugins",
+        gitRef: "main",
+        treeSha: "1111111111111111111111111111111111111111",
+        candidates: [
+          {
+            name: "k8s-ops",
+            displayName: "k8s-ops",
+            version: "2.1.0",
+            description: "Kubernetes cluster diagnostics",
+            marketplace: "acme-mkt",
+            sourceSpec: "acme/plugins/k8s-ops#main",
+            subpath: "k8s-ops",
+            alreadyInstalledUser: false,
+            alreadyInstalledWorkspace: false,
+          },
+        ],
+      };
+    },
     preview: async (): Promise<AgentPluginPreview> => ({
       sourceKind: "github",
       owner: "acme",
@@ -311,5 +331,27 @@ describe("AgentPluginsPage", () => {
       approveCapabilities: true,
       confirmWarnings: true,
     });
+  });
+
+  it("offers unregistered suggested plugin marketplaces for one-click browse or add", async () => {
+    const { backend, calls } = createMockBackend();
+    render(<AgentPluginsPage backend={backend} />);
+
+    // `github/awesome-copilot` is already registered in SAMPLE_CATALOG, so only Claude Official Plugins is suggested.
+    expect(await screen.findByText("Claude Official Plugins")).toBeInTheDocument();
+    expect(screen.queryByText("Awesome Copilot")).toBeNull();
+
+    // Open Marketplaces dialog and add Claude Official Plugins in one click.
+    fireEvent.click(screen.getByRole("button", { name: "Marketplaces (1)…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Plugin Marketplaces" });
+    expect(within(dialog).getByText("Suggested Marketplaces")).toBeInTheDocument();
+    const suggestedRow = within(dialog).getByText("Claude Official Plugins").closest("div")?.parentElement;
+    expect(suggestedRow).not.toBeNull();
+    fireEvent.click(within(suggestedRow!).getByRole("button", { name: "Add" }));
+
+    await waitFor(() =>
+      expect(calls.addMarketplace).toEqual([{ scope: "user", source: "anthropics/claude-plugins-official" }]),
+    );
+    await waitFor(() => expect(within(dialog).queryByText("Suggested Marketplaces")).toBeNull());
   });
 });

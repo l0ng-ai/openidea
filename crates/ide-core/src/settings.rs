@@ -162,6 +162,9 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
+    /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
     #[serde(deserialize_with = "or_default")]
@@ -211,6 +214,7 @@ impl Default for AgentSettings {
             confirm_terminate_on_close: true,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
+            mcp_registry_url: String::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
@@ -253,6 +257,14 @@ pub struct AgentMcpServer {
     /// empty means enabled for all agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 impl Default for AgentMcpServer {
@@ -266,6 +278,8 @@ impl Default for AgentMcpServer {
             url: None,
             headers: BTreeMap::new(),
             agents: Vec::new(),
+            registry_name: None,
+            registry_url: None,
         }
     }
 }

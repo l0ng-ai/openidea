@@ -7780,6 +7780,7 @@
   "Session parameters set after connecting (ALTER SESSION SET name = value). connect_timeout is in seconds.": "Параметры сеанса, устанавливаемые после подключения (ALTER SESSION SET name = value). connect_timeout задаётся в секундах.",
   "Choose Mapping Target": "Выберите цель сопоставления",
   "Plugin navigation indexing incomplete": "Индексирование навигации плагина не завершено",
+  "Plugin navigation indexing truncated": "Индекс навигации плагина усечён",
   "Choose Declaration": "Выберите объявление",
   "Go to mapping: {target}": "Перейти к сопоставлению: {target}",
   "Untracked files prevent checkout": "Неотслеживаемые файлы препятствуют переключению",

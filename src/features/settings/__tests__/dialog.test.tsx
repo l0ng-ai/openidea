@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
 
@@ -302,6 +302,38 @@ describe("Settings dialog", () => {
     expect(format).not.toBeChecked();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("notes on both pages that a selected Black wins when Ruff is selected too", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    // The Ruff page names Black as the winner and the way out.
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).getByRole("note")).toHaveTextContent(
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch/,
+    );
+    // The Black page states the same outcome without the switch instruction.
+    cleanup();
+    const black = await openDialog("python.black");
+    expect(within(black).getByRole("note")).toHaveTextContent(
+      /Black is selected here and Ruff is selected on its page too\. When both are selected, Black formats Python\./,
+    );
+  });
+
+  it("shows no overlap note while only one of the tools is selected", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ settings: setAt(current, "languages.ruff.prefer", true) });
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).queryByRole("note")).not.toBeInTheDocument();
+    // An unrelated formatter page never grows the note, even with both Python tools selected.
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    cleanup();
+    const prettier = await openDialog("languages.prettier");
+    expect(within(prettier).queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("offers Ruff safe fixes as a distinct before-commit modification", async () => {

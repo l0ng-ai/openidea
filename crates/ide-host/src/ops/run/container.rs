@@ -192,6 +192,102 @@ fn compose_service_of(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeRe
     Ok(service)
 }
 
+/// The Docker or Compose run target PHP runs in: **Run in target** of Settings › PHP, else the
+/// project's default target.
+pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunTarget> {
+    let id = match settings.languages.php.run_target.trim() {
+        "local" => return None,
+        "" => settings.run.default_target.trim(),
+        id => id,
+    };
+    let container = |t: &&RunTarget| t.id == id && matches!(t.kind, RunTargetKind::Docker | RunTargetKind::Compose);
+    settings.run_targets.iter().find(container).cloned()
+}
+
+/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer).
+pub(crate) struct PhpContainer {
+    target: RunTarget,
+    root: PathBuf,
+    container_root: String,
+    docker: PathBuf,
+    env: BTreeMap<String, String>,
+    mounts: Mounts,
+    user: Option<(u32, u32)>,
+}
+
+impl PhpContainer {
+    pub(crate) fn open(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeResult<Self> {
+        let endpoint = endpoint(data_dir, target)?;
+        require_local(&endpoint, target)?;
+        let docker = ide_docker::docker_executable().ok_or_else(|| {
+            IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
+        })?;
+        let mounts = mounts(data_dir, root, target)?;
+        // A Docker target mounts the project there; a Compose service has its own mounts.
+        let container_root = match mounts.as_slice() {
+            [(_, folder)] if target.kind == RunTargetKind::Docker => folder.clone(),
+            _ => String::new(),
+        };
+        Ok(Self {
+            target: target.clone(),
+            root: root.to_path_buf(),
+            container_root,
+            docker,
+            env: ide_docker::run_env(&endpoint),
+            mounts,
+            user: user(root, target),
+        })
+    }
+
+    /// `file` as the container names it.
+    pub(crate) fn path(&self, file: &Path) -> IdeResult<String> {
+        ide_remote::docker::container_file(file, &self.mounts).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{} is not in a folder that run target '{}' mounts",
+                file.display(),
+                self.target.name
+            ))
+        })
+    }
+
+    /// The file here of a path the tool reports.
+    pub(crate) fn local(&self, path: &str) -> Option<PathBuf> {
+        ide_remote::docker::mounted_file(path, &self.mounts)
+    }
+
+    /// `php args` in a new container, run in its folder `cwd`, and the container's name.
+    pub(crate) fn command(
+        &self,
+        cwd: &str,
+        volumes: &[(PathBuf, String)],
+        args: &[String],
+    ) -> IdeResult<(std::process::Command, String)> {
+        let name = container_name("php-tool", &unique());
+        let tool = ide_remote::docker::PhpTool {
+            target: &self.target,
+            root: &self.root,
+            container_root: &self.container_root,
+            name: &name,
+            cwd,
+            volumes,
+            user: self.user,
+        };
+        let mut command = std::process::Command::new(&self.docker);
+        command.args(ide_remote::docker::php_tool_args(&tool, args)?).envs(&self.env).current_dir(&self.root);
+        Ok((command, name))
+    }
+
+    /// Stops a tool: ending the docker CLI leaves its container running.
+    pub(crate) fn remove(&self, name: &str) {
+        use std::process::Stdio;
+        let mut command = std::process::Command::new(&self.docker);
+        command.args(["rm", "--force", name]).envs(&self.env);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        ide_core::process::prepare(&mut command);
+        let _ = command.status();
+    }
+}
+
 /// Variables a development server in the container finds besides the configuration's: the
 /// Compose service's `environment` (and published ports), and the `.env` / `.flaskenv` of the
 /// folder it runs in. Best effort: a Compose file `docker compose config` can't read gives none.
