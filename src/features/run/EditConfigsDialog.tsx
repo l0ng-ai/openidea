@@ -381,7 +381,9 @@ function EditConfigsDialog() {
   /** The dialog's Run / Debug: apply, close and launch the selected configuration. */
   const launch = async (debug: boolean) => {
     if (!current || !(await save(true))) return;
-    void executeAction(debug ? "run.debugConfig" : "run.runConfig", current.id);
+    const arg =
+      !debug && current.params?.showBeforeLaunch === "true" ? { id: current.id, confirmed: true } : current.id;
+    void executeAction(debug ? "run.debugConfig" : "run.runConfig", arg);
   };
 
   const rows = treeRows(draft, extraFolders, collapsed);

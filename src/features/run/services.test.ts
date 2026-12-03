@@ -532,6 +532,7 @@ describe("add service categories", () => {
       swift: "Others",
       dart: "Others",
       elixir: "Others",
+      "deploy-to-host": "Servers",
     };
     for (const { value } of KIND_OPTIONS) expect(categoryOf(value), value).toBe(expected[value]);
   });

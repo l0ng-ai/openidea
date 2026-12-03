@@ -1099,7 +1099,8 @@ describe("debug-only types (Remote JVM Debug)", () => {
     useRun.setState({ configs: [], loaded: true, editorOpen: true });
     render(<EditConfigsOverlay />);
     fireEvent.click(screen.getByRole("button", { name: "Add New Configuration" }));
-    fireEvent.click(await screen.findByText("Test Remote"));
+    fireEvent.change(screen.getByLabelText("Search configuration types"), { target: { value: "Test Remote" } });
+    fireEvent.click(await screen.findByRole("option", { name: "Test Remote" }));
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:5005");
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "6006" } });
     expect((screen.getByLabelText("Agent") as HTMLTextAreaElement).value).toBe("address=*:6006");

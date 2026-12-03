@@ -230,6 +230,8 @@ describe("services tree host", () => {
       auth: "openSsh",
       keyFile: "",
       saveSecret: false,
+      tag: "",
+      proxyJump: "",
     };
     const bare: SshConfigValid = { ...box, id: "ssh2", name: "", host: "bare", port: null, user: "", auth: "openSsh" };
     const password: SshConfigValid = { ...box, id: "ssh3", host: "vault", user: "root", port: null, auth: "password" };

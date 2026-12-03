@@ -96,6 +96,8 @@ import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRu
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { followLaunchBuild } from "@/features/build/store";
+import { DEPLOY_TO_HOST_KIND, parseDeployParams } from "./deployToHost/model";
+import { ensureDeployHostsReady } from "./deployToHost/preflight";
 import { UNITY_CONFIG_KIND } from "./unity";
 
 /** The permanent "Current File" pseudo-configuration of the chooser (runs the active file's context). */
@@ -983,6 +985,8 @@ interface StartRunOptions {
   chain?: readonly string[];
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
+  /** Confirmed from Edit Configurations (skips "Show configuration before launch"). */
+  confirmed?: boolean;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
   /** The debugger of this run has started already and waits for the program: not another instance of it. */
   debuggerWaiting?: boolean;
@@ -1028,6 +1032,15 @@ async function startRunIn(
   }
   if (config.kind === "compound") {
     await startCompound(config, options.chain, options.show);
+    return null;
+  }
+  if (
+    config.kind === DEPLOY_TO_HOST_KIND &&
+    !check &&
+    !options.confirmed &&
+    config.params?.showBeforeLaunch === "true"
+  ) {
+    useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: config.id });
     return null;
   }
   // IDEA offers only Debug for Remote JVM Debug and the like: there is nothing to run.
@@ -1282,6 +1295,16 @@ async function startRunIn(
     if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped)
       return getSession(sessionId) ?? null;
     if (agentNote) enqueue(sessionId, { kind: "system", text: agentNote });
+    if (!check && started.kind === DEPLOY_TO_HOST_KIND) {
+      const ready = await ensureDeployHostsReady(parseDeployParams(started.params).targetHosts);
+      if (runtimes.get(sessionId)?.generation !== generation || getSession(sessionId)?.stopped) {
+        return getSession(sessionId) ?? null;
+      }
+      if (!ready) {
+        patchSession(sessionId, { stopped: true, status: "finished", endedAt: Date.now() });
+        return getSession(sessionId) ?? null;
+      }
+    }
     const processStarted = performance.now();
     const request = { id: nextRequestId(), controller: new AbortController() };
     rt.resolveRequest = request;

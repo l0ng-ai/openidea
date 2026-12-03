@@ -14,6 +14,8 @@ export interface SshConfigValid {
   auth: SshAuthValid;
   keyFile: string;
   saveSecret: boolean;
+  tag: string;
+  proxyJump: string;
 }
 
 export interface DeploymentMappingValid {
@@ -51,6 +53,12 @@ export interface DeploymentGroupValid {
   servers: string[];
 }
 
+export interface DeploymentCommandValid {
+  id: string;
+  name: string;
+  command: string;
+}
+
 export interface DeploymentSettingsValid {
   servers: DeploymentServerValid[];
   groups: DeploymentGroupValid[];
@@ -59,6 +67,7 @@ export interface DeploymentSettingsValid {
   deleteRemote: boolean;
   preserveTimestamps: boolean;
   exclude: string[];
+  commands: DeploymentCommandValid[];
 }
 
 export type RunTargetKindValid = "ssh" | "docker" | "compose" | "wsl";
@@ -102,6 +111,8 @@ export const DEFAULT_SSH_CONFIG: SshConfigValid = {
   auth: "openSsh",
   keyFile: "",
   saveSecret: false,
+  tag: "",
+  proxyJump: "",
 };
 
 export const DEFAULT_DEPLOYMENT_SERVER: DeploymentServerValid = {
@@ -124,6 +135,7 @@ export const DEFAULT_DEPLOYMENT: DeploymentSettingsValid = {
   deleteRemote: false,
   preserveTimestamps: true,
   exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"],
+  commands: [],
 };
 
 export const DEFAULT_RUN_TARGET: RunTargetValid = {
@@ -191,6 +203,8 @@ export function validateSshConfigs(raw: unknown): SshConfigValid[] {
     auth: oneOf(o.auth, ["password", "keyPair", "openSsh"] as const, d.auth),
     keyFile: text(o.keyFile, ""),
     saveSecret: bool(o.saveSecret, d.saveSecret),
+    tag: text(o.tag, ""),
+    proxyJump: text(o.proxyJump, ""),
   }));
 }
 
@@ -226,6 +240,11 @@ export function validateDeployment(raw: unknown): DeploymentSettingsValid {
     name: text(g.name, ""),
     servers: strings(g.servers, []),
   }));
+  const commands = withIds(o.commands, "cmd", (c) => ({
+    id: text(c.id, ""),
+    name: text(c.name, ""),
+    command: text(c.command, ""),
+  }));
   return {
     servers,
     groups,
@@ -234,6 +253,7 @@ export function validateDeployment(raw: unknown): DeploymentSettingsValid {
     deleteRemote: bool(o.deleteRemote, d.deleteRemote),
     preserveTimestamps: bool(o.preserveTimestamps, d.preserveTimestamps),
     exclude: strings(o.exclude, d.exclude),
+    commands,
   };
 }
 

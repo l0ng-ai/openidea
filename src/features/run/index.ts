@@ -7,7 +7,7 @@ import { executeAction, executeActionOrThrow, getAction, registerActions } from 
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
-import { projectFolder, useProject } from "@/platform/project";
+import { projectFolder, relativePath, useProject } from "@/platform/project";
 import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { isSameOrInside } from "@/platform/paths";
@@ -79,10 +79,12 @@ import { ServiceImportHost } from "./serviceImport";
 import { selectedBuildTarget } from "./buildTarget";
 import { configurationChecks } from "./configurationChecks";
 import { runBeforeLaunch } from "./beforeLaunch";
-import { compoundChildren, createdConfigs } from "./configs";
+import { compoundChildren, createdConfigs, uniqueName } from "./configs";
+import { DEPLOY_TO_HOST_KIND, deployToHostType, parseDeployParams, serializeDeployParams } from "./deployToHost/model";
+import { openCommandsManager, openHostsManager, useDeployOverlays } from "./deployToHost/store";
 import { targetDebuggable, remoteDebugBlocked } from "./remote";
 import { debugOnTarget } from "./targetDebug";
-import { isDebugOnly, registerBuiltinTypes, typeForConfig } from "./types";
+import { isDebugOnly, newConfigOfType, registerBuiltinTypes, typeForConfig } from "./types";
 import { isZigBuildStep, zigDebugTarget } from "./zigDebug";
 import { junitType } from "./junitType";
 import {
@@ -445,7 +447,46 @@ function configFromArg(arg: unknown): RunConfig | undefined {
     if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
     return temporary ? adoptTemporary(config) : config;
   }
+  if ("id" in arg && typeof (arg as { id?: unknown }).id === "string" && !("kind" in arg)) {
+    return useRun.getState().configs.find((c) => c.id === (arg as { id: string }).id);
+  }
   return arg as RunConfig;
+}
+
+const useDeployOverlaysOpen = () => useDeployOverlays((s) => s.hostsOpen || s.commandsOpen);
+
+async function openDeployToHostDialog(arg?: unknown): Promise<void> {
+  await ensureConfigs();
+  const root = useProject.getState().project?.root ?? null;
+  const rawFile =
+    arg && typeof arg === "object" && "file" in arg && typeof (arg as { file?: unknown }).file === "string"
+      ? (arg as { file: string }).file
+      : null;
+  const { configs } = useRun.getState();
+  if (rawFile) {
+    const rel = root && rawFile.startsWith(`${root}/`) ? relativePath(root, rawFile) : rawFile;
+    const baseName = rel.split(/[\\/]/).pop() || "Deploy to Host";
+    const fresh = newConfigOfType(deployToHostType, configs);
+    const created: RunConfig = {
+      ...fresh,
+      name: uniqueName(`Deploy ${baseName}`, configs),
+      params: serializeDeployParams({
+        ...parseDeployParams(fresh.params),
+        mode: "upload",
+        file: rel,
+      }),
+    };
+    const adopted = adoptTemporary(created);
+    useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: adopted.id, editDirty: true });
+    return;
+  }
+  const existing = configs.find((c) => c.kind === DEPLOY_TO_HOST_KIND);
+  if (existing) {
+    useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: existing.id });
+    return;
+  }
+  const created = adoptTemporary(newConfigOfType(deployToHostType, configs));
+  useRun.setState({ editorOpen: true, chooserOpen: false, editTarget: created.id, editDirty: true });
 }
 
 /**
@@ -603,6 +644,12 @@ export function activate(): () => void {
       component: lazyWhen(useEditConfigsOpen, () => import("./EditConfigsDialog").then((m) => m.EditConfigsOverlay)),
     }),
     registerOverlay({ id: "run.dialogs", component: RunDialogsOverlay }),
+    registerOverlay({
+      id: "run.deployToHostOverlays",
+      component: lazyWhen(useDeployOverlaysOpen, () =>
+        import("./deployToHost/DeployToHostOverlays").then((m) => m.DeployToHostOverlays),
+      ),
+    }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerOverlay({ id: "run.serviceImport", component: ServiceImportHost }),
     registerServiceProvider(runServiceProvider),
@@ -657,6 +704,22 @@ export function activate(): () => void {
       menus: ["editor", "projectView", "editorTab"],
       items: contextMenuItems,
       prepare: prepareMenu,
+    }),
+    registerMenuGroup({
+      id: "run.deployToHost",
+      menus: ["projectView"],
+      order: 61,
+      items: (_menu, { paths, dirs }) => {
+        if (paths.length !== 1 || dirs?.[0] === true) return [];
+        return [
+          {
+            id: "run.deployToHost.context",
+            label: "Deploy to Host…",
+            icon: "remote",
+            run: () => void openDeployToHostDialog({ file: paths[0] }),
+          },
+        ];
+      },
     }),
     registerActions([
       {
@@ -1184,16 +1247,54 @@ export function activate(): () => void {
           await ensureConfigs();
           const config = configFromArg(arg);
           if (!config) return;
+          const confirmed = !!(
+            arg &&
+            typeof arg === "object" &&
+            "confirmed" in arg &&
+            (arg as { confirmed?: unknown }).confirmed === true
+          );
           // `{ config, onExit }`: told when the process exits, or right away when it didn't start.
           const onExit = (arg as { onExit?: (code: number | null, stopped: boolean) => void } | null)?.onExit;
           if (typeof onExit !== "function") {
-            await startRun(config);
+            await startRun(config, undefined, undefined, confirmed ? { confirmed: true } : undefined);
             return;
           }
-          const session = await startRun(config, undefined, undefined, { onExit });
+          const session = await startRun(
+            config,
+            undefined,
+            undefined,
+            confirmed ? { onExit, confirmed: true } : { onExit },
+          );
           if (!session || session.status === "failed") onExit(null, false);
           else if (session.runId === null && session.status === "finished") onExit(session.exitCode, !!session.stopped);
         },
+      },
+      {
+        id: "run.deployToHost.open",
+        title: "Deploy to Host…",
+        category: "Tools",
+        icon: "remote",
+        when: "projectOpen",
+        keywords: ["deploy", "host", "ssh", "sftp", "upload", "remote"],
+        run: ({ arg }) => openDeployToHostDialog(arg),
+      },
+      {
+        id: "run.deployToHost.manageHosts",
+        title: "Manage Deploy Hosts…",
+        category: "Tools",
+        icon: "remote",
+        when: "projectOpen",
+        keywords: ["deploy", "host", "ssh", "manage"],
+        run: () => openHostsManager(),
+      },
+      {
+        id: "run.deployToHost.manageCommands",
+        title: "Manage Deploy Commands…",
+        category: "Tools",
+        icon: "terminal",
+        when: "projectOpen",
+        keywords: ["deploy", "command", "ssh", "manage"],
+        run: () => openCommandsManager(),
       },
       {
         id: "run.withExecutor",

@@ -52,6 +52,10 @@ pub struct SshConfiguration {
     pub key_file: String,
     /// Keep the password / key passphrase in the saved passwords.
     pub save_secret: bool,
+    /// Optional grouping/filter tag (e.g. `staging`, `prod`).
+    pub tag: String,
+    /// Optional jump host / SSH proxy (`[user@]host[:port]` or `~/.ssh/config` alias).
+    pub proxy_jump: String,
 }
 
 impl SshConfiguration {
@@ -102,6 +106,17 @@ pub struct DeploymentSettings {
     pub preserve_timestamps: bool,
     /// File names never uploaded or downloaded (`*` and `?` wildcards; `;`-separated in the UI).
     pub exclude: Vec<String>,
+    /// Reusable remote shell commands (e.g. Deploy to Host "After deploy").
+    pub commands: Vec<DeploymentCommand>,
+}
+
+/// A named shell command saved for remote deployment workflows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeploymentCommand {
+    pub id: String,
+    pub name: String,
+    pub command: String,
 }
 
 impl Default for DeploymentSettings {
@@ -116,6 +131,7 @@ impl Default for DeploymentSettings {
             exclude: [".git", ".svn", ".hg", ".idea", ".openidea", ".DS_Store", "*.pyc", "__pycache__"]
                 .map(String::from)
                 .to_vec(),
+            commands: Vec::new(),
         }
     }
 }
@@ -314,5 +330,22 @@ mod deployment_tests {
         assert_eq!(json["kind"], "compose");
         assert_eq!(json["composeFiles"], serde_json::json!(["compose.dev.yaml"]));
         assert_eq!(serde_json::from_value::<RunTarget>(json).unwrap(), docker);
+    }
+
+    #[test]
+    fn ssh_and_deployment_commands_default_and_round_trip() {
+        let legacy_ssh: SshConfiguration =
+            serde_json::from_str(r#"{"id":"h1","host":"10.0.0.1","user":"deploy"}"#).unwrap();
+        assert_eq!(legacy_ssh.tag, "");
+        assert_eq!(legacy_ssh.proxy_jump, "");
+        let ssh = SshConfiguration { tag: "prod".into(), proxy_jump: "bastion".into(), ..legacy_ssh };
+        assert_eq!(serde_json::from_str::<SshConfiguration>(&serde_json::to_string(&ssh).unwrap()).unwrap(), ssh);
+
+        let legacy_dep: DeploymentSettings = serde_json::from_str(r#"{"defaultServer":"s1"}"#).unwrap();
+        assert!(legacy_dep.commands.is_empty());
+        let cmd = DeploymentCommand { id: "c1".into(), name: "Restart".into(), command: "sh restart.sh".into() };
+        let dep = DeploymentSettings { commands: vec![cmd.clone()], ..legacy_dep };
+        let round = serde_json::from_str::<DeploymentSettings>(&serde_json::to_string(&dep).unwrap()).unwrap();
+        assert_eq!(round.commands, vec![cmd]);
     }
 }

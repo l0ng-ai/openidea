@@ -35,6 +35,7 @@ import { fastapiType, flaskType } from "./pythonWebTypes";
 import { doctestType, pythonType, unittestType } from "./pythonTypes";
 import { phpunitType } from "./phpunitTypes";
 import { cypressType } from "./cypressType";
+import { deployToHostType } from "./deployToHost/model";
 import { UNITY_CONFIG_KIND } from "./unity";
 
 export const COMPOUND = "compound";
@@ -644,6 +645,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   jarApplicationType,
   springBootType,
   tomcatType,
+  deployToHostType,
   compound,
 ];
 

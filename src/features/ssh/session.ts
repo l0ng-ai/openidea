@@ -122,8 +122,20 @@ export async function openSshTerminal(
   }
 }
 
-export async function startSshSession(id: string) {
-  const config = workflowSettings().ssh.configs.find((c) => c.id === id);
+export interface SshSessionRequest {
+  id: string;
+  command?: string;
+  title?: string;
+}
+
+export async function startSshSession(
+  arg: string | SshSessionRequest,
+  deps: ConnectDeps = defaultDeps,
+  write: (terminalId: number, data: string) => Promise<unknown> = (terminalId, data) =>
+    call(commands.termWrite(terminalId, data)),
+) {
+  const req: SshSessionRequest = typeof arg === "string" ? { id: arg } : arg;
+  const config = workflowSettings().ssh.configs.find((c) => c.id === req.id);
   if (!config) {
     notifications().notify({
       level: "error",
@@ -133,9 +145,19 @@ export async function startSshSession(id: string) {
     });
     return;
   }
+  const initialCommand = req.command?.trim();
+  const baseName = config.name.trim() || sshLabel(config) || config.id;
   await executeAction("terminal.runCommand", {
-    name: config.name.trim() || sshLabel(config) || config.id,
-    spawn: (cols: number, rows: number, output: Channel<string>) => openSshTerminal(config, cols, rows, output),
+    name: req.title?.trim() || baseName,
+    spawn: async (cols: number, rows: number, output: Channel<string>) => {
+      const info = await openSshTerminal(config, cols, rows, output, deps);
+      if (initialCommand) {
+        setTimeout(() => {
+          void write(info.id, `${initialCommand}\r`).catch(() => {});
+        }, 80);
+      }
+      return info;
+    },
   });
 }
 

@@ -73,7 +73,8 @@ impl SshManager {
                         && n.port == o.port
                         && n.user == o.user
                         && n.auth == o.auth
-                        && n.key_file == o.key_file => {}
+                        && n.key_file == o.key_file
+                        && n.proxy_jump == o.proxy_jump => {}
                 Some(_) => {
                     self.sessions.lock().remove(&o.id);
                 }

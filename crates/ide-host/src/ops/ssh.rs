@@ -6,8 +6,11 @@ use crate::Host;
 use ide_command::command;
 use ide_core::event::NotifyLevel;
 use ide_core::remote_settings::SshConfiguration;
-use ide_core::{IdeError, IdeEvent, IdeResult};
+use ide_core::{IdeError, IdeEvent, IdeResult, RequestId};
 use ide_ssh::secrets::LegacyPasswordAction;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::time::Instant;
 
 /// Test Connection: connects with `config` as edited (not necessarily saved).
 #[command(trust = always)]
@@ -65,10 +68,111 @@ pub fn ssh_disconnect(host: &Host, id: String) {
     host.ssh.disconnect(&id);
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshExecResult {
+    pub code: Option<u32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDiagnosticResult {
+    pub ssh_ok: bool,
+    pub sftp_ok: bool,
+    pub latency_ms: u64,
+    pub os_info: String,
+    pub hostname: String,
+    pub uptime: String,
+    pub disk: String,
+    pub memory: String,
+    pub error: Option<String>,
+}
+
+/// Ensures an SSH session for configuration `id` is connected (reusing the cached session).
+#[command(trust = always)]
+pub async fn ssh_connect(host: &Host, id: String) -> IdeResult<String> {
+    let session = host.ssh.session(&id).await?;
+    Ok(session.label().to_owned())
+}
+
+/// Executes a one-off remote shell command on SSH configuration `id`.
+#[command(trust = trusted)]
+pub async fn ssh_exec(host: &Host, id: String, command: String, request: RequestId) -> IdeResult<SshExecResult> {
+    let token = host.begin_request(request);
+    let res = tokio::select! {
+        r = async {
+            let session = host.ssh.session(&id).await?;
+            let out = session.exec(&command, None).await?;
+            Ok::<_, IdeError>(SshExecResult {
+                code: out.code,
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            })
+        } => r,
+        () = token.cancelled() => Err(IdeError::cancelled()),
+    };
+    host.end_request(request);
+    res
+}
+
+/// Runs connectivity, SFTP, and system diagnostics on SSH configuration `id`.
+#[command(trust = trusted)]
+pub async fn ssh_diagnose(host: &Host, id: String, request: RequestId) -> IdeResult<SshDiagnosticResult> {
+    let token = host.begin_request(request);
+    let started = Instant::now();
+    let res = tokio::select! {
+        r = async {
+            let session = host.ssh.session(&id).await?;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let sftp_ok = match session.sftp().await {
+                Ok(sftp) => {
+                    let _ = sftp.close().await;
+                    true
+                }
+                Err(_) => false,
+            };
+            let probe = "printf 'OS:%s\\nHOST:%s\\nUP:%s\\nDISK:%s\\nMEM:%s\\n' \
+                \"$(uname -srm 2>/dev/null || echo unknown)\" \
+                \"$(hostname 2>/dev/null || echo unknown)\" \
+                \"$(uptime 2>/dev/null | sed 's/^[[:space:]]*//' || echo unknown)\" \
+                \"$(df -h / 2>/dev/null | awk 'NR==2{print $3\"/\"$2\" (\"$5\" used)\"}' || echo unknown)\" \
+                \"$(free -h 2>/dev/null | awk '/^Mem:/{print $3\"/\"$2}' || echo n/a)\"";
+            let out = session.exec(probe, None).await?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            let field = |prefix: &str| {
+                text.lines()
+                    .find_map(|l| l.strip_prefix(prefix))
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            Ok::<_, IdeError>(SshDiagnosticResult {
+                ssh_ok: true,
+                sftp_ok,
+                latency_ms,
+                os_info: field("OS:"),
+                hostname: field("HOST:"),
+                uptime: field("UP:"),
+                disk: field("DISK:"),
+                memory: field("MEM:"),
+                error: if out.success() { None } else { Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()) },
+            })
+        } => r,
+        () = token.cancelled() => Err(IdeError::cancelled()),
+    };
+    host.end_request(request);
+    res
+}
+
 ide_command::domain!(
     ssh:
+    ssh_connect,
     ssh_connected,
+    ssh_diagnose,
     ssh_disconnect,
+    ssh_exec,
     ssh_legacy_passwords,
     ssh_needs_secret,
     ssh_password_saved,
