@@ -118,6 +118,30 @@ describe("language modes", () => {
     expect(foldable(valuesState, vLine.from, vLine.to)).toBeNull();
   });
 
+  it("folds the SELECT part of a statement", async () => {
+    const support = await loadSupport(findLanguageDescription("SQL", "/tmp/data.sql")!);
+    // A standalone multi-line SELECT folds as a whole from its first line.
+    const selectState = EditorState.create({
+      doc: "SELECT x, y\nFROM s\nWHERE z > 1;",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(selectState, selectState.doc.length, 1000);
+    const selectFold = foldable(selectState, selectState.doc.line(1).from, selectState.doc.line(1).to)!;
+    expect(selectState.doc.lineAt(selectFold.from).text.trim()).toBe("SELECT x, y");
+    expect(selectState.doc.lineAt(selectFold.to).text.trim()).toBe("WHERE z > 1;");
+
+    // An `INSERT ... SELECT` folds only the SELECT part, keeping the INSERT header visible.
+    const insertState = EditorState.create({
+      doc: "INSERT INTO t (a, b)\nSELECT x, y\nFROM s\nWHERE z > 1;",
+      extensions: [support!.language],
+    });
+    ensureSyntaxTree(insertState, insertState.doc.length, 1000);
+    const insertFold = foldable(insertState, insertState.doc.line(2).from, insertState.doc.line(2).to)!;
+    expect(insertState.doc.lineAt(insertFold.from).text.trim()).toBe("SELECT x, y");
+    // The INSERT line itself has no fold.
+    expect(foldable(insertState, insertState.doc.line(1).from, insertState.doc.line(1).to)).toBeNull();
+  });
+
   it("distinguishes PHP classes, method declarations and fields for imported schemes", async () => {
     const support = await loadSupport(findLanguageDescription("PHP", "/tmp/palette.php")!);
     const source = "<?php class Palette extends BasePalette { var $name; function example() {} }";

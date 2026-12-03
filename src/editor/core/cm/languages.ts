@@ -139,6 +139,25 @@ export function languagesForPath(path: string): readonly LanguageInfo[] | undefi
   return [...found];
 }
 
+/**
+ * Fold the SELECT part of a SQL statement. lang-sql exposes no dedicated
+ * SELECT node — a `Statement` may be a bare multi-line `SELECT ... FROM ...`
+ * or an `INSERT ... SELECT ...`. Locate the top-level SELECT keyword and fold
+ * from the start of its line to the end of the statement, so a standalone
+ * SELECT collapses as a whole while an `INSERT ... SELECT` keeps the INSERT
+ * header visible. Single-line statements are left unfolded.
+ */
+function foldSelectPart(node: SyntaxNode, state: EditorState) {
+  const text = state.sliceDoc(node.from, node.to);
+  const match = text.match(/\bselect\b/i);
+  if (!match) return null;
+  const lineStart = state.doc.lineAt(node.from + (match.index ?? 0)).from;
+  if (lineStart >= node.to || state.doc.lineAt(lineStart).number === state.doc.lineAt(node.to - 1).number) {
+    return null;
+  }
+  return { from: lineStart, to: node.to };
+}
+
 const supports = new Map<string, Promise<LanguageSupport | null>>();
 
 /** Frontend modes that extend or replace the bundled parsers. */
@@ -153,7 +172,10 @@ const OWN_MODES = [
       // Its `Parens` node wraps every parenthesised expression (subqueries, `IN (...)`, `VALUES (...)`),
       // which has no backend tree-sitter grammar, so fold it like IDEA folds a bracket block.
       const language = (support.language as LRLanguage).configure({
-        props: [styleTags({ QuotedIdentifier: t.name }), foldNodeProp.add({ Parens: foldInside })],
+        props: [
+          styleTags({ QuotedIdentifier: t.name }),
+          foldNodeProp.add({ Parens: foldInside, Statement: foldSelectPart }),
+        ],
       });
       return new LanguageSupport(language, support.support);
     },
