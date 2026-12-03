@@ -1603,3 +1603,160 @@ test("displays, preserves, and clears agent schedule overrides in Edit dialog, e
 
   await expect(page.getByTestId("automation-provenance-next")).toContainText("Next (by agent):");
 });
+
+test("configures effort level and context window in Edit Automation dialog and preserves them across reopen", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const storeMod = "/src/features/agents/store.ts";
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { useAgents } = await import(/* @vite-ignore */ storeMod);
+    const { openAutomations, refreshAutomations } = await import(/* @vite-ignore */ autoMod);
+
+    const copilotProvider: AgentProvider = {
+      id: "copilot",
+      name: "GitHub Copilot",
+      command: "copilot",
+      program: "copilot",
+      args: [],
+      defaultProgram: "copilot",
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [
+        {
+          id: "model",
+          category: "model",
+          name: "Model",
+          description: null,
+          current: "gemini-4-neon",
+          via: "option",
+          values: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon", description: null },
+            { value: "gpt-5", name: "GPT-5", description: null },
+          ],
+        },
+      ],
+      thoughtLevels: {
+        "gemini-4-neon": [
+          {
+            id: "reasoning_effort",
+            category: "thought_level",
+            name: "Effort Level",
+            description: null,
+            current: "medium",
+            via: "option",
+            values: [
+              { value: "low", name: "Low", description: "Minimal reasoning before responding." },
+              { value: "medium", name: "Medium", description: "Balanced reasoning and speed." },
+              { value: "high", name: "High", description: "More thorough reasoning." },
+              { value: "xhigh", name: "Extra High", description: "Extensive reasoning for the hardest tasks." },
+            ],
+          },
+          {
+            id: "context_tier",
+            category: "model_config",
+            name: "Context Size",
+            description: null,
+            current: "default",
+            via: "option",
+            values: [
+              { value: "default", name: "200K", description: "Default recommended context size" },
+              { value: "long_context", name: "1M", description: "Maximum context window for longer sessions" },
+            ],
+          },
+        ],
+        "gpt-5": [
+          {
+            id: "reasoning_effort",
+            category: "thought_level",
+            name: "Effort Level",
+            description: null,
+            current: "low",
+            via: "option",
+            values: [
+              { value: "low", name: "Low", description: null },
+              { value: "high", name: "High", description: null },
+            ],
+          },
+        ],
+      },
+    };
+
+    useAgents.setState((s: { providers: AgentProvider[] }) => ({
+      providers: [...s.providers.filter((p) => p.id !== "copilot"), copilotProvider],
+    }));
+
+    const prevRefresh = window.__ipc.handlers.agent_refresh_models;
+    window.__ipc.handlers.agent_refresh_models = (args) => {
+      if (args.provider === "copilot") {
+        return {
+          provider: "copilot",
+          config: copilotProvider.config,
+          thoughtLevels: copilotProvider.thoughtLevels,
+          refreshing: false,
+          refreshedAtMs: Date.now(),
+          retryAtMs: null,
+          error: null,
+        };
+      }
+      return prevRefresh ? prevRefresh(args) : null;
+    };
+
+    await window.__ipc.handlers.agent_automation_save!({
+      input: {
+        name: "Daily Farm (Self-Scheduling)",
+        enabled: true,
+        prompt: { text: "Run daily farm workflow.", files: [], images: [] },
+        workspace: { kind: "project", root: "/dev/acme-api", isolation: "local", autoCleanWorktree: false },
+        continuity: "sameTask",
+        provider: "copilot",
+        config: [{ id: "model", value: "gemini-4-neon" }],
+        permissions: "allowAll",
+        trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "America/Los_Angeles" },
+        allowAgentSchedule: true,
+      },
+    });
+
+    await refreshAutomations();
+    await openAutomations();
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  const row = editor.locator('[data-testid^="automation-row-"]', { hasText: "Daily Farm (Self-Scheduling)" });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Edit Automation" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Edit Automation" });
+  await expect(dialog.getByRole("button", { name: "Model", exact: true })).toContainText("Gemini 4 Neon");
+  const settingsChip = dialog.getByRole("button", { name: /^Model settings:/ });
+  await expect(settingsChip).toContainText("Medium · 200K");
+
+  // Pick Extra High effort + 1M context size and save
+  await settingsChip.click();
+  const settingsPopup = page.getByRole("dialog", { name: "Model settings" });
+  await expect(settingsPopup).toContainText("Effort Level");
+  await expect(settingsPopup).toContainText("Context Size");
+  await settingsPopup.getByRole("option", { name: /Extra High/ }).click();
+  await settingsPopup.getByRole("option", { name: /1M/ }).click();
+  await expect(dialog.getByRole("button", { name: /^Model settings:/ })).toContainText("Extra High · 1M");
+
+  // Dismiss popup then save
+  await page.keyboard.press("Escape");
+  await expect(settingsPopup).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save Changes" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // Reopen Edit Automation -> Extra High · 1M is restored!
+  await row.getByRole("button", { name: "Edit Automation" }).click();
+  await expect(dialog.getByRole("button", { name: /^Model settings:/ })).toContainText("Extra High · 1M");
+});

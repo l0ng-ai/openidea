@@ -292,9 +292,12 @@ describe("Project view menu items", () => {
     expect(items).toContainEqual(expect.objectContaining({ action: "dotnet.project.addReference" }));
   });
 
-  it("a project without references or solutions offers only Add Project Reference", () => {
+  it("a project without references or solutions offers only Edit and Add Project Reference", () => {
     const items = editItems("/s/B/B.csproj");
     expect(items.some((i) => "submenu" in i)).toBe(false);
-    expect(items.filter((i) => "action" in i)).toHaveLength(1);
+    expect(items.flatMap((i) => ("action" in i ? [i.action] : []))).toEqual([
+      "dotnet.project.editFile",
+      "dotnet.project.addReference",
+    ]);
   });
 });
