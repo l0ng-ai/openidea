@@ -939,6 +939,8 @@ export const commands = {
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
+	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
+	fsSameFile: (a: string, b: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_same_file", { a, b })),
 	/**
 	 *  The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 	 *  keeps its scratches on the server, where its file commands run.
