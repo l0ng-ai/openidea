@@ -215,7 +215,6 @@ export function AgentsView() {
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  useEffect(() => () => setFocusedTaskList(null), []);
   const organize = useAgents((s) => s.organize);
   const pinned = useMemo(() => new Set(organize.pinned), [organize.pinned]);
   const [query, setQuery] = useState("");
@@ -271,6 +270,18 @@ export function AgentsView() {
   /** Every task the current drag carries, in list order; set when it starts. */
   const draggedIdsRef = useRef<string[]>([]);
   const [tasksEl, setTasksEl] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!tasksEl) return;
+    // A focused element that React removes gets no blur: a row's button, or the list behind a docked session.
+    const onFocusIn = (e: FocusEvent) => {
+      if (!(e.target instanceof Element && tasksEl.contains(e.target))) setFocusedTaskList(null);
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      setFocusedTaskList(null);
+    };
+  }, [tasksEl]);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(null);
   useEffect(() => {
     if (!tasksEl) return;

@@ -929,7 +929,7 @@ pub fn diff_files(r: &Repo, shelf: &Path, id: &str) -> IdeResult<Vec<ShelfDiffFi
 fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDiffFile>> {
     let _scope = r.execution_scope();
     let strip = crate::patch::strip_option(prefix);
-    let mut apply = vec!["apply"];
+    let mut apply = crate::patch::APPLY.to_vec();
     apply.extend(strip.as_deref());
     let mut out = Vec::new();
     for (section, file) in crate::patch::sections(patch) {
@@ -960,12 +960,7 @@ fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDi
                 } else {
                     read(file.old_path.as_deref().unwrap_or(&file.path))?
                 };
-                run_env(
-                    r.root(),
-                    &[apply.as_slice(), &["--cached", "--binary", "--whitespace=nowarn", "-"]].concat(),
-                    Some(section.as_bytes()),
-                    &env,
-                )?;
+                run_env(r.root(), &[apply.as_slice(), &["--cached", "-"]].concat(), Some(section.as_bytes()), &env)?;
                 let after = if file.kind == ChangeKind::Deleted { String::new() } else { read(&file.path)? };
                 Ok((before, after))
             };
