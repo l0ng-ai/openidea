@@ -21,6 +21,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { LocalChangesView, StashContent, tabItems, useStashTabCounts } from "./CommitView";
 import styles from "./GitLog.module.css";
 import { WorktreesPanel } from "./WorktreesPanel";
+import { SvnIncomingPanel, SvnWorkingCopiesPanel } from "./svnPanels";
 import { gitTabs, shownTab } from "./gitTabs";
 import { BranchesPanel } from "./log/BranchesPanel";
 import { CommitDetails, useDiffLocation } from "./log/CommitDetails";
@@ -47,7 +48,6 @@ import { branchesByRepo } from "./multiRoot";
 import { stripSlash } from "./model";
 import { clearConsole, useVcsConsole } from "./ops";
 import { loadBranches, refreshNow, useAnyGit, useVcs } from "./store";
-import { SvnWorkingCopies } from "./SvnWorkingCopies";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
 
 /** The Git window's tabs (they depend on the commit interface) and the one shown. */
@@ -55,12 +55,12 @@ function useGitTabs() {
   const available = useVcs((s) => s.available);
   const modal = useWorkflowSettings((s) => !s.vcs.commit.nonModal);
   const anyGit = useAnyGit();
+  const hasSvn = useVcs((s) => s.roots.some((r) => s.kinds[r] === "subversion"));
   const combine = useWorkflowSettings((s) => s.vcs.git.combineStashAndShelf) && anyGit;
   const tab = useGitLog((s) => s.tab);
   const logTabs = useGitLog((s) => s.logTabs);
   const counts = useStashTabCounts(available && modal);
-  const workingCopies = useVcs((s) => s.roots.some((root) => s.kinds[root] === "subversion"));
-  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies });
+  const tabs = gitTabs({ modal, combine, tab, logTabs, ...counts, noGit: !anyGit, workingCopies: hasSvn, hasSvn });
   return { tabs, shown: shownTab(tab, tabs, combine) };
 }
 
@@ -121,10 +121,12 @@ export function GitToolWindow() {
         <StashContent tab={shown} toolWindow="git" />
       ) : shown === "console" ? (
         <ConsoleView />
+      ) : shown === "incoming" ? (
+        <SvnIncomingPanel />
       ) : shown === "worktrees" ? (
         <WorktreesPanel className={styles.worktrees} listClassName={styles.worktreeList} />
       ) : shown === "svnInfo" ? (
-        <SvnWorkingCopies />
+        <SvnWorkingCopiesPanel />
       ) : null}
       {keptLog && (
         <div ref={logHost} className={clsx(styles.logHost, !logShown && styles.logHidden)} inert={!logShown}>

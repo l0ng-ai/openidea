@@ -141,6 +141,9 @@ import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
 import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
+import { openSvnCompareWithBranchDialog, openSvnConfigureBranchesDialog, openSvnSwitchUrlDialog } from "./svnPanels";
+import { openSvnExportDialog, openSvnRepositoryBrowser } from "./svnBrowser";
+import { openSvnUpdateOptionsDialog, svnCopyUrl, svnIgnoreNames, svnIgnoreSharedExtension } from "./svnWcOps";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1346,6 +1349,62 @@ export function registerVcsActions(): () => void {
       run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
     },
     {
+      id: "svn.browseRepository",
+      title: "Browse Subversion Repository…",
+      category: "Subversion",
+      keywords: ["svn", "repository", "browser", "remote"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        if (!root) {
+          openSvnRepositoryBrowser();
+          return;
+        }
+        void call(commands.svnRepositoryInfo(root))
+          .then((info) => openSvnRepositoryBrowser(info.rootUrl || info.url))
+          .catch(() => openSvnRepositoryBrowser());
+      },
+    },
+    {
+      id: "svn.export",
+      title: "Export from Subversion…",
+      category: "Subversion",
+      keywords: ["svn", "export", "unversioned"],
+      run: ({ arg }) => {
+        const root = rootOfKind(operationRepo(arg), "subversion");
+        openSvnExportDialog(root ?? undefined);
+      },
+    },
+    {
+      id: "svn.switchUrl",
+      title: "Switch to URL…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "switch", "branch", "url"],
+      run: ({ arg }) => openSvnSwitchUrlDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      id: "svn.compareWithBranch",
+      title: "Compare with Branch…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "compare", "diff", "branch"],
+      run: ({ arg, ctx }) => {
+        const targetPath = focusedPaths(arg, ctx)[0] ?? null;
+        openSvnCompareWithBranchDialog(rootOfKind(operationRepo(arg), "subversion"), targetPath);
+      },
+    },
+    {
+      id: "svn.configureBranches",
+      title: "Configure Branches…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "branches", "trunk", "tags"],
+      run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
       id: "svn.cleanup",
       title: "Cleanup",
       category: "Subversion",
@@ -1391,6 +1450,52 @@ export function registerVcsActions(): () => void {
       run: ({ arg, ctx }) => {
         const [path] = focusedPaths(arg, ctx);
         if (path) showSvnProperties(path);
+      },
+    },
+    {
+      id: "svn.updateOptions",
+      title: "Update Directory…",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "update", "depth", "revision"],
+      run: ({ arg, ctx }) => {
+        const paths = focusedPaths(arg, ctx);
+        openSvnUpdateOptionsDialog(rootOfKind(operationRepo(arg), "subversion"), paths);
+      },
+    },
+    {
+      id: "svn.copyUrl",
+      title: "Copy URL",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "url", "clipboard"],
+      run: ({ arg, ctx }) => {
+        const [path] = focusedPaths(arg, ctx);
+        if (path) void svnCopyUrl(path);
+      },
+    },
+    {
+      id: "svn.ignoreName",
+      title: "Ignore in svn:ignore",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "ignore"],
+      run: ({ arg, ctx }) => {
+        void svnIgnoreNames(focusedPaths(arg, ctx));
+      },
+    },
+    {
+      id: "svn.ignoreExtension",
+      title: "Ignore Extension in svn:ignore",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "svn:ignore", "extension"],
+      run: ({ arg, ctx }) => {
+        void svnIgnoreSharedExtension(focusedPaths(arg, ctx));
       },
     },
     {
