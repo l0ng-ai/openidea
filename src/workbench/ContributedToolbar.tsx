@@ -3,6 +3,7 @@ import { useActions } from "@/platform/actions";
 import { useContextKeys, evaluateWhen } from "@/platform/context";
 import { IconButton } from "@/ui";
 import { useMenuSlotItems } from "./contributions";
+import { keepFocusOnPress } from "./focus";
 export function ContributedToolbar({ slot }: { slot: string }) {
   const actions = useActions((s) => s.actions);
   const items = useMenuSlotItems((s) => s.slots[slot]);
@@ -19,7 +20,7 @@ export function ContributedToolbar({ slot }: { slot: string }) {
             actionArg={i.arg}
             title={i.label}
             size="small"
-            onMouseDown={(e) => e.preventDefault()}
+            onMouseDown={keepFocusOnPress}
           />
         ))}
     </>
