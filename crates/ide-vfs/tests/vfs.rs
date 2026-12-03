@@ -232,6 +232,38 @@ fn file_operations() {
 }
 
 #[test]
+fn same_file_ignores_how_a_path_is_spelled() {
+    let (_t, r) = root();
+    write(&r.join("dir/a.txt"), "same");
+    write(&r.join("other/a.txt"), "same");
+    let a = r.join("dir/a.txt");
+    assert!(same_file(&a, &a).unwrap());
+    assert!(same_file(&a, &r.join("other/../dir/a.txt")).unwrap());
+    assert!(same_file(&r.join("dir"), &PathBuf::from(format!("{}/", r.join("dir").display()))).unwrap());
+    assert!(!same_file(&a, &r.join("other/a.txt")).unwrap(), "equal content is not the same file");
+    assert!(!same_file(&a, &r.join("dir")).unwrap());
+    assert_eq!(same_file(&a, &r.join("missing.txt")).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(same_file(&r.join("missing.txt"), &a).unwrap_err().kind, ErrorKind::NotFound);
+
+    // Whether another case is the same file depends on the disk, not on the system.
+    let upper = r.join("dir/A.TXT");
+    if upper.exists() {
+        assert!(same_file(&a, &upper).unwrap());
+    } else {
+        write(&upper, "same");
+        assert!(!same_file(&a, &upper).unwrap());
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r.join("dir"), r.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&a, r.join("link.txt")).unwrap();
+        assert!(same_file(&a, &r.join("linked/a.txt")).unwrap());
+        assert!(same_file(&a, &r.join("link.txt")).unwrap());
+    }
+}
+
+#[test]
 fn walk_honours_ignores() {
     let (_t, r) = root();
     write(&r.join(".gitignore"), "*.log\ngen/\n");

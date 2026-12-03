@@ -1138,3 +1138,57 @@ async fn unshelve_onto_a_conflicting_edit() {
     assert_eq!(shelves.len(), 1, "a conflict keeps the shelved changes");
     assert_eq!(shelves[0].files.len(), 2);
 }
+
+/// Subversion › Update File / Update Directory (issue #7433): `svn update` of the selected
+/// paths only, each in its own working copy; a Git repository refuses it.
+#[tokio::test]
+async fn update_selected_paths_of_two_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    std::fs::create_dir(seed.join("dir")).unwrap();
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "one\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "c.txt", "dir"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let project_root = fx.base.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let trunk = format!("{}/trunk", fx.url);
+    for name in ["boot", "antd"] {
+        fx.svn(&fx.base, &["checkout", "-q", &trunk, project_root.join(name).to_str().unwrap()]);
+    }
+    let (boot, antd) = (project_root.join("boot"), project_root.join("antd"));
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "two\n").unwrap();
+    }
+    fx.svn(&seed, &["commit", "-q", "-m", "two"]);
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    until("both working copies", || project.backends().len() == 2).await;
+    let update = |repo: &Path, paths: Vec<PathBuf>| {
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let op = vcs::RemoteOp::UpdateFiles { paths };
+        vcs::vcs_remote(&host, "main", Some(repo.to_path_buf()), ide_core::RequestId::next(), op, channel, None)
+    };
+    let updated_files = |report: Option<vcs::RemoteOpReport>| match report {
+        Some(vcs::RemoteOpReport::Update(report)) => report.updated_files,
+        _ => panic!("no update report"),
+    };
+    // A file and a folder of one working copy, one file of the other.
+    assert_eq!(updated_files(update(&boot, vec![boot.join("a.txt"), boot.join("dir")]).await.unwrap()), 2);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 1);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 0, "already up to date");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        [read(boot.join("a.txt")), read(boot.join("dir/b.txt")), read(boot.join("c.txt"))],
+        ["two\n", "two\n", "one\n"],
+        "only the selected paths of boot"
+    );
+    assert_eq!(
+        [read(antd.join("c.txt")), read(antd.join("a.txt")), read(antd.join("dir/b.txt"))],
+        ["two\n", "one\n", "one\n"],
+        "only the selected file of antd"
+    );
+}

@@ -519,3 +519,45 @@ async fn config_port_forwards_follow_the_session() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(TcpStream::connect(("127.0.0.1", local)).await.is_err(), "a closed session stops its LocalForward");
 }
+
+/// A server that only speaks algorithms OpenSSH has retired: SHA-1 key exchange, CBC, SHA-1 MAC.
+async fn legacy_sshd() -> u16 {
+    use russh::{Preferred, cipher, kex, mac};
+    let config = Arc::new(server::Config {
+        keys: vec![key("host", None)],
+        auth_rejection_time: std::time::Duration::from_millis(10),
+        auth_rejection_time_initial: Some(std::time::Duration::ZERO),
+        preferred: Preferred {
+            kex: std::borrow::Cow::Borrowed(&[kex::DH_G14_SHA1, kex::EXTENSION_SUPPORT_AS_SERVER]),
+            cipher: std::borrow::Cow::Borrowed(&[cipher::AES_128_CBC]),
+            mac: std::borrow::Cow::Borrowed(&[mac::HMAC_SHA1]),
+            ..Preferred::default()
+        },
+        ..Default::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut server = Sshd { client_key: key("client", None).public_key().clone() };
+    tokio::spawn(async move {
+        let _ = server.run_on_socket(config, &listener).await;
+    });
+    port
+}
+
+#[tokio::test]
+async fn legacy_server_is_reached_through_the_algorithms_of_ssh_config() {
+    let mut env = env().await;
+    env.ssh_port = legacy_sshd().await;
+    let target = env.target(SshAuth::Password);
+    let Err(ConnectError::Other(e)) = env.connect(&target, Some("secret")).await else {
+        panic!("expected no common algorithm");
+    };
+    assert!(e.message.contains("no matching key exchange algorithm"), "{}", e.message);
+    assert!(e.message.contains("KexAlgorithms +diffie-hellman-group14-sha1"), "{}", e.message);
+
+    let config = env._tmp.path().join("config");
+    std::fs::write(&config, "Host 127.0.0.1\n  KexAlgorithms +diffie-hellman-group14-sha1\n  Ciphers +aes128-cbc\n")
+        .unwrap();
+    env.files.config = Some(config);
+    assert!(env.connect_trusted(&target, Some("secret")).await.is_ok());
+}

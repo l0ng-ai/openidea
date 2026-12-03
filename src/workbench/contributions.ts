@@ -1755,6 +1755,11 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
+    // Subversion's Update File / Update Directory, named for the selection as in IDEA.
+    act(
+      "svn.updateFiles",
+      single ? (dirs?.[0] ? "Update Directory" : "Update File") : dirs?.[0] ? "Update Directories" : "Update Files",
+    ),
     ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),

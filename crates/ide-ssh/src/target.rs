@@ -3,6 +3,8 @@
 
 use ide_core::remote_settings::{SshAuth, SshConfiguration};
 use ide_core::{IdeError, IdeResult};
+
+use crate::algorithms::AlgorithmConfig;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -56,6 +58,8 @@ pub(crate) struct Hop {
     pub agent: Agent,
     /// `LocalForward` / `RemoteForward` of the config (the target's; jump hosts forward nothing).
     pub forwards: Vec<PortForward>,
+    /// `KexAlgorithms`, `HostKeyAlgorithms`, `Ciphers` and `MACs` of the config.
+    pub algorithms: AlgorithmConfig,
 }
 
 /// A `LocalForward` or `RemoteForward` of `~/.ssh/config`.
@@ -217,6 +221,7 @@ struct RawConfig {
     identity_agent: Option<String>,
     forwards: Vec<PortForward>,
     clear_forwardings: bool,
+    algorithms: AlgorithmConfig,
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -274,7 +279,7 @@ fn split_args(input: &str) -> Vec<String> {
 }
 
 /// Matches `text` against a glob `pattern` with `*` and `?` wildcards.
-fn glob_match(pattern: &str, text: &str) -> bool {
+pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
     let (mut pi, mut ti) = (0, 0);
@@ -587,6 +592,18 @@ fn parse_config_file(
                     None => tracing::debug!("ssh config: {key} {value} is not a TCP port forward; skipped"),
                 }
             }
+            // The first value of each list wins, as for every other option.
+            "kexalgorithms" | "hostkeyalgorithms" | "ciphers" | "macs" => {
+                let slot = match key.to_ascii_lowercase().as_str() {
+                    "kexalgorithms" => &mut out.algorithms.kex,
+                    "hostkeyalgorithms" => &mut out.algorithms.host_keys,
+                    "ciphers" => &mut out.algorithms.ciphers,
+                    _ => &mut out.algorithms.macs,
+                };
+                if slot.is_none() {
+                    *slot = Some(strip_quotes(value).to_owned());
+                }
+            }
             "clearallforwardings" => {
                 if matches!(strip_quotes(value).to_ascii_lowercase().as_str(), "yes" | "true") {
                     out.clear_forwardings = true;
@@ -636,7 +653,19 @@ fn config_hop(
     let agent =
         identity_agent(raw.identity_agent.as_deref(), |p| expand(&expand_tokens(p, alias, &host, port, &user, &local)));
     let forwards = if raw.clear_forwardings { Vec::new() } else { raw.forwards };
-    let hop = Hop { host, port, user, identity_files, proxy_command, host_key_policy, known_hosts, agent, forwards };
+    let algorithms = raw.algorithms;
+    let hop = Hop {
+        host,
+        port,
+        user,
+        identity_files,
+        proxy_command,
+        host_key_policy,
+        known_hosts,
+        agent,
+        forwards,
+        algorithms,
+    };
     (hop, proxy_jump)
 }
 
@@ -675,6 +704,9 @@ pub(crate) fn resolve_hops(target: &SshTarget, config: Option<&Path>) -> IdeResu
                 known_hosts: None,
                 agent: Agent::Default,
                 forwards: Vec::new(),
+                // Legacy servers are reached through the host's algorithm lists in
+                // `~/.ssh/config`, whichever way the configuration signs in.
+                algorithms: config_hop(config, host, target.port, user_override).0.algorithms,
             },
             None,
         )

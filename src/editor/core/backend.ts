@@ -612,6 +612,7 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         throw new IpcError({ kind: "invalidInput", message: "only a file document can be copied to a new path" });
       if (byPath.get(path) === doc) return false;
       if (byPath.has(path)) throw new IpcError({ kind: "invalidInput", message: `${path} is already open` });
+      if (store.has(path)) throw new IpcError({ kind: "alreadyExists", message: `${path} already exists` });
       store.set(path, d.text);
       savedBoms.set(path, d.hasBom);
       return true;

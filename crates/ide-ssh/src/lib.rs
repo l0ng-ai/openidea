@@ -2,6 +2,7 @@
 //! host-key trust, authentication (password, key, agent), remote commands and
 //! processes, SFTP (and FTP for deployment), local port forwarding, and askpass for `ssh` / `git`.
 
+mod algorithms;
 pub mod askpass;
 pub mod filesystem;
 pub mod ftp;

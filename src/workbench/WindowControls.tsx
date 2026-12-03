@@ -1,7 +1,8 @@
 /**
  * Caption buttons (minimise, maximise / restore, close) for the frameless
  * title bar, on each side as the desktop lays them out (GTK's decoration
- * layout on Linux). Dialog windows (Settings) only have close, as in IDEA.
+ * layout on Linux). Dialog windows (Settings) only have close, as in IDEA;
+ * a maximizable dialog (the diff window) also shows maximize beside it.
  */
 import { type ComponentType, useEffect, useState } from "react";
 import clsx from "clsx";
@@ -96,9 +97,17 @@ const BUTTONS: Record<WindowButton, ComponentType> = {
   close: CloseButton,
 };
 
-export function WindowControls({ side, dialog = false }: { side: Side; dialog?: boolean }) {
+export function WindowControls({
+  side,
+  dialog = false,
+  maximize = false,
+}: {
+  side: Side;
+  dialog?: boolean;
+  maximize?: boolean;
+}) {
   const layout = usePlatform((s) => s.windowButtons);
-  const buttons = captionButtons(layout, side, dialog);
+  const buttons = captionButtons(layout, side, dialog, maximize);
   if (buttons.length === 0) return null;
   return (
     <div className={clsx(styles.captions, side === "left" && styles.captionsLeft)}>
