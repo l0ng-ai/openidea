@@ -149,6 +149,8 @@ struct Raw {
     self_type: Option<ide_core::Range>,
     /// Base names of a class definition (empty where the grammar has none).
     bases: Vec<String>,
+    /// Whether the declaration carries its implementation, not just its prototype.
+    definition: bool,
 }
 
 struct Built {
@@ -237,6 +239,7 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
                 .flatten()
                 .map(|t| trait_name(t))
                 .map(|n| idx.range(n.start_byte(), n.end_byte())),
+            definition: is_definition(g, node),
             // The index needs every class's bases; Python is the grammar that has them.
             bases: match kind {
                 ItemKind::Symbol(SymbolKind::Class) if g.spec.name == "python" => {
@@ -255,6 +258,16 @@ fn collect(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Vec<Built>
     let mut raws: Vec<Raw> = by_node.into_values().collect();
     raws.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)).then(a.pattern.cmp(&b.pattern)));
     build_tree(g, raws)
+}
+
+/// Whether a matched declaration carries its implementation. A C/C++ prototype is a
+/// `declaration` or `field_declaration`; every other grammar's outline tag names a
+/// definition, or a construct whose definition the index does not distinguish.
+fn is_definition(g: &Grammar, node: Node) -> bool {
+    if g.spec.name != "c" && g.spec.name != "cpp" {
+        return true;
+    }
+    !matches!(node.kind(), "declaration" | "field_declaration")
 }
 
 fn build_tree(g: &Grammar, raws: Vec<Raw>) -> Vec<Built> {
@@ -394,6 +407,7 @@ pub(crate) fn tags(g: &Grammar, q: &OutlineQuery, tree: &Tree, text: &str) -> Ve
                     kind: b.kind,
                     container: own_container.map(str::to_owned),
                     range: b.raw.sel,
+                    definition: b.raw.definition,
                     bases: b.raw.bases.clone(),
                 });
             }
@@ -604,6 +618,8 @@ fn name_text(n: &Node, text: &str) -> String {
     } else {
         t
     };
+    // F# quoted identifiers: ``has spaces`` -> `has spaces`.
+    let t = t.strip_prefix("``").and_then(|t| t.strip_suffix("``")).unwrap_or(t);
     clean(t, 120)
 }
 

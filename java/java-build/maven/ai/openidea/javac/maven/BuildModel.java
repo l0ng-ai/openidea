@@ -323,15 +323,19 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant {
         }
     }
 
-    /** Pre-order, as Maven lists `project.getArtifacts()` for classpaths. */
+    /**
+     * Pre-order, as Maven lists `project.getArtifacts()` for classpaths: a dependency's own
+     * dependencies come before its next sibling, so jars with the same classes but different
+     * coordinates (`dom4j:dom4j` and `org.dom4j:dom4j`) resolve as they do in `mvn compile`.
+     */
     private static void collect(DependencyNode node, List<DependencyNode> out, Set<String> seen) {
         for (DependencyNode child : node.getChildren()) {
             Artifact a = child.getArtifact();
             String key = a == null ? String.valueOf(System.identityHashCode(child))
                 : a.getGroupId() + ":" + a.getArtifactId() + ":" + a.getExtension() + ":" + a.getClassifier();
             if (seen.add(key)) out.add(child);
+            collect(child, out, seen);
         }
-        for (DependencyNode child : node.getChildren()) collect(child, out, seen);
     }
 
     /**

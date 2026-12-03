@@ -498,6 +498,7 @@ impl Host {
         let phpstan = crate::phpstan::Phpstan::new(
             root.clone(),
             self.config_dir.clone(),
+            self.data_dir.clone(),
             settings.clone(),
             sink.clone(),
             trusted.clone(),
@@ -598,7 +599,10 @@ impl Host {
                     // A framework's root marker (`angular.json`) created or deleted: its
                     // templates gain or lose their mode. Markers in `node_modules` only
                     // count here when the folder isn't excluded (it is by default).
-                    if batch.created.iter().chain(&batch.removed).any(|p| languages.is_framework_marker(p)) {
+                    // Dependency files count when edited in place too.
+                    if batch.created.iter().chain(&batch.removed).any(|p| languages.is_framework_marker(p))
+                        || batch.modified.iter().any(|p| languages.is_content_marker(p))
+                    {
                         documents.redetect_languages();
                     }
                     record_external_changes(&history, &changed, &batch.removed);

@@ -23,6 +23,7 @@ import {
   replaceNext,
   setFindScope,
   setFindOpen,
+  setQuery,
   setReplacePreview,
   type FindOptions,
 } from "./find";
@@ -205,6 +206,73 @@ describe("replacement preview", () => {
 
     v.dispatch({ effects: StateEffect.appendConfig.of(EditorState.readOnly.of(true)) });
     expect(preview()).toBeUndefined();
+  });
+});
+
+/** Same cases as `regex_templates` in `crates/ide-search/tests/replace.rs`. */
+describe("regex replacement templates", () => {
+  const ten = "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)";
+  const cases: Array<[text: string, search: string, replace: string, expected: string]> = [
+    ["foo.old();", "(\\w+)\\.old", "$1_new", "foo_new();"],
+    ["getName()", "get(\\w+)", "fetch$1Value", "fetchNameValue()"],
+    ["a", "(a)", "$10", "a0"],
+    ["a", "(a)", "$01", "a"],
+    ["abcdefghij", ten, "$10$1$11", "jaa1"],
+    ["ab", "a(b)", "<$0>", "<ab>"],
+    ["foo.old", "(\\w+)\\.old", "${1}_new", "foo_new"],
+    ["k1", "(?<key>\\w)(?<n_1>\\d)", "$n_1-$key=${key}${n_1}", "1-k=k1"],
+    ["a", "(a)(b)?", "[$2${2}$1]", "[a]"],
+    ["a", "(?<x>a)|(?<y>b)", "$x|$y", "a|"],
+    ["a", "(a)", "$$1 \\$1 \\\\$1", "$1 $1 \\a"],
+    ["a", "(a)", "\\n\\t\\w\\", "\n\t\\w\\"],
+    ["a", "(a)", "US$ $", "US$ $"],
+    ["a", "(a)", "${ ${} ${x.y} ${1", "${ ${} ${x.y} ${1"],
+  ];
+
+  it.each(cases)("%s s/%s/%s/", (text, search, replace, expected) => {
+    const options = { search, regexp: true, replace };
+    const replaced = (run: (v: EditorView) => void, scope?: { from: number; to: number }) => {
+      const v = make(text, options, scope);
+      run(v);
+      return v.state.doc.toString();
+    };
+    const next = (v: EditorView) => {
+      findNext(v);
+      replaceNext(v);
+    };
+    const scope = { from: 0, to: text.length };
+    expect([replaced(replaceAll), replaced(replaceAll, scope), replaced(next), replaced(next, scope)]).toEqual(
+      Array.from({ length: 4 }, () => expected),
+    );
+  });
+
+  it.each(["$2", "$0$1$9x", "${2}", "${99999999999999999999}", "$name", "$key_new", "${key_new}", "${1_new}", "<$&>"])(
+    "%s changes nothing",
+    (replace) => {
+      for (const scope of [undefined, { from: 0, to: 3 }]) {
+        const v = make("a a", { search: "(?<key>a)", regexp: true, replace }, scope);
+        v.dispatch({ effects: [setFindOpen.of(true), setReplacePreview.of(false)] });
+        findNext(v);
+        expect([replaceNext(v), replaceAll(v), replaceNext(v, true), replaceAll(v, true)]).toEqual(
+          Array.from({ length: 4 }, () => false),
+        );
+        expect(v.state.doc.toString()).toBe("a a");
+        expect(v.dom.querySelector('[aria-label="Replacement preview"]')).toBeNull();
+      }
+    },
+  );
+
+  it("switching Regex off takes the template as text", () => {
+    const v = make("a", { search: "a", regexp: true, replace: "\\n" });
+    setQuery(v, { search: "a", caseSensitive: false, wholeWord: false, regexp: false, replace: "\\n" });
+    replaceAll(v);
+    expect(v.state.doc.toString()).toBe("\\n");
+  });
+
+  it("keeps the case of the expanded text", () => {
+    const v = make("GETNAME", { search: "get(name)", regexp: true, replace: "fetch$1Value" });
+    replaceAll(v, true);
+    expect(v.state.doc.toString()).toBe("FETCHNAMEVALUE");
   });
 });
 

@@ -1,7 +1,8 @@
 /**
- * What only Subversion has (VCS › Subversion): Cleanup, Lock / Unlock, Relocate, Properties
- * and Create Branch or Tag. Everything else a Subversion working copy does goes through the
- * Git feature's own actions and `vcs_*` commands, routed by the root's `vcsKind`.
+ * What only Subversion has (VCS › Subversion): Update File / Update Directory, Cleanup,
+ * Lock / Unlock, Relocate, Properties and Create Branch or Tag. Everything else a Subversion
+ * working copy does goes through the Git feature's own actions and `vcs_*` commands, routed
+ * by the root's `vcsKind`.
  */
 import { useEffect, useRef, useState } from "react";
 import type { SvnProperty } from "@/bindings";
@@ -9,8 +10,9 @@ import { call, commands } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { Button, Dialog, IconButton, Input, T } from "@/ui";
 import { openDialog, promptText } from "./dialogs";
-import { runOp } from "./ops";
-import { repoOf } from "./store";
+import { useProject } from "@/platform/project";
+import { runOp, runRemoteRound, saveAll } from "./ops";
+import { repoOf, vcsKindOf } from "./store";
 import styles from "./svn.module.css";
 
 /** Lines of development New Branch may create: `branches/x`, `tags/x`. */
@@ -41,6 +43,23 @@ export async function createSvnLine(repo: string | null) {
   await runOp(tx`Create ${line}`, () => call(commands.vcsCheckout(repo, line, true, null, null)), {
     success: tx`Created and switched to ${line}`,
   });
+}
+
+/**
+ * Update File / Update Directory: `svn update` of the selected paths only, one update per
+ * working copy, reported as Update Project is. Files of a Git repository are left out.
+ */
+export async function svnUpdateFiles(paths: readonly string[]) {
+  const byRoot = new Map<string, string[]>();
+  for (const path of paths) {
+    const root = repoOf(path);
+    if (root && vcsKindOf(root) === "subversion") byRoot.set(root, [...(byRoot.get(root) ?? []), path]);
+  }
+  if (!byRoot.size) return;
+  const project = useProject.getState().project;
+  await saveAll();
+  if (project !== useProject.getState().project) return;
+  await runRemoteRound([...byRoot].map(([repo, paths]) => ({ repo, op: { op: "updateFiles" as const, paths } })));
 }
 
 export function svnCleanup(repo: string | null) {
