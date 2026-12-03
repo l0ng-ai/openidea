@@ -770,8 +770,17 @@ export function registerExternalIcons(icons: ReadonlyArray<readonly [name: strin
 /** A file icon theme (plugin `iconThemes`). Each method returns an icon name, or null for the built-in one. */
 export interface FileIconTheme {
   file(fileName: string, path?: string | null): string | null;
-  /** Plain folders only: folders with a role (source root, excluded, …) keep their built-in icons. */
-  folder(folderName: string, expanded: boolean, holdsOpenFile?: boolean, path?: string | null): string | null;
+  /**
+   * A folder's icon. `role` is the role icon (`package`, `folder-source`, …) of a folder with a role:
+   * the theme returns a name or pattern match only for the roles it lists, and null otherwise.
+   */
+  folder(
+    folderName: string,
+    expanded: boolean,
+    holdsOpenFile?: boolean,
+    path?: string | null,
+    role?: string | null,
+  ): string | null;
   icon?(name: string): string | null;
 }
 
@@ -790,13 +799,18 @@ export function setFileIconTheme(theme: FileIconTheme | null) {
   useFileIconRevision.setState((n) => n + 1, true);
 }
 
-/** The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one. */
+/**
+ * The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one.
+ * With `role` (the folder's role icon), only the icon theme's name match for that role.
+ */
 export function themedFolderIconName(
   folderName: string,
   expanded = false,
   holdsOpenFile = false,
   path: string | null = null,
+  role: IconName | null = null,
 ): IconName | null {
+  if (role) return (fileIconTheme?.folder(folderName, expanded, holdsOpenFile, path, role) ?? null) as IconName | null;
   if (path) {
     const normalized = path.replace(/\\/g, "/");
     for (const provide of pathIconProviders) {

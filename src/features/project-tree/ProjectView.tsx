@@ -62,6 +62,7 @@ import {
   SymbolBadge,
   T,
   type DragSession,
+  type IconName,
   type TreeHandle,
   type TreeRowState,
 } from "@/ui";
@@ -183,13 +184,16 @@ function iconFor(
   if (node.placeholder) return node.placeholder === "dir" ? "folder" : "file";
   if (node.icon) return node.icon;
   if (node.dir) {
+    // A folder with a role keeps the role icon unless the icon theme names it for that role.
+    const named = (role: IconName) =>
+      themedFolderIconName(nameOf(node.path), expanded, holdsOpen, node.path, role) ?? role;
     const kind = folderKind(node, roots, root, build, detected);
-    if (kind !== "plain") return folderIconName(kind);
+    if (kind !== "plain") return named(folderIconName(kind));
     const rel = root ? (node.path === root ? "" : relativePath(root, node.path)) : null;
     // Modules outside the project are keyed by their absolute folder.
     const key = rel !== null && build.modules.has(rel) ? rel : node.path;
     const module = root ? moduleFolderIcon(key, node.root, build.modules) : null;
-    if (module) return module;
+    if (module) return named(module as IconName);
     if (libraryDir) return "folder-library";
     return node.root ? "module" : (themedFolderIconName(node.label, expanded, holdsOpen, node.path) ?? "folder");
   }
