@@ -290,6 +290,7 @@ export const MCP_SERVER_PAGE: PageSpec = {
   title: "IDE MCP Server",
   group: "Agents",
   order: 466,
+  alignFields: true,
   keywords: [
     "mcp",
     "model context protocol",
