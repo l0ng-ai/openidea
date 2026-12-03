@@ -163,12 +163,14 @@ export function directoryIconName(opts: DirectoryIconOptions): IconName {
     attached,
   );
   const kind = directoryFolderKind(path, ownerRoots, ownerRoot, build, ownerDetected, !!opts.excluded, attachedMember);
-  if (kind !== "plain") return folderIconName(kind);
+  const named = (role: IconName) =>
+    themedFolderIconName(basename(path), !!opts.expanded, !!opts.holdsOpen, path, role) ?? role;
+  if (kind !== "plain") return named(folderIconName(kind));
   const rel = ownerRoot ? (path === ownerRoot ? "" : relativePath(ownerRoot, path)) : null;
   if (build) {
     const key = ownerRoot && rel !== null && !attachedMember && build.modules.has(rel) ? rel : path;
     const mod = moduleFolderIcon(key, !!ownerRoot && path === ownerRoot, build.modules);
-    if (mod) return mod as IconName;
+    if (mod) return named(mod as IconName);
   }
   if (ownerRoot && path === ownerRoot) return "module";
   const themed = themedFolderIconName(basename(path), !!opts.expanded, !!opts.holdsOpen, path);

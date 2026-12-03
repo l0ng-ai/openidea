@@ -921,6 +921,31 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
       await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
       return;
     }
+    if (r.kind === "stopRun") {
+      if (!getAction("run.pluginStop")) throw new Error("Run service unavailable");
+      await executeActionOrThrow("run.pluginStop", { id: r.id });
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
+    if (r.kind === "upsertRunConfiguration") {
+      if (!getAction("run.pluginUpsert")) throw new Error("Run service unavailable");
+      let savedId = "";
+      await executeActionOrThrow("run.pluginUpsert", {
+        pluginId: e.pluginId,
+        draft: r.draft,
+        onSaved: (id: string) => {
+          savedId = id;
+        },
+      });
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: savedId });
+      return;
+    }
+    if (r.kind === "openEditConfigurations") {
+      if (!getAction("run.editConfigs")) throw new Error("Run service unavailable");
+      await executeActionOrThrow("run.editConfigs", r.configId ?? undefined);
+      if (e.requestId) await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
+      return;
+    }
     const finish = (status: number | null, stopped: boolean) => {
       if (r.kind === "run") void pluginsBackend().finishOperation(r.operation, status, stopped);
       else if (stopped) void pluginsBackend().closeTerminalSession(r.operation);

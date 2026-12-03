@@ -1490,7 +1490,7 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
       actions: [
         ...worktrees.map((path) => {
           const name = repoName(path);
-          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
+          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path) };
         }),
         ...(help ? [help.action] : []),
       ],

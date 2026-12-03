@@ -587,4 +587,11 @@ pub enum WindowRequest {
         env: BTreeMap<String, String>,
         cwd: ide_core::IpcPath,
     },
+    /// Stop an active run/debug session belonging to this plugin (API 1.21).
+    StopRun { id: String },
+    /// Create or update a saved run configuration for one of this plugin's own types (API 1.21).
+    UpsertRunConfiguration { draft: ide_plugin::RunConfigDraft },
+    /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenEditConfigurations { config_id: Option<String> },
 }

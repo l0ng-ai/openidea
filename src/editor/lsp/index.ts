@@ -47,11 +47,17 @@ import { MemberChooserDialog } from "./MemberChooserDialog";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
-import { implementationGutter, pythonStubGutter, registerNavigationActions } from "@/editor/navigation";
+import {
+  implementationGutter,
+  pythonStubGutter,
+  registerNavigationActions,
+  springBeanGutter,
+} from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
   ExtractInterfaceDialog,
   HierarchyDialog,
+  PythonMoveDialog,
   JAVA_REFACTORING_COMMAND,
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
@@ -133,12 +139,14 @@ export function activate(): () => void {
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
+    registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
+    registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),

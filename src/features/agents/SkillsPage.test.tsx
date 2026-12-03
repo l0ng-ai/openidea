@@ -11,7 +11,13 @@ import type {
 } from "@/bindings";
 import { closeSettings, openSettings, stage, useSettingsDialog } from "@/features/settings/model/staging";
 import { useProject } from "@/platform/project";
-import { maybeEditorService, provideEditorService, type EditorService } from "@/workbench/contributions";
+import {
+  SettingsFormContext,
+  maybeEditorService,
+  provideEditorService,
+  type EditorService,
+  type SettingsForm,
+} from "@/workbench/contributions";
 import { SkillsPage, type SkillsBackend } from "./SkillsPage";
 
 const state = (
@@ -53,7 +59,20 @@ function backend(): SkillsBackend & { setModeCalls: Array<{ name: string; scope:
   };
 }
 
-/** Opens one row's select and picks an option by text. */
+function makeForm(scope: "global" | "project"): SettingsForm {
+  return {
+    scope,
+    apply: async () => true,
+    useValue: () => undefined,
+    set: () => undefined,
+    setMapEntry: () => undefined,
+    useExternal: (_k, base) => ({ value: base, current: base, set: () => undefined, saving: false }),
+  };
+}
+
+const GLOBAL_FORM = makeForm("global");
+const PROJECT_FORM = makeForm("project");
+
 function pick(triggerLabel: string, option: string) {
   fireEvent.click(screen.getByRole("button", { name: triggerLabel }));
   fireEvent.click(within(screen.getByRole("listbox", { name: triggerLabel })).getByText(option));
@@ -65,21 +84,21 @@ afterEach(() => {
 });
 
 describe("SkillsPage", () => {
-  it("groups skills by source with their mode and validation tags", async () => {
+  it("groups skills by source in Master-Detail and shows detail for selected skill", async () => {
     render(<SkillsPage backend={backend()} />);
 
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    const workspace = screen.getByRole("region", { name: "Workspace" });
+    const workspace = await screen.findByRole("region", { name: "Workspace" });
     expect(within(workspace).getByText("tdd")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "User" })).toBeInTheDocument();
     const plugins = screen.getByRole("region", { name: "Plugins" });
     expect(within(plugins).getByText("release-notes")).toBeInTheDocument();
-    expect(within(plugins).queryByText("CLI-discovered")).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Claude Code" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "GitHub Copilot" })).toBeInTheDocument();
-    expect(screen.getAllByText("Slash only").length).toBeGreaterThan(0);
+    expect(screen.getByRole("heading", { name: "tdd" })).toBeInTheDocument();
+
+    // Selecting impeccable shows its Off mode in the detail panel.
+    fireEvent.click(within(screen.getByRole("region", { name: "User" })).getByRole("button", { name: /impeccable/ }));
     expect(screen.getByRole("button", { name: "Mode for impeccable" })).toHaveTextContent("Off");
-    expect(screen.queryByText("Valid")).not.toBeInTheDocument();
   });
 
   it("labels and groups Copilot skills by their parent plugin", async () => {
@@ -92,75 +111,74 @@ describe("SkillsPage", () => {
       <SkillsPage backend={{ list: vi.fn(async () => copilotPlugins), setMode: vi.fn(async () => copilotPlugins) }} />,
     );
 
-    await waitFor(() => expect(screen.getByText("azure-ai")).toBeInTheDocument());
+    await screen.findByRole("heading", { name: "azure-ai" });
     expect(screen.getByLabelText("Plugin azure")).toHaveTextContent("from plugin azure");
     expect(screen.getByLabelText("Plugin slack")).toHaveTextContent("from plugin slack");
     expect(screen.getAllByLabelText(/^Plugin azure$/)).toHaveLength(1);
   });
 
-  it("filters skills by search", async () => {
+  it("filters skills by search and source dropdown", async () => {
     render(<SkillsPage backend={backend()} />);
 
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    fireEvent.change(screen.getByPlaceholderText("Type to search..."), { target: { value: "playwright" } });
-    expect(screen.getByText("playwright")).toBeInTheDocument();
-    expect(screen.queryByText("tdd")).not.toBeInTheDocument();
+    await screen.findByRole("heading", { name: "tdd" });
+    fireEvent.change(screen.getByPlaceholderText("Search skills..."), { target: { value: "playwright" } });
+    expect(screen.getByRole("heading", { name: "playwright" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace" })).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText("Search skills..."), { target: { value: "" } });
+    pick("Filter by source", "Agent Plugins");
+    expect(screen.getByRole("heading", { name: "release-notes" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Workspace" })).toBeNull();
+
+    pick("Filter by source", "Agent Folders");
     expect(screen.getByRole("region", { name: "GitHub Copilot" })).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Workspace" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Plugins" })).toBeNull();
   });
 
-  it("limits the list to the chosen source tab", async () => {
-    render(<SkillsPage backend={backend()} />);
-
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("tab", { name: /Plugins/ }));
-    expect(screen.getByText("release-notes")).toBeInTheDocument();
-    expect(screen.queryByText("tdd")).not.toBeInTheDocument();
-    expect(screen.queryByText("playwright")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("tab", { name: /Agent Folders/ }));
-    expect(screen.getByText("playwright")).toBeInTheDocument();
-    expect(screen.queryByText("tdd")).not.toBeInTheDocument();
-    expect(screen.queryByText("impeccable")).not.toBeInTheDocument();
-    expect(screen.queryByText("release-notes")).not.toBeInTheDocument();
-  });
-
-  it("sets a skill's mode in Global from its row", async () => {
-    const backendSpy = backend();
-    render(<SkillsPage backend={backendSpy} />);
-
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    pick("Mode for tdd", "Off");
-    await waitFor(() => expect(backendSpy.setModeCalls).toEqual([{ name: "tdd", scope: "user", mode: "off" }]));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Mode for tdd" })).toHaveTextContent("Off"));
-  });
-
-  it("sets a skill's mode in the workspace scope", async () => {
+  it("sets a skill's mode in Global and Project scopes via the Settings scope switch", async () => {
     const project = { root: "/proj", name: "Proj", trusted: true, isGit: true } as ProjectInfo;
     useProject.setState({ project });
-    const backendSpy = backend();
-    render(<SkillsPage backend={backendSpy} />);
 
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /^tdd/ }));
-    pick("Scope for tdd", "Workspace");
+    const globalSpy = backend();
+    const { rerender } = render(
+      <SettingsFormContext.Provider value={GLOBAL_FORM}>
+        <SkillsPage backend={globalSpy} />
+      </SettingsFormContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: "tdd" });
+    pick("Mode for tdd", "Off");
+    await waitFor(() => expect(globalSpy.setModeCalls).toEqual([{ name: "tdd", scope: "user", mode: "off" }]));
+
+    const projectSpy = backend();
+    rerender(
+      <SettingsFormContext.Provider value={PROJECT_FORM}>
+        <SkillsPage backend={projectSpy} />
+      </SettingsFormContext.Provider>,
+    );
+    await screen.findByRole("heading", { name: "tdd" });
     pick("Mode for tdd", "Slash only");
     await waitFor(() =>
-      expect(backendSpy.setModeCalls).toEqual([{ name: "tdd", scope: "workspace", mode: "slashOnly" }]),
+      expect(projectSpy.setModeCalls).toEqual([{ name: "tdd", scope: "workspace", mode: "slashOnly" }]),
     );
   });
 
-  it("expands a row to its canonical path, collapsed symlink sources, validation result, and open action", async () => {
-    const withSymlink = [state("tdd", "workspace", "auto", { alsoIn: ["claudeWorkspace"] }), ...SKILLS.slice(1)];
-    render(<SkillsPage backend={{ list: vi.fn(async () => withSymlink), setMode: vi.fn(async () => withSymlink) }} />);
+  it("shows canonical path, linked sources, context: fork, paths, and validation in the detail panel", async () => {
+    const detailed = [
+      state("tdd", "workspace", "auto", {
+        alsoIn: ["claudeWorkspace"],
+        contextFork: true,
+        paths: ["src/**/*.tsx", "e2e/*.spec.ts"],
+      }),
+    ];
+    render(<SkillsPage backend={{ list: vi.fn(async () => detailed), setMode: vi.fn(async () => detailed) }} />);
 
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /^tdd/ }));
     expect(await screen.findByText("/skills/tdd")).toBeInTheDocument();
     expect(screen.getByText("Claude Code (.claude/skills)")).toBeInTheDocument();
+    expect(screen.getByText("src/**/*.tsx, e2e/*.spec.ts")).toBeInTheDocument();
+    expect(screen.getByText(/context: fork/)).toBeInTheDocument();
     expect(screen.getByText("SKILL.md is valid")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open SKILL.md" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy the path of tdd" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy Path" })).toBeInTheDocument();
   });
 
   it("surfaces validation warnings of an invalid SKILL.md", async () => {
@@ -172,11 +190,9 @@ describe("SkillsPage", () => {
     ];
     render(<SkillsPage backend={{ list: vi.fn(async () => invalid), setMode: vi.fn(async () => invalid) }} />);
 
-    await waitFor(() => expect(screen.getByText("broken")).toBeInTheDocument());
-    expect(screen.getByText("Invalid SKILL.md")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^broken/ }));
-    expect(await screen.findByText(/does not match the folder/)).toBeInTheDocument();
-    expect(screen.queryByText("SKILL.md is valid")).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "broken" })).toBeInTheDocument();
+    expect(screen.getAllByText(/does not match the folder/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("SKILL.md is valid")).toBeNull();
   });
 
   it("browses a GitHub repo, previews SKILL.md & files, gates on static scan warnings, and installs", async () => {
@@ -255,29 +271,25 @@ describe("SkillsPage", () => {
     };
 
     render(<SkillsPage backend={installerBackend} />);
-    await waitFor(() => expect(screen.getByText("tdd")).toBeInTheDocument());
+    await screen.findByRole("heading", { name: "tdd" });
 
     fireEvent.click(screen.getByRole("button", { name: "Install Skill…" }));
     const dialog = await screen.findByRole("dialog", { name: "Install Agent Skill" });
     fireEvent.change(within(dialog).getByLabelText("Skill repository"), { target: { value: "acme/skills" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Fetch" }));
 
-    // First candidate (`clean-doc`) has 0 warnings -> Install is immediately enabled.
     expect(await within(dialog).findByText(/Static scan passed/)).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Install" })).toBeEnabled();
 
-    // Switch to `deploy-script` -> warnings require confirmation checkbox before Install enables.
     fireEvent.click(within(dialog).getByRole("option", { name: /deploy-script/ }));
     expect(await within(dialog).findByText(/Static security scan found 2 warnings/)).toBeInTheDocument();
     const installBtn = within(dialog).getByRole("button", { name: "Install" });
     expect(installBtn).toBeDisabled();
 
-    // Inspect bundled file list tab.
     fireEvent.click(within(dialog).getByRole("tab", { name: /Files \(2\)/ }));
     expect(within(dialog).getAllByText("scripts/deploy.sh")).toHaveLength(2);
     expect(within(dialog).getByText("Executable")).toBeInTheDocument();
 
-    // Confirm warnings and install into Workspace (.agents/skills).
     pick("Install location", "Workspace (.agents/skills)");
     fireEvent.click(within(dialog).getByLabelText("I reviewed these warnings and want to install this skill"));
     expect(installBtn).toBeEnabled();
@@ -300,21 +312,6 @@ describe("SkillsPage", () => {
     await waitFor(() => expect(screen.getByText("deploy-script")).toBeInTheDocument());
   });
 
-  it("shows context: fork and paths in the inspector", async () => {
-    const forked = [
-      state("verify-ux", "workspace", "auto", {
-        contextFork: true,
-        paths: ["src/**/*.tsx", "e2e/*.spec.ts"],
-      }),
-    ];
-    render(<SkillsPage backend={{ list: vi.fn(async () => forked), setMode: vi.fn(async () => forked) }} />);
-
-    await waitFor(() => expect(screen.getByText("verify-ux")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /^verify-ux/ }));
-    expect(await screen.findByText("src/**/*.tsx, e2e/*.spec.ts")).toBeInTheDocument();
-    expect(screen.getByText(/context: fork/)).toBeInTheDocument();
-  });
-
   it("opens SKILL.md in the editor and closes a clean in-page Settings dialog", async () => {
     const openFile = vi.fn(async () => {});
     const previous = maybeEditorService();
@@ -326,9 +323,8 @@ describe("SkillsPage", () => {
       openSettings("agents.skills");
       render(<SkillsPage backend={{ list: vi.fn(async () => items), setMode: vi.fn(async () => items) }} />);
 
-      await waitFor(() => expect(screen.getByText("azure-storage")).toBeInTheDocument());
-      fireEvent.click(screen.getByRole("button", { name: /^azure-storage/ }));
-      fireEvent.click(await screen.findByRole("button", { name: "Open SKILL.md" }));
+      await screen.findByRole("heading", { name: "azure-storage" });
+      fireEvent.click(screen.getByRole("button", { name: "Open SKILL.md" }));
 
       await waitFor(() =>
         expect(openFile).toHaveBeenCalledWith("/Users/dev/.copilot/skills/azure-storage/SKILL.md", { focus: true }),
@@ -349,9 +345,8 @@ describe("SkillsPage", () => {
       stage("editor.general", "global", "editor.tabSize", 8);
       render(<SkillsPage backend={{ list: vi.fn(async () => items), setMode: vi.fn(async () => items) }} />);
 
-      await waitFor(() => expect(screen.getByText("azure-storage")).toBeInTheDocument());
-      fireEvent.click(screen.getByRole("button", { name: /^azure-storage/ }));
-      fireEvent.click(await screen.findByRole("button", { name: "Open SKILL.md" }));
+      await screen.findByRole("heading", { name: "azure-storage" });
+      fireEvent.click(screen.getByRole("button", { name: "Open SKILL.md" }));
 
       await waitFor(() => expect(openFile).toHaveBeenCalledWith("/skills/azure-storage/SKILL.md", { focus: true }));
       expect(useSettingsDialog.getState().open).toBe(true);

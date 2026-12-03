@@ -1474,6 +1474,51 @@ fn save_as_same_path_is_a_noop_and_copy_failures_leave_the_source_unchanged() {
 }
 
 #[test]
+fn save_as_never_replaces_what_exists_at_the_target() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "dirty ")).unwrap();
+
+    let file = f.root.join("sub/closed.txt");
+    fs::create_dir(f.root.join("sub")).unwrap();
+    fs::write(&file, "precious\n").unwrap();
+    let folder = f.root.join("folder");
+    fs::create_dir(&folder).unwrap();
+    for target in [&file, &folder] {
+        assert_eq!(f.docs.copy_as(info.id, target).unwrap_err().kind, ErrorKind::AlreadyExists);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "precious\n");
+    assert!(folder.is_dir());
+
+    // A link to nowhere is still a name that is taken.
+    #[cfg(unix)]
+    {
+        let link = f.root.join("link.txt");
+        let missing = f.root.join("missing.txt");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        assert_eq!(f.docs.copy_as(info.id, &link).unwrap_err().kind, ErrorKind::AlreadyExists);
+        assert!(!missing.exists());
+    }
+    assert!(f.docs.is_dirty(info.id).unwrap());
+}
+
+#[test]
+fn a_failed_save_as_leaves_no_file_behind() {
+    let f = fixture();
+    let source = f.root.join("source.txt");
+    fs::write(&source, "saved\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    f.docs.set_encoding(info.id, "ISO-8859-1", false).unwrap();
+    f.docs.edit(info.id, info.version, change(0, 0, "中")).unwrap();
+
+    let target = f.root.join("copy.txt");
+    assert!(f.docs.copy_as(info.id, &target).is_err());
+    assert!(!target.exists());
+}
+
+#[test]
 fn save_as_rejects_paths_opened_elsewhere_and_reuses_free_names() {
     let f = fixture();
     let first = f.root.join("taken.txt");

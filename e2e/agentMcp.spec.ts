@@ -338,24 +338,21 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
   await sessionPopup.getByRole("button", { name: "Reset" }).click();
   await expect(sessionPopup.getByRole("button", { name: "Reset" })).toHaveCount(0);
 
-  // 2. Jump directly from the session MCP popover's gear button to Settings › Agents › MCP Connections.
+  // 2. Jump directly from the session MCP popover's gear button to Settings › Agents › MCP › External Servers.
   await sessionPopup.getByRole("button", { name: "MCP Connections…", exact: true }).click();
   const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settingsDialog).toBeVisible();
-  await expect(settingsDialog.getByRole("treeitem", { name: "MCP Connections", exact: true })).toHaveAttribute(
+  await expect(settingsDialog.getByRole("treeitem", { name: "External Servers", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
 
-  // Expand the built-in `openidea` MCP card and verify its tools are shown coherently.
-  await expect(settingsDialog.getByText("2 MCP tools")).toBeVisible();
-  await settingsDialog.getByRole("button", { name: "Test openidea" }).click();
-  await expect(settingsDialog.getByText("Tools (2)")).toBeVisible();
-  await expect(settingsDialog.getByText("check_files")).toBeVisible();
-  await expect(settingsDialog.getByText("Running on port 26371")).toBeVisible();
-
-  // Probe `github-mcp-server` and inspect discovered tools inside the expandable card.
-  await settingsDialog.getByRole("button", { name: "Test github-mcp-server" }).click();
+  // Probe `github-mcp-server` and inspect discovered tools inside the detail pane.
+  await settingsDialog
+    .getByRole("button", { name: /github-mcp-server/ })
+    .first()
+    .click();
+  await settingsDialog.getByRole("button", { name: "Test Connection" }).click();
   await expect(settingsDialog.getByText("Tools (3)")).toBeVisible();
   await expect(settingsDialog.getByText("pull_request_read")).toBeVisible();
 
@@ -369,18 +366,24 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
     await addDialog.getByRole("button", { name: "Cancel" }).click();
   }
 
-  // Switch to `Agent Configs` tab and verify discovered Copilot CLI + JetBrains Air configs.
-  await settingsDialog.getByRole("tab", { name: /Agent Configs/ }).click();
-  await expect(settingsDialog.getByText("GitHub Copilot CLI")).toBeVisible();
-  await expect(settingsDialog.getByText("JetBrains Air")).toBeVisible();
+  // Select a detected external server from Detected from Agents and import it.
+  const detectedRegion = settingsDialog.getByRole("region", { name: "Detected from Agents" });
+  await detectedRegion.getByRole("button", { name: /linear/ }).click();
+  await expect(settingsDialog.getByText("JetBrains Air").first()).toBeVisible();
 
   if (screenshotDir) {
     await settingsDialog.screenshot({ path: `${screenshotDir}/mcp-hub-agent-configs.png` });
   }
 
-  await settingsDialog.getByRole("checkbox", { name: "Select linear" }).click();
-  await settingsDialog.getByRole("button", { name: "Import Selected (1)" }).click();
-  await expect(settingsDialog.getByText("Imported 1 MCP servers into Global settings.")).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Import to Global" }).click();
+  await expect(settingsDialog.getByText("Imported linear.")).toBeVisible();
+
+  // Switch to the sibling IDE Server sub-page and inspect exposed IDE tools.
+  await settingsDialog.getByRole("treeitem", { name: "IDE Server", exact: true }).click();
+  await expect(settingsDialog.getByText("Running on port 26371")).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Inspect Tools" }).click();
+  await expect(settingsDialog.getByText("Tools (2)")).toBeVisible();
+  await expect(settingsDialog.getByText("check_files")).toBeVisible();
 });
 
 const svgDataIcon = (bg: string, label: string) =>
@@ -633,12 +636,14 @@ test("browses the MCP Registry with infinite scroll and performs one-click insta
 
   const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settingsDialog).toBeVisible();
-  await settingsDialog.getByRole("tab", { name: "Browse", exact: true }).click();
-  await expect(settingsDialog.getByText("Playwright MCP", { exact: true })).toBeVisible();
-  await expect(settingsDialog.getByText("Netdata", { exact: true })).toBeVisible();
-  await expect(settingsDialog.getByText("Needs uvx", { exact: true })).toBeVisible();
-  await expect(settingsDialog.getByRole("button", { name: "Load More" })).toHaveCount(0);
-  await expect(settingsDialog.getByText("Context7 MCP", { exact: true })).toHaveCount(0);
+  await settingsDialog.getByRole("tab", { name: "Registry", exact: true }).click();
+  const registryView = settingsDialog.getByTestId("mcp-registry-tab");
+  await expect(registryView).toBeVisible();
+  await expect(registryView.getByText("Playwright MCP", { exact: true })).toBeVisible();
+  await expect(registryView.getByText("Netdata", { exact: true })).toBeVisible();
+  await expect(registryView.getByText("Needs uvx", { exact: true })).toBeVisible();
+  await expect(registryView.getByRole("button", { name: "Load More" })).toHaveCount(0);
+  await expect(registryView.getByText("Context7 MCP", { exact: true })).toHaveCount(0);
 
   const screenshotDir = process.env.CAPTURE_MCP_SCREENSHOTS;
   if (screenshotDir) {
@@ -646,7 +651,7 @@ test("browses the MCP Registry with infinite scroll and performs one-click insta
   }
 
   // One-click install Playwright MCP.
-  const pwRow = settingsDialog.getByRole("listitem").filter({ hasText: "Playwright MCP" });
+  const pwRow = registryView.getByRole("listitem").filter({ hasText: "Playwright MCP" });
   await pwRow.getByRole("button", { name: "Install", exact: true }).click();
   await expect(pwRow.getByText("Installed")).toBeVisible();
   await expect(pwRow.getByRole("button", { name: "Uninstall", exact: true })).toBeVisible();
@@ -658,7 +663,7 @@ test("browses the MCP Registry with infinite scroll and performs one-click insta
     });
 
     // Open Install dialog for Netdata (required secret header).
-    const ndRow = settingsDialog.getByRole("listitem").filter({ hasText: "Netdata" });
+    const ndRow = registryView.getByRole("listitem").filter({ hasText: "Netdata" });
     await ndRow.getByRole("button", { name: "Install…" }).click();
     const installDlg = page.getByRole("dialog", { name: "Install MCP Server — Netdata" });
     await expect(installDlg).toBeVisible();
@@ -682,7 +687,7 @@ test("browses the MCP Registry with infinite scroll and performs one-click insta
   await expect(pwRow.getByRole("button", { name: "Install", exact: true })).toBeVisible();
 
   // Scroll to the bottom to trigger pageless infinite scroll automatically.
-  await settingsDialog.getByTestId("mcp-registry-sentinel").scrollIntoViewIfNeeded();
-  await expect(settingsDialog.getByText("Context7 MCP", { exact: true })).toBeVisible();
-  await expect(settingsDialog.getByTestId("mcp-registry-sentinel")).toHaveCount(0);
+  await registryView.getByTestId("mcp-registry-sentinel").scrollIntoViewIfNeeded();
+  await expect(registryView.getByText("Context7 MCP", { exact: true })).toBeVisible();
+  await expect(registryView.getByTestId("mcp-registry-sentinel")).toHaveCount(0);
 });

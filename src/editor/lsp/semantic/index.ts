@@ -62,6 +62,13 @@ const TYPE_CLASS: Record<string, string> = {
   record: "type",
   recordComponent: "property",
   attribute: "annotation",
+  // Roslyn extensions
+  recordClass: "type",
+  recordStruct: "type",
+  delegate: "type",
+  extensionMethod: "function",
+  field: "property",
+  constant: "constant",
   enumMember: "constant",
   property: "property",
   parameter: "parameter",
