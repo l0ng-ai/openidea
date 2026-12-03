@@ -324,6 +324,9 @@ export function moduleTaskError(config: RunConfig, target: string): string | nul
   return null;
 }
 
+/** Before launch tasks complete without a target (`tomcatBuild` is `TOMCAT_BUILD_TASK`, Tomcat's artifact Build). */
+const TARGETLESS_TASKS = new Set(["build", "buildArtifacts", "dotnetBuild", "run", "tomcatBuild"]);
+
 export function validateConfig(config: RunConfig, all: readonly RunConfig[] = []): ConfigErrors {
   const errors: ConfigErrors = {};
   if (!config.name.trim()) errors.name = "Name is required";
@@ -348,13 +351,7 @@ export function validateConfig(config: RunConfig, all: readonly RunConfig[] = []
     else if (t.kind === "buildModule") {
       const error = moduleTaskError(config, t.target ?? "");
       if (error) errors.beforeLaunch = error;
-    } else if (
-      t.kind !== "build" &&
-      t.kind !== "buildArtifacts" &&
-      t.kind !== "dotnetBuild" &&
-      t.kind !== "run" &&
-      !(t.target ?? "").trim()
-    )
+    } else if (!TARGETLESS_TASKS.has(t.kind) && !(t.target ?? "").trim())
       errors.beforeLaunch = "A before launch task is incomplete";
   }
   for (const key of Object.keys(config.env)) {

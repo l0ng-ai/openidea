@@ -613,11 +613,20 @@ pub fn not_standalone(spec: &AdapterSpec) -> IdeError {
 }
 
 pub fn missing(spec: &AdapterSpec) -> IdeError {
+    let no_prebuilt = ide_core::tool_path::netcoredbg_no_prebuilt(
+        cfg!(all(target_os = "macos", target_arch = "x86_64")),
+        cfg!(all(windows, target_arch = "aarch64")),
+    )
+    .filter(|_| spec.adapter == "netcoredbg");
+    missing_with(spec, no_prebuilt.as_deref().or(spec.install_hint.as_deref()))
+}
+
+fn missing_with(spec: &AdapterSpec, hint: Option<&str>) -> IdeError {
     let mut msg = format!(
         "debug adapter `{}` not found (`{}` is neither installed by OpenIDEA nor on PATH)",
         spec.adapter, spec.command
     );
-    if let Some(hint) = &spec.install_hint {
+    if let Some(hint) = hint {
         msg.push_str(". ");
         msg.push_str(hint);
     }
@@ -1203,6 +1212,17 @@ mod tests {
         let err = missing(&spec);
         assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(err.message.contains("Settings › Languages & Frameworks › Language Servers"));
+    }
+
+    #[test]
+    fn missing_netcoredbg_without_a_build_says_how_to_get_one() {
+        let spec = resolve(&builtin("netcoredbg").unwrap(), std::env::temp_dir());
+        let hint = ide_core::tool_path::netcoredbg_no_prebuilt(true, false).unwrap();
+        let message = missing_with(&spec, Some(&hint)).message;
+        assert!(message.starts_with("debug adapter `netcoredbg` not found"), "{message}");
+        assert!(message.contains("no prebuilt netcoredbg for Intel Macs"), "{message}");
+        assert!(message.contains("on PATH"), "{message}");
+        assert_eq!(ide_core::tool_path::netcoredbg_no_prebuilt(false, false), None);
     }
 
     #[tokio::test]
