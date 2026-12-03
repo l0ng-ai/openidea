@@ -206,6 +206,67 @@ pub(crate) fn updated_items(output: &str) -> usize {
         .count()
 }
 
+/// Options for Subversion Cleanup (`svn cleanup`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CleanupOptions {
+    pub remove_unversioned: bool,
+    pub remove_ignored: bool,
+    pub include_externals: bool,
+    pub vacuum_pristines: bool,
+    /// Scope for `--remove-unversioned` / `--remove-ignored` (defaults to `self.root()`, never parent checkouts).
+    pub target: Option<PathBuf>,
+}
+
+/// Options for Subversion Update Directory (`svn update`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub revision: Option<String>,
+    pub depth: Option<Depth>,
+    pub set_depth: bool,
+    pub ignore_externals: bool,
+}
+
+/// Summary counts and streamed output from `svn update`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateResult {
+    pub revision: Option<u64>,
+    pub updated: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub merged: u32,
+    pub conflicted: u32,
+    pub output: Vec<String>,
+}
+
+/// Working vs BASE comparison of a single Subversion property.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyDiff {
+    pub name: String,
+    pub value: Option<String>,
+    pub base_value: Option<String>,
+}
+
+fn parse_update_output(lines: Vec<String>) -> UpdateResult {
+    let joined = lines.join("\n");
+    let mut res = UpdateResult { revision: reached_revision(&joined), output: lines, ..UpdateResult::default() };
+    for line in &res.output {
+        if let Some((col0, col1, col3)) = parse_svn_action_line(line) {
+            if col0 == b'C' || col1 == b'C' || col3 == b'C' {
+                res.conflicted += 1;
+                continue;
+            }
+            match if col0 != b' ' { col0 } else { col1 } {
+                b'U' | b'R' => res.updated += 1,
+                b'A' => res.added += 1,
+                b'D' => res.deleted += 1,
+                b'G' => res.merged += 1,
+                _ => {}
+            }
+        }
+    }
+    res
+}
+
 /// The revision `svn update` / `switch` / `checkout` reports reaching: `At
 /// revision 7.`, `Updated to revision 7.`, `Checked out revision 7.`, and per
 /// target `Updated 'a' to r7.`
@@ -272,6 +333,20 @@ fn targets(paths: &[PathBuf]) -> Vec<OsString> {
     paths.iter().map(|p| target(p)).collect()
 }
 
+fn contains_nested_vcs(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == ".git" || name == ".svn" {
+            return true;
+        }
+        if entry.file_type().is_ok_and(|t| t.is_dir()) && contains_nested_vcs(&entry.path()) {
+            return true;
+        }
+    }
+    false
+}
+
 impl WorkingCopy {
     /// `paths` inside the working copy, or its root for none given. Paths that are all
     /// outside it are an error, not the whole working copy.
@@ -309,10 +384,92 @@ impl WorkingCopy {
         Ok((reached, updated_items(&out)))
     }
 
+    /// `svn update` with IDEA Update Directory options (revision, depth, set-depth, ignore-externals)
+    /// and streaming output.
+    pub fn update_with_options(
+        &self,
+        paths: &[PathBuf],
+        opts: &UpdateOptions,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<UpdateResult> {
+        let rev = opts.revision.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("HEAD");
+        if rev != "HEAD" && !rev.chars().all(|c| c.is_ascii_digit()) {
+            return Err(IdeError::invalid("Revision must be HEAD or a positive number"));
+        }
+        let mut argv = args(["update", "--accept", "postpone", "-r", rev]);
+        if let Some(depth) = opts.depth {
+            let flag = if opts.set_depth { "--set-depth" } else { "--depth" };
+            argv.extend(args([flag, depth.arg()]));
+        }
+        if opts.ignore_externals {
+            argv.push("--ignore-externals".into());
+        }
+        argv.extend(targets(&self.paths_or_root(paths)?));
+        let collected = parking_lot::Mutex::new(Vec::new());
+        let tee = |line: String| {
+            on_line(line.clone());
+            collected.lock().push(line);
+        };
+        self.remote_streaming(&argv, Some(cancel), &tee)?;
+        let _ = self.refresh();
+        Ok(parse_update_output(collected.into_inner()))
+    }
+
     /// `svn cleanup`: finishes or rolls back an interrupted operation and releases its lock.
     pub fn cleanup(&self, cancel: &CancellationToken) -> IdeResult<()> {
         // The lock an interrupted operation leaves is the checkout's, wherever this folder is in it.
         self.remote(&[args(["cleanup"]), vec![target(self.wc_root())]].concat(), Some(cancel)).map(|_| ())
+    }
+
+    /// `svn cleanup` with optional scoped unversioned/ignored removal, externals, and pristine vacuuming.
+    pub fn cleanup_with_options(&self, opts: &CleanupOptions, cancel: &CancellationToken) -> IdeResult<()> {
+        let scope = opts.target.as_deref().unwrap_or(self.root());
+        if opts.remove_unversioned || opts.remove_ignored {
+            self.require_inside(&[scope.to_path_buf()])?;
+        }
+        self.exclusively(|| {
+            let mut argv = args(["cleanup"]);
+            if opts.include_externals {
+                argv.push("--include-externals".into());
+            }
+            if opts.vacuum_pristines {
+                argv.push("--vacuum-pristines".into());
+            }
+            argv.push(target(self.wc_root()));
+            self.remote(&argv, Some(cancel))?;
+
+            if !(opts.remove_unversioned || opts.remove_ignored) {
+                return Ok(());
+            }
+
+            let scope_canon = dunce::canonicalize(scope).unwrap_or_else(|_| scope.to_path_buf());
+            let status_out =
+                self.run(&[args(["status", "--no-ignore", "--xml", "--"]), vec![target(scope)]].concat())?;
+            let mut targets_to_delete: Vec<PathBuf> = xml::status(&status_out)?
+                .into_iter()
+                .filter(|e| {
+                    (opts.remove_unversioned && e.item == "unversioned") || (opts.remove_ignored && e.item == "ignored")
+                })
+                .filter_map(|e| {
+                    let raw = PathBuf::from(&e.path);
+                    let abs = if raw.is_absolute() { raw } else { self.root().join(&raw) };
+                    let canon = dunce::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
+                    (canon != scope_canon && canon.starts_with(&scope_canon)).then_some(abs)
+                })
+                .collect();
+            // Sort longest-first so nested children are handled safely if both parent and child appear.
+            targets_to_delete.sort_by_key(|p| std::cmp::Reverse(p.as_os_str().len()));
+            for path in targets_to_delete {
+                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                if meta.file_type().is_symlink() || meta.file_type().is_file() {
+                    let _ = std::fs::remove_file(&path);
+                } else if meta.file_type().is_dir() && !contains_nested_vcs(&path) {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Marks the conflicts of `paths` resolved, keeping `accept`'s side.
@@ -927,11 +1084,46 @@ impl WorkingCopy {
         xml::properties(&self.run(&[args(["proplist", "-v", "--xml"]), vec![target(path)]].concat())?)
     }
 
+    /// Working copy vs `BASE` properties of `path`. Newly scheduled items have an empty `BASE`.
+    pub fn properties_diff(&self, path: &Path) -> IdeResult<Vec<PropertyDiff>> {
+        let working: std::collections::BTreeMap<String, String> = self.properties(path)?.into_iter().collect();
+        let base: std::collections::BTreeMap<String, String> =
+            match self.run(&[args(["proplist", "-v", "--xml", "-r", "BASE"]), vec![target(path)]].concat()) {
+                Ok(out) => xml::properties(&out)?.into_iter().collect(),
+                Err(_) => std::collections::BTreeMap::new(),
+            };
+        let mut names: std::collections::BTreeSet<String> = working.keys().cloned().collect();
+        names.extend(base.keys().cloned());
+        Ok(names
+            .into_iter()
+            .map(|name| PropertyDiff { value: working.get(&name).cloned(), base_value: base.get(&name).cloned(), name })
+            .collect())
+    }
+
     /// Sets property `name` of `path` to `value`, or deletes it with `None`.
     pub fn set_property(&self, path: &Path, name: &str, value: Option<&str>) -> IdeResult<()> {
+        self.set_property_recursive(path, name, value, false)
+    }
+
+    /// Sets or deletes property `name` of `path`, optionally recursively (`-R`).
+    pub fn set_property_recursive(
+        &self,
+        path: &Path,
+        name: &str,
+        value: Option<&str>,
+        recursive: bool,
+    ) -> IdeResult<()> {
         self.require_inside(&[path.to_path_buf()])?;
         match value {
-            None => self.run(&[args(["propdel", "--", name]), vec![target(path)]].concat()).map(|_| ()),
+            None => {
+                let mut argv = args(["propdel"]);
+                if recursive {
+                    argv.push("-R".into());
+                }
+                argv.extend(args(["--", name]));
+                argv.push(target(path));
+                self.run(&argv).map(|_| ())
+            }
             Some(value) => {
                 let mut file = tempfile::NamedTempFile::new()?;
                 file.write_all(value.as_bytes())?;
@@ -941,6 +1133,9 @@ impl WorkingCopy {
                 if name.starts_with("svn:") {
                     argv.extend(args(["--encoding", "UTF-8"]));
                 }
+                if recursive {
+                    argv.push("-R".into());
+                }
                 argv.push("-F".into());
                 argv.push(file.path().into());
                 argv.extend(args(["--", name]));
@@ -948,6 +1143,18 @@ impl WorkingCopy {
                 self.run(&argv).map(|_| ())
             }
         }
+    }
+
+    /// Repository URL of `path` (`svn info --xml`).
+    pub fn url_of(&self, path: &Path) -> IdeResult<String> {
+        self.require_inside(&[path.to_path_buf()])?;
+        let out = self.run(&[args(["info", "--xml"]), vec![target(path)]].concat())?;
+        xml::info(&out)?
+            .into_iter()
+            .next()
+            .map(|info| info.url)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| IdeError::invalid("Selected path is not under Subversion control"))
     }
 
     /// `svn checkout` of `url` into `dest` ("Get from Version Control").
@@ -973,15 +1180,34 @@ impl WorkingCopy {
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
     ) -> IdeResult<WorkingCopy> {
+        Self::checkout_with_options(url, revision, dest, depth, false, ctx, cancel, on_line)
+    }
+
+    /// [`checkout_reporting`](Self::checkout_reporting) with `ignore_externals` and revision validation.
+    #[allow(clippy::too_many_arguments)]
+    pub fn checkout_with_options(
+        url: &str,
+        revision: Option<&str>,
+        dest: &Path,
+        depth: Depth,
+        ignore_externals: bool,
+        ctx: Arc<SvnContext>,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<WorkingCopy> {
+        let url = validate_url(url)?;
+        let rev = validate_revision(revision)?;
         // svn runs in the parent: a relative `dest` would be taken from there a second time.
         let dest = &std::path::absolute(dest)?;
         let parent = dest.parent().filter(|p| p.is_dir()).unwrap_or(Path::new("."));
         let svn = Svn::new(ctx.clone(), parent)?;
-        let argv = [
-            args(["checkout", "--depth", depth.arg(), "-r", revision.unwrap_or("HEAD")]),
-            vec!["--".into(), url_target(url), dest.as_os_str().to_owned()],
-        ]
-        .concat();
+        let mut argv = args(["checkout", "--depth", depth.arg(), "-r", rev]);
+        if ignore_externals {
+            argv.push("--ignore-externals".into());
+        }
+        argv.push("--".into());
+        argv.push(url_at_revision(url, rev));
+        argv.push(dest.as_os_str().to_owned());
         svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
         WorkingCopy::discover(dest, ctx)?
             .ok_or_else(|| IdeError::internal(format!("no working copy at {}", dest.display())))
@@ -1404,6 +1630,20 @@ pub struct BranchCompareEntry {
     pub kind: String,
 }
 
+/// An entry returned by [`list_url`] for the Subversion Repository Browser.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<u64>,
+    pub revision: Option<u64>,
+    pub author: String,
+    pub time_ms: f64,
+}
+
+const MAX_REMOTE_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
+const REMOTE_SUMMARY_MAX_BYTES: usize = 200;
+
 fn validate_url(url: &str) -> IdeResult<&str> {
     let trimmed = url.trim();
     if trimmed.is_empty() || trimmed.starts_with('-') || !trimmed.contains("://") {
@@ -1430,6 +1670,249 @@ fn validate_revision(revision: Option<&str>) -> IdeResult<&str> {
         return Ok(raw);
     }
     Err(IdeError::invalid("Revision must be HEAD, a number, or {YYYY-MM-DD}"))
+}
+
+fn write_message_file(message: &str, fallback: &str) -> IdeResult<tempfile::NamedTempFile> {
+    let mut file = tempfile::NamedTempFile::new()?;
+    let text = if message.trim().is_empty() { fallback } else { message };
+    file.write_all(text.as_bytes())?;
+    file.flush()?;
+    Ok(file)
+}
+
+fn resolve_export_dest(dest: &Path) -> IdeResult<PathBuf> {
+    Ok(if dest.is_absolute() { dest.to_path_buf() } else { std::env::current_dir()?.join(dest) })
+}
+
+fn url_at_revision(url: &str, rev: &str) -> OsString {
+    if rev.eq_ignore_ascii_case("HEAD") {
+        url_target(url)
+    } else {
+        OsString::from(format!("{}@{rev}", url.trim_end_matches('@')))
+    }
+}
+
+fn truncate_summary(summary: &str, max_bytes: usize) -> String {
+    if summary.len() <= max_bytes {
+        return summary.to_owned();
+    }
+    let end = summary.floor_char_boundary(max_bytes);
+    format!("{}…", &summary[..end])
+}
+
+/// Lists direct child entries of a remote repository URL (`svn list --xml`).
+pub fn list_url(
+    url: &str,
+    revision: Option<&str>,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<RemoteEntry>> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["list", "--xml"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(url_at_revision(url, rev));
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let mut entries: Vec<RemoteEntry> = xml::lists(&out)?
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .map(|item| RemoteEntry {
+            name: item.name,
+            kind: item.kind,
+            size: item.size,
+            revision: item.revision,
+            author: item.author,
+            time_ms: item.time_ms,
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        let dir_ord = (b.kind == "dir").cmp(&(a.kind == "dir"));
+        dir_ord.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(entries)
+}
+
+/// Fetches recent commit history entries for a remote repository URL (`svn log --xml`).
+pub fn remote_log(
+    url: &str,
+    revision: Option<&str>,
+    limit: usize,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Vec<ide_vcs::Commit>> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let bounded = limit.clamp(1, 500).to_string();
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["log", "--xml", "--limit", &bounded]);
+    let range = format!("{rev}:1");
+    if rev != "HEAD" {
+        argv.extend(args(["-r", &range]));
+    }
+    argv.push("--".into());
+    argv.push(url_at_revision(url, rev));
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    let log = xml::log(&out)?;
+    Ok(log
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            let older = log.get(i + 1).map(|next| next.revision);
+            let mut commit = WorkingCopy::commit_of(entry, older);
+            commit.summary = truncate_summary(&commit.summary, REMOTE_SUMMARY_MAX_BYTES);
+            commit
+        })
+        .collect())
+}
+
+/// Reads the text contents of a remote Subversion file URL (`svn cat`, max 4 MiB).
+pub fn cat_url(
+    url: &str,
+    revision: Option<&str>,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<String> {
+    let url = validate_url(url)?;
+    let rev = validate_revision(revision)?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let target_arg = url_at_revision(url, rev);
+    let mut list_argv = args(["list", "--xml"]);
+    if rev != "HEAD" {
+        list_argv.extend(args(["-r", rev]));
+    }
+    list_argv.push("--".into());
+    list_argv.push(target_arg.clone());
+    if let Ok(list_out) = svn.run(&list_argv, REMOTE, Some(cancel))
+        && let Ok(lists) = xml::lists(&list_out)
+        && let Some(size) = lists.into_iter().flat_map(|(_, items)| items).find_map(|entry| entry.size)
+        && size > MAX_REMOTE_PREVIEW_BYTES as u64
+    {
+        return Err(IdeError::invalid("Remote file exceeds 4 MiB preview limit"));
+    }
+    let mut argv = args(["cat"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(target_arg);
+    let bytes = svn.run(&argv, REMOTE, Some(cancel))?;
+    if bytes.len() > MAX_REMOTE_PREVIEW_BYTES {
+        return Err(IdeError::invalid("Remote file exceeds 4 MiB preview limit"));
+    }
+    if bytes.contains(&0) {
+        return Err(IdeError::invalid("Binary file cannot be previewed as text"));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Exports an unversioned tree from a repository URL or working copy path into `dest`.
+#[allow(clippy::too_many_arguments)]
+pub fn export_url(
+    source: &str,
+    dest: &Path,
+    revision: Option<&str>,
+    depth: Depth,
+    ignore_externals: bool,
+    overwrite: bool,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+    on_line: &dyn Fn(String),
+) -> IdeResult<()> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') {
+        return Err(IdeError::invalid("Enter a Subversion URL or working copy path to export"));
+    }
+    let rev = validate_revision(revision)?;
+    let abs_dest = resolve_export_dest(dest)?;
+    let parent = abs_dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| IdeError::invalid("Select a valid export destination path"))?;
+    std::fs::create_dir_all(parent)?;
+    let svn = Svn::new(ctx, parent)?;
+    let mut argv = args(["export"]);
+    if overwrite {
+        argv.push("--force".into());
+    }
+    argv.extend(args(["--depth", depth.arg()]));
+    if ignore_externals {
+        argv.push("--ignore-externals".into());
+    }
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("--".into());
+    argv.push(if trimmed.contains("://") { url_at_revision(trimmed, rev) } else { target(Path::new(trimmed)) });
+    argv.push(abs_dest.as_os_str().to_owned());
+    svn.run_streaming(&argv, REMOTE, Some(cancel), Some(on_line))?;
+    Ok(())
+}
+
+/// Creates a directory at a remote repository URL (`svn mkdir --parents`).
+pub fn remote_mkdir(
+    url: &str,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let url = validate_url(url)?;
+    let msg_file = write_message_file(message, "Create directory")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["mkdir", "--parents", "-F"]);
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
+}
+
+/// Copies a remote URL to another remote URL (`svn copy --parents`, e.g., creating a branch or tag).
+pub fn remote_copy(
+    source_url: &str,
+    dest_url: &str,
+    revision: Option<&str>,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let source_url = validate_url(source_url)?;
+    let dest_url = validate_url(dest_url)?;
+    let rev = validate_revision(revision)?;
+    let msg_file = write_message_file(message, "Copy")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["copy", "--parents"]);
+    if rev != "HEAD" {
+        argv.extend(args(["-r", rev]));
+    }
+    argv.push("-F".into());
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url_at_revision(source_url, rev));
+    argv.push(dest_url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
+}
+
+/// Deletes a remote URL (`svn delete`).
+pub fn remote_delete(
+    url: &str,
+    message: &str,
+    ctx: Arc<SvnContext>,
+    cancel: &CancellationToken,
+) -> IdeResult<Option<u64>> {
+    let url = validate_url(url)?;
+    let msg_file = write_message_file(message, "Delete")?;
+    let svn = Svn::new(ctx, &std::env::temp_dir())?;
+    let mut argv = args(["delete", "-F"]);
+    argv.push(msg_file.path().into());
+    argv.push("--".into());
+    argv.push(url.into());
+    let out = svn.run(&argv, REMOTE, Some(cancel))?;
+    Ok(committed_revision(&String::from_utf8_lossy(&out)))
 }
 
 /// A tree conflict described as svn does, from its `--xml` fields: the local side is the
@@ -1688,5 +2171,13 @@ mod tests {
 
         std::fs::write(svn.join("wc.db"), b"not sqlite").unwrap();
         assert_eq!(read_wc_format(dir.path()).as_deref(), Some("10"));
+    }
+
+    #[test]
+    fn resolves_relative_export_destination_before_parent() {
+        let cwd = std::env::current_dir().unwrap();
+        let resolved = resolve_export_dest(Path::new("nested/export-dir")).unwrap();
+        assert_eq!(resolved, cwd.join("nested/export-dir"));
+        assert_eq!(resolved.parent(), Some(cwd.join("nested").as_path()));
     }
 }

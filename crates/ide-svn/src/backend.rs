@@ -654,7 +654,7 @@ impl WorkingCopy {
         revisions
     }
 
-    fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
+    pub(crate) fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
         let id = entry.revision.to_string();
         let message = entry.message.trim_end().to_owned();
         Commit {

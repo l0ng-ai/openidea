@@ -22,6 +22,7 @@ import { useWorkflowSettings, workflowSettings, type SvnBranchConfigValid } from
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, Select, Spinner, T, type SelectOption } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { openDialog } from "./dialogs";
+import { selectGitTab, setLogFilters } from "./logStore";
 import { formatTime } from "./model";
 import { errorMessage, logConsole } from "./ops";
 import { saveVcsSettingOrThrow } from "./settingsUi";
@@ -402,13 +403,19 @@ export function SvnWorkingCopiesPanel() {
               </div>
               <div className={styles.wcActions}>
                 <Button
-                  onClick={() =>
-                    void svnCleanup(info.root).then(() => {
-                      reload();
-                      notifySvnWorkingCopiesChanged();
-                    })
-                  }
+                  onClick={() => {
+                    setLogFilters({ repositories: [resolveSvnRepo(info.root) ?? info.root] });
+                    selectGitTab("log");
+                  }}
                 >
+                  <T>Show Log</T>
+                </Button>
+                <Button
+                  onClick={() => void executeAction("vcs.update", { repo: resolveSvnRepo(info.root) ?? info.root })}
+                >
+                  <T>Update Project…</T>
+                </Button>
+                <Button onClick={() => svnCleanup(info.root)}>
                   <T>Cleanup</T>
                 </Button>
                 <Button

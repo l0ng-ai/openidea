@@ -77,6 +77,8 @@ vi.mock("../store", async (importOriginal) => {
   };
 });
 
+import { gitTabs } from "../gitTabs";
+import { useGitLog } from "../logStore";
 import { notifySvnProjectUpdated, useVcs } from "../store";
 import {
   SvnCompareWithBranchDialog,
@@ -192,6 +194,18 @@ describe("Subversion Incoming, Working Copies Info, Branches, Compare, and Switc
       fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
     });
     expect(mocks.svnCleanup).toHaveBeenCalledWith(WC_ROOT);
+
+    fireEvent.click(screen.getByRole("button", { name: "Update Project…" }));
+    expect(mocks.executeAction).toHaveBeenCalledWith("vcs.update", { repo: WC_ROOT });
+    fireEvent.click(screen.getByRole("button", { name: "Show Log" }));
+    expect(useGitLog.getState().filters.repositories).toEqual([WC_ROOT]);
+    expect(useGitLog.getState().tab).toBe("log");
+  });
+
+  it("is a tab of the version control tool window when the project has a working copy", () => {
+    const base = { modal: false, combine: false, logTabs: [], shelfCount: 0, stashCount: 0, tab: "log", noGit: true };
+    expect(gitTabs(base).map((t) => t.id)).toEqual(["log", "console"]);
+    expect(gitTabs({ ...base, workingCopies: true }).map((t) => t.id)).toEqual(["log", "console", "svnInfo"]);
   });
 
   it("saves per-root Subversion branch configuration and keeps dialog open on failure", async () => {

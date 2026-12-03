@@ -258,6 +258,53 @@ pub struct SvnProperty {
     pub value: String,
 }
 
+/// Working copy vs `BASE` comparison of one Subversion property.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnPropertyDiff {
+    pub name: String,
+    pub value: Option<String>,
+    pub base_value: Option<String>,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnCleanupOptions {
+    #[serde(default)]
+    pub remove_unversioned: bool,
+    #[serde(default)]
+    pub remove_ignored: bool,
+    #[serde(default)]
+    pub include_externals: bool,
+    #[serde(default)]
+    pub vacuum_pristines: bool,
+}
+
+#[derive(Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnUpdateOptions {
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub depth: Option<SvnDepth>,
+    #[serde(default)]
+    pub set_depth: bool,
+    #[serde(default)]
+    pub ignore_externals: bool,
+}
+
+#[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnUpdateResult {
+    pub revision: Option<u32>,
+    pub updated: u32,
+    pub added: u32,
+    pub deleted: u32,
+    pub merged: u32,
+    pub conflicted: u32,
+    pub output: Vec<String>,
+}
+
 /// VCS › Subversion › Properties: the properties of a file or folder.
 #[command(trust = trusted)]
 pub async fn svn_properties(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<SvnProperty>> {
@@ -328,20 +375,34 @@ pub async fn svn_version(host: &Host, window: &str, executable: String) -> IdeRe
     .await
 }
 
-/// Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
-/// window's project settings when it has a project, the global ones otherwise. svn's progress
-/// lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
-#[command(trust = always)]
-pub async fn svn_checkout(
-    host: &Host,
-    window: &str,
-    request: ide_core::RequestId,
-    url: String,
-    dest: PathBuf,
-    on_output: crate::ops::Channel<String>,
-) -> IdeResult<()> {
+/// One entry returned by `svn_list_url` for the Repository Browser.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnRemoteEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<f64>,
+    pub revision: Option<u32>,
+    pub author: String,
+    pub time_ms: f64,
+}
+
+impl From<ide_svn::RemoteEntry> for SvnRemoteEntry {
+    fn from(entry: ide_svn::RemoteEntry) -> Self {
+        Self {
+            name: entry.name,
+            kind: entry.kind,
+            size: entry.size.map(|n| n as f64),
+            revision: entry.revision.and_then(|r| u32::try_from(r).ok()),
+            author: entry.author,
+            time_ms: entry.time_ms,
+        }
+    }
+}
+
+fn svn_context_for_window(host: &Host, window: &str) -> Arc<ide_svn::SvnContext> {
     let project = host.project(window).ok();
-    let ctx = match project.as_ref().and_then(|p| p.svn.clone()) {
+    match project.as_ref().and_then(|p| p.svn.clone()) {
         Some(ctx) => {
             if let Some(p) = &project {
                 p.apply_svn_settings();
@@ -354,13 +415,196 @@ pub async fn svn_checkout(
             ctx.set_settings(crate::svn::settings(&host.global_settings.read_effective(|s| s.vcs.svn.clone())));
             ctx
         }
-    };
+    }
+}
+
+/// Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
+/// window's project settings when it has a project, the global ones otherwise. svn's progress
+/// lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
+#[command(trust = always)]
+#[allow(clippy::too_many_arguments)]
+pub async fn svn_checkout(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    dest: PathBuf,
+    on_output: crate::ops::Channel<String>,
+    revision: Option<String>,
+    depth: Option<SvnDepth>,
+    ignore_externals: Option<bool>,
+) -> IdeResult<()> {
+    let ctx = svn_context_for_window(host, window);
     let cancel = host.begin_request(request);
     let result = blocking(move || {
         let report = |line: String| {
             let _ = on_output.send(line);
         };
-        WorkingCopy::checkout_reporting(&url, None, &dest, ide_svn::Depth::Infinity, ctx, &cancel, &report).map(|_| ())
+        WorkingCopy::checkout_with_options(
+            &url,
+            revision.as_deref(),
+            &dest,
+            depth.map(Into::into).unwrap_or_default(),
+            ignore_externals.unwrap_or(false),
+            ctx,
+            &cancel,
+            &report,
+        )
+        .map(|_| ())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Lists direct child entries of a remote repository URL (`svn list --xml`).
+#[command(trust = outside_restricted)]
+pub async fn svn_list_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+) -> IdeResult<Vec<SvnRemoteEntry>> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::list_url(&url, revision.as_deref(), ctx, &cancel).map(|v| v.into_iter().map(Into::into).collect())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Fetches recent commits for a remote Subversion URL (`svn log --xml`).
+#[command(trust = outside_restricted)]
+pub async fn svn_remote_log(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+    limit: Option<u32>,
+) -> IdeResult<Vec<ide_vcs::Commit>> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let count = limit.unwrap_or(100) as usize;
+    let result = blocking(move || ide_svn::remote_log(&url, revision.as_deref(), count, ctx, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// Reads the text contents of a remote file URL (`svn cat`, max 4 MiB).
+#[command(trust = outside_restricted)]
+pub async fn svn_cat_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || ide_svn::cat_url(&url, revision.as_deref(), ctx, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// Exports an unversioned tree from a repository URL or working copy path into `dest`.
+#[command(trust = outside_restricted)]
+#[allow(clippy::too_many_arguments)]
+pub async fn svn_export(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    source: String,
+    dest: PathBuf,
+    revision: Option<String>,
+    depth: Option<SvnDepth>,
+    ignore_externals: Option<bool>,
+    overwrite: Option<bool>,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<()> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        ide_svn::export_url(
+            &source,
+            &dest,
+            revision.as_deref(),
+            depth.map(Into::into).unwrap_or_default(),
+            ignore_externals.unwrap_or(false),
+            overwrite.unwrap_or(false),
+            ctx,
+            &cancel,
+            &report,
+        )
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Creates a directory at a remote repository URL (`svn mkdir --parents`).
+#[command(trust = trusted)]
+pub async fn svn_remote_mkdir(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_mkdir(&url, &message, ctx, &cancel).map(|r| r.and_then(|n| u32::try_from(n).ok()))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Copies a remote repository URL to another URL (`svn copy --parents`).
+#[command(trust = trusted)]
+pub async fn svn_remote_copy(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    source_url: String,
+    dest_url: String,
+    revision: Option<String>,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_copy(&source_url, &dest_url, revision.as_deref(), &message, ctx, &cancel)
+            .map(|r| r.and_then(|n| u32::try_from(n).ok()))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Deletes a remote repository URL (`svn delete`).
+#[command(trust = trusted)]
+pub async fn svn_remote_delete(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_delete(&url, &message, ctx, &cancel).map(|r| r.and_then(|n| u32::try_from(n).ok()))
     })
     .await;
     host.end_request(request);
@@ -738,26 +982,167 @@ pub async fn svn_switch_url(
     result
 }
 
+/// Adds `pattern` to the `svn:ignore` property of `path`'s parent directory.
+#[command(trust = trusted)]
+pub async fn svn_ignore_pattern(host: &Host, window: &str, path: PathBuf, pattern: String) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| IdeError::invalid("cannot ignore a working copy root"))?
+            .to_path_buf();
+        with_working_copy(&project, Some(&dir), |wc| wc.ignore(&dir, &pattern))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// Working copy vs `BASE` Subversion properties of `path`.
+#[command(trust = trusted)]
+pub async fn svn_properties_diff(host: &Host, window: &str, path: PathBuf) -> IdeResult<Vec<SvnPropertyDiff>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| {
+            Ok(wc
+                .properties_diff(&path)?
+                .into_iter()
+                .map(|p| SvnPropertyDiff { name: p.name, value: p.value, base_value: p.base_value })
+                .collect())
+        })
+    })
+    .await
+}
+
+/// Sets or deletes property `name` of `path`, optionally recursively (`-R`).
+#[command(trust = trusted)]
+pub async fn svn_set_property_options(
+    host: &Host,
+    window: &str,
+    path: PathBuf,
+    name: String,
+    value: Option<String>,
+    recursive: bool,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        with_working_copy(&project, Some(&path), |wc| {
+            wc.set_property_recursive(&path, &name, value.as_deref(), recursive)
+        })?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// VCS › Subversion › Cleanup with unversioned/ignored removal, externals, and pristine vacuuming.
+#[command(trust = trusted)]
+pub async fn svn_cleanup_options(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    options: SvnCleanupOptions,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let opts = ide_svn::CleanupOptions {
+            remove_unversioned: options.remove_unversioned,
+            remove_ignored: options.remove_ignored,
+            include_externals: options.include_externals,
+            vacuum_pristines: options.vacuum_pristines,
+            target: None,
+        };
+        with_working_copy(&project, repo.as_deref(), |wc| wc.cleanup_with_options(&opts, &CancellationToken::new()))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await
+}
+
+/// VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals.
+#[command(trust = trusted)]
+pub async fn svn_update_options(
+    host: &Host,
+    window: &str,
+    repo: Option<PathBuf>,
+    request: ide_core::RequestId,
+    paths: Vec<PathBuf>,
+    options: SvnUpdateOptions,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<SvnUpdateResult> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        let opts = ide_svn::UpdateOptions {
+            revision: options.revision,
+            depth: options.depth.map(Into::into),
+            set_depth: options.set_depth,
+            ignore_externals: options.ignore_externals,
+        };
+        let target_hint = repo.as_deref().or_else(|| paths.first().map(PathBuf::as_path));
+        let res =
+            with_working_copy(&project, target_hint, |wc| wc.update_with_options(&paths, &opts, &cancel, &report))?;
+        project.refresh_backends();
+        project.vcs_changed();
+        Ok(SvnUpdateResult {
+            revision: res.revision.and_then(|r| u32::try_from(r).ok()),
+            updated: res.updated,
+            added: res.added,
+            deleted: res.deleted,
+            merged: res.merged,
+            conflicted: res.conflicted,
+            output: res.output,
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Repository URL of `path` inside a Subversion working copy.
+#[command(trust = trusted)]
+pub async fn svn_item_url(host: &Host, window: &str, path: PathBuf) -> IdeResult<String> {
+    let project = host.project(window)?;
+    blocking(move || with_working_copy(&project, Some(&path), |wc| wc.url_of(&path))).await
+}
+
 ide_command::domain!(
     svn:
     svn_accept_incoming_delete,
     svn_branch_layout,
+    svn_cat_url,
     svn_checkout,
     svn_cleanup,
+    svn_cleanup_options,
     svn_compare_with_url,
     svn_eligible_revisions,
+    svn_export,
     svn_incoming,
+    svn_list_url,
+    svn_ignore_pattern,
+    svn_item_url,
     svn_lock,
     svn_merge,
     svn_merge_sources,
     svn_properties,
+    svn_properties_diff,
     svn_relocate,
+    svn_remote_copy,
+    svn_remote_delete,
+    svn_remote_log,
+    svn_remote_mkdir,
     svn_repository_file_at,
     svn_repository_info,
     svn_revert_revision,
     svn_set_property,
+    svn_set_property_options,
     svn_switch_url,
     svn_unlock,
+    svn_update_options,
     svn_version,
     svn_working_copy_info,
 );

@@ -494,6 +494,7 @@ pub struct ListEntry {
     /// A file's size in bytes.
     pub size: Option<u64>,
     pub revision: Option<u64>,
+    pub author: String,
     pub time_ms: f64,
 }
 
@@ -505,12 +506,16 @@ pub(crate) fn lists(xml: &[u8]) -> IdeResult<Vec<(String, Vec<ListEntry>)>> {
         .map(|list| {
             let entries = list
                 .all("entry")
-                .map(|e| ListEntry {
-                    name: e.text_of("name").to_owned(),
-                    kind: e.attr("kind").unwrap_or_default().to_owned(),
-                    size: e.text_of("size").parse().ok(),
-                    revision: e.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
-                    time_ms: e.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                .map(|e| {
+                    let commit = e.child("commit");
+                    ListEntry {
+                        name: e.text_of("name").to_owned(),
+                        kind: e.attr("kind").unwrap_or_default().to_owned(),
+                        size: e.text_of("size").trim().parse().ok(),
+                        revision: commit.and_then(|c| c.attr("revision")?.parse().ok()),
+                        author: commit.map(|c| c.text_of("author").to_owned()).unwrap_or_default(),
+                        time_ms: commit.and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                    }
                 })
                 .collect();
             (list.attr("path").unwrap_or_default().to_owned(), entries)
@@ -813,11 +818,28 @@ with body</msg>
 <date>2026-11-30T15:14:38.746942Z</date>
 </commit>
 </entry>
+<entry
+   kind="file">
+<name>notes.txt</name>
+<size>42</size>
+<commit
+   revision="14">
+<author>bob</author>
+<date>2026-11-30T15:15:38.000000Z</date>
+</commit>
+</entry>
 </list>
 </lists>"#;
         let lists = lists(list).unwrap();
         assert_eq!(lists[0].0, "file:///r/branches");
-        assert_eq!((lists[0].1[0].name.as_str(), lists[0].1[0].revision), ("feat", Some(13)));
+        assert_eq!(
+            (lists[0].1[0].name.as_str(), lists[0].1[0].revision, lists[0].1[0].author.as_str(), lists[0].1[0].size),
+            ("feat", Some(13), "aminoas", None)
+        );
+        assert_eq!(
+            (lists[0].1[1].name.as_str(), lists[0].1[1].revision, lists[0].1[1].author.as_str(), lists[0].1[1].size),
+            ("notes.txt", Some(14), "bob", Some(42))
+        );
     }
 
     #[test]

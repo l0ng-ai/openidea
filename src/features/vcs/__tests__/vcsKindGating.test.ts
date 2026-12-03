@@ -92,6 +92,10 @@ describe("the Git feature's actions for a Subversion working copy", () => {
         "svn.unlock",
         "svn.relocate",
         "svn.properties",
+        "svn.updateOptions",
+        "svn.copyUrl",
+        "svn.ignoreName",
+        "svn.ignoreExtension",
       ]) {
         const action = getAction(id)!;
         expect(isActionVisible(action, SVN) && isActionEnabled(action, SVN), id).toBe(true);

@@ -674,7 +674,6 @@ export async function discoverRoots() {
   void refreshNow();
 }
 
-/** Tracks the open project and backend events. Returns a disposer. */
 export const useSvnPanelRefresh = create<{ incomingVersion: number; wcInfoVersion: number }>(() => ({
   incomingVersion: 0,
   wcInfoVersion: 0,
@@ -693,6 +692,7 @@ export function notifySvnWorkingCopiesChanged() {
   useSvnPanelRefresh.setState((s) => ({ wcInfoVersion: s.wcInfoVersion + 1 }));
 }
 
+/** Tracks the open project and backend events. Returns a disposer. */
 export function installVcsStore(): () => void {
   const syncFetchContext = ({ hasRemotes, remoteBusy }: VcsState) =>
     setContext("vcsFetchDisabled", hasRemotes === false || !!remoteBusy);
