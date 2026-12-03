@@ -5471,5 +5471,8 @@
   "Untrusted workspace: trust this project before enabling workspace skills.": "Untrusted workspace: trust this project before enabling workspace skills.",
   "Skill mode changes apply immediately without modifying SKILL.md files.": "Skill mode changes apply immediately without modifying SKILL.md files.",
   "Rules & Memory": "Rules & Memory",
-  "MCP": "MCP"
+  "MCP": "MCP",
+  "Maven build scripts found": "Maven build scripts found",
+  "Gradle build scripts found": "Gradle build scripts found",
+  "Load Gradle Project": "Load Gradle Project"
 }

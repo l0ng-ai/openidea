@@ -12370,5 +12370,8 @@
   "Untrusted workspace: trust this project before enabling workspace skills.": "不受信任的工作区：启用工作区 Skill 前请先信任此项目。",
   "Skill mode changes apply immediately without modifying SKILL.md files.": "Skill 模式更改会立即生效，不会修改 SKILL.md 文件。",
   "Rules & Memory": "规则与记忆",
-  "MCP": "MCP"
+  "MCP": "MCP",
+  "Maven build scripts found": "找到 Maven 构建脚本",
+  "Gradle build scripts found": "找到 Gradle 构建脚本",
+  "Load Gradle Project": "加载 Gradle 项目"
 }
