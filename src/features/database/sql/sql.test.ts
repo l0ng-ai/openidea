@@ -245,6 +245,51 @@ describe("lexer", () => {
     expect(inLiteral(lex("select 'abc"), 11)).toBe("string");
   });
 
+  it.each([
+    ["postgres", String.raw`E'it\'s; --'`, "string"],
+    ["postgres", String.raw`e'a\\'`, "string"],
+    ["mysql", String.raw`"say \"hi; -- \""`, "string"],
+    ["sqlServer", "[a]];'b]", "quoted"],
+    ["sqlite", "[it's; --]", "quoted"],
+    ["sqlite", "`a``;'b`", "quoted"],
+  ] as const)("reads %s %s as one %s", (driver, text, kind) => {
+    const tokens = lex(`select ${text}, x`, driver).tokens;
+    expect(tokens.map((t) => t.text)).toEqual(["select", text, ",", "x"]);
+    expect(tokens[1]!.kind).toBe(kind);
+  });
+
+  it("names bracketed and backtick identifiers", () => {
+    const names = (sql: string, driver: "sqlServer" | "sqlite") => lex(sql, driver).tokens.map(identName);
+    expect(names("[Order]] Id]", "sqlServer")).toEqual(["Order] Id"]);
+    expect(names("[a[b] `c``d`", "sqlite")).toEqual(["a[b", "c`d"]);
+  });
+
+  it("reads brackets as punctuation where they quote nothing", () => {
+    expect(lex("a[1]", "postgres").tokens.map((t) => t.text)).toEqual(["a", "[", "1", "]"]);
+    expect(lex("select [na from t", "sqlServer").tokens.map((t) => t.text)).toEqual(["select", "[", "na", "from", "t"]);
+  });
+
+  it("nests block comments in SQL Server", () => {
+    const l = lex("/* a /* b */ c */ select 1", "sqlServer");
+    expect(l.tokens.map((t) => t.text)).toEqual(["select", "1"]);
+    expect(l.comments).toHaveLength(1);
+  });
+
+  it("reads a MySQL `--` as a comment only before whitespace or the end", () => {
+    expect(lex("select 5--1", "mysql").tokens.map((t) => t.text)).toEqual(["select", "5", "-", "-", "1"]);
+    for (const comment of ["-- a", "--\ta", "--\n", "--"])
+      expect(
+        lex(`select 5 ${comment}`, "mysql").tokens.map((t) => t.text),
+        comment,
+      ).toEqual(["select", "5"]);
+    expect(lex("select 5--1", "postgres").comments).toHaveLength(1);
+  });
+
+  it("still completes inside brackets", () => {
+    expect(at("select [na|] from t", "sqlServer").context.kind).toBe("column");
+    expect(at("select * from [us|]", "sqlServer").context.kind).toBe("table");
+  });
+
   it("reads Snowflake dollar strings, comments, escapes, variant paths and stages", () => {
     const texts = (sql: string) => lex(sql, "snowflake").tokens.map((t) => t.text);
     const l = lex("select $$ it's; -- $$ // c ' \n, 'a\\'b' /* d */ -- e", "snowflake");

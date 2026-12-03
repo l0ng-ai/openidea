@@ -266,7 +266,7 @@ function CrumbNav({
         return (
           // oxlint-disable-next-line react/no-array-index-key -- the `…` crumb and the last directory crumb can share a title; position disambiguates them
           <Fragment key={`${i}:${s.title}`}>
-            {i > 0 && <Icon name="chevron-right" size={12} className={styles.statusSep} />}
+            {i > 0 && <Icon name="chevron-right" size={16} className={styles.statusSep} />}
             <BarButton
               className={styles.crumbButton}
               tooltip={s.title}
@@ -354,7 +354,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
 
 /** The status bar instance of the navigation bar; renders only for `statusBar`. */
 export function StatusBarBreadcrumbs() {
-  return <Breadcrumbs inStatusBar />;
+  return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
 /**

@@ -43,6 +43,10 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// The `<activation><jdk>` values of the projects' own POMs that the JDK matches.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(crate) jdk_activations: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1620,6 +1624,8 @@ pub fn load_with_linked_jdk(
         for p in resolver.active(&pom.profiles) {
             module_names.extend(p.modules.iter().cloned());
         }
+        let jdks = pom.profiles.iter().filter_map(|p| p.activation_jdk.as_ref());
+        model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
             let mut mp = crate::gradle::normalize(&dir.join(i(&m)));
