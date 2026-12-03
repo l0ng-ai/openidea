@@ -8,7 +8,7 @@ export const UPDATES_PAGE: PageSpec = {
   id: "general.updates",
   title: "Updates",
   order: 3,
-  keywords: ["update", "upgrade", "version", "automatic", "GitHub", "CNB"],
+  keywords: ["update", "upgrade", "version", "automatic", "GitHub", "CNB", "channel", "nightly", "stable"],
   sections: [
     {
       options: [
@@ -22,6 +22,16 @@ export const UPDATES_PAGE: PageSpec = {
           key: "general.autoCheckUpdates",
           label: "Check for updates automatically",
           hint: "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.",
+        },
+        {
+          kind: "select",
+          key: "general.updateChannel",
+          label: "Update channel",
+          hint: "Nightly builds are made from the latest code every night and are less tested. Switching back to Stable keeps the installed nightly until the next stable release. Nightlies are downloaded from GitHub only, whatever the update source. Both channels share settings, so a setting a nightly changes may not read back in an older stable release.",
+          options: [
+            { value: "stable", label: "Stable" },
+            { value: "nightly", label: "Nightly" },
+          ],
         },
         {
           kind: "select",
