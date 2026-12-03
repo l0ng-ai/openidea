@@ -55,6 +55,8 @@ export interface GitTabsInput extends StashTabsInput {
   logTabs: readonly LogTab[];
   /** The project has a Subversion working copy: its information has a tab, as in IDEA. */
   workingCopies?: boolean;
+  /** Project contains at least one Subversion working copy (shows the Incoming tab). */
+  hasSvn?: boolean;
 }
 
 export function gitTabs(input: GitTabsInput): ContentTab[] {
@@ -64,6 +66,7 @@ export function gitTabs(input: GitTabsInput): ContentTab[] {
     ...input.logTabs
       .filter((t) => t.location !== "editor")
       .map((t) => ({ id: t.id, label: logTabLabel(t), closable: true })),
+    ...(input.hasSvn ? [{ id: "incoming", label: "Incoming" }] : []),
     { id: "console", label: "Console" },
     ...(input.noGit ? [] : [{ id: "worktrees", label: "Worktrees" }]),
     ...(input.workingCopies ? [{ id: "svnInfo", label: "Subversion Working Copies Information" }] : []),
