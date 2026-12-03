@@ -197,7 +197,8 @@ test("large wheel and thumb jumps keep the viewport covered", async ({ page }) =
       const { top, left } = element.getBoundingClientRect();
       const bottom = top + element.clientHeight;
       let covered = true;
-      for (let y = top + 1; y < bottom; y += 8) {
+      // Skip Tree.border's 4px top/bottom padding: rows never cover it at either end.
+      for (let y = top + 5; y < bottom - 4; y += 8) {
         const row = element.ownerDocument.elementFromPoint(left + 12, y)?.closest("[data-row]");
         if (!row || !element.contains(row)) covered = false;
       }

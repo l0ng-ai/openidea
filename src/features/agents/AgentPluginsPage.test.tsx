@@ -12,6 +12,7 @@ import type {
 import { closeSettings } from "@/features/settings/model/staging";
 import * as actions from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { SettingsFormContext, type SettingsForm } from "@/workbench/contributions";
 import { AgentPluginsPage, type PluginsBackend } from "./AgentPluginsPage";
 
 function makePlugin(
@@ -255,6 +256,19 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
   return { backend, calls };
 }
 
+function makeForm(scope: "global" | "project"): SettingsForm {
+  return {
+    scope,
+    apply: async () => true,
+    useValue: () => undefined,
+    set: () => undefined,
+    setMapEntry: () => undefined,
+    useExternal: (_k, base) => ({ value: base, current: base, set: () => undefined, saving: false }),
+  };
+}
+
+const PROJECT_FORM = makeForm("project");
+
 describe("AgentPluginsPage", () => {
   afterEach(() => {
     closeSettings();
@@ -262,7 +276,7 @@ describe("AgentPluginsPage", () => {
     vi.restoreAllMocks();
   });
 
-  it("groups by harness and scope, toggles native config, and deep-links projected children", async () => {
+  it("groups by agent and scope in Master-Detail, deep-links included items, and approves capabilities", async () => {
     useProject.setState({
       project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
     });
@@ -271,13 +285,16 @@ describe("AgentPluginsPage", () => {
     render(<AgentPluginsPage backend={backend} />);
 
     expect(await screen.findByRole("region", { name: "GitHub Copilot · User" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Claude Code · Workspace" })).toHaveTextContent(".claude/settings.json");
-    expect(screen.getAllByText("azure", { exact: true })).toHaveLength(2);
+    const claudeRegion = screen.getByRole("region", { name: "Claude Code · Workspace" });
+    expect(claudeRegion).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "58 skills → Skills" }));
+    // First selected plugin's detail pane links to Skills.
+    fireEvent.click(screen.getByRole("button", { name: "View in Skills →" }));
     expect(execSpy).toHaveBeenCalledWith("file.settings", "agents.skills");
 
-    fireEvent.click(screen.getByRole("button", { name: "Review & Enable…" }));
+    // Select the plugin requiring approval and approve via Consent Dialog.
+    fireEvent.click(within(claudeRegion).getByRole("button", { name: /azure/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Review & Enable…" }));
     const dialog = await screen.findByRole("dialog", { name: /Approve Plugin Capabilities/ });
     expect(within(dialog).getByText("azure: npx -y @azure/mcp server start")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Trust & Enable Plugin" }));
@@ -292,38 +309,41 @@ describe("AgentPluginsPage", () => {
     );
   });
 
-  it("targets a supported native harness and keeps capability and scan consent required", async () => {
+  it("browses Marketplace tab and enforces target agent, capability, and scan consent on install", async () => {
     useProject.setState({
       project: { root: "/repo", name: "repo", trusted: true, isGit: true } as ProjectInfo,
     });
     const { backend, calls } = createMockBackend();
-    render(<AgentPluginsPage backend={backend} />);
+    render(
+      <SettingsFormContext.Provider value={PROJECT_FORM}>
+        <AgentPluginsPage backend={backend} />
+      </SettingsFormContext.Provider>,
+    );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Install Plugin…" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Marketplace" }));
+    expect(await screen.findByRole("heading", { name: "k8s-ops" })).toBeInTheDocument();
+    // Marketplace list row renders its resolved plugin icon with `no-referrer` and falls back cleanly on error.
+    const marketImgs = document.querySelectorAll("img");
+    expect(marketImgs.length).toBeGreaterThanOrEqual(1);
+    expect(marketImgs[0]).toHaveAttribute("src", "https://github.com/acme.png?size=64");
+    expect(marketImgs[0]).toHaveAttribute("referrerpolicy", "no-referrer");
+    fireEvent.error(marketImgs[0]!);
+    expect(marketImgs[0]).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview & Install…" }));
+
     const installDlg = await screen.findByRole("dialog", { name: "Install Agent Plugin" });
-    fireEvent.click(within(installDlg).getByRole("button", { name: "awesome-copilot" }));
-    const previewButton = await within(installDlg).findByRole("button", { name: "Preview…" });
-    await waitFor(() => expect(previewButton).toBeEnabled());
-    // Candidate row renders its resolved plugin icon with `no-referrer` and falls back cleanly on error.
-    const candidateImg = installDlg.querySelector("img");
-    expect(candidateImg).not.toBeNull();
-    expect(candidateImg).toHaveAttribute("src", "https://github.com/acme.png?size=64");
-    expect(candidateImg).toHaveAttribute("referrerpolicy", "no-referrer");
-    fireEvent.error(candidateImg!);
-    expect(installDlg.querySelector("img")).toBeNull();
-
-    fireEvent.click(previewButton);
-    await within(installDlg).findByLabelText("Target harness");
+    await within(installDlg).findByLabelText("Target agent");
     // Preview header renders its resolved plugin icon too.
     expect(installDlg.querySelector("img")).toHaveAttribute("src", "https://github.com/acme.png?size=64");
 
     expect(within(installDlg).queryByLabelText("Replace the existing plugin directory")).toBeNull();
-    const harness = within(installDlg).getByLabelText("Target harness");
-    fireEvent.click(harness);
-    const harnessList = await screen.findByRole("listbox", { name: "Target harness" });
-    expect(within(harnessList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
-    expect(within(harnessList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
-    fireEvent.click(within(harnessList).getByText("GitHub Copilot"));
+    const targetAgent = within(installDlg).getByLabelText("Target agent");
+    fireEvent.click(targetAgent);
+    const agentList = await screen.findByRole("listbox", { name: "Target agent" });
+    expect(within(agentList).getByText(/Gemini CLI.*gemini-extension\.json/)).toBeInTheDocument();
+    expect(within(agentList).getByText(/Codex.*marketplaces it knows/)).toBeInTheDocument();
+    fireEvent.click(within(agentList).getByText("GitHub Copilot"));
 
     const install = within(installDlg).getByRole("button", { name: "Trust & Install Plugin" });
     expect(install).toBeDisabled();
@@ -347,16 +367,14 @@ describe("AgentPluginsPage", () => {
     });
   });
 
-  it("offers unregistered suggested plugin marketplaces for one-click browse or add", async () => {
+  it("manages suggested marketplaces from the gear menu", async () => {
     const { backend, calls } = createMockBackend();
     render(<AgentPluginsPage backend={backend} />);
 
-    // `github/awesome-copilot` is already registered in SAMPLE_CATALOG, so only Claude Official Plugins is suggested.
-    expect(await screen.findByText("Claude Official Plugins")).toBeInTheDocument();
-    expect(screen.queryByText("Awesome Copilot")).toBeNull();
+    await screen.findByRole("region", { name: "GitHub Copilot · User" });
+    fireEvent.click(screen.getByRole("button", { name: "Plugin options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Manage Marketplaces…" }));
 
-    // Open Marketplaces dialog and add Claude Official Plugins in one click.
-    fireEvent.click(screen.getByRole("button", { name: "Marketplaces (1)…" }));
     const dialog = await screen.findByRole("dialog", { name: "Plugin Marketplaces" });
     expect(within(dialog).getByText("Suggested Marketplaces")).toBeInTheDocument();
     const suggestedRow = within(dialog).getByText("Claude Official Plugins").closest("div")?.parentElement;
