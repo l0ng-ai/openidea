@@ -52,6 +52,7 @@ import {
   ChangeSignatureDialog,
   ExtractInterfaceDialog,
   HierarchyDialog,
+  PythonMoveDialog,
   JAVA_REFACTORING_COMMAND,
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
@@ -139,6 +140,7 @@ export function activate(): () => void {
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
+    registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
