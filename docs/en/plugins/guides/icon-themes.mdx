@@ -147,16 +147,21 @@ label. A theme without `settings` has no page.
 Sections have a `title` and `items`. Each item names an `option` the IDE implements, with
 the theme's `label`, an optional `hint` and, where the option needs one, a `default`:
 
-| `option`                                                                            | Control              | Item fields                                          |
-| ----------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
-| `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`          | Checkbox             | `invert`: checked means off                          |
-| `groups`                                                                            | A checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
-| `choice`                                                                            | The choice's options | `choice` (its id), `label?` (default: its name)      |
-| `accent`, `monochrome`                                                              | Checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
-| `saturation` (0–20), `opacity` (10–100), `iconSize` (12–32), `rowHeight` (16–48 px) | Checkbox and number  | `default` within the range                           |
+| `option`                                                                                       | Control              | Item fields                                          |
+| ---------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
+| `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`, `fileIconsForCode` | Checkbox             | `invert`: checked means off                          |
+| `groups`                                                                                       | A checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
+| `choice`                                                                                       | The choice's options | `choice` (its id), `label?` (default: its name)      |
+| `accent`, `monochrome`                                                                         | Checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
+| `saturation` (0–20), `opacity` (10–100), `iconSize` (12–32), `rowHeight` (16–48 px)            | Checkbox and number  | `default` within the range                           |
 
 Values are kept per theme in the `appearance.fileIconThemeOptions` setting and apply while
 the theme is selected.
+
+`fileIconsForCode` is off by default. When the user turns it on, Java and Kotlin files in the
+Project tree show the theme's file icon instead of the code element icon (class, interface,
+enum, test, Spring Boot…), with the element kind as a small badge on it. It has no effect while
+`hideFiles` is on.
 
 ## Icons for a plugin's own file types
 

@@ -70,7 +70,7 @@ import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, menuGroupContext, newMenuItems } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
-import { presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import { presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
 import {
   isModuleFolder,
   moduleFolderIcon,
@@ -372,6 +372,8 @@ const Row = memo(function Row({
       : false,
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
+  const fileRow = !node.dir && !node.placeholder && !node.icon;
+  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -403,6 +405,7 @@ const Row = memo(function Row({
       data-project-key={node.key}
       data-project-icon={icon}
       data-project-type-badge={typeBadge}
+      data-project-code-badge={codeBadge ?? undefined}
       data-dir={node.dir || undefined}
       data-unavailable={unavailable || undefined}
       title={deco.tooltip ?? hint ?? undefined}
@@ -423,6 +426,15 @@ const Row = memo(function Row({
             className={clsx(styles.typeBadge, dimIcon && styles.faded)}
             style={{ width: 8, height: 8 }}
             label={PROJECT_TYPES[projectType].name}
+          />
+        )}
+        {/* The theme's file icon stands in for the code element icon: keep the kind visible. */}
+        {codeBadge && (
+          <Icon
+            name={codeBadge}
+            size={8}
+            className={clsx(styles.typeBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
           />
         )}
         {/* IDEA's symlink arrow, on file and folder links (the entry kind comes with the listing). */}

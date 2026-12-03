@@ -130,6 +130,12 @@ describe("icon theme resolver", () => {
     expect(noPsi.icon("folder")).toBe(name("ui-folder"));
   });
 
+  it("offers file icons for code only when asked, and not while file icons are hidden", () => {
+    expect(resolve().fileIconsForCode).toBe(false);
+    expect(resolve({ fileIconsForCode: true }).fileIconsForCode).toBe(true);
+    expect(resolve({ fileIconsForCode: true, hideFiles: true }).fileIconsForCode).toBe(false);
+  });
+
   it("skips icons the theme does not have and patterns the browser cannot compile", () => {
     const map: IconThemeMap = {
       ...MAP,

@@ -773,9 +773,16 @@ export interface FileIconTheme {
   /** Plain folders only: folders with a role (source root, excluded, …) keep their built-in icons. */
   folder(folderName: string, expanded: boolean, holdsOpenFile?: boolean, path?: string | null): string | null;
   icon?(name: string): string | null;
+  /** The user's choice: Java and Kotlin files show the theme's file icon instead of their code element icon. */
+  fileIconsForCode?: boolean;
 }
 
 let fileIconTheme: FileIconTheme | null = null;
+
+/** True while an icon theme is applied and its user asked for file icons on JVM source files. */
+export function fileIconsForCode(): boolean {
+  return !!fileIconTheme?.fileIconsForCode;
+}
 
 /** Bumped when the file icon theme changes; file lists subscribe to redraw their icons. */
 export const useFileIconRevision = create<number>(() => 0);
