@@ -452,7 +452,7 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Port",
             min: 1024,
             max: 65535,
-            hint: "Starting loopback port for /api/file/<path>:<line> requests (falls back to consecutive ports if already in use).",
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
           },
         ],
       },

@@ -1,72 +1,61 @@
-//! Desktop glue for the built-in loopback HTTP `/api/file/<path>:<line>` server.
+//! Desktop glue for the built-in loopback HTTP server's `/api/file/<path>:<line>` endpoint.
 
-use ide_core::IdeResult;
-use ide_web::file_api::{FileApiHandler, FileApiServer, normalize_port};
+use crate::events::TauriSink;
+use crate::state::{AppState, Host};
+use ide_core::{EventSink, IdeEvent, IdeResult};
+use ide_web::FileApiHandler;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
-use tauri::AppHandle;
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+use tokio::sync::oneshot;
 
-struct Running {
-    requested_port: u16,
-    server: Option<FileApiServer>,
-    generation: u64,
-}
+const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Process-wide controller for the built-in `/api/file/...` HTTP server.
+/// Process-wide coordinator for the built-in server's `/api/file` endpoint and its pending
+/// frontend confirmation prompts.
 #[derive(Clone, Default)]
 pub struct BuiltInServer {
-    inner: Arc<Mutex<Running>>,
-}
-
-impl Default for Running {
-    fn default() -> Self {
-        Self { requested_port: 0, server: None, generation: 0 }
-    }
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<bool>>>>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl BuiltInServer {
-    /// Starts or restarts the server on `preferred_port` (falling back to consecutive ports).
-    pub fn apply(&self, app: AppHandle, runtime: &tokio::runtime::Handle, preferred_port: u16) {
-        let port = normalize_port(preferred_port);
-        let generation = {
-            let mut guard = self.inner.lock();
-            if guard.requested_port == port && guard.server.is_some() {
-                return;
-            }
-            if let Some(old) = guard.server.take() {
-                old.shutdown();
-            }
-            guard.requested_port = port;
-            guard.generation = guard.generation.wrapping_add(1);
-            guard.generation
-        };
-
-        let inner = self.inner.clone();
-        let handler = Arc::new(DesktopFileApiHandler { app });
-        runtime.spawn(async move {
-            match FileApiServer::start(port, handler).await {
-                Ok(server) => {
-                    let mut guard = inner.lock();
-                    if guard.generation == generation {
-                        guard.server = Some(server);
-                    } else {
-                        server.shutdown();
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(port, %error, "could not start built-in file API server");
-                }
+    /// Starts or reconfigures [`Host::web`] on `preferred_port` (falling back to consecutive ports)
+    /// and attaches the desktop `/api/file` handler.
+    pub fn apply(&self, app: AppHandle, host: Arc<Host>, preferred_port: u16) {
+        let handler = Arc::new(DesktopFileApiHandler {
+            app,
+            host: host.clone(),
+            pending: self.pending.clone(),
+            next_id: self.next_id.clone(),
+        });
+        let runtime_host = host.clone();
+        host.runtime.spawn(async move {
+            if let Err(error) = runtime_host.web.start_file_api(preferred_port, handler).await {
+                tracing::warn!(port = preferred_port, %error, "could not start built-in web server");
             }
         });
+    }
+
+    /// Resolves a pending [`IdeEvent::FileApiConfirm`] prompt from the frontend dialog.
+    pub fn answer_confirm(&self, id: u64, allowed: bool) {
+        if let Some(tx) = self.pending.lock().remove(&id) {
+            let _ = tx.send(allowed);
+        }
     }
 }
 
 struct DesktopFileApiHandler {
     app: AppHandle,
+    host: Arc<Host>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<bool>>>>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl FileApiHandler for DesktopFileApiHandler {
@@ -74,31 +63,44 @@ impl FileApiHandler for DesktopFileApiHandler {
         crate::windows::open_project_roots(&self.app)
     }
 
+    fn files_named(&self, project_root: &Path, name: &str) -> Vec<PathBuf> {
+        let Some(project) = self.host.projects().into_iter().find(|p| p.root == project_root) else {
+            return Vec::new();
+        };
+        project.index.files_named(name)
+    }
+
     fn confirm_untrusted(
         &self,
+        project_root: PathBuf,
         source: String,
         file: PathBuf,
         line: Option<u32>,
     ) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         let app = self.app.clone();
-        let target = match line {
-            Some(line) => format!("{}:{line}", file.display()),
-            None => file.display().to_string(),
-        };
-        let message = format!(
-            "An external request from {source} wants to open:\n\n{target}\n\nAllow opening files from this source?"
-        );
+        let pending = self.pending.clone();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         Box::pin(async move {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .message(message)
-                .title("Open File Request")
-                .kind(MessageDialogKind::Warning)
-                .buttons(MessageDialogButtons::OkCancelCustom("Open".into(), "Cancel".into()))
-                .show(move |allowed| {
-                    let _ = tx.send(allowed);
-                });
-            rx.await.unwrap_or(false)
+            let Some(label) = crate::windows::project_window_label(&app, &project_root) else {
+                return false;
+            };
+            let (tx, rx) = oneshot::channel();
+            pending.lock().insert(id, tx);
+            crate::windows::focus_window(&app, &label);
+            TauriSink { app: app.clone(), window: Some(label) }.emit(IdeEvent::FileApiConfirm {
+                id,
+                source,
+                path: ide_core::IpcPath::from(file),
+                line,
+            });
+            match tokio::time::timeout(CONFIRM_TIMEOUT, rx).await {
+                Ok(Ok(allowed)) => allowed,
+                _ => {
+                    pending.lock().remove(&id);
+                    app.state::<AppState>().sink.emit(IdeEvent::FileApiConfirmDone { id });
+                    false
+                }
+            }
         })
     }
 

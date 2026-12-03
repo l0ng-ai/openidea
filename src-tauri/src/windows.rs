@@ -1635,6 +1635,26 @@ pub(crate) fn open_project_roots(app: &AppHandle) -> Vec<PathBuf> {
     roots
 }
 
+/// Label of the open window holding `project_root`, preferring the focused window.
+pub(crate) fn project_window_label(app: &AppHandle, project_root: &Path) -> Option<String> {
+    let preferred = target_window(app).map(|w| w.label().to_owned());
+    window_holds(app, preferred.as_deref()).into_iter().find_map(|(label, held)| match held {
+        Holds::Project(root) if root == project_root => Some(label),
+        _ => None,
+    })
+}
+
+/// Brings the window `label` to the foreground (runs on the main thread).
+pub(crate) fn focus_window(app: &AppHandle, label: &str) {
+    let handle = app.clone();
+    let label = label.to_owned();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = handle.get_webview_window(&label) {
+            focus(&w);
+        }
+    });
+}
+
 /// Focuses the window holding `project_root` and opens `file` at 1-based `line` / `column`.
 pub(crate) fn open_file_in_project_window(
     app: &AppHandle,
@@ -1643,13 +1663,7 @@ pub(crate) fn open_file_in_project_window(
     line: Option<u32>,
     column: Option<u32>,
 ) -> IdeResult<()> {
-    let preferred = target_window(app).map(|w| w.label().to_owned());
-    let label = window_holds(app, preferred.as_deref())
-        .into_iter()
-        .find_map(|(label, held)| match held {
-            Holds::Project(root) if root == project_root => Some(label),
-            _ => None,
-        })
+    let label = project_window_label(app, project_root)
         .ok_or_else(|| ide_core::IdeError::not_found("Project window is no longer open"))?;
     let positions = line.map(|l| FilePosition {
         path: ide_core::IpcPath::from(file.clone()),

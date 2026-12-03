@@ -246,7 +246,7 @@ fn settings_set_now(
     }
     if key == "debugger" || key == "debugger.builtInServerPort" {
         let port = state.host.global_settings.effective().debugger.built_in_server_port;
-        state.built_in_server.apply(state.app.clone(), &state.host.runtime, port);
+        state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
     }
     if !applied.project_scope {
         state.updates.wake.notify_one();

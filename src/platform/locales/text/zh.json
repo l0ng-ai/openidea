@@ -12260,5 +12260,10 @@
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
-  "Previous line / previous suggestion": "上一行 / 上一个建议"
+  "Previous line / previous suggestion": "上一行 / 上一个建议",
+  "Built-in Server": "内置服务器",
+  "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).": "内置服务器的起始回环端口（若端口已被占用则顺延尝试后续端口）。",
+  "Open File Request": "打开文件请求",
+  "An external request from {source} wants to open:": "来自 {source} 的外部请求想要打开：",
+  "Allow opening files from this source?": "是否允许此来源打开文件？"
 }
