@@ -84,7 +84,7 @@ impl Request {
             // Without a `=` it names a file to read cookies from.
             "cookie" if value.contains('=') => {
                 match self.headers.iter_mut().find(|h| !h.explicit && h.name == "Cookie") {
-                    Some(cookie) => cookie.value = format!("{};{value}", cookie.value),
+                    Some(cookie) => cookie.value = format!("{}; {value}", cookie.value),
                     None => self.derive("Cookie", value.to_owned()),
                 }
             }

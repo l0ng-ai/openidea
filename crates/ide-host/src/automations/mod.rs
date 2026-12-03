@@ -319,6 +319,18 @@ impl AutomationService {
         self.has_enabled_schedules() || self.has_running_runs()
     }
 
+    /// Whether the local desktop host should stay alive in the background when editor windows close.
+    ///
+    /// Independent of `auto_start_service` (the opt-in OS login service that runs `--scheduler`
+    /// after the desktop app quits). Covers both active schedules and in-flight runs (such as a
+    /// manual run or an already-fired one-shot run) so closing the last window does not abort them.
+    pub fn keeps_local_host_alive(&self, host: &Host) -> bool {
+        if !host.global_settings.effective().agents.automations.keep_alive_in_background {
+            return false;
+        }
+        self.has_enabled_schedules() || self.has_running_runs()
+    }
+
     pub fn has_running_runs(&self) -> bool {
         self.reconcile_abandoned_claims(None);
         self.reload_from_disk();

@@ -9,6 +9,7 @@
 mod application_focus;
 #[cfg(target_os = "macos")]
 mod background_tab;
+mod built_in_server;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
@@ -255,6 +256,8 @@ pub fn run() {
         {
             let state = app.state::<AppState>();
             state.host.mcp.apply(&state.host);
+            let port = state.host.global_settings.effective().debugger.built_in_server_port;
+            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
@@ -340,9 +343,7 @@ pub fn run() {
                     #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
-                        let keep_for_automations = settings.agents.automations.auto_start_service
-                            && settings.agents.automations.keep_alive_in_background
-                            && state.host.automations.has_enabled_schedules();
+                        let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
                         w.keep_alive.store(
                             settings.general.close_without_welcome || keep_for_automations,
                             std::sync::atomic::Ordering::SeqCst,
