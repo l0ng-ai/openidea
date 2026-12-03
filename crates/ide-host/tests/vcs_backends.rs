@@ -44,7 +44,7 @@ impl Backend for Fake {
     fn head_label(&self) -> Option<String> {
         Some(self.head.lock().clone())
     }
-    fn update(&self, _: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
+    fn update(&self, _: &[PathBuf], _: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
         std::fs::write(self.root.join("a.txt"), "updated\n")?;
         output("Updated to revision 8.".into());
         Ok(())

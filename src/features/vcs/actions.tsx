@@ -140,7 +140,7 @@ import { addToIgnore } from "./ignore";
 import { gateByVcsKind, SUBVERSION } from "./vcsKind";
 import { commitArg } from "./historyActions";
 import { openSvnMergeDialog, svnRevertRevision } from "./svnMerge";
-import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock } from "./svn";
+import { showSvnProperties, svnCleanup, svnLock, svnRelocate, svnUnlock, svnUpdateFiles } from "./svn";
 import { hasFileHistory, showCurrentRevision, trackFileHistory } from "./fileRevisions";
 
 const VCS = "vcsAvailable";
@@ -1323,6 +1323,15 @@ export function registerVcsActions(): () => void {
         const repo = rootOfKind(commitRepo(c) ?? operationRepo(arg), "subversion");
         void svnRevertRevision(repo, c.id);
       },
+    },
+    {
+      id: "svn.updateFiles",
+      title: "Update Files",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn update", "file", "directory", "folder"],
+      run: ({ arg, ctx }) => svnUpdateFiles(focusedPaths(arg, ctx)),
     },
     {
       id: "svn.cleanup",
