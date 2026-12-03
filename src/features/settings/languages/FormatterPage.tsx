@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from "react";
 import type { ExternalFormatter } from "@/bindings";
-import { IconButton, Input } from "@/ui";
+import { IconButton, Input, T } from "@/ui";
 import { Row, Section, Select, Toggle } from "../components/Form";
 import { useSetting } from "../components/context";
 import { DEFAULT_LANGUAGES } from "@/platform/languageSettings";
@@ -82,9 +82,17 @@ function FormatterPage({
         </Row>
         {bothSelected && (
           <div className={styles.note} role="note">
-            {tool === "black"
-              ? "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python."
-              : "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff."}
+            {tool === "black" ? (
+              <T>
+                Black is selected here and Ruff is selected on its page too. When both are selected, Black formats
+                Python.
+              </T>
+            ) : (
+              <T>
+                Ruff is selected here and Black is selected on its page too. When both are selected, Black formats
+                Python; switch this page's formatting provider back to Automatic to format with Ruff.
+              </T>
+            )}
           </div>
         )}
         <Toggle label={saveLabel} checked={save} onChange={setSave} hint={saveHint} />

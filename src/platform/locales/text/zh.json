@@ -3245,7 +3245,7 @@
   "Runs ruff check --fix-only on Python files before composing the commit. This does not format code.": "提交前对 Python 文件运行 ruff check --fix-only。此操作不会格式化代码。",
   "oxfmt formats an enabled language instead of Prettier below an oxfmt configuration file (.oxfmtrc.json, oxfmt.config.ts) or when it is the selected provider.": "在 oxfmt 配置文件（.oxfmtrc.json、oxfmt.config.ts）所在目录及其子目录中，或选择 oxfmt 作为格式化工具时，oxfmt 将代替 Prettier 格式化已启用的语言。",
   "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff 会读取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。选择 Ruff 后，它会先于语言服务器格式化 Python，即使所在的 pyproject.toml 含有 [tool.black]。",
-  "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.": "此处选择了 Ruff，Black formatter 页也选择了 Black。两者都选择时由 Black 格式化 Python；要将本页的格式化改用 Ruff，请把此处的格式化工具改回自动。",
+  "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.": "此处选择了 Ruff，Black 页也选择了 Black。两者都选择时由 Black 格式化 Python；要将本页的格式化改用 Ruff，请把此处的格式化工具改回自动。",
   "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.": "此处选择了 Black，Ruff 页也选择了 Ruff。两者都选择时由 Black 格式化 Python。",
   "Enabled languages": "启用的语言",
   "Reformat Code needs {name}. Install it via {method}?": "重新格式化代码需要 {name}。是否通过 {method} 安装？",
