@@ -96,7 +96,9 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
   });
   const group = bar.locator("[data-toolbar-center]");
   await expect(group).toContainText("acme-api");
-  for (const width of [1400, 900]) {
+  // 932: the narrow case where the group still fits between the fixed groups, which keep IDEA's
+  // 10px item gaps (MainToolbar.Icon.insets 6,5,4,5) and so need 6px more per gap than the old 4px.
+  for (const width of [1400, 932]) {
     await page.setViewportSize({ width, height: 700 });
     await expect(async () => {
       const [barBox, groupBox] = await Promise.all([bar.boundingBox(), group.boundingBox()]);
@@ -104,6 +106,18 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
       expect(Math.abs(middle - (barBox!.x + barBox!.width / 2))).toBeLessThanOrEqual(1);
     }).toPass({ timeout: 3000 });
   }
+  // The old 900px width: no room to centre, so the group is pushed left of the right group, never over it.
+  await page.setViewportSize({ width: 900, height: 700 });
+  const rightGroup = bar.locator("[data-toolbar-center] ~ :not([data-toolbar-spacer])").first();
+  await expect(async () => {
+    const [barBox, groupBox, rightBox] = await Promise.all([
+      bar.boundingBox(),
+      group.boundingBox(),
+      rightGroup.boundingBox(),
+    ]);
+    expect(groupBox!.x + groupBox!.width / 2).toBeLessThan(barBox!.x + barBox!.width / 2);
+    expect(groupBox!.x + groupBox!.width).toBeLessThanOrEqual(rightBox!.x);
+  }).toPass({ timeout: 3000 });
   await page.screenshot({ path: "test-results/toolbar-center.png", animations: "disabled" });
 });
 
