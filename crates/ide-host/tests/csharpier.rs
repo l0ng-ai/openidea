@@ -1,5 +1,6 @@
 //! Reformat Code with CSharpier (#7626), against the real `dotnet` and CSharpier from NuGet.
-//! Skipped without a .NET SDK; with `CI` set that is a failure.
+//! It downloads CSharpier, so it runs only on request:
+//! `cargo test -p ide-host --test csharpier -- --ignored`; skipped without a .NET SDK.
 
 mod common;
 
@@ -26,10 +27,7 @@ fn dotnet(dir: &Path, args: &[&str]) {
 }
 
 fn has_dotnet() -> bool {
-    let found = Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success());
-    let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
-    assert!(found || !ci, "the .NET SDK is required in CI");
-    found
+    Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 fn write(path: &Path, text: &str) {
@@ -100,6 +98,7 @@ impl Fixture {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads CSharpier and needs the .NET SDK"]
 async fn a_local_csharpier_formats_the_unsaved_document() {
     if !has_dotnet() {
         return;
@@ -162,6 +161,7 @@ async fn a_local_csharpier_formats_the_unsaved_document() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads CSharpier and needs the .NET SDK"]
 async fn an_unrestored_local_tool_reports_dotnets_message() {
     if !has_dotnet() {
         return;
@@ -177,6 +177,7 @@ async fn an_unrestored_local_tool_reports_dotnets_message() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads CSharpier and needs the .NET SDK"]
 async fn csharpier_before_1_0_formats_through_its_pipe() {
     if !has_dotnet() {
         return;
@@ -192,6 +193,7 @@ async fn csharpier_before_1_0_formats_through_its_pipe() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads CSharpier and needs the .NET SDK"]
 async fn an_installed_global_tool_formats_a_configured_project() {
     if !has_dotnet() {
         return;
@@ -207,6 +209,7 @@ async fn an_installed_global_tool_formats_a_configured_project() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads CSharpier and needs the .NET SDK"]
 async fn restricted_mode_runs_no_csharpier() {
     if !has_dotnet() {
         return;
