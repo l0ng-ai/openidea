@@ -306,6 +306,8 @@ describe("catalogs", () => {
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
+    // The Settings window title joins the translated title and the project name, no words of its own.
+    "{title} – {project}",
     "Pub outdated",
     "Flutter doctor",
     "4096 MB",
@@ -404,6 +406,8 @@ describe("catalogs", () => {
     "proj",
     "proj.tasks",
     "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

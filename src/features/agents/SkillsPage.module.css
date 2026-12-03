@@ -1,15 +1,32 @@
-/* One line per skill: name, muted description, then the mode picker. */
-.row {
-  min-height: var(--h-row);
-  padding-block: 2px;
+.filterSelect {
+  flex: 1 1 120px;
+  min-width: 0;
 }
 
+.modeSelect {
+  min-width: 112px;
+}
+
+.pluginGroupHeader {
+  padding: 4px 12px 2px;
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+
+.nativeHint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+/* Install Skill dialog (InstallSkillDialog.tsx). */
 .skillName {
   flex-shrink: 0;
   color: var(--fg-strong);
   white-space: nowrap;
 }
-
 .subtitle {
   flex: 1;
   min-width: 0;
@@ -19,52 +36,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.pluginGroupHeader {
-  padding: var(--space-1-5) var(--space-3) var(--space-1);
-  color: var(--fg-muted);
-  font-size: var(--fs-tiny);
-  font-weight: 500;
-}
-
-/* Sized to its label and right-aligned, so the chevrons line up without a blank column. */
-.modeSelect {
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
-.modeSelect > span {
-  flex: none;
-}
-
-.scopeSelect {
-  min-width: 120px;
-}
-
 .hint {
   color: var(--fg-muted);
   font-size: var(--fs-small);
   line-height: 1.4;
 }
-
 .installBody {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4) 0;
 }
-
 .installSourceRow {
   display: flex;
   align-items: center;
   gap: var(--space-2);
 }
-
 .installSourceInput {
   flex: 1;
   min-width: 0;
 }
-
 .installScopeRow {
   display: flex;
   align-items: center;
@@ -73,17 +64,14 @@
   font-size: var(--fs-small);
   color: var(--fg-secondary);
 }
-
 .installScopeSelect {
   min-width: 240px;
 }
-
 .candidateSection {
   display: flex;
   flex-direction: column;
   gap: var(--space-1-5);
 }
-
 .candidateHeader {
   display: flex;
   align-items: center;
@@ -91,7 +79,6 @@
   font-size: var(--fs-small);
   color: var(--fg-muted);
 }
-
 .candidateList {
   display: flex;
   flex-wrap: wrap;
@@ -99,7 +86,6 @@
   max-height: 112px;
   overflow-y: auto;
 }
-
 .candidateBtn {
   display: inline-flex;
   align-items: center;
@@ -111,22 +97,18 @@
   color: var(--fg);
   font-size: var(--fs-small);
 }
-
 .candidateBtn:hover {
   background: var(--bg-hover);
 }
-
 .candidateBtnActive {
   border-color: var(--accent);
   background: var(--bg-selected);
   color: var(--fg-strong);
 }
-
 .candidateMeta {
   color: var(--fg-muted);
   font-size: var(--fs-tiny);
 }
-
 .scanClean {
   display: flex;
   align-items: center;
@@ -138,12 +120,10 @@
   color: var(--fg-secondary);
   font-size: var(--fs-small);
 }
-
 .scanCleanIcon {
   color: var(--success);
   flex-shrink: 0;
 }
-
 .scanWarnBox {
   display: flex;
   flex-direction: column;
@@ -154,7 +134,6 @@
   background: var(--bg-elev);
   font-size: var(--fs-small);
 }
-
 .scanWarnTitle {
   display: flex;
   align-items: center;
@@ -162,7 +141,6 @@
   font-weight: 600;
   color: var(--warning);
 }
-
 .scanWarnList {
   margin: 0;
   padding-left: 18px;
@@ -173,13 +151,11 @@
   max-height: 120px;
   overflow-y: auto;
 }
-
 .scanWarnCode {
   font-family: var(--font-mono);
   font-size: var(--fs-tiny);
   color: var(--fg-secondary);
 }
-
 .previewBox {
   display: flex;
   flex-direction: column;
@@ -189,13 +165,11 @@
   padding: 10px;
   background: var(--bg-app);
 }
-
 .previewMeta {
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
 }
-
 .previewMarkdown {
   margin: 0;
   max-height: 210px;
@@ -207,7 +181,6 @@
   line-height: 1.45;
   color: var(--fg);
 }
-
 .fileList {
   display: flex;
   flex-direction: column;
@@ -215,7 +188,6 @@
   max-height: 210px;
   overflow-y: auto;
 }
-
 .fileRow {
   display: flex;
   align-items: center;
@@ -225,7 +197,6 @@
   border-radius: var(--radius-small);
   font-size: var(--fs-small);
 }
-
 .filePath {
   font-family: var(--font-mono);
   color: var(--fg);
@@ -233,7 +204,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 .fileRight {
   display: flex;
   align-items: center;

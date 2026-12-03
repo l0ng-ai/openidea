@@ -692,9 +692,11 @@ mod tests {
     fn verifier_script(root: &Path) -> (PathBuf, String) {
         let marker = root.join("executed-marker");
         let script = root.join(".git/verifier.sh");
+        // Read the payload before exiting: git does not ignore SIGPIPE while it writes to
+        // `ssh-keygen -Y check-novalidate`, so a verifier that exits first can kill git.
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho x > '{}'\nexit 1\n", marker.to_str().unwrap().replace('\\', "/")),
+            format!("#!/bin/sh\necho x > '{}'\ncat >/dev/null\nexit 1\n", marker.to_str().unwrap().replace('\\', "/")),
         )
         .unwrap();
         #[cfg(unix)]

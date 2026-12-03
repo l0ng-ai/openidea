@@ -3,17 +3,18 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  padding: 0 8px 0 10px;
+  gap: var(--toolbar-item-gap);
+  padding: var(--titlebar-pad-top) 8px 0 10px;
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
   color: var(--fg-strong);
   font-size: var(--fs-chrome);
 }
-/* Room for the native macOS traffic lights, including in full screen (#4746). */
+/* Room for the native macOS traffic lights, including in full screen (#4746). WebStorm 2026.3's first
+   toolbar widget starts 83px in, its project badge at 93px. */
 .overlay {
-  padding-left: max(82px, calc(82px / var(--titlebar-zoom, 1)));
+  padding-left: max(83px, calc(83px / var(--titlebar-zoom, 1)));
   /* Keep the gear on the icon-only right stripe's centre line, including compact mode. */
   padding-right: calc(var(--stripe-outer-padding) + (var(--stripe-icon-button) - var(--titlebar-tool-button)) / 2);
 }
@@ -25,10 +26,18 @@
 .minimal .windowTitle {
   margin-left: var(--space-2);
 }
-/* Dialog window (Settings): the title sits on the dialog surface, no hairline. */
+/* Dialog window (Settings): the title sits on the dialog surface, no hairline. On macOS it uses
+   IDEA's 32px dialog title bar and starts right after the traffic lights; Windows and Linux keep
+   the frameless bar's height for their caption buttons. */
 .dialogBar {
   background: var(--bg-dialog, var(--bg-elev));
   box-shadow: none;
+}
+.overlay.dialogBar {
+  --h-titlebar: var(--h-dialog-titlebar);
+}
+.overlay.dialogBar .windowTitle {
+  margin-left: 0;
 }
 /* IDEA's compact header (Distraction Free, toolbar hidden): the window title, centred. */
 .compactHeader {
@@ -62,6 +71,10 @@
   gap: var(--space-1);
   min-width: 0;
 }
+/* A contribution that renders nothing takes no toolbar gap, as a hidden component in IDEA's toolbar. */
+.item:empty {
+  display: none;
+}
 .bar > .widget,
 .item:has([data-toolbar-label]) {
   flex: none;
@@ -70,18 +83,9 @@
   min-inline-size: 0;
   max-inline-size: min(var(--toolbar-label-width, 100vw), var(--toolbar-label-max, 100vw));
 }
-/* Main toolbar dropdown widgets. */
+/* Main toolbar dropdown widgets: BarButton's `title` variant gives the insets and gaps. */
 .widget {
-  min-width: 0;
-  height: var(--h-toolbar-widget);
-  margin: 0;
-  padding: 0 8px;
-  border-radius: var(--radius-toolbar-dropdown);
-  color: var(--fg-strong);
   font-size: var(--fs-chrome);
-}
-.widget {
-  gap: var(--space-1-5);
 }
 .widget:hover,
 .widget[aria-expanded="true"] {
@@ -94,6 +98,7 @@
 }
 .chevron {
   flex: none;
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-muted);
 }
 .avatar {
@@ -107,9 +112,10 @@
   background: linear-gradient(135deg, var(--project-color), var(--project-color-end));
   color: var(--fg-button-primary);
   --icon-color: currentColor;
-  font-size: var(--fs-tiny);
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  /* WebStorm 2026.3 draws the initials in JetBrains Mono at the label size (cap height 9.5px). */
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+  font-weight: 400;
 }
 /* IDEA compact: the avatar follows MainToolbar.Button.iconSize (20 → 16). */
 .avatar:has(> img) {
@@ -118,7 +124,7 @@
 :global(:root[data-compact]) .avatar {
   width: 16px;
   height: 16px;
-  font-size: 9px;
+  font-size: 10px;
 }
 .drag {
   flex: 1;
@@ -135,8 +141,7 @@
 .tools {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
-  margin-left: 12px;
+  gap: var(--toolbar-item-gap);
 }
 .tool {
   width: var(--titlebar-tool-button);
@@ -245,6 +250,8 @@
   flex: none;
   align-self: stretch;
   display: flex;
+  /* Flush with the window's top edge, above the toolbar's top inset. */
+  margin-top: calc(-1 * var(--titlebar-pad-top));
   margin-left: 8px;
 }
 .captionsLeft {

@@ -1,6 +1,6 @@
 ---
 title: "PHP"
-description: "Intelephense and Phoxite, PHP interpreters and language level, Composer, PHPUnit and Pest, PHPStan, Xdebug debugging, Blade and Twig templates, and Laravel, Symfony and other framework support."
+description: "Intelephense, PHPantom and Phoxite, PHP interpreters and language level, Composer, PHPUnit and Pest, PHPStan, Xdebug debugging, Blade and Twig templates, and Laravel, Symfony and other framework support."
 ---
 
 OpenIDEA highlights PHP files (`.php`, `.phtml`, `.phpt` and older `.php3`–`.php5`, plus files starting with `<?php` or a `php` shebang), Blade views (`.blade.php`) and Twig templates (`.twig`) out of the box. Completion, navigation, refactoring and diagnostics come from Intelephense. Composer scripts, PHPUnit/Pest suites and Laravel's development server are detected as run configurations, and Xdebug sessions run through the PHP Debug adapter. See the [support matrix](/en/languages/index) for other languages.
@@ -10,13 +10,15 @@ OpenIDEA highlights PHP files (`.php`, `.phtml`, `.phpt` and older `.php3`–`.p
 | Server            | When it runs                                                                                                                                                                                                          |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `intelephense`    | Default. Workspace root: `composer.json`, `.phpactor.json` or `index.php`.                                                                                                                                            |
-| `phpantom`        | Fallback: used only while Intelephense is not installed.                                                                                                                                                              |
+| `phpantom`        | Fallback with its own framework, Blade and Twig support (see [Frameworks](#frameworks)): used while Intelephense is not installed, or when you pick it in **Settings › Languages & Frameworks › Language Servers**.   |
 | `phpactor`        | Fallback: used only while neither server above is installed.                                                                                                                                                          |
 | `phoxite`         | Alternative with its own framework, Blade and Twig support (see [Frameworks](#frameworks)): used while no server above is installed, or when you pick it in **Settings › Languages & Frameworks › Language Servers**. |
 | `devsense-php-ls` | Alternative whose engine ships as native builds, so the server itself needs no Node or PHP: used while no server above is installed, or when you pick it in **Settings › Languages & Frameworks › Language Servers**. |
 | `laravel-lsp`     | Laravel projects only (below an `artisan` file): hover, definition and completion inside `config('…')`, `route('…')` and `view('…')`.                                                                                 |
 
-A Blade view is served by the same servers as the project's PHP files. While Phoxite or DEVSENSE serves a project, `laravel-lsp` is not started: they answer the Laravel strings themselves.
+A Blade view is served by the same servers as the project's PHP files. While PHPantom, Phoxite or DEVSENSE serves a project, `laravel-lsp` is not started: they answer the Laravel strings themselves.
+
+PHPantom, where it is the project's PHP server, also reads Twig templates, and YAML and XML files: Symfony and Drupal configuration, Doctrine mappings and XLIFF translation catalogues. It runs once for all of them, next to those languages' own servers, and is never started for a project without PHP.
 
 Phoxite, where it is the project's PHP server, also reads files of other languages: Twig templates, `.env` files and Laravel's `lang/*.json`. It runs once for all of them, next to those languages' own servers, and is never started for a project without PHP.
 
@@ -70,6 +72,8 @@ Also on this page:
 
 Phoxite receives the same settings: a language level you choose (for **Auto** it reads `composer.json` itself), the include paths, the additional stubs, and the PHP interpreter for the analysers it runs. Its own settings, such as `frameworks` to turn a framework's support on or off (`{ "frameworks": { "wordpress": "disabled" } }`), go in **Settings › Languages & Frameworks › Language Servers › Phoxite › Workspace Configuration**, or in a `phoxite.json` at the project root.
 
+PHPantom reads the PHP version from `composer.json` (or its own `.phpantom.toml`) and does not use the include paths or additional stubs. It is told the project is trusted, so it runs the project's PHPStan, PHP_CodeSniffer and formatters without asking, and it skips the folders excluded in **Settings › Project Structure** and **Settings › Editor › File Types** and indexes the extensions added to PHP there (such as `module` for Drupal). Its own settings go in a `.phpantom.toml` at the project root.
+
 ### Composer
 
 In a Composer project without `vendor/`, or whose installed packages differ from `composer.lock`, a banner "Composer dependencies are not installed" appears above PHP files and `composer.json`, with **Install** (runs `composer install` on the configured PHP) and **Ignore**.
@@ -107,33 +111,43 @@ See [Debugging](/en/guide/debugging).
 
 ## Frameworks
 
-Run configurations and template highlighting work with any PHP server. The names a framework gives things (routes, views, services, configuration keys, hooks) are understood by Phoxite: where a section says "with Phoxite", pick it as the PHP server in **Settings › Languages & Frameworks › Language Servers**. Phoxite finds the frameworks of a project from `composer.json` and their marker files, and supports each one it finds.
+Run configurations and template highlighting work with any PHP server. The names a framework gives things (routes, views, services, configuration keys, hooks) are understood by PHPantom and Phoxite: where a section says "with PHPantom" or "with Phoxite", pick that server as the PHP server in **Settings › Languages & Frameworks › Language Servers**. Both find the frameworks of a project from the project itself and need no setup.
 
 ### Laravel
 
 - **Run and debug**: an `artisan serve` configuration.
 - **Blade views** (`.blade.php`) are highlighted: HTML, directives, `{{ }}` and `{!! !!}` echoes and the PHP inside them, with `{{-- --}}` comments.
 - **Laravel LSP**, with Intelephense: hover, definition and completion inside `config('…')`, `route('…')` and `view('…')`.
+- **With PHPantom**: completion, navigation, Find Usages and "unknown" warnings for route names, views, config keys, translation keys, middleware, gates and policies, Eloquent relations, scopes and columns, Livewire components and Folio pages; completion, hover, navigation and problems inside Blade views, with the types of the variables a view is rendered with.
 - **With Phoxite**: completion, navigation, Find Usages, rename and "undefined" warnings for route names, views, config keys, translation keys, environment variables, validation rules, Eloquent columns and relations, Livewire components and Inertia pages; completion, hover, signature help and navigation inside Blade views; Find Usages and Rename of a key in `.env` and in `lang/*.json`.
 
 ### Symfony
 
 - **Twig templates** (`.twig`) are highlighted: HTML, with tags, expressions and `{# #}` comments; blocks fold.
+- **With PHPantom**: completion, navigation, Find Usages and "unknown" warnings for route names, template names, services and parameters, translation keys, form and validation options, events and Messenger handlers, across PHP, YAML, XML and Twig; Doctrine entities, repositories, mapping files and DQL. In Twig templates, in Symfony projects or not: completion, hover, navigation and problems for template names, blocks, filters, functions and the variables a render passes.
 - **With Phoxite**: completion, navigation and rename for route names, template names, services and parameters, translation keys and Doctrine fields; in Twig templates, completion, hover, navigation (to an extended or included template, a function, a filter, a route), rename, the outline, formatting and problems.
 
 ### WordPress, Drupal, Magento and Joomla
 
+With PHPantom, for WordPress and Drupal: WordPress core's types come from `php-stubs/wordpress-stubs` once Composer installs it, with return types that follow the arguments, and hook names complete, navigate between the places that fire and listen to them, and rename. Drupal services, entity types, hooks, routes, permissions, configuration names and plugin IDs complete and navigate in PHP and in a module's YAML, and the ones nothing declares are reported.
+
 With Phoxite, in PHP: completion, navigation and Find Usages for the platform's names, such as WordPress hooks, shortcodes, options and block names, Drupal services, routes and permissions, Magento's events, configuration paths, ACL resources and layout handles, Joomla's language keys, layouts and form fields.
 
-Without Phoxite, add a platform's stubs under **Additional stubs** (for example `wordpress`) and its folder under **Include paths**.
+With Intelephense, add a platform's stubs under **Additional stubs** (for example `wordpress`) and its folder under **Include paths**.
 
 ### CodeIgniter, Yii, CakePHP and Laminas
 
 With Phoxite, in PHP: completion, navigation and Find Usages for the framework's names (routes, views or templates, config keys, translation messages, services and components), and the types of the services, models and view variables the framework provides.
 
+With PHPantom, for Yii 3: route names, views, aliases, DI definitions, params and translation message IDs complete, navigate and are checked, read from the application's configuration without booting it.
+
+### Tempest
+
+With PHPantom: completion, hover, navigation and problems inside `.view.php` templates and view components, with the types of the data a view is rendered with; component tags and view paths complete and navigate.
+
 ## Limitations
 
-- With Intelephense, PHPantom, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with Phoxite they do.
+- With Intelephense, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with PHPantom or Phoxite they do.
 - Run with Coverage is not available for PHPUnit.
 - Debugging needs the Xdebug extension in your PHP; the IDE does not install it.
 - With **Run in target** set to a Docker or Compose target, the language servers still run on this machine and read the mounted files; Phpactor still needs a local `php`.
