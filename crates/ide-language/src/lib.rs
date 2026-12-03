@@ -198,6 +198,24 @@ pub struct LanguageServerConfig {
     /// this one serves the file.
     #[serde(default)]
     pub replaces: Vec<String>,
+    /// The server registers for the documents of other languages it reads (a framework's
+    /// configuration files), by document selector: it is sent those too, wherever it runs.
+    #[serde(default)]
+    pub dynamic_documents: bool,
+    /// The `languageId` this server is told for the language's documents, when it
+    /// knows them under another one (`php` for a PHP server on a Blade view).
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Another language whose server of this name also reads this language's files
+    /// (the PHP server on the project's Twig templates and `.env`). The server is
+    /// used only below one of its root markers, and only while it is the one that
+    /// language uses there. Joins use the other language's direct server definitions.
+    #[serde(default)]
+    pub joins: Option<String>,
+    /// Glob patterns of the files of the language the server reads (`**/lang/**/*.json`);
+    /// empty means every one. `*` stays within a path segment.
+    #[serde(default)]
+    pub files: Vec<String>,
     /// What the server is used for (`completion`, `code-action`, `diagnostics`,
     /// … `FEATURES` in `ide-lsp/src/caps.rs`); empty means everything. The other
     /// capabilities it announces are ignored, so a refactoring-only server next
@@ -385,6 +403,10 @@ pub struct SymbolTag {
     /// Enclosing symbol, e.g. class name for a method.
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (a function body, a class
+    /// body) rather than only announcing the name (`int f(void);` in C/C++).
+    #[serde(default)]
+    pub definition: bool,
     /// Bare base names written in a class definition (`class X(A, B)`); empty for
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]

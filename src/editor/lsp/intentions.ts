@@ -675,6 +675,8 @@ export async function runKindAction(
      * (`empty`) or cannot answer; true when it handled the request.
      */
     fallback?: (reason: "notReady" | "error" | "empty") => Promise<boolean>;
+    /** Rows listed before the server's actions (a language's own generators). */
+    extraItems?: () => ListPopupItem[];
   },
 ) {
   let actions: CodeAction[];
@@ -691,12 +693,13 @@ export async function runKindAction(
     if (opts.title) actions = actions.filter((a) => opts.title!.test(a.title));
     if (opts.predicate) actions = actions.filter(opts.predicate);
     const enabled = actions.filter((a) => !a.disabledReason);
-    if (!enabled.length) {
+    const extra = opts.extraItems?.() ?? [];
+    if (!enabled.length && !extra.length) {
       if (opts.fallback && (await opts.fallback("empty"))) return;
       showHint(view, actions[0]?.disabledReason ?? noActionReason(view, opts.none));
       return;
     }
-    if (enabled.length === 1) {
+    if (enabled.length === 1 && !extra.length) {
       await applyCodeAction(view, enabled[0]!);
       return;
     }
@@ -705,7 +708,7 @@ export async function runKindAction(
       anchor: caretAnchor(view, view.state.selection.main.head),
       title: opts.label,
       compact: opts.compact,
-      items: actionItems(view, enabled, undefined, opts.actionIcon),
+      items: [...extra, ...actionItems(view, enabled, undefined, opts.actionIcon)],
     });
   } catch (e) {
     reportLspError(view, e, true);

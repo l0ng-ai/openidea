@@ -30,11 +30,12 @@ import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
   opensExternally,
+  menuGroupItems,
   prepareMenuGroups,
   useFileDecoration,
   useFileDecorations,
@@ -325,6 +326,7 @@ interface RowProps {
   cut: boolean;
   dropTarget: boolean;
   detail: string | null;
+  note?: string;
   /** Tooltip when no decoration gives one (a root's path while it is not shown beside it). */
   hint?: string | null;
   onEditDone: () => void;
@@ -344,6 +346,7 @@ const Row = memo(function Row({
   cut,
   dropTarget,
   detail,
+  note,
   hint,
   onEditDone,
   onClick,
@@ -387,11 +390,12 @@ const Row = memo(function Row({
   // IDEA dims the icon of excluded folders only; git-ignored ones just get the ignored colour.
   const dimIcon = node.excluded || unavailable;
   const showUnavailableDetail = unavailable && node.root && !node.icon;
+  const fullDetail = detail && note ? `${detail} · ${note}` : detail;
   const detailTitle = showUnavailableDetail
-    ? detail
-      ? `${detail} · ${tx("unavailable")}`
+    ? fullDetail
+      ? `${fullDetail} · ${tx("unavailable")}`
       : tx("unavailable")
-    : (detail ?? undefined);
+    : (fullDetail ?? undefined);
   return (
     <span
       className={clsx(styles.content, cut && styles.cut, dropTarget && styles.dropTarget)}
@@ -455,6 +459,7 @@ const Row = memo(function Row({
             {(detail || showUnavailableDetail) && (
               <span className={styles.detail} title={detailTitle}>
                 {detail}
+                {detail && note ? ` · ${note}` : null}
                 {detail && showUnavailableDetail ? " · " : null}
                 {showUnavailableDetail && <T>unavailable</T>}
               </span>
@@ -686,8 +691,10 @@ export function ProjectView() {
         : n.member
           ? n.member.children.length > 0
           : // A file whose outline came back empty (unsupported or no members) has nothing to show.
-            showMembers && !n.placeholder && (outlines.get(n.path)?.length ?? 1) > 0,
-    [showMembers, outlines],
+            !n.placeholder &&
+            !n.group &&
+            (model.children.has(n.key) || (showMembers && (outlines.get(n.path)?.length ?? 1) > 0)),
+    [model.children, showMembers, outlines],
   );
 
   const loadChildren = useCallback(
@@ -698,8 +705,8 @@ export function ProjectView() {
   const getChildren = useCallback(
     (n: ProjectNode) => {
       if (n.member) return memberNodes(n.path, n.member.children);
-      if (!n.dir) return outlineRows.get(n.path);
       const children = model.children.get(n.key);
+      if (!n.dir && !children) return n.group ? undefined : outlineRows.get(n.path);
       if (
         !children ||
         !decorationProviders.size ||
@@ -726,7 +733,16 @@ export function ProjectView() {
   const onSelectionChange = useCallback((next: Set<string>, lead: ProjectNode | null) => {
     setSelection(next, lead?.key ?? null);
     const { options: o } = useProjectTree.getState();
-    if (revealing.current || !o.autoscrollToSource || !lead || lead.dir || lead.placeholder || next.size !== 1) return;
+    if (
+      revealing.current ||
+      !o.autoscrollToSource ||
+      !lead ||
+      lead.dir ||
+      lead.group ||
+      lead.placeholder ||
+      next.size !== 1
+    )
+      return;
     const opts = { preview: previewTabEnabled(), focus: false, external: false };
     if (lead.member) {
       void revealRange(lead.path, { start: lead.member.selection_range.start }, opts);
@@ -736,7 +752,7 @@ export function ProjectView() {
   const onActivate = useCallback((node: ProjectNode) => {
     if (node.member) {
       void revealRange(node.path, { start: node.member.selection_range.start }, { focus: true });
-    } else if (!node.dir && !node.placeholder) void openFile(node.path, { focus: true });
+    } else if (!node.dir && !node.placeholder && !node.group) void openFile(node.path, { focus: true });
   }, []);
 
   const onContextMenu = useCallback((node: ProjectNode | null, sel: Set<string>, e: ReactMouseEvent) => {
@@ -750,6 +766,13 @@ export function ProjectView() {
     }
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
+    const menuPath = target.length === 1 ? target[0]!.menuPath : undefined;
+    if (menuPath) {
+      // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
+      const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
+      if (items.length) showContextMenu(e, items);
+      return;
+    }
     if (target.every((n) => n.group) || target.some((n) => n.member)) return;
     // Contributed groups and collapsed library folders may read the filesystem first (bounded wait).
     const at = { x: e.clientX, y: e.clientY };
@@ -765,7 +788,7 @@ export function ProjectView() {
 
   const onRowClick = useCallback((node: ProjectNode, e: ReactMouseEvent) => {
     if (e.button !== 0 || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (node.placeholder || dragged.current) return;
+    if (node.placeholder || node.group || dragged.current) return;
     const { options: o, editing: ed } = useProjectTree.getState();
     if (ed) return;
     if (e.detail > 1 && !(node.dir && o.singleClickExpand && e.detail % 2 === 1)) return;
@@ -1068,6 +1091,7 @@ export function ProjectView() {
           editing={editing}
           cut={cutPaths.has(node.path)}
           dropTarget={dropTarget === node.key}
+          note={node.note}
           detail={
             node.detail ??
             (rootPath(node) && options.showRootPaths ? rootPath(node) : null) ??
@@ -1129,7 +1153,8 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
-        overlayHorizontalScrollbar
+        // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
+        overlayHorizontalScrollbar={isMacHost()}
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
@@ -1140,6 +1165,7 @@ export function ProjectView() {
         getDirectory={(node) => (node.group || node.placeholder ? null : targetFolder(node))}
         getChildren={getChildren}
         isExpandable={isExpandable}
+        activateExpandable={(node) => !node.dir && model.children.has(node.key)}
         loadChildren={loadChildren}
         renderNode={renderNode}
         rowTint={(n) =>

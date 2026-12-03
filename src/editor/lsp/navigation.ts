@@ -96,7 +96,12 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
-import { isNavigationGesture, onNavigationModifier, navigationModifierHeld } from "@/platform/navigationModifier";
+import {
+  isNavigationGesture,
+  isNavigationHoverGesture,
+  onNavigationModifier,
+  navigationModifierHeld,
+} from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
@@ -135,6 +140,57 @@ function counterpartSources(header: string, sources: readonly DeclarationTarget[
   const stem = fileStem(header);
   const own = sources.filter((l) => fileStem(l.path) === stem);
   return own.length ? own : sources;
+}
+
+/**
+ * Header definitions that implement the name for the caret. A `static inline` function is
+ * implemented in a header, and same-named inline functions live in unrelated headers: the
+ * server's target header, the caret's own file and their stems name the right one.
+ */
+function relatedHeaderDefinitions(
+  path: string,
+  targets: readonly DeclarationTarget[],
+  headers: readonly DeclarationTarget[],
+): readonly DeclarationTarget[] {
+  const paths = new Set([path, ...targets.map((l) => l.path)]);
+  const exact = headers.filter((l) => paths.has(l.path));
+  if (exact.length) return exact;
+  const stems = new Set([...paths].filter((p) => C_HEADER.test(p)).map(fileStem));
+  return headers.filter((l) => stems.has(fileStem(l.path)));
+}
+
+const IMPLEMENTATION_KINDS = new Set(["function", "method", "constructor"]);
+
+/** Function definitions first; macros only when the name has no function implementation. */
+function implementationDefinitions(definitions: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const functions = definitions.filter((l) => l.kind === undefined || IMPLEMENTATION_KINDS.has(l.kind));
+  return functions.length ? functions : definitions;
+}
+
+/** One target per file: conditional branches (`#ifdef` / `#else`) define the same function twice. */
+function onePerFile(locs: readonly DeclarationTarget[]): DeclarationTarget[] {
+  const seen = new Set<string>();
+  return locs.filter((l) => {
+    if (seen.has(l.path)) return false;
+    seen.add(l.path);
+    return true;
+  });
+}
+
+/** `#include` names written in `text`. */
+function includeNames(text: Text): string[] {
+  const out: string[] = [];
+  for (let line = 1; line <= text.lines; line++) {
+    const name = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/.exec(text.line(line).text)?.[1];
+    if (name) out.push(name.replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+/** Whether `path` is a header the current file includes (`<linux/compat.h>` -> `.../include/linux/compat.h`). */
+function fromIncludedHeader(path: string, includes: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return includes.some((include) => normalized.endsWith(`/${include}`) || normalized === include);
 }
 
 const NOT_FOUND: Record<GotoKind, string> = {
@@ -449,6 +505,12 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
   }
 }
 
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
+}
+
 /** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
 async function onDeclarationName(view: EditorView, offset: number): Promise<boolean> {
   const doc = docOf(view);
@@ -498,19 +560,39 @@ async function implementationFallbackTargets(
 ): Promise<readonly DeclarationTarget[]> {
   const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
   const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
-  if (targets.length) return targets;
   const doc = docOf(view);
   if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
+  // A header target can be a declaration, not an implementation: a `static inline`
+  // function is implemented in a header, and clangd may answer its prototype anyway.
+  const headerTargets = targets.length > 0 && targets.every((l) => C_HEADER.test(l.path));
+  if (targets.length && !headerTargets) return targets;
   // Without a compilation database clangd only sees this header. Look the name up in the
-  // project index for a source definition; never offer another header declaration.
+  // project index for a definition; never offer another header declaration.
   const name = nameAt(view, offset) ?? (offset > 0 ? nameAt(view, offset - 1) : null);
   if (!name) return targets;
-  const indexed = await projectIndexDefinitions(path, name, "call").catch(() => []);
-  const sources = indexed.filter((l) => !isSelfTarget([l], path, pos) && !C_HEADER.test(l.path));
-  if (!sources.length) return targets;
+  const indexed = await projectIndexDefinitions(path, name, "call", true).catch(() => []);
+  const definitions = implementationDefinitions(indexed.filter((l) => !isSelfTarget([l], path, pos)));
+  // The server's own target already carries a body (a static inline definition): keep it.
+  const targetDefinitions = definitions.filter((l) =>
+    targets.some((t) => t.path === l.path && t.range.start.line === l.range.start.line),
+  );
+  if (targetDefinitions.length) return targetDefinitions;
+  // A `static inline` function is implemented by the header itself, which wins over a
+  // same-named function in a source file.
+  const headers = definitions.filter((l) => C_HEADER.test(l.path));
+  const related = onePerFile(relatedHeaderDefinitions(path, targets, headers));
+  if (related.length) return related;
+  // No server answer and no stem counterpart: the header the file includes is the one the
+  // compiler sees (`<linux/compat.h>` for `net/core/sock.c`), not an arch's copy.
+  const includes = includeNames(view.state.doc);
+  const included = onePerFile(headers.filter((l) => fromIncludedHeader(l.path, includes)));
+  if (included.length) return included;
   // The caret's own header names the source that implements it: its stem picks that source
   // among same-name definitions elsewhere instead of turning the jump into a chooser.
-  return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const sources = definitions.filter((l) => !C_HEADER.test(l.path));
+  if (sources.length) return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const others = onePerFile(headers);
+  return others.length ? others : targets;
 }
 
 /** Whether `line` (0-based) of `text` is an import statement. */
@@ -739,7 +821,7 @@ async function gotoResolved(
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
       if (superseded()) return;
-      if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
       return;
     }
     // The server only resolves what it sees: answer from the project index, which also
@@ -754,7 +836,7 @@ async function gotoResolved(
       const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -825,7 +907,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {
@@ -1371,7 +1453,7 @@ const linkPlugin = ViewPlugin.fromClass(
         // Not through a popup or an inlay hint (which navigates on its own ⌘-click) to the text under it.
         const over = e.target instanceof Element ? e.target : null;
         this.last = over?.closest(".cm-tooltip, .cm-lsp-inlay") ? null : { x: e.clientX, y: e.clientY };
-        this.show(isNavigationGesture(e));
+        this.show(isNavigationHoverGesture(e));
       },
       mouseleave() {
         this.last = null;

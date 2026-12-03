@@ -42,6 +42,9 @@ fn configure(dir: &Path) {
     ] {
         git_in(dir, &["config", k, v]);
     }
+    if cfg!(windows) {
+        git_in(dir, &["config", "core.longpaths", "true"]);
+    }
 }
 
 impl Fixture {
@@ -67,7 +70,15 @@ impl Fixture {
     }
     /// Another clone of `bare` that commits `rel` and pushes main.
     fn push_from_other(&self, bare: &Path, rel: &str, content: &str) {
-        let other = self.tmp.path().join(format!("other-{}", rel.replace('/', "_")));
+        // Named by a hash of `rel`: a long `rel` repeated in the folder name would push the clone's
+        // paths past Windows' 260-char `MAX_PATH`, which Git for Windows enforces.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            rel.hash(&mut h);
+            h.finish()
+        };
+        let other = self.tmp.path().join(format!("other-{key:016x}"));
         if !other.exists() {
             let (bare, other_dir) = (bare.to_str().unwrap(), other.to_str().unwrap());
             git_in(self.tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", bare, other_dir]);
@@ -3710,11 +3721,17 @@ fn blocked_restore_keeps_the_deletion_record_for_the_next_attempt() {
     assert!(!fx.exists(".git/openidea-saved-deletions"));
 }
 
+/// A folder and file name whose 700 paths overflow one command line (32,000 chars on Windows,
+/// 120,000 elsewhere).
+fn overlong_names() -> (String, String) {
+    if cfg!(windows) { ("f".repeat(40), "n".repeat(60)) } else { ("f".repeat(100), "n".repeat(110)) }
+}
+
 #[test]
 fn pull_keeps_more_deleted_new_files_than_one_command_line_holds_deleted() {
     let (fx, bare) = Fixture::with_origin();
-    let folder = "f".repeat(100);
-    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{}.txt", "n".repeat(110))).collect();
+    let (folder, name) = overlong_names();
+    let paths: Vec<String> = (0..700).map(|i| format!("{folder}/{i:04}-{name}.txt")).collect();
     for path in &paths {
         fx.write(path, "new\n");
     }
@@ -3763,8 +3780,8 @@ fn deleting_more_added_files_than_one_command_line_holds_drops_them_all() {
     let fx = Fixture::new();
     fx.write("base.txt", "base\n");
     fx.commit_all("base");
-    let folder = "f".repeat(100);
-    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{}.txt", "n".repeat(110)))).collect();
+    let (folder, name) = overlong_names();
+    let paths: Vec<PathBuf> = (0..700).map(|i| fx.path(&format!("{folder}/{i:04}-{name}.txt"))).collect();
     for path in &paths {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "new\n").unwrap();

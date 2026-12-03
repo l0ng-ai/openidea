@@ -218,7 +218,6 @@ export interface TerminalSettingsValid {
   overrideIdeShortcuts: boolean;
   shellIntegration: boolean;
   highlightHyperlinks: boolean;
-  highlightSelection: boolean;
   runCommandsUsingIde: boolean;
   optionAsMeta: boolean;
   escapeToEditor: boolean;
@@ -459,7 +458,6 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     overrideIdeShortcuts: true,
     shellIntegration: true,
     highlightHyperlinks: true,
-    highlightSelection: true,
     runCommandsUsingIde: true,
     optionAsMeta: false,
     escapeToEditor: false,
@@ -719,7 +717,6 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     overrideIdeShortcuts: bool(v.overrideIdeShortcuts, d.overrideIdeShortcuts),
     shellIntegration: bool(v.shellIntegration, d.shellIntegration),
     highlightHyperlinks: bool(v.highlightHyperlinks, d.highlightHyperlinks),
-    highlightSelection: bool(v.highlightSelection, d.highlightSelection),
     runCommandsUsingIde: bool(v.runCommandsUsingIde, d.runCommandsUsingIde),
     optionAsMeta: bool(v.optionAsMeta, d.optionAsMeta),
     escapeToEditor: bool(v.escapeToEditor, d.escapeToEditor),

@@ -27,7 +27,13 @@ import {
 import { closeChooser, useChooser } from "../popup/store";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
 
-const MODES: Record<string, string> = { typescript: "TypeScript", rust: "Rust", python: "Python", java: "Java" };
+const MODES: Record<string, string> = {
+  typescript: "TypeScript",
+  rust: "Rust",
+  python: "Python",
+  java: "Java",
+  php: "PHP",
+};
 
 let view: EditorView | null = null;
 afterEach(() => {
@@ -78,6 +84,14 @@ describe("Tab expansion", () => {
     await tick();
     expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
     expect(v.state.selection.main.head).toBe("function f() {\n  console.log(".length);
+  });
+
+  it("expands a PHP template in a class body", async () => {
+    // The PHP grammar's document node is named `Template`: it is code, not a template string.
+    const v = await editor("php", "<?php\n\nfinal class A\n{\n    pubsf");
+    expect(tab(v)).toBe(true);
+    await tick();
+    expect(v.state.doc.line(5).text).toBe("    public static function ()");
   });
 
   it("expands both occurrences selected with Alt+J twice and Right, then undoes them together", async () => {

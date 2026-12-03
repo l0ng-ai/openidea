@@ -242,6 +242,12 @@ export interface EditorDocumentLifecycle {
 /** Bumped by `notifyTabTitlesChanged`; tab labels whose `title(input)` changed re-render. */
 export const useEditorTabTitles = create<{ revision: number }>(() => ({ revision: 0 }));
 
+/**
+ * The newer version of each installed language server or debugger that has one, by tool name:
+ * published by features/tools, shown where servers are listed (the status bar's Language Servers).
+ */
+export const useToolUpdates = create<{ latest: Readonly<Record<string, string>> }>(() => ({ latest: {} }));
+
 /** An editor kind's tab title may have changed outside the tab state (e.g. a renamed agent task). */
 export function notifyTabTitlesChanged() {
   useEditorTabTitles.setState((s) => ({ revision: s.revision + 1 }));
@@ -312,6 +318,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
 }
@@ -331,6 +338,8 @@ export interface ServiceProviderContribution {
   watch?(): () => void;
   /** Toolbar buttons for a selected node of this provider. */
   actions?(item: ServiceTreeItem): ServiceItemAction[];
+  /** Inline quick-action buttons shown directly on a tree row. */
+  rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
@@ -952,6 +961,8 @@ export interface NotificationService {
     actions?: Array<{ label: string; run: () => void }>;
     /** Keep the balloon until dismissed (errors are sticky by default). */
     sticky?: boolean;
+    /** Set to false when the notification provides its own dismissal preference. */
+    suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
@@ -1519,6 +1530,8 @@ export function searchableSettings(): Promise<SettingsSearchEntry[]> {
 // Project view roots shown below the project ("External Libraries", "Scratches").
 
 export interface ProjectViewRootEntry {
+  /** Key of a child entry whose label is not unique among its siblings. */
+  id?: string;
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
@@ -1530,6 +1543,12 @@ export interface ProjectViewRootEntry {
   children?: readonly ProjectViewRootEntry[];
   /** Grey text after the label ("library root"). */
   detail?: string;
+  /** Untranslated text after `detail` (the parent folder of a same-named library root). */
+  note?: string;
+  /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
+  leaf?: boolean;
+  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
 }
@@ -1765,6 +1784,7 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     // What only Subversion has.
     ...(svn
       ? [
+          action("svn.merge", "Merge From…"),
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
@@ -1964,6 +1984,15 @@ export interface RunConfigTypeField {
   browse?: "file" | "directory" | ((params: Readonly<Record<string, string>>) => "file" | "directory");
 }
 
+export interface RunConfigFormProps {
+  config: RunConfig;
+  all: readonly RunConfig[];
+  errors: Partial<Record<string, string>>;
+  template?: boolean;
+  onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: Record<string, string>) => void;
+}
+
 export interface RunConfigTypeContribution {
   /** Stored as `RunConfig.kind`. */
   id: string;
@@ -1975,6 +2004,10 @@ export interface RunConfigTypeContribution {
   /** Params of a new configuration (before templates apply). */
   defaults?: Readonly<Record<string, string>>;
   fields: readonly RunConfigTypeField[];
+  /** Custom form component replacing the declarative `fields` (or the entire form when `customFormLayout === "full"`). */
+  customForm?: ComponentType<RunConfigFormProps>;
+  /** `"embedded"` keeps the Run on / Modify options / common fields; `"full"` replaces everything below Name. */
+  customFormLayout?: "embedded" | "full";
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
@@ -1991,10 +2024,19 @@ export interface RunConfigTypeContribution {
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
   ownsWorkingDirectory?: boolean;
+  /** The type's fields set environment variables (no separate field). */
+  ownsEnvironment?: boolean;
+  /** Custom form may defer computing `command` until launch (`prepareLaunch`). */
+  commandOptional?: boolean;
+  /** Matches dynamic `kind: "plugin"` configurations owned by this type. */
+  matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
-  prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  prepareLaunch?(
+    config: RunConfig,
+    options?: { report?: (text: string, kind?: "system" | "stderr") => void },
+  ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
    * command line: a detached container keeps running, so its log is shown in the Services
@@ -2375,6 +2417,43 @@ export const useDebugRunSessions = create<{
   /** The whole debugger of a session (Services shows it in place); `console` replaces its Console tab. */
   View: ComponentType<{ sessionId: number; console?: ReactNode }> | null;
 }>(() => ({ sessions: [], serviceSessions: [], Console: null, View: null }));
+
+export interface DebugExtraTab {
+  id: string;
+  label: string;
+  render: () => ReactNode;
+}
+
+export interface DebugSessionExtension {
+  consoleLabel?: string;
+  consolePane?: (fallback?: ReactNode) => ReactNode;
+  extraTabs: DebugExtraTab[];
+}
+
+export type DebugSessionExtensionProvider = (
+  config: RunConfig,
+  processId: RunId | null,
+) => DebugSessionExtension | null;
+
+export const useDebugSessionExtensions = create<{
+  providers: ReadonlyMap<string, DebugSessionExtensionProvider>;
+}>(() => ({ providers: new Map() }));
+
+export function registerDebugSessionExtension(kind: string, provider: DebugSessionExtensionProvider): () => void {
+  useDebugSessionExtensions.setState((s) => {
+    const providers = new Map(s.providers);
+    providers.set(kind, provider);
+    return { providers };
+  });
+  return () => {
+    useDebugSessionExtensions.setState((s) => {
+      if (s.providers.get(kind) !== provider) return s;
+      const providers = new Map(s.providers);
+      providers.delete(kind);
+      return { providers };
+    });
+  };
+}
 
 /**
  * The Services tool window's badge: how many of its listed services are running.

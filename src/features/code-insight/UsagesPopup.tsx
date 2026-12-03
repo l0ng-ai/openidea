@@ -3,7 +3,7 @@
  * filters), an optional code preview and "Open in Find Window", which moves
  * the found usages to the Find Usages tool window.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { create } from "zustand";
 import clsx from "clsx";
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
@@ -111,6 +111,7 @@ function UsagesPopupInner() {
   const preview = useUsagesPopupPreview((s) => s.preview);
   const rowHeight = useRowHeight(ROW);
   const all = useMemo<Usage[]>(() => groups.flatMap((g) => g.usages), [groups]);
+  const filePaths = useMemo(() => [...new Set(groups.map((group) => group.path))], [groups]);
   const directories = useMemo(
     () =>
       disambiguateTitles(
@@ -119,6 +120,24 @@ function UsagesPopupInner() {
       ),
     [groups],
   );
+  const content = useRef<HTMLDivElement>(null);
+  const fileSizer = useRef<HTMLDivElement>(null);
+  // Measure all filenames: virtualized rows and speed search must keep the columns aligned.
+  useLayoutEffect(() => {
+    const host = content.current;
+    const sizer = fileSizer.current;
+    if (!host || !sizer) return;
+    const measure = () => {
+      host.style.setProperty("--usages-file-width", `${Math.ceil(sizer.getBoundingClientRect().width)}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(sizer);
+    return () => {
+      observer.disconnect();
+      host.style.removeProperty("--usages-file-width");
+    };
+  }, [filePaths, directories]);
   const [filter, setFilter] = useState("");
   const accessOptions = useUsageAccessOptions();
   const items = useMemo(
@@ -196,6 +215,7 @@ function UsagesPopupInner() {
       onResized={saveUsagesPopupSize}
     >
       <div
+        ref={content}
         className={styles.focus}
         tabIndex={0}
         data-autofocus
@@ -256,6 +276,14 @@ function UsagesPopupInner() {
             {note}
           </div>
         )}
+        <div ref={fileSizer} className={styles.fileSizer} aria-hidden="true">
+          {filePaths.map((path) => (
+            <span key={path} className={clsx(styles.file, styles.fileMeasure)}>
+              <span className={styles.fileName}>{basename(path)}</span>
+              {directories.has(path) && <span className={styles.directory}>{directories.get(path)}</span>}
+            </span>
+          ))}
+        </div>
         <div
           className={styles.body}
           style={
@@ -279,7 +307,11 @@ function UsagesPopupInner() {
             onActivate={pick}
             empty={
               <div className={styles.empty}>
-                {filter ? tx`Nothing matches '${filter}'` : tx("No usages match the access filters")}
+                {filter
+                  ? tx`Nothing matches '${filter}'`
+                  : loading && !total
+                    ? tx("Searching for usages…")
+                    : tx("No usages match the access filters")}
               </div>
             }
             renderItem={(u) => (

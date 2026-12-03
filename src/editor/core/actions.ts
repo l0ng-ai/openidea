@@ -2,7 +2,21 @@
 import { writeClipboardText } from "@/platform/clipboard";
 import { EditorSelection, type EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { indentSelection, moveLineDown, moveLineUp } from "@codemirror/commands";
+import {
+  cursorCharLeft,
+  cursorCharRight,
+  cursorLineBoundaryBackward,
+  cursorLineBoundaryForward,
+  cursorLineStart,
+  indentSelection,
+  moveLineDown,
+  moveLineUp,
+  selectCharLeft,
+  selectCharRight,
+  selectLineBoundaryBackward,
+  selectLineBoundaryForward,
+  selectLineStart,
+} from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
@@ -112,10 +126,14 @@ import { isColumnMode, toggleColumnMode } from "./cm/columnMode";
 import {
   cloneCaretAbove,
   cloneCaretBelow,
+  cursorLineDown,
+  cursorLineUp,
   moveDownAndScroll,
   moveDownAndScrollWithSelection,
   moveUpAndScroll,
   moveUpAndScrollWithSelection,
+  selectLineDown,
+  selectLineUp,
 } from "./cm/verticalMotion";
 import { pasteAsPlainText, pasteFromHistory, unwrapAtCaret } from "./extras";
 import { cyclicExpandWord } from "./wordCompletion";
@@ -677,50 +695,45 @@ function pathWithLines(state: EditorState, path: string, kind: "relative" | "abs
 }
 
 function copyPathReferencePopup(view: EditorView, slot: EditorSlot | null) {
-  // The popup's items resolve against the open document; a notebook cell has none.
-  if (!slot) return;
-  const path = slot.model.path;
-  const flavours = [
-    { id: "project.copyAbsolutePath", label: "Absolute Path", value: pathToCopy("absolute", path) },
-    {
-      id: "editor.copyAbsolutePathWithLineNumber",
-      label: "Absolute Path with line number",
-      value: pathWithLines(view.state, path, "absolute"),
+  const path = slot?.model.path ?? editorController().activeInput()?.path;
+  if (!path) return;
+  const row = (id: string, label: string, preview: string | null, arg: string | null = path) => ({
+    id,
+    label,
+    preview,
+    run: () => {
+      void executeAction(id, arg);
     },
-    { id: "project.copyFileName", label: "File Name", value: pathToCopy("name", path) },
-    { id: "project.copyRelativePath", label: "Path From Content Root", value: pathToCopy("relative", path) },
-    { id: "project.copySourceRootPath", label: "Path From Source Root", value: pathToCopy("source", path) },
-    {
-      id: "editor.copyPathWithLineNumber",
-      label: "Path with line number",
-      value: pathWithLines(view.state, path),
-    },
-  ];
+  });
+  // A cell's lines and symbols do not describe locations in the notebook file.
+  const absoluteLine = slot ? pathWithLines(view.state, path, "absolute") : null;
+  const relativeLine = slot ? pathWithLines(view.state, path) : null;
   const popup = copyPathPopup(
     caretAnchor(view, view.state.selection.main.head),
-    flavours.map((f) => ({
-      id: f.id,
-      label: f.label,
-      preview: f.value,
-      run: () => {
-        const lineNumbered =
-          f.id === "editor.copyPathWithLineNumber" || f.id === "editor.copyAbsolutePathWithLineNumber";
-        void executeAction(f.id, lineNumbered ? f.value : path);
-      },
-    })),
-    { paths: [path], ...selectedLineContext(view.state) },
     [
-      {
-        id: "editor.copyReference",
-        label: tx("Reference"),
-        preview: tx("Resolving reference…"),
-        disabled: tx("Resolving reference…"),
-        shortcut: shortcutLabel("editor.copyReference"),
-        run: () => {},
-      },
+      row("project.copyAbsolutePath", "Absolute Path", pathToCopy("absolute", path)),
+      row("editor.copyAbsolutePathWithLineNumber", "Absolute Path with line number", absoluteLine, absoluteLine),
+      row("project.copyFileName", "File Name", pathToCopy("name", path)),
+      row("project.copyRelativePath", "Path From Content Root", pathToCopy("relative", path)),
+      row("project.copySourceRootPath", "Path From Source Root", pathToCopy("source", path)),
+      row("editor.copyPathWithLineNumber", "Path with line number", relativeLine, relativeLine),
     ],
+    { paths: [path], ...(slot ? selectedLineContext(view.state) : {}) },
+    slot
+      ? [
+          {
+            id: "editor.copyReference",
+            label: tx("Reference"),
+            preview: tx("Resolving reference…"),
+            disabled: tx("Resolving reference…"),
+            shortcut: shortcutLabel("editor.copyReference"),
+            run: () => {},
+          },
+        ]
+      : [],
   );
   openPopup(popup);
+  if (!slot) return;
   void resolveReference(view, slot)
     .then((reference) => {
       if (useLspPopup.getState().popup !== popup) return;
@@ -885,6 +898,10 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const lineStart = (view: EditorView, select: boolean) => {
+    if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
+    return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
+  };
   const activePaneTab = () => {
     const s = useTabs.getState();
     const pane = s.panes[s.activePane];
@@ -1105,12 +1122,12 @@ export function registerEditorActions(): () => void {
       icon: "paste",
     }),
     // Copy once in the format Settings › Editor › General › Rich-Text Copy doesn't give.
-    text("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
+    caret("code.copyAsPlainText", "Copy as Plain Text", (v) => copyAs(v, "plain"), {
       category: "Edit",
       icon: "copy",
       keywords: ["without formatting", "rich text"],
     }),
-    text("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
+    caret("code.copyAsRichText", "Copy as Rich Text", (v) => copyAs(v, "rich"), {
       category: "Edit",
       icon: "copy",
       keywords: ["html", "syntax colors", "formatting"],
@@ -1203,6 +1220,64 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
+    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
+      category: "Editor Actions",
+      keywords: ["up", "cursorUp"],
+    }),
+    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
+      category: "Editor Actions",
+      keywords: ["down", "cursorDown"],
+    }),
+    caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
+      category: "Editor Actions",
+      keywords: ["left", "cursorLeft"],
+    }),
+    caret(
+      "editor.right",
+      "Move Caret Right",
+      (v) => (isStickySelection(v.state) ? selectCharRight : cursorCharRight)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["right", "cursorRight"],
+      },
+    ),
+    caret("editor.lineStart", "Move Caret to Line Start", (v) => lineStart(v, isStickySelection(v.state)), {
+      category: "Editor Actions",
+      keywords: ["line start", "home", "cursorHome"],
+    }),
+    caret(
+      "editor.lineEnd",
+      "Move Caret to Line End",
+      (v) => (isStickySelection(v.state) ? selectLineBoundaryForward : cursorLineBoundaryForward)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["line end", "end", "cursorEnd"],
+      },
+    ),
+    caret("editor.upWithSelection", "Move Caret Up with Selection", (v) => selectLineUp(v), {
+      category: "Editor Actions",
+      keywords: ["up with selection", "cursorUpSelect"],
+    }),
+    caret("editor.downWithSelection", "Move Caret Down with Selection", (v) => selectLineDown(v), {
+      category: "Editor Actions",
+      keywords: ["down with selection", "cursorDownSelect"],
+    }),
+    caret("editor.leftWithSelection", "Move Caret Left with Selection", (v) => selectCharLeft(v), {
+      category: "Editor Actions",
+      keywords: ["left with selection", "cursorLeftSelect"],
+    }),
+    caret("editor.rightWithSelection", "Move Caret Right with Selection", (v) => selectCharRight(v), {
+      category: "Editor Actions",
+      keywords: ["right with selection", "cursorRightSelect"],
+    }),
+    caret("editor.lineStartWithSelection", "Move Caret to Line Start with Selection", (v) => lineStart(v, true), {
+      category: "Editor Actions",
+      keywords: ["line start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
+      category: "Editor Actions",
+      keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
     caret("editor.scrollDown", "Scroll Down", (v) => scrollDown(v), { category: "Editor Actions" }),

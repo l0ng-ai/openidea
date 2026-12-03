@@ -12,6 +12,7 @@ import { useLibrarySources } from "../librarySources";
 const TEXT = {
   binary: "This file appears to be binary and is shown read-only.",
   tooLarge: "The file is too large: editing and code insight are disabled.",
+  codeInsightDisabled: "Code insight is disabled for this file because of its size.",
   readOnly: "The file is read-only.",
   library: "Library source (read-only).",
 } as const;

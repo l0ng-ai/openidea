@@ -71,6 +71,8 @@ export interface EditorDocContext {
   /** `@codemirror/language-data` name, e.g. `Rust`, if any. */
   uiMode: string | null;
   readOnly: boolean;
+  /** The document exceeded the backend's code insight limit when opened. */
+  large?: boolean;
   /**
    * A read-only virtual document (library class contents from a language
    * server); `path` is then its URI, not a file: skip file-based features

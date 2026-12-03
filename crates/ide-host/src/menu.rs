@@ -178,6 +178,11 @@ pub const FLUTTER_BUILD_MENU: &str = "build.flutter";
 pub const DYNAMIC_XCODE_BUILD: &str = "xcodeBuild";
 /// Id (and `menu.` label key) of the Build › Xcode submenu.
 pub const XCODE_BUILD_MENU: &str = "build.xcode";
+/// Build › CMake: Reload CMake Project, Reset Cache and Reload, CMake Settings, filled only when
+/// the project has CMake configurations. A submenu after Build › Xcode when it has items.
+pub const DYNAMIC_CMAKE_BUILD: &str = "cmakeBuild";
+/// Id (and `menu.` label key) of the Build › CMake submenu.
+pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 
 /// The submenu (id, English label) a dynamic slot is shown as when it has items, followed by a
 /// separator; `None`: its items are listed in place.
@@ -185,6 +190,7 @@ pub fn dynamic_submenu(slot: &str) -> Option<(&'static str, &'static str)> {
     match slot {
         DYNAMIC_FLUTTER_BUILD => Some((FLUTTER_BUILD_MENU, "Flutter")),
         DYNAMIC_XCODE_BUILD => Some((XCODE_BUILD_MENU, "Xcode")),
+        DYNAMIC_CMAKE_BUILD => Some((CMAKE_BUILD_MENU, "CMake")),
         _ => None,
     }
 }
@@ -655,6 +661,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         vec![
             Entry::Dynamic(DYNAMIC_FLUTTER_BUILD),
             Entry::Dynamic(DYNAMIC_XCODE_BUILD),
+            Entry::Dynamic(DYNAMIC_CMAKE_BUILD),
             act("build.buildProject", "Build Project"),
             act("build.buildModule", "Build Module"),
             act("build.compileFile", "Recompile"),
@@ -755,6 +762,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "subversion",
                 "Subversion",
                 vec![
+                    act("svn.merge", "Merge From…"),
                     act("svn.cleanup", "Cleanup"),
                     act("svn.lock", "Lock…"),
                     act("svn.unlock", "Unlock"),
@@ -849,6 +857,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.downloadFromDefault", "Download from Default Server"),
                 act("deployment.downloadFrom", "Download from…"),
                 act("deployment.syncWith", "Sync with Deployed…"),
+                act("deployment.compareWithDefault", "Compare with Deployed Version"),
+                act("deployment.compareWith", "Compare with Deployed Version on…"),
                 act("deployment.deleteFromServer", "Delete from Server"),
                 SEP,
                 act("deployment.toggleAutoUpload", "Automatic Upload"),

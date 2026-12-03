@@ -102,16 +102,18 @@ pub async fn http_environment_file(host: &Host, window: &str, path: IpcPath, is_
 }
 
 /// Where `{{name}}` is defined in the environment files that apply to request file `path`
-/// (Navigate › Declaration on a variable), private file first.
+/// (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
+/// run in that environment reads.
 #[command(trust = trusted)]
 pub async fn http_variable_definitions(
     host: &Host,
     window: &str,
     path: IpcPath,
     name: String,
+    env: Option<String>,
 ) -> IdeResult<Vec<Location>> {
     let root = root(host, window);
-    blocking(move || Ok(ide_http::env::variable_definitions(&path, root.as_deref(), &name))).await
+    blocking(move || Ok(ide_http::env::variable_definitions(&path, root.as_deref(), &name, env.as_deref()))).await
 }
 
 ide_command::domain!(

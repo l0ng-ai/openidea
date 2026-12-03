@@ -6789,6 +6789,36 @@ fn http_setting_of<'a>(info: &'a PluginInfo, setting: &str) -> Option<&'a Plugin
     info.net_settings.iter().find(|s| s.setting == setting && s.http)
 }
 
+/// Listing a plugin with `net:setting:` grants while a grant change refreshes the
+/// pins must not deadlock: the listing reads the ledger after the plugin's state,
+/// the refresh holds the ledger and then reads each plugin's state.
+#[test]
+fn listing_plugins_while_grants_change_does_not_deadlock() {
+    let f = std::sync::Arc::new(fixture(Limits::default()));
+    f.install(&sample("net-setting"));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let lister = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                f.host.list(None);
+            }
+            done_tx.send(()).unwrap();
+        })
+    };
+    let changer = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for i in 0..2000 {
+                f.host.set_capability("netsetting", "net:setting:server", i % 2 == 0).unwrap();
+            }
+        })
+    };
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("plugin listing deadlocked");
+    changer.join().unwrap();
+    lister.join().unwrap();
+}
+
 /// `net:setting:` grants: the host is approved in Settings, materializes while
 /// the setting holds it, replaces and clears with it, and never asks at
 /// request time — a pending host stays denied without a dialog (#3809).
@@ -8186,4 +8216,81 @@ fn restricting_a_project_without_its_plugins_announces_nothing() {
     host.restrict_project(tmp.path());
     host.restrict_project(tmp.path());
     assert!(!events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::CommandsChanged)));
+}
+
+#[test]
+fn run_config_types_serve_web_pages_assets_and_view_messages() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("custom-run");
+    copy_dir(&sample("jobs"), &pkg);
+    std::fs::create_dir_all(pkg.join("web/assets")).unwrap();
+    std::fs::create_dir_all(pkg.join("icons")).unwrap();
+    std::fs::write(pkg.join("web/form.html"), "<html><body>Form</body></html>").unwrap();
+    std::fs::write(pkg.join("web/assets/app.js"), "console.log('run-config');").unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
+    std::fs::write(pkg.join("icons/run.svg"), svg).unwrap();
+    std::fs::write(pkg.join("icons/run_dark.svg"), svg).unwrap();
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"id = "jobs"
+name = "Custom Run"
+version = "0.1.0"
+engines.openidea = "^1.20"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:jobs", "on-command:*"]
+
+[capabilities]
+required = ["process:jobs"]
+
+[[contributes.runConfigTypes]]
+id = "jobs"
+label = "Custom Job"
+group = "Servers"
+icon = "icons/run.svg"
+iconDark = "icons/run_dark.svg"
+web = "web/form.html"
+layout = "full"
+prepareCommand = "prepare"
+
+[[contributes.commands]]
+id = "prepare"
+title = "Prepare"
+"#,
+    )
+    .unwrap();
+
+    let info = f.install(&pkg);
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let items = f.host.ui_items("runConfigTypes");
+    assert_eq!(items.len(), 1);
+    assert_eq!((items[0].plugin_id.as_str(), items[0].key.as_str()), ("jobs", "jobs"));
+    assert_eq!(items[0].decl["label"], "Custom Job");
+    assert_eq!(items[0].decl["layout"], "full");
+
+    let light = f.host.assets("jobs", "runConfigIcon/jobs").unwrap();
+    assert_eq!(light.len(), 1);
+    assert!(light[0].1.contains("<rect"));
+    let dark = f.host.assets("jobs", "runConfigIconDark/jobs").unwrap();
+    assert_eq!(dark.len(), 1);
+
+    let page = f.host.web_page("jobs", "jobs").unwrap();
+    let (rev, entry) = page.path.strip_prefix("jobs/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry, "web/form.html");
+    let html = f.host.web_file("jobs", &format!("{rev}/web/form.html")).unwrap();
+    assert_eq!(html.mime, "text/html; charset=utf-8");
+    let js = f.host.web_file("jobs", &format!("{rev}/web/assets/app.js")).unwrap();
+    assert_eq!(js.mime, "text/javascript; charset=utf-8");
+
+    f.take_events();
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "sync-form".into() }, f.inv()).unwrap();
+    let reply = f.take_events().into_iter().find_map(|(_, e)| match e {
+        PluginEvent::ViewMessage { plugin_id, view, message } if plugin_id == "jobs" && view == "jobs" => Some(message),
+        _ => None,
+    });
+    assert_eq!(reply.as_deref(), Some("sync-form"));
+
+    f.host.set_enabled("jobs", false).unwrap();
+    assert!(f.host.web_page("jobs", "jobs").is_err());
 }

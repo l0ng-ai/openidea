@@ -88,7 +88,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   useI18n.setState({ locale: "en", texts: {} });
   useProject.setState({ settings: {} });
-  useVcs.setState({ available: true, root: "/repo", repo: "/repo", roots: ["/repo"] });
+  useVcs.setState({ available: true, root: "/repo", repo: "/repo", roots: ["/repo"], kinds: {} });
   mocks.blame.mockResolvedValue({ status: "ok", data: lines });
   mocks.log.mockResolvedValue({ status: "ok", data: [fullCommit] });
 });
@@ -101,6 +101,52 @@ afterEach(() => {
 });
 
 describe("git blame gutter and commit popup", () => {
+  it("opens the SVN log for the annotated file in a mixed workspace", async () => {
+    const path = "/workspace/projA/MainA.java";
+    useVcs.setState({
+      repo: "/workspace/git",
+      roots: ["/workspace/git", "/workspace/projA", "/workspace/projB"],
+      kinds: { "/workspace/projA": "subversion", "/workspace/projB": "subversion" },
+    });
+    mocks.blame.mockResolvedValue({ status: "ok", data: [{ ...lines[0], commit: "28" }] });
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "line", extensions: [blameSlot()] }),
+    });
+    await toggleAnnotations(view, path);
+    fireEvent.contextMenu(view.dom.querySelector("[data-commit='28']")!);
+    const items = mocks.menu.mock.calls[0]![1] as { label?: string; run?: () => void }[];
+    const reveal = items.find((item) => item.label === "Show Revision in SVN Log");
+    expect(reveal).toBeDefined();
+    reveal!.run!();
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: "28", path });
+  });
+
+  it("keeps the older SVN line's metadata if the log returns a different revision", async () => {
+    const path = "/workspace/projB/MainB.java";
+    useVcs.setState({
+      repo: "/workspace/projB",
+      roots: ["/workspace/projB"],
+      kinds: { "/workspace/projB": "subversion" },
+    });
+    const older = { commit: "28", author: "Alice", timeMs: Date.UTC(2025, 10, 2), summary: "Initial version" };
+    mocks.blame.mockResolvedValue({ status: "ok", data: [older] });
+    mocks.log.mockResolvedValue({ status: "ok", data: [{ ...fullCommit, id: "35", author: "Bob" }] });
+    view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({ doc: "line", extensions: [blameSlot()] }),
+    });
+    await toggleAnnotations(view, path);
+    fireEvent.mouseOver(view.dom.querySelector("[data-commit='28']")!);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(260);
+    });
+    expect(mocks.log).toHaveBeenCalledWith("/workspace/projB", expect.objectContaining({ branch: "28" }));
+    expect(screen.getByText("Initial version")).toBeInTheDocument();
+    expect(screen.getByText("Author: Alice")).toBeInTheDocument();
+    expect(screen.queryByText(/Author: Bob/)).not.toBeInTheDocument();
+  });
+
   it("opens no empty column for a file Git has no commit of", async () => {
     const zero = "0".repeat(40);
     mocks.blame.mockResolvedValue({
@@ -156,7 +202,7 @@ describe("git blame gutter and commit popup", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: sha }));
     });
-    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", sha);
+    expect(mocks.action).toHaveBeenCalledWith("vcs.showCommit", { id: sha, path: "/repo/src/main.py" });
   });
 
   it.each([undefined, "/repo/src/original.py"])("shows the line's change from its origin %s", async (originPath) => {

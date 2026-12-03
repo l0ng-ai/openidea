@@ -1652,11 +1652,19 @@ impl DbManager {
         let pool = self.pool(id).await?;
         let driver = pool.driver();
         let missing = || IdeError::not_found(format!("{schema}.{name}"));
+        if let Pool::Jdbc(jdbc) = &*pool {
+            return jdbc
+                .metadata(&["tableDdl", schema, name])
+                .await?
+                .into_iter()
+                .find_map(|row| row.into_iter().next().flatten())
+                .ok_or_else(missing);
+        }
         let cells = |rows: Vec<Vec<Option<String>>>, i: usize| -> Vec<String> {
             rows.into_iter().filter_map(|r| r.into_iter().nth(i).flatten()).collect()
         };
         match driver {
-            DbDriver::Jdbc => Err(IdeError::invalid("Custom JDBC sources do not provide vendor-specific DDL")),
+            DbDriver::Jdbc => unreachable!("JDBC uses driver metadata"),
             DbDriver::Sqlite => {
                 let stmts = cells(pool.rows(&sql::sqlite_ddl(schema, name), MAX_META_ROWS).await?, 0);
                 if stmts.is_empty() {
@@ -2443,9 +2451,16 @@ mod tests {
             DataSource { url_only: true, ..source.clone() },
             DataSource { plugin_owner: Some("sample".into()), ..source.clone() },
             DataSource { driver: DbDriver::Jdbc, ..source.clone() },
+            DataSource { driver: DbDriver::Sqlite, ..source.clone() },
+            DataSource { driver: DbDriver::Snowflake, ..source.clone() },
             DataSource { ssh: Some(DbSsh { enabled: true, ..Default::default() }), ..source.clone() },
         ] {
             assert!(db.approve_external_tunnel(&bad).await.is_err());
+        }
+        // Every driver an SSH tunnel can carry can use a helper too (kubectl port-forward and the like).
+        for driver in [DbDriver::Postgres, DbDriver::Mysql, DbDriver::SqlServer, DbDriver::Clickhouse, DbDriver::Oracle]
+        {
+            assert!(db.external_config(&DataSource { driver, ..source.clone() }).is_ok(), "{driver:?}");
         }
     }
 

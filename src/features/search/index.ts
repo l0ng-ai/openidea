@@ -15,6 +15,7 @@ import { useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION } from "@/platform/search";
 import { isVirtualUri } from "@/platform/virtualDocs";
 import {
+  maybeEditorService,
   onSearchCategoriesChanged,
   provideFindResults,
   registerMenuGroup,
@@ -149,6 +150,12 @@ function lineText(path: string, line: number): string {
   const handle = activeEditor();
   const doc = handle?.ctx.path === path ? handle.view.state.doc : null;
   return doc && line < doc.lines ? doc.line(line + 1).text : "";
+}
+
+function activeFileBookmarkTargets(): { path: string; dir: boolean }[] {
+  const service = maybeEditorService();
+  const path = service ? service.activePath() : focusedCellEditor() ? null : activeEditor()?.ctx.path;
+  return path && !isVirtualUri(path) ? [{ path, dir: false }] : [];
 }
 
 function jumpBookmark(dir: 1 | -1) {
@@ -378,6 +385,16 @@ export function activate(): void | (() => void) {
         run: se("symbols"),
       },
       {
+        // The request mappings the IDE indexed (Search Everywhere's Endpoints): type a URL, open its
+        // handler. No default shortcut; RestfulToolkit users bind `Ctrl+\` in Settings › Keymap.
+        id: "navigate.gotoEndpoint",
+        title: "Go to Endpoint…",
+        category: "Navigate",
+        keywords: ["url", "route", "request mapping", "service url"],
+        when: "projectOpen",
+        run: se("endpoints"),
+      },
+      {
         id: "navigate.findAction",
         title: "Find Action…",
         category: "Help",
@@ -523,6 +540,11 @@ export function activate(): void | (() => void) {
             updateBookmarks((list) => toggleBookmark(list, path, line, lineText(path, line)));
             return;
           }
+          if (focusedCellEditor()) {
+            const targets = activeFileBookmarkTargets();
+            updateBookmarkData((d) => togglePathBookmarks(d, targets));
+            return;
+          }
           const at = caretLine();
           if (!at) return;
           const description = selectionDescription();
@@ -539,9 +561,7 @@ export function activate(): void | (() => void) {
           const given = (arg as { targets?: unknown } | undefined)?.targets;
           const targets = Array.isArray(given)
             ? given.filter((t): t is { path: string; dir: boolean } => typeof t?.path === "string")
-            : activeEditor()
-              ? [{ path: activeEditor()!.ctx.path, dir: false }]
-              : [];
+            : activeFileBookmarkTargets();
           updateBookmarkData((d) =>
             togglePathBookmarks(
               d,

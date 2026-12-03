@@ -817,6 +817,54 @@ pub struct PluginInlayHint {
     pub padding_right: bool,
 }
 
+/// One node of an editor syntax snapshot (`syntax-decorations-provider`).
+/// `parent` indexes this same list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxNodeSnapshot {
+    pub name: String,
+    pub range: ide_core::Range,
+    pub parent: Option<u32>,
+}
+
+/// A theme-token mark returned by one plugin. `plugin` is assigned by the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecoration {
+    pub plugin: String,
+    pub range: ide_core::Range,
+    pub token: String,
+    /// Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`.
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// A mark's own foreground for dark and for light themes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxForeground {
+    pub dark: String,
+    pub light: String,
+}
+
+/// A mark before the host has attached the plugin that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSyntaxMark {
+    pub range: ide_core::Range,
+    pub token: String,
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// Answer of `plugin_syntax_decorations`. `stale` means the document changed
+/// while the plugins were running; `marks` is then empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecorationBatch {
+    pub version: u64,
+    pub epoch: u64,
+    pub stale: bool,
+    pub marks: Vec<SyntaxDecoration>,
+}
+
 // ---- declarative views (wit/views.wit) ---------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

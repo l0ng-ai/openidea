@@ -3,7 +3,7 @@ title: "Contribution workflow"
 description: "How issues are triaged, what a pull request needs, how verification is checked, and how changes get merged."
 ---
 
-These rules come from [`CONTRIBUTING.md`](https://github.com/l0ng-ai/openidea/blob/main/CONTRIBUTING.md) and apply to everyone, including coding agents working on someone's behalf.
+These rules come from [`CONTRIBUTING.md`](https://github.com/l0ng-ai/openidea/blob/main/CONTRIBUTING.md) and apply to everyone, including coding agents working on someone's behalf. Coding rules, commands, checks and the evidence each kind of change needs are in [`AGENTS.md`](https://github.com/l0ng-ai/openidea/blob/main/AGENTS.md).
 
 ## Issues
 
@@ -60,9 +60,9 @@ This section is required. Include:
 - **visible UI changes:** before/after screenshots; **multi-step interactions:** a recording;
 - **backend changes:** logs or command output.
 
-Screenshots are not needed for UI that goes away with a removed feature, copy-only changes or non-visual changes; say what you checked instead.
+Screenshots are not needed for UI that goes away with a removed feature, copy-only changes or non-visual changes; write "No visible change" and say what you checked instead. [`AGENTS.md`](https://github.com/l0ng-ai/openidea/blob/main/AGENTS.md#issues--prs) lists the evidence for each kind of change: failing-then-passing tests, smoke output, before/after performance numbers, real-machine logs for platform-only changes, and so on.
 
-A workflow (`.github/workflows/pr-check.yml`) reads each PR's description when it is opened or edited. If **How it was verified** is missing or empty, it comments and adds `needs-info`; once you fill it in, it removes its comment and the label. It only reads the title and description, never your code.
+A workflow (`.github/workflows/pr-check.yml`) reads each PR's description when it is opened or edited. If **How it was verified** is missing or empty, or the PR changes UI files (`.tsx` or `.css` under `src/`, tests excluded) and the section has no screenshot or recording and doesn't say "No visible change", it comments and adds `needs-info`; once you fix it, it removes its comment and the label. It reads the title, the description and the list of changed file names, never your code.
 
 ### Checks to run
 

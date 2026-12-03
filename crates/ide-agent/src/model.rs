@@ -71,6 +71,7 @@ pub enum InterruptionReason {
     BackendStop,
     UnexpectedExit,
     NetworkTimeout,
+    CursorCapacity,
 }
 
 impl From<AgentShutdownReason> for InterruptionReason {
@@ -641,6 +642,9 @@ pub enum AgentEntry {
         /// Set when this turn was started automatically or via 1-click Resume to recover an interrupted turn.
         #[serde(default)]
         recovery: Option<InterruptionReason>,
+        /// One-based automatic retry number for this continuation.
+        #[serde(default)]
+        retry_attempt: Option<u32>,
     },
     Agent {
         text: String,
@@ -756,6 +760,9 @@ pub struct AgentProvider {
     pub command_read_only_reason: Option<AgentCommandReadOnlyReason>,
     /// Whether the command was found (on `PATH`).
     pub installed: bool,
+    /// Command the project host can run to install this missing built-in CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_install_command: Option<String>,
     /// Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal.
     #[serde(default)]
     pub can_sign_in: bool,
@@ -1051,6 +1058,14 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_name: Option<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 /// Payload for creating or updating a user or workspace MCP server.
@@ -1077,6 +1092,14 @@ pub struct McpServerInput {
     /// Agent provider ids this server is enabled for; empty means enabled for all agents.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 fn default_true() -> bool {

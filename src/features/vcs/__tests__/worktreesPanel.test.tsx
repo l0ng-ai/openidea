@@ -126,7 +126,8 @@ it("marks both opened roots current while grouping their repository once", async
   render(<WorktreesPanel />);
   expect((await rowAt("/work/app-feature")).getByRole("img", { name: "current" })).toBeInTheDocument();
   expect((await rowAt("/work/app")).getByRole("img", { name: "current" })).toBeInTheDocument();
-  expect(screen.getAllByRole("treeitem")).toHaveLength(3);
+  // One repository lists its worktrees without a section row.
+  expect(screen.getAllByRole("treeitem")).toHaveLength(2);
 });
 
 it("opens the selected branch's review and clears it after a refresh with no match", async () => {

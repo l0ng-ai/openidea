@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub mod container_php;
 pub mod container_python;
+pub use container_php::{ContainerPhp, sdk_container_php};
 pub use container_python::{ContainerPython, sdk_container_python, sdk_container_python_refresh, sdk_wsl_pythons};
 
 /// Executables found for "run this file", and where single files are compiled to.
@@ -20,6 +22,8 @@ pub use container_python::{ContainerPython, sdk_container_python, sdk_container_
 pub struct LocatedTools {
     pub tools: Vec<ide_sdk::locate::LocatedTool>,
     pub compile_dir: ide_core::IpcPath,
+    /// macOS SDK for `clang -isysroot`; absent off macOS or when no SDK is installed.
+    pub macos_sysroot: Option<ide_core::IpcPath>,
 }
 
 /// An interpreter another project uses: the project root and the SDK itself.
@@ -361,6 +365,7 @@ pub async fn sdk_locate_tools(
     blocking_value(move || LocatedTools {
         tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
         compile_dir: ide_sdk::locate::compile_dir().into(),
+        macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
     })
     .await
 }

@@ -7,8 +7,8 @@ use super::{
 use crate::Host;
 use crate::ops::blocking;
 use ide_command::command;
-use ide_core::{IdeResult, RequestId};
-use ide_plugin::Invocation;
+use ide_core::{DocId, IdeError, IdeResult, Range, RequestId};
+use ide_plugin::{Invocation, ProviderDocument, SyntaxDecorationBatch, SyntaxNodeSnapshot};
 use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -236,6 +236,72 @@ pub fn plugin_decoration_sets(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec
     plugins.decoration_sets()
 }
 
+/// Languages that have a syntax-decoration provider. Does not load plugin code.
+#[command(trust = trusted)]
+pub fn plugin_syntax_decoration_languages(plugins: &Arc<PluginHost>) -> Vec<String> {
+    plugins.syntax_decoration_languages()
+}
+
+/// Foreground marks for one open document. An unknown document, a document the
+/// window does not have, or an invalid snapshot answers with no marks.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn plugin_syntax_decorations(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    ranges: Vec<Range>,
+    nodes: Vec<SyntaxNodeSnapshot>,
+    epoch: u64,
+) -> IdeResult<SyntaxDecorationBatch> {
+    let Ok(project) = host.project(window) else {
+        return Ok(SyntaxDecorationBatch { version: 0, epoch, stale: false, marks: Vec::new() });
+    };
+    let plugins = plugins.clone();
+    let documents = project.documents.clone();
+    let cancel = host.begin_project_request(window, request);
+    let work_cancel = cancel.clone();
+    let result = blocking(move || {
+        if work_cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let Ok(snap) = documents.snapshot(doc) else { return Ok(None) };
+        let version = u64::from(snap.version);
+        // `large` is the code insight limit stamped when the document was opened.
+        if snap.large {
+            return Ok(Some((version, Vec::new())));
+        }
+        let document = ProviderDocument { path: snap.path.0, language: snap.language.0, version, text: snap.text };
+        let marks = plugins.provide_syntax_decorations(&document, &ranges, &nodes, &work_cancel);
+        Ok(Some((version, marks)))
+    })
+    .await;
+    host.end_request(request);
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    let Some((version, marks)) = result? else {
+        return Ok(SyntaxDecorationBatch { version: 0, epoch, stale: false, marks: Vec::new() });
+    };
+    let current = host
+        .project(window)
+        .ok()
+        .filter(|current| Arc::ptr_eq(current, &project))
+        .and_then(|project| project.documents.version(doc).ok())
+        .map(u64::from);
+    if current != Some(version) {
+        return Ok(SyntaxDecorationBatch {
+            version: current.unwrap_or(version),
+            epoch,
+            stale: true,
+            marks: Vec::new(),
+        });
+    }
+    Ok(SyntaxDecorationBatch { version, epoch, stale: false, marks })
+}
+
 /// Every plugin's console highlight rules (later changes arrive as `consoleRulesChanged`).
 #[command(trust = trusted)]
 pub fn plugin_console_rules(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<ide_plugin::ConsoleRule>> {
@@ -373,6 +439,8 @@ ide_command::domain!(
     plugin_set_active_file,
     plugin_set_ui_locale,
     plugin_status_items,
+    plugin_syntax_decoration_languages,
+    plugin_syntax_decorations,
     plugin_terminal_session_close,
     plugin_terminal_session_spawn,
 );

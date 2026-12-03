@@ -34,6 +34,7 @@ import {
   pluginFormatLabel,
   pluginGroupPath,
   pluginGroupTitle,
+  unregisteredSuggestedMarketplaces,
   usePluginsCatalog,
   type PluginsBackend,
 } from "./pluginsModel";
@@ -150,6 +151,11 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
     });
   }, [catalog.plugins, query, tab]);
 
+  const suggestedMarketplaces = useMemo(
+    () => unregisteredSuggestedMarketplaces(catalog.marketplaces),
+    [catalog.marketplaces],
+  );
+
   const grouped = useMemo(() => {
     const order = Object.keys(PLUGIN_SOURCE_GROUPS) as AgentPluginSource[];
     const out: Array<{ source: AgentPluginSource; scope: McpScope; items: AgentPluginState[]; key: string }> = [];
@@ -213,40 +219,40 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
 
       <div className={styles.summaryBox}>
         <div className={styles.summaryHeader}>
-          <div className={styles.summaryPills}>
-            <span className={styles.summaryTitle}>
-              <T>Active Bundle Projection</T>
-            </span>
-            <button
-              type="button"
-              className={styles.projectionLink}
-              onClick={() => void executeAction("file.settings", SKILLS_PAGE)}
-            >
-              {formatMessage(tx("{count} skills → Skills"), { count: catalog.projectedSkills })}
-            </button>
-            <button
-              type="button"
-              className={styles.projectionLink}
-              onClick={() => void executeAction("file.settings", MCP_PAGE)}
-            >
-              {formatMessage(tx("{count} MCP servers → MCP Connections"), { count: catalog.projectedMcpServers })}
-            </button>
-            <button
-              type="button"
-              className={styles.projectionLink}
-              onClick={() => void executeAction("file.settings", MEMORY_PAGE)}
-            >
-              {formatMessage(tx("{count} rules → Memory"), { count: catalog.projectedRules })}
-            </button>
-          </div>
+          <span className={styles.summaryTitle}>
+            <T>Active Bundle Projection</T>
+          </span>
           {backend.addMarketplace && (
             <Button size="small" onClick={() => setMarketplacesOpen(true)}>
               {formatMessage(tx("Marketplaces ({count})…"), { count: catalog.marketplaces.length })}
             </Button>
           )}
         </div>
+        <div className={styles.summaryPills}>
+          <button
+            type="button"
+            className={styles.projectionLink}
+            onClick={() => void executeAction("file.settings", SKILLS_PAGE)}
+          >
+            {formatMessage(tx("{count} skills → Skills"), { count: catalog.projectedSkills })}
+          </button>
+          <button
+            type="button"
+            className={styles.projectionLink}
+            onClick={() => void executeAction("file.settings", MCP_PAGE)}
+          >
+            {formatMessage(tx("{count} MCP servers → MCP Connections"), { count: catalog.projectedMcpServers })}
+          </button>
+          <button
+            type="button"
+            className={styles.projectionLink}
+            onClick={() => void executeAction("file.settings", MEMORY_PAGE)}
+          >
+            {formatMessage(tx("{count} rules → Memory"), { count: catalog.projectedRules })}
+          </button>
+        </div>
 
-        {catalog.marketplaces.length > 0 && (
+        {(catalog.marketplaces.length > 0 || (suggestedMarketplaces.length > 0 && backend.browseMarketplace)) && (
           <div className={styles.marketplaceRow}>
             <div className={styles.marketplaceChips}>
               {catalog.marketplaces.map((m) => (
@@ -260,6 +266,35 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
                   )}
                 </span>
               ))}
+              {backend.browseMarketplace &&
+                suggestedMarketplaces.map((preset) => (
+                  <span key={preset.id} className={styles.marketplaceChip} title={tx(preset.description)}>
+                    <span className={page.statusDot} />
+                    <span>{preset.name}</span>
+                    <button type="button" className={page.link} onClick={() => setInstallSourceInit(preset.source)}>
+                      <T>Browse</T>
+                    </button>
+                    {backend.addMarketplace && (
+                      <>
+                        <span className={styles.chipSep} aria-hidden="true">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          className={page.link}
+                          disabled={busyKey === `add-mkt:${preset.source}`}
+                          onClick={() =>
+                            void runMutation(`add-mkt:${preset.source}`, () =>
+                              backend.addMarketplace!("user", preset.source),
+                            )
+                          }
+                        >
+                          <T>Add</T>
+                        </button>
+                      </>
+                    )}
+                  </span>
+                ))}
             </div>
           </div>
         )}
@@ -289,7 +324,7 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
           />
         </div>
 
-        <div className={page.searchRow}>
+        <div className={clsx(page.searchRow, styles.searchRow)}>
           <SearchField
             className={page.search}
             value={query}
@@ -322,14 +357,16 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
               <div className={page.sectionBar}>
                 <button
                   type="button"
-                  className={page.sectionToggle}
+                  className={clsx(page.sectionToggle, styles.groupToggle)}
                   aria-expanded={!isCollapsed}
                   onClick={() => setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))}
                 >
                   <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                  <span className={page.sectionTitle}>{title}</span>
+                  <span className={clsx(page.sectionTitle, styles.groupTitle)}>{title}</span>
                   <span className={page.badge}>{items.length}</span>
-                  <span className={page.sectionHint}>{pluginGroupPath(source, scope)}</span>
+                  <span className={clsx(page.sectionHint, styles.groupPath)} title={pluginGroupPath(source, scope)}>
+                    {pluginGroupPath(source, scope)}
+                  </span>
                 </button>
               </div>
 
@@ -438,41 +475,55 @@ function PluginCard({
   const { plugin } = state;
   const summary = componentSummary(state, tx);
   const group = PLUGIN_SOURCE_GROUPS[plugin.source];
+  const details = [summary, plugin.approxTokens > 0 ? `~${plugin.approxTokens}t` : ""].filter(Boolean).join(" · ");
+  const subtitle = [details, plugin.description].filter(Boolean).join(" · ");
+  const needsReview = state.consentRequired && !state.enabled;
 
   return (
     <div role="listitem" className={page.card}>
-      <div className={clsx(page.cardHeader, styles.row)}>
-        <button type="button" className={page.cardExpandBtn} aria-expanded={isExpanded} onClick={onToggleExpand}>
+      <div className={clsx(page.cardHeader, styles.row, needsReview && styles.reviewRow)}>
+        <button
+          type="button"
+          className={clsx(page.cardExpandBtn, styles.expand)}
+          aria-expanded={isExpanded}
+          onClick={onToggleExpand}
+        >
           <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-          <span className={styles.entryTitle}>{plugin.displayName}</span>
-          {plugin.version && <span className={page.tag}>v{plugin.version}</span>}
-          {plugin.marketplace && <span className={page.tag}>{plugin.marketplace}</span>}
-          {plugin.formats.map((f) => (
-            <span key={f} className={page.tag}>
-              {pluginFormatLabel(f)}
+          <span className={page.cardMain}>
+            <span className={styles.titleRow}>
+              <span className={styles.entryTitle} title={plugin.displayName}>
+                {plugin.displayName}
+              </span>
+              {plugin.version && (
+                <span className={styles.version} title={plugin.version}>
+                  v{plugin.version}
+                </span>
+              )}
             </span>
-          ))}
-          {summary && <span className={page.tag}>{summary}</span>}
-          {plugin.approxTokens > 0 && <span className={page.tag}>~{plugin.approxTokens}t</span>}
-          {plugin.description && (
-            <span className={styles.subtitle} title={plugin.description}>
-              {plugin.description}
-            </span>
-          )}
-          {state.origin === "trust" && (
-            <span className={clsx(page.tag, page.tagWarning)}>
-              <T>Untrusted workspace</T>
-            </span>
-          )}
-          {state.consentRequired && (
-            <span className={clsx(page.tag, page.tagWarning)}>
-              <T>Approval required</T>
-            </span>
-          )}
+            {subtitle && (
+              <span className={styles.subtitle} title={subtitle}>
+                {subtitle}
+              </span>
+            )}
+            {(state.origin === "trust" || state.consentRequired) && (
+              <span className={styles.statusRow}>
+                {state.origin === "trust" && (
+                  <span>
+                    <T>Untrusted workspace</T>
+                  </span>
+                )}
+                {state.consentRequired && (
+                  <span>
+                    <T>Approval required</T>
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
         </button>
 
-        <div className={styles.controls}>
-          {state.consentRequired && !state.enabled ? (
+        <div className={clsx(styles.controls, styles.rowControls)}>
+          {needsReview ? (
             <Button
               size="small"
               disabled={busy || (state.origin === "trust" && !hasTrustedProject)}
@@ -493,7 +544,34 @@ function PluginCard({
 
       {isExpanded && (
         <div className={page.cardDrawer}>
+          {plugin.description && <span className={styles.description}>{plugin.description}</span>}
+          {details && <span className={styles.hint}>{details}</span>}
           <div className={page.metaGrid}>
+            {plugin.version && (
+              <>
+                <span className={page.metaLabel}>
+                  <T>Version</T>
+                </span>
+                <span className={page.metaValue}>{plugin.version}</span>
+              </>
+            )}
+            {plugin.marketplace && (
+              <>
+                <span className={page.metaLabel}>
+                  <T>Marketplace</T>
+                </span>
+                <span className={page.metaValue}>{plugin.marketplace}</span>
+              </>
+            )}
+            {plugin.formats.length > 0 && (
+              <>
+                <span className={page.metaLabel}>
+                  <T>Format</T>
+                </span>
+                <span className={page.metaValue}>{plugin.formats.map(pluginFormatLabel).join(" · ")}</span>
+              </>
+            )}
+
             <span className={page.metaLabel}>
               <T>Scope</T>
             </span>
@@ -558,7 +636,7 @@ function PluginCard({
                 </button>
               )}
               {(plugin.capabilities.hookFiles?.length ?? 0) > 0 && (
-                <span className={page.tag}>{(plugin.capabilities.hookFiles ?? []).join(", ")}</span>
+                <span className={page.metaValue}>{(plugin.capabilities.hookFiles ?? []).join(", ")}</span>
               )}
             </span>
 
@@ -573,8 +651,9 @@ function PluginCard({
           </div>
 
           {group.agent && (
-            <span className={styles.hint}>
-              <Icon name={providerIcon(group.agent)} size={12} /> {tx(group.label)} reads this bundle natively.
+            <span className={clsx(styles.hint, styles.nativeHint)}>
+              <Icon name={providerIcon(group.agent)} size={12} />
+              <span>{tx(group.label)} reads this bundle natively.</span>
             </span>
           )}
 
@@ -711,20 +790,24 @@ function MarketplacesDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const add = async () => {
-    if (!backend.addMarketplace || !source.trim()) return;
+  const suggested = useMemo(() => unregisteredSuggestedMarketplaces(catalog.marketplaces), [catalog.marketplaces]);
+
+  const addSource = async (targetSource: string) => {
+    if (!backend.addMarketplace || !targetSource.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await backend.addMarketplace(scope, source.trim());
+      const next = await backend.addMarketplace(scope, targetSource.trim());
       onUpdated(next);
-      setSource("");
+      if (targetSource === source) setSource("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+
+  const add = () => addSource(source);
 
   const remove = async (mScope: McpScope, mSource: string) => {
     if (!backend.removeMarketplace) return;
@@ -799,6 +882,37 @@ function MarketplacesDialog({
             </span>
           )}
         </div>
+
+        {suggested.length > 0 && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>
+              <T>Suggested Marketplaces</T>
+            </span>
+            <div className={styles.candidateList}>
+              {suggested.map((preset) => (
+                <div key={preset.id} className={styles.candidateRow}>
+                  <div className={styles.candidateMain}>
+                    <span className={styles.entryTitle}>{preset.name}</span>
+                    <span className={styles.codeLine}>{preset.source}</span>
+                  </div>
+                  <div className={styles.controls}>
+                    <Button size="small" onClick={() => onBrowse(preset.source)}>
+                      <T>Browse</T>
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void addSource(preset.source)}
+                    >
+                      <T>Add</T>
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {error && (
           <div className={page.error} role="alert">

@@ -105,6 +105,7 @@ export function createUnityMetadataStaging() {
               source &&
               untracked(source) &&
               repo &&
+              (vcs.kinds[repo] ?? "git") === "git" &&
               rootOf(`${path}.meta`, vcs.roots) === repo
               ? [[path, repo] as const]
               : [];

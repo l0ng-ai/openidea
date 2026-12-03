@@ -146,7 +146,9 @@ function braceAt(state: EditorState, pos: number): "{" | "}" | null {
   const ch = state.sliceDoc(pos, pos + 1);
   if (ch !== "{" && ch !== "}") return null;
   const tree = syntaxTree(state);
-  if (tree.length && NOT_CODE.test(tree.resolveInner(pos, 1).name)) return null;
+  const node = tree.resolveInner(pos, 1);
+  // The document node is code even when named like a string (PHP's `Template`).
+  if (tree.length && !node.type.isTop && NOT_CODE.test(node.name)) return null;
   return ch;
 }
 

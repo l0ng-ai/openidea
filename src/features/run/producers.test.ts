@@ -875,6 +875,17 @@ describe("single-file producers (scratches)", () => {
     expect(produceContext(scratch("lib.c", "int add(int a, int b);"), ALL)).toBeNull();
   });
 
+  it("C / C++: pass the detected macOS SDK to clang so it finds the system headers", () => {
+    const sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk";
+    const mac = env({ clang: null, "clang++": null, rustc: null }, { macosSysroot: sdk });
+    const c = produceContext(scratch("a.c", "int main(void) { return 0; }"), mac)!;
+    expect(c.config!.command).toContain(`clang -g -isysroot ${sdk} -o `);
+    const cpp = produceContext(scratch("a.cpp", "int main() {}"), mac)!;
+    expect(cpp.config!.command).toContain(`clang++ -g -std=c++17 -isysroot ${sdk} -o `);
+    // The SDK is only a C/C++ compiler flag; other compiled languages keep their own flags.
+    expect(produceContext(scratch("a.rs", "fn main() {}"), mac)!.config!.command).not.toContain("-isysroot");
+  });
+
   it("compiled binaries of same-named files in different directories don't collide", () => {
     const a = produceContext({ ...scratch("x.rs", "fn main() {}"), path: "/a/x.rs" }, ALL)!;
     const b = produceContext({ ...scratch("x.rs", "fn main() {}"), path: "/b/x.rs" }, ALL)!;
@@ -1564,6 +1575,35 @@ describe("CMake file context", () => {
     expect(
       produceContextChoices({ ...input, configs: [configure, native, second] }, OPTIMISTIC).map((p) => p.config?.id),
     ).toEqual([native.id, second.id]);
+  });
+  it("puts gutter tests on a test executable's sources and runs one test with its filter", () => {
+    const tests = cfg({
+      ...native,
+      id: "cmake:profile:target:unit",
+      name: "unit",
+      isTest: true,
+      testRunner: "gtest",
+      params: { cmakeSources: "test/math_test.cpp" },
+    });
+    const content = "#include <gtest/gtest.h>\n\nTEST(Math, Adds) {\n  EXPECT_EQ(2, 1 + 1);\n}\n";
+    const testInput = { ...input, path: "/p/test/math_test.cpp", configs: [configure, native, tests], content };
+    expect(fileTargets(testInput, content)).toEqual([
+      { line: 2, kind: "test", name: "Math.Adds", path: ["Math", "Adds"] },
+    ]);
+    // Not built into a test executable: no test icons.
+    expect(fileTargets({ ...testInput, configs: [configure, native] }, content)).toEqual([]);
+    const p = produceContext({ ...testInput, line: 3 }, OPTIMISTIC);
+    expect(p?.scope).toBe("element");
+    expect(p?.config).toMatchObject({
+      id: "context:target:cmake:profile:target:unit:test/math_test.cpp:Math/Adds",
+      name: "Math.Adds",
+      command: "/p/build/app",
+      args: ["--gtest_filter=Math.Adds"],
+      testRunner: "gtest",
+      isTest: true,
+    });
+    // The whole file: the executable with every test.
+    expect(produceFile({ ...testInput, line: undefined }, OPTIMISTIC)?.config).toEqual(tests);
   });
   it("never compiles a CMake source as a standalone file when the target is unknown", () => {
     const p = produceContext({ ...input, configs: [configure] }, OPTIMISTIC);

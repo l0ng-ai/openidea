@@ -50,6 +50,7 @@ import {
   useMcpCatalog,
   type McpBackend,
 } from "./mcpModel";
+import { McpRegistryBrowse } from "./McpRegistryBrowse";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import { useAgents } from "./store";
 import page from "./SettingsPage.module.css";
@@ -58,9 +59,8 @@ import styles from "./McpServers.module.css";
 export { defaultMcpBackend, type McpBackend };
 
 const MCP_DOCS_URL = "https://modelcontextprotocol.io";
-const MCP_BROWSE_URL = "https://github.com/modelcontextprotocol/servers";
 
-type LevelTab = "all" | "user" | "workspace" | "discovered";
+type LevelTab = "all" | "user" | "workspace" | "discovered" | "browse";
 
 interface SectionSpec {
   scope: McpScope;
@@ -731,6 +731,15 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
                     </span>
                   ) : undefined,
               },
+              ...(backend.searchRegistry
+                ? [
+                    {
+                      id: "browse",
+                      label: tx("Browse"),
+                      text: tx("Browse"),
+                    },
+                  ]
+                : []),
             ]}
           />
         </div>
@@ -740,8 +749,8 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
             className={page.search}
             value={query}
             onChange={setQuery}
-            placeholder={tx("Type to search...")}
-            aria-label={tx("Search MCP servers")}
+            placeholder={tab === "browse" ? tx("Search MCP registry...") : tx("Type to search...")}
+            aria-label={tab === "browse" ? tx("Search MCP registry") : tx("Search MCP servers")}
           />
           <Button
             onClick={() =>
@@ -1194,6 +1203,33 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
         />
       )}
 
+      {tab === "browse" && backend.searchRegistry && (
+        <McpRegistryBrowse
+          backend={backend}
+          query={query}
+          servers={servers}
+          hasProject={hasProject}
+          agentOptions={agentOptions}
+          onInstalled={(next, serverName, scope) => {
+            syncCatalog(next);
+            setNotice(
+              formatMessage(
+                tx(
+                  scope === "workspace"
+                    ? "Installed {name} into Project MCP servers."
+                    : "Installed {name} into Global MCP servers.",
+                ),
+                { name: serverName },
+              ),
+            );
+          }}
+          onUninstalled={(next, serverName) => {
+            syncCatalog(next);
+            setNotice(formatMessage(tx("Uninstalled {name}."), { name: serverName }));
+          }}
+        />
+      )}
+
       {addMenu && (
         <Menu
           open
@@ -1220,8 +1256,9 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
               disabled: importing,
               run: () => void importFromProject(),
             },
-            { kind: "separator" as const },
-            { label: tx("Browse MCP Servers"), run: () => void openExternalUrl(MCP_BROWSE_URL) },
+            ...(backend.searchRegistry
+              ? [{ kind: "separator" as const }, { label: tx("Browse MCP Servers"), run: () => setTab("browse") }]
+              : []),
           ]}
         />
       )}

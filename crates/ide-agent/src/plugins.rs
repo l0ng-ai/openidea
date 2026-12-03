@@ -1461,6 +1461,8 @@ pub fn projected_mcp_servers(
                 unapproved: false,
                 plugin_id: Some(state.plugin.id.clone()),
                 plugin_name: Some(state.plugin.display_name.clone()),
+                registry_name: None,
+                registry_url: None,
             });
         }
     }

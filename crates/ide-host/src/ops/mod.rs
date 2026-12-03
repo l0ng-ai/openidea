@@ -12,6 +12,7 @@ pub mod db;
 pub mod debug;
 pub mod dependencies;
 pub mod deploy;
+pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;
@@ -129,6 +130,7 @@ ide_command::domains!(
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,
     sdk: crate::ops::sdk,
+    sdk_container_php: crate::ops::sdk::container_php,
     sdk_container_python: crate::ops::sdk::container_python,
     search: crate::ops::search,
     search_commands: crate::ops::search::commands,

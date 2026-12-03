@@ -276,7 +276,6 @@ function TerminalOptions() {
               />
               <BoundToggle k="terminal.shellIntegration" label="Shell integration" />
               <BoundToggle k="terminal.highlightHyperlinks" label="Highlight hyperlinks" />
-              <BoundToggle k="terminal.highlightSelection" label="Highlight occurrences of selected text" />
               <BoundToggle
                 k="terminal.runCommandsUsingIde"
                 label="Run commands using IDE"

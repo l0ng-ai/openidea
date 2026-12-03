@@ -115,6 +115,48 @@ pub struct Project {
     pub light: bool,
 }
 
+/// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
+/// its profile switcher, instead of one it would find by itself in a parent folder or its `build/`
+/// (another profile's, or a stale one). Left alone: an explicit `--compile-commands-dir`, a
+/// `compile_commands.json` at the project root or a `.clangd` naming a `CompilationDatabase` (the
+/// user chose), and a build directory not configured yet (clangd searches as usual meanwhile; the
+/// window restarts it once the profile is configured).
+fn configure_clangd_database(
+    cfg: &mut ide_language::LanguageServerConfig,
+    root: &Path,
+    settings: &ide_core::settings::Settings,
+) {
+    if cfg.name != "clangd" || cfg.args.iter().any(|a| a.starts_with("--compile-commands-dir")) {
+        return;
+    }
+    let chosen = root.join("compile_commands.json").is_file()
+        || std::fs::read_to_string(root.join(".clangd")).is_ok_and(|t| t.contains("CompilationDatabase"));
+    if chosen {
+        return;
+    }
+    let Some(dir) = ide_run::cmake_active_build_dir(root, &settings.cmake, &settings.toolchains) else { return };
+    if dir.join("compile_commands.json").is_file() {
+        cfg.args.push(format!("--compile-commands-dir={}", dir.display()));
+    }
+}
+
+/// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
+fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
+    let name = ide_tools::vue::SERVER;
+    if settings.tool_path(name).is_some()
+        || settings.language_servers.get(name).is_some_and(|entry| !entry.command.trim().is_empty())
+    {
+        return;
+    }
+    let release = ide_tools::vue::release(Some(project_root), &settings.tool_downloads.vue_language_server_version);
+    if release != "latest" {
+        let path = ide_tools::vue::managed_command(app_data, release);
+        settings
+            .tools
+            .insert(name.into(), ide_core::settings::ToolSettings { path: path.to_string_lossy().into_owned() });
+    }
+}
+
 impl Host {
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
         let started = std::time::Instant::now();
@@ -241,14 +283,18 @@ impl Host {
                 let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
                     w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
                 });
-                let effective = member
+                let mut effective = member
                     .as_ref()
                     .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
                     .unwrap_or_else(|| settings.effective());
                 let window_root = &root;
                 let root = member.as_ref().unwrap_or(window_root);
+                if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
+                    configure_vue_release(&mut effective, root, &data_dir);
+                }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
+                configure_clangd_database(cfg, root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
                 crate::ts_code_style::configure_inlay_hints(cfg, &effective);
@@ -452,12 +498,13 @@ impl Host {
         let phpstan = crate::phpstan::Phpstan::new(
             root.clone(),
             self.config_dir.clone(),
+            self.data_dir.clone(),
             settings.clone(),
             sink.clone(),
             trusted.clone(),
         );
         documents.add_observer(phpstan.clone());
-        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), sink.clone(), trusted.clone());
+        let swiftlint = crate::swiftlint::SwiftLint::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(swiftlint.clone());
         let tsc_watch = crate::tsc_watch::TscWatch::new(root.clone(), settings.clone(), sink.clone(), trusted.clone());
         documents.add_observer(tsc_watch.clone());
@@ -983,6 +1030,7 @@ impl Host {
                         .join(project_key)
                 }),
                 models_file: self.data_dir.join("agents").join("models.json"),
+                cli_dir: self.local_data_dir.join("agents").join("cli"),
                 catalogs: self.agent_catalogs.clone(),
                 custom_agents_dir: Some(self.config_dir.join("agents")),
                 home_dir: dirs::home_dir(),
@@ -2835,6 +2883,38 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
 }
 
 #[cfg(test)]
+mod vue_release_tests {
+    use super::*;
+
+    #[test]
+    fn vue_release_configures_the_managed_command_and_respects_explicit_settings() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
+        let app_data = root.join("data");
+        let mut settings = ide_core::settings::Settings::default();
+        configure_vue_release(&mut settings, root, &app_data);
+        let name = ide_tools::vue::SERVER;
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.0.x")),
+        );
+
+        let mut settings = ide_core::settings::Settings::default();
+        settings.tool_downloads.vue_language_server_version = "3.1.2".into();
+        configure_vue_release(&mut settings, root, &app_data);
+        assert_eq!(
+            ide_sdk::apply::tool_command(root, &settings, name),
+            Some(ide_tools::vue::managed_command(&app_data, "3.1.2")),
+        );
+
+        settings.tools.get_mut(name).unwrap().path = "custom-vue".into();
+        configure_vue_release(&mut settings, root, &app_data);
+        assert_eq!(ide_sdk::apply::tool_command(root, &settings, name), Some(root.join("custom-vue")));
+    }
+}
+
+#[cfg(test)]
 mod maven_linkage_tests {
     #[test]
     fn explicit_gradle_links_preserve_independent_eclipse_projects() {
@@ -3254,6 +3334,56 @@ mod workspace_edit_tests {
             .unwrap();
         assert_eq!(std::fs::read_to_string(real).unwrap(), "sum_values();\n");
         assert_eq!(documents.snapshot(doc.id).unwrap().text, "sum_values();\n");
+    }
+}
+
+#[cfg(test)]
+mod clangd_database_tests {
+    use super::configure_clangd_database;
+    use ide_core::settings::{CMakeProfile, Settings};
+
+    fn clangd(args: &[&str]) -> ide_language::LanguageServerConfig {
+        let mut cfg: ide_language::LanguageServerConfig =
+            toml::from_str("name = 'clangd'\ncommand = 'clangd'").unwrap();
+        cfg.args = args.iter().map(|a| (*a).to_owned()).collect();
+        cfg
+    }
+
+    #[test]
+    fn clangd_reads_the_active_profiles_compilation_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut settings = Settings::default();
+        settings.cmake.profiles =
+            Some(vec![CMakeProfile { name: "Debug".into(), build_type: "Debug".into(), ..Default::default() }]);
+        let args = |settings: &Settings, cfg: ide_language::LanguageServerConfig| {
+            let mut cfg = cfg;
+            configure_clangd_database(&mut cfg, root, settings);
+            cfg.args
+        };
+        // Not configured yet: clangd searches by itself.
+        assert_eq!(args(&settings, clangd(&["--background-index"])), ["--background-index"]);
+        let build = root.join("cmake-build-debug");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("compile_commands.json"), "[]").unwrap();
+        assert_eq!(
+            args(&settings, clangd(&["--background-index"])),
+            ["--background-index".to_owned(), format!("--compile-commands-dir={}", build.display())]
+        );
+        // What the user chose stays: an explicit flag, a .clangd naming a database, a root database.
+        assert_eq!(args(&settings, clangd(&["--compile-commands-dir=x"])), ["--compile-commands-dir=x"]);
+        std::fs::write(root.join(".clangd"), "CompileFlags:\n  CompilationDatabase: out\n").unwrap();
+        assert!(args(&settings, clangd(&[])).is_empty());
+        std::fs::remove_file(root.join(".clangd")).unwrap();
+        std::fs::write(root.join("compile_commands.json"), "[]").unwrap();
+        assert!(args(&settings, clangd(&[])).is_empty());
+        std::fs::remove_file(root.join("compile_commands.json")).unwrap();
+        // Other servers, and projects without profiles, are not touched.
+        let mut other = clangd(&[]);
+        other.name = "ccls".into();
+        configure_clangd_database(&mut other, root, &settings);
+        assert!(other.args.is_empty());
+        assert!(args(&Settings::default(), clangd(&[])).is_empty());
     }
 }
 

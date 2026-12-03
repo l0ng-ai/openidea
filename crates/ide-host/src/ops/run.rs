@@ -326,13 +326,11 @@ pub async fn run_start(
     let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
         let _ = on_output.send(chunk);
     });
-    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let operation = config.extras.params.get("plugin.operation").cloned();
     let mut config = config;
-    let agent = match host.project(window) {
-        Ok(project) => host.mcp_agent_runs.launch(&project.root, window, &mut config),
-        Err(_) => None,
-    };
+    let project = host.project(window)?;
+    let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
@@ -375,28 +373,23 @@ async fn start_inner(
     if config.extras.target.is_none() {
         config.extras.target = ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
     }
-    if config.detected
-        && config.id.starts_with(ide_run::EXTERNAL_PREFIX)
-        && let Some(plugins) = host.plugin_host()
-    {
-        let provider = plugins.run_detection();
-        let binary =
-            provider.launch(&config).map_err(|e| IdeError::new(ide_core::error::ErrorKind::PermissionDenied, e))?;
-        config.command = if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
-            provider
-                .detect(&project.root)
-                .into_iter()
-                .find(|c| c.id == config.id)
-                .ok_or_else(|| IdeError::not_found("plugin configuration no longer available"))?
-                .command
-        } else {
-            binary.to_string_lossy().into_owned()
-        };
-        config.detected = false;
-    }
     let mut sink = project.sink.clone();
+    let mut direct_stop = None;
+    let mut plugin_authorized = false;
     if let Some(plugins) = host.plugin_host() {
-        sink = plugins.run_operation_sink(window, &mut config, sink)?;
+        let (next_sink, matched_op, op_stop) = plugins.run_operation_sink(window, &project.root, &mut config, sink)?;
+        sink = next_sink;
+        if matched_op {
+            plugin_authorized = true;
+            direct_stop = op_stop;
+        }
+    }
+    if !plugin_authorized && let Some(owner) = crate::plugins::plugin_run_config_owner(&config)? {
+        let plugins = host.plugin_host().ok_or_else(|| {
+            IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "plugin host is not available")
+        })?;
+        direct_stop = plugins.authorize_run_config(&project.root, &owner, &mut config)?;
+        plugin_authorized = true;
     }
     if let Some(agent) = agent {
         sink = agent.wrap_sink(sink);
@@ -444,6 +437,8 @@ async fn start_inner(
                     plots: None,
                     capture_junit_reports: false,
                     conda_prefix: None,
+                    direct_stop: None,
+                    plugin_authorized: true,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -475,6 +470,8 @@ async fn start_inner(
                 plots: None,
                 capture_junit_reports: false,
                 conda_prefix: None,
+                direct_stop: None,
+                plugin_authorized,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -508,7 +505,7 @@ async fn start_inner(
             fallback.as_deref(),
             &settings,
         );
-    } else {
+    } else if !plugin_authorized {
         ide_sdk::apply::resolve_run_command(&mut config, root, &settings);
     }
     if config.kind == "go" {
@@ -619,6 +616,8 @@ async fn start_inner(
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
         conda_prefix,
+        direct_stop,
+        plugin_authorized,
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
@@ -1233,6 +1232,39 @@ pub async fn run_container_path(
     .await
 }
 
+/// Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+/// folders the container mounts.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerXdebug {
+    /// A free port on this machine.
+    pub port: u16,
+    /// `(folder in the container, folder here)`, the project's first.
+    pub mounts: Vec<(String, ide_core::IpcPath)>,
+}
+
+/// What debugging PHP in a container of the Docker or Compose run target `target` needs before
+/// the run starts: the debugger listens first, then Xdebug connects to it.
+#[command(trust = trusted)]
+pub async fn run_container_xdebug(host: &Host, window: &str, target: String) -> IdeResult<ContainerXdebug> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let run_target = ide_remote::service::run_target(&settings, &target)?;
+    if !matches!(run_target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
+        return Err(IdeError::invalid(format!("Run target '{}' is not a container", run_target.name)));
+    }
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        let mounts = container::mounts(&data_dir, &root, &run_target)?;
+        Ok(ContainerXdebug {
+            port: container::free_port()?,
+            mounts: mounts.into_iter().map(|(here, there)| (there, here.into())).collect(),
+        })
+    })
+    .await
+}
+
 /// `config` for a container or WSL distribution: without what settings derived from this
 /// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
 /// would replace the values there, and with the project's source roots on `PYTHONPATH`.
@@ -1283,6 +1315,7 @@ ide_command::domain!(
     run_close_stdin,
     run_configs,
     run_container_path,
+    run_container_xdebug,
     run_list,
     run_resize,
     run_save_configs,

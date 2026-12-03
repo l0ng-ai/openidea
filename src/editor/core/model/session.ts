@@ -39,6 +39,11 @@ export interface EditorSession {
   /** Index of the active pane in visual (depth-first) order. */
   activePane: number;
   files: Record<string, FileViewState>;
+  /**
+   * Last caret / scroll of files whose tab is no longer open, applied once when
+   * the file opens again (like IDEA's editor history). Older sessions omit it.
+   */
+  closed?: Record<string, FileViewState>;
 }
 
 const STORAGE_PREFIX = "openidea.editorSession.v1:";
@@ -91,8 +96,19 @@ export function serializeSession(
     l.kind === "pane" ? l.tabs.forEach((t) => t.path && paths.add(t.path)) : l.children.forEach(collect);
   collect(layout);
   const keptFiles: Record<string, FileViewState> = {};
-  for (const p of paths) if (files[p]) keptFiles[p] = files[p]!;
-  return { version: 1, layout, activePane, files: keptFiles };
+  const closedFiles: Record<string, FileViewState> = {};
+  for (const [p, v] of Object.entries(files)) {
+    // An open tab always wins: only files without a saved tab keep their state.
+    if (paths.has(p)) keptFiles[p] = v;
+    else closedFiles[p] = v;
+  }
+  return {
+    version: 1,
+    layout,
+    activePane,
+    files: keptFiles,
+    ...(Object.keys(closedFiles).length ? { closed: closedFiles } : {}),
+  };
 }
 
 /**
@@ -138,23 +154,28 @@ export function parseSession(raw: unknown): EditorSession | null {
   };
   const layout = check(r.layout, 0);
   if (!layout) return null;
-  const files: Record<string, FileViewState> = {};
-  if (r.files && typeof r.files === "object") {
-    for (const [path, v] of Object.entries(r.files)) {
+  const readViews = (record: unknown): Record<string, FileViewState> => {
+    const out: Record<string, FileViewState> = {};
+    if (!record || typeof record !== "object") return out;
+    for (const [path, v] of Object.entries(record)) {
       const f = v as Partial<FileViewState> | null;
       if (f && Number.isInteger(f.anchor) && Number.isInteger(f.head) && f.anchor! >= 0 && f.head! >= 0)
-        files[slashPath(path)] = {
+        out[slashPath(path)] = {
           anchor: f.anchor!,
           head: f.head!,
           ...(Number.isInteger(f.topLine) && f.topLine! >= 0 ? { topLine: f.topLine } : {}),
         };
     }
-  }
+    return out;
+  };
+  const files = readViews(r.files);
+  const closed = readViews(r.closed);
   return {
     version: 1,
     layout,
     activePane: typeof r.activePane === "number" ? Math.max(0, Math.floor(r.activePane)) : 0,
     files,
+    ...(Object.keys(closed).length ? { closed } : {}),
   };
 }
 

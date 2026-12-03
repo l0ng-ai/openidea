@@ -130,13 +130,22 @@ describe("MCP confirmations", () => {
     expect(mocks.respond).toHaveBeenCalledWith(8, false, "Error: cannot open");
   });
   it("starts an agent command in the Run tool window and says whether it started", async () => {
-    const request = { type: "agentRun", name: "_agent_test", command: "npm test", cwd: "/project", env: {} } as const;
+    const target = { kind: "container", id: "a".repeat(64) } as const;
+    const request = {
+      type: "agentRun",
+      name: "_agent_test",
+      command: "npm test",
+      cwd: "/project",
+      env: {},
+      target,
+    } as const;
     await handleMcpRequest(9, request);
     expect(mocks.execute).toHaveBeenCalledWith("run.agentStart", {
       name: "_agent_test",
       command: "npm test",
       cwd: "/project",
       env: {},
+      target,
     });
     expect(mocks.respond).toHaveBeenCalledWith(9, true, null);
     mocks.execute.mockRejectedValueOnce(new Error("The command did not start"));

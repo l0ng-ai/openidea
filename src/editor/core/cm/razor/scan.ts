@@ -260,7 +260,7 @@ class Scanner {
       return end < 0 ? n : end + quotes;
     }
     if (!verbatim && quotes === 2) return j + 2;
-    for (j++; j < n; ) {
+    for (j++; j < n;) {
       const c = s[j];
       if (verbatim) {
         if (c === '"') {
@@ -304,7 +304,7 @@ class Scanner {
     const s = this.s,
       n = this.n;
     let depth = 0;
-    for (let i = start; i < n; ) {
+    for (let i = start; i < n;) {
       const c = s[i];
       if (this.startsString(i)) {
         i = this.skipString(i);
