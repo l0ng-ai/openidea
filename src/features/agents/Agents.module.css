@@ -292,7 +292,7 @@
 .taskSearch {
   flex: none;
   height: var(--h-list-row);
-  margin: 2px var(--tree-inset, 6px) 2px;
+  margin: 2px var(--tree-inset, 12px) 2px;
   border-radius: var(--radius-selection, 5px);
   transition: background var(--dur-fast) var(--ease);
 }

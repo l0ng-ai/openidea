@@ -75,7 +75,12 @@ for (const width of [1400, 700]) {
     // A different editor must not replace the saved failure with a generic task status.
     await openFromTree(page, "README.md");
     await page.getByRole("button", { name: "Agents", exact: true }).click();
-    await page.getByRole("tree", { name: "Agent tasks", exact: true }).getByText(task.title, { exact: true }).click();
+    // At 700px the hover actions squeeze the title to nothing: click the row's icon instead.
+    await page
+      .getByRole("tree", { name: "Agent tasks", exact: true })
+      .getByRole("treeitem")
+      .filter({ hasText: task.title })
+      .click({ position: { x: 30, y: 12 } });
     await expect(error).toContainText(diagnostics);
   });
 }

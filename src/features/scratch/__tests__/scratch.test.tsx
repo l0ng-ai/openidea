@@ -9,6 +9,7 @@ import { getAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { bindingsFor } from "@/platform/keymap";
+import { setLocale } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
 import { notificationServiceImpl } from "@/workbench/notificationStore";
 import { provideNotificationService, useProjectViewRoots, type NotificationService } from "@/workbench/contributions";
@@ -351,6 +352,18 @@ describe("creating scratch files", () => {
       dispose();
     }
     expect(useProjectViewRoots.getState().roots.has("scratches")).toBe(false);
+  });
+  it("names the Scratches root in the UI language and follows a language switch", async () => {
+    const dispose = activate();
+    const label = () => useProjectViewRoots.getState().roots.get("scratches")?.label;
+    try {
+      await vi.waitFor(() => expect(label()).toBe("Scratches"));
+      await setLocale("zh");
+      await vi.waitFor(() => expect(label()).toBe("临时文件"));
+    } finally {
+      await setLocale("en");
+      dispose();
+    }
   });
 });
 
