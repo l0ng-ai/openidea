@@ -3013,6 +3013,34 @@ async fn eslint_configuration_includes_workspace_folder() {
     assert_eq!(other, json!([{ "flag": true, "nested": { "deep": 1 } }]));
 }
 
+/// The server's own section is answered with its own settings block, not with the whole
+/// configuration wrapped again: Intelephense asks `intelephense` and reads `files` and
+/// `environment` off the answer, and the Workspace Configuration editor saves the
+/// settings under the server's name (`{"intelephense": {...}}`) (#7609).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_s_own_section_is_answered_with_its_own_block() {
+    let h = harness_configured("mock", "mk", &[("mock", incremental_caps())], |cfg| {
+        cfg.settings = Some(json!({ "mock": { "files": { "maxSize": 5000000, "exclude": ["**/var/**"] } } }));
+    });
+    h.open("a.mk", "x");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let state = h.launcher.state("mock");
+    let items = json!({ "items": [{ "section": "mock" }, { "section": "mock.files" }, { "section": "" }] });
+    let answer: Value = state.peer().request("workspace/configuration", items, None).await.unwrap();
+    assert_eq!(answer[0], json!({ "files": { "maxSize": 5000000, "exclude": ["**/var/**"] } }));
+    // A dotted sub-section is looked up inside the wrapped block.
+    assert_eq!(answer[1], json!({ "maxSize": 5000000, "exclude": ["**/var/**"] }));
+    // An empty section still names the whole configuration (merged with the defaults).
+    assert_eq!(
+        answer[2],
+        json!({
+            "flag": true,
+            "mock": { "files": { "maxSize": 5000000, "exclude": ["**/var/**"] } },
+            "nested": { "deep": 1 },
+        })
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_changes_reach_servers_without_restarts() {
     let h = harness(&[("mock", incremental_caps()), ("extra", incremental_caps())]);
