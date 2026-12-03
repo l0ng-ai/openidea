@@ -58,7 +58,17 @@ const meta = (patch: Partial<DocMeta> = {}): DocMeta => ({
 const openPicker = (m: DocMeta) => {
   useDocMeta.setState({ [m.path]: m });
   useEditorStatus.setState({
-    status: { path: m.path, doc: m.doc, line: 0, col: 0, offset: 0, selectedChars: 0, selectedLines: 0, carets: 1 },
+    status: {
+      path: m.path,
+      doc: m.doc,
+      line: 0,
+      col: 0,
+      offset: 0,
+      selectedChars: 0,
+      selectedLines: 0,
+      carets: 1,
+      highlightingLevel: "inspections",
+    },
   });
   const view = render(<EncodingStatus />);
   fireEvent.click(screen.getByRole("button", { name: "UTF-8" }));

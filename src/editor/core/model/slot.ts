@@ -34,6 +34,9 @@ import {
 import { showContextMenu } from "@/ui";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
 import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/highlightingLevel";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
@@ -198,6 +201,19 @@ export class EditorSlot {
     return this.view ?? this.kept;
   }
 
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
+  }
+
   get state(): EditorState {
     return this.live?.state ?? this.stored;
   }
@@ -349,6 +365,7 @@ export class EditorSlot {
     else view.update(trs);
     let selection = false;
     let reindented = false;
+    let highlighted = false;
     let navigatedFrom: { line: number; col: number } | undefined;
     for (const tr of trs) {
       if (!navigatedFrom && tr.selection && isNavigation(tr)) {
@@ -369,9 +386,11 @@ export class EditorSlot {
       }
       if (rewritesIndents(tr)) reindented = true;
       if (tr.selection || tr.docChanged) selection = true;
+      if (tr.effects.some((e) => e.is(setHighlightingLevel))) highlighted = true;
     }
     if (reindented) this.model.redetectIndent();
     if (selection) this.host.onSelection(this, navigatedFrom);
+    else if (highlighted) this.host.onSelection(this);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */

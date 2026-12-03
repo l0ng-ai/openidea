@@ -5,6 +5,7 @@
  */
 import { writeClipboardText } from "@/platform/clipboard";
 import { pasteEditorClipboard } from "./cm/clipboard";
+import { highlightingLevelOf, type HighlightingLevel } from "./cm/highlightingLevel";
 import { saveOnBlur } from "./saveOnBlur";
 import type { ReactNode } from "react";
 import { EditorSelection } from "@codemirror/state";
@@ -189,6 +190,8 @@ export interface EditorStatus {
   selectedChars: number;
   selectedLines: number;
   carets: number;
+  /** The per-editor highlighting level (IDEA's Highlighting Level widget). */
+  highlightingLevel: HighlightingLevel;
 }
 
 export const useEditorStatus = create<{ status: EditorStatus | null }>(() => ({ status: null }));
@@ -2843,7 +2846,8 @@ function sameStatus(a: EditorStatus, b: EditorStatus): boolean {
     a.col === b.col &&
     a.selectedChars === b.selectedChars &&
     a.selectedLines === b.selectedLines &&
-    a.carets === b.carets
+    a.carets === b.carets &&
+    a.highlightingLevel === b.highlightingLevel
   );
 }
 
@@ -2867,6 +2871,7 @@ export function computeStatus(slot: EditorSlot): EditorStatus {
     selectedChars: chars,
     selectedLines: lines,
     carets: state.selection.ranges.length,
+    highlightingLevel: highlightingLevelOf(state),
   };
   return status;
 }

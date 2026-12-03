@@ -159,6 +159,8 @@ import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/highlightingLevel";
+import { showContextMenu } from "@/ui";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -994,6 +996,28 @@ export function registerEditorActions(): () => void {
     localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
     localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
     localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
+    {
+      id: "editor.highlightingLevel",
+      title: "Highlighting Level",
+      description:
+        "Choose what the active editor highlights: All Problems, Syntax (colouring without diagnostics) or None. Per editor, not saved.",
+      category: "View",
+      keywords: ["inspections", "syntax", "none", "plain text", "errors", "highlighting level"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      run: () => {
+        const slot = activeSlot();
+        if (!slot) return;
+        const current = slot.highlightingLevel();
+        showContextMenu("center", [
+          ...HIGHLIGHTING_LEVEL_ITEMS.map((item) => ({
+            label: item.label,
+            checked: item.id === current,
+            run: () => slot.setHighlightingLevel(item.id),
+          })),
+        ]);
+      },
+    },
     {
       id: "editor.toggleBreadcrumbs",
       title: "Show Breadcrumbs",

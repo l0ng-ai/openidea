@@ -31,6 +31,7 @@ import {
   untitledTitle,
 } from "@/platform/virtualDocs";
 import { editorController, isTextInput, useEditorStatus, useGotoLine, useTabs } from "../controller";
+import { HIGHLIGHTING_LEVEL_ITEMS, highlightingLevelLabel } from "../cm/highlightingLevel";
 import { useBreadcrumbOverrides } from "../breadcrumbs";
 import { setLineSeparators } from "../fileAttributes";
 import { languageInfo } from "../cm/languages";
@@ -508,6 +509,43 @@ export function LineEndingStatus() {
 }
 
 const ENCODINGS = ENCODING_CHOICES.map(([value, label]) => ({ value, label, verbatim: true }));
+
+/** IDEA's Highlighting Level widget: the active editor's level, the chooser behind it. */
+export function HighlightingLevelStatus() {
+  const status = useEditorStatus((s) => s.status);
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLButtonElement>(null);
+  const level = status?.highlightingLevel ?? "inspections";
+  return (
+    <>
+      <BarButton
+        ref={ref}
+        tooltip="Highlighting Level"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {highlightingLevelLabel(level)}
+      </BarButton>
+      <Menu
+        open={open}
+        onClose={() => setOpen(false)}
+        anchor={ref}
+        placement="top-end"
+        title="Highlighting Level"
+        items={HIGHLIGHTING_LEVEL_ITEMS.map(({ id, label }) => ({
+          id,
+          label,
+          checked: id === level ? true : undefined,
+          run: () => {
+            const slot = editorController().activeSlot;
+            if (slot) slot.setHighlightingLevel(id);
+          },
+        }))}
+      />
+    </>
+  );
+}
 
 export function EncodingStatus() {
   const meta = useActiveMeta();

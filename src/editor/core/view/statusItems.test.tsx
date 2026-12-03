@@ -49,6 +49,7 @@ const caret = (line: number, col: number): EditorStatus => ({
   selectedChars: 0,
   selectedLines: 0,
   carets: 1,
+  highlightingLevel: "inspections",
 });
 
 describe("caret-driven status widgets", () => {
