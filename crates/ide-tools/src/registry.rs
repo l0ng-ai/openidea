@@ -1451,6 +1451,18 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/razzmatazz/csharp-language-server",
         needs: &[],
     },
+    // Reformat Code for C# in projects that use it; a local `dotnet` tool wins over this one.
+    ToolSpec {
+        name: "csharpier",
+        display: "CSharpier",
+        kind: Formatter,
+        commands: &["csharpier"],
+        method: Method::DotnetTool { package: "csharpier", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: V,
+        homepage: "https://csharpier.com",
+        needs: &[],
+    },
     ToolSpec {
         name: "fsautocomplete",
         display: "FsAutoComplete (F#)",
@@ -1469,7 +1481,7 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 /// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift")];
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

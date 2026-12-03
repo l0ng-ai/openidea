@@ -403,6 +403,10 @@ pub struct SymbolTag {
     /// Enclosing symbol, e.g. class name for a method.
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (a function body, a class
+    /// body) rather than only announcing the name (`int f(void);` in C/C++).
+    #[serde(default)]
+    pub definition: bool,
     /// Bare base names written in a class definition (`class X(A, B)`); empty for
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]

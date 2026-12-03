@@ -2,7 +2,7 @@
 
 use crate::{
     RunConfig,
-    dotnet::{parse_project, profiles, solution_projects},
+    dotnet::{is_project_file, parse_project, profiles, solution_projects},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -32,10 +32,11 @@ pub(crate) fn detect(root: &Path, out: &mut Vec<RunConfig>) {
                     dirs.push(path);
                 }
             } else if entry.file_type().is_ok_and(|t| t.is_file()) {
+                if is_project_file(&path) {
+                    projects.insert(path);
+                    continue;
+                }
                 match path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
-                    "csproj" => {
-                        projects.insert(path);
-                    }
                     "sln" | "slnx" => {
                         if let Ok(src) = fs::read_to_string(&path) {
                             for project in solution_projects(
