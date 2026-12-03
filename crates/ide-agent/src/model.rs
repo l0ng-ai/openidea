@@ -1058,6 +1058,14 @@ pub struct McpServer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub plugin_name: Option<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 /// Payload for creating or updating a user or workspace MCP server.
@@ -1084,6 +1092,14 @@ pub struct McpServerInput {
     /// Agent provider ids this server is enabled for; empty means enabled for all agents.
     #[serde(default)]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL when installed from an MCP registry.
+    #[serde(default)]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -1673,6 +1689,12 @@ pub struct AgentMarketplaceCandidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub marketplace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
     /// Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path).
     pub source_spec: String,
     pub subpath: String,
@@ -1761,6 +1783,12 @@ pub struct AgentPluginPreview {
     #[specta(optional)]
     pub version: Option<String>,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub icon_dark_url: Option<String>,
     pub formats: Vec<AgentPluginFormat>,
     pub capabilities: AgentPluginCapabilities,
     pub files: Vec<crate::skill_installer::RemoteSkillFile>,

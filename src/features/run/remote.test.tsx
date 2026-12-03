@@ -6,6 +6,7 @@ const ipc = vi.hoisted(() => ({
   runStop: vi.fn(() => Promise.resolve({ status: "ok" as const, data: null })),
   runSaveConfigs: vi.fn((_configs: unknown) => Promise.resolve({ status: "ok" as const, data: null })),
   runConfigs: vi.fn(() => Promise.resolve({ status: "ok" as const, data: [] as unknown[] })),
+  runContainerXdebug: vi.fn(),
   sshTrustHost: vi.fn((_id: string) => Promise.resolve({ status: "ok" as const, data: null })),
   sshSetSecret: vi.fn((_id: string, _secret: string | null, _save: boolean) => Promise.resolve()),
 }));
@@ -46,10 +47,12 @@ import { DEFAULT_RUN_TARGET, type RunTargetValid } from "@/platform/remoteSettin
 import {
   provideNotificationService,
   provideToolWindowService,
+  useDebugRunSessions,
   type RunConfigTypeContribution,
   type ToolWindowService,
 } from "@/workbench/contributions";
 import { ConfigForm } from "./ConfigForm";
+import { confirmRerun } from "./dialogs";
 import { duplicateConfig, upsertConfig, userConfigs } from "./configs";
 import { activate } from "./index";
 import {
@@ -523,6 +526,81 @@ describe("remote debugging", () => {
       }
     });
 
+    it("debugs PHP with the debugger listening before the run starts, and stops it with the run", async () => {
+      const php = cfg("app", {
+        target: "py",
+        kind: "php",
+        command: "php",
+        args: ["artisan"],
+        debugAdapter: "php-debug",
+      });
+      useRun.setState({ configs: [php], loaded: true });
+      ipc.runContainerXdebug.mockResolvedValueOnce({
+        status: "ok",
+        data: { port: 41777, mounts: [["/workspaces/proj", "/p"]] },
+      });
+      ipc.runStart.mockResolvedValueOnce(ok);
+      let started: number | null | undefined;
+      attach.mockImplementationOnce(async (arg: { startProcess: () => Promise<number | null> }) => {
+        expect(ipc.runStart, "nothing runs until the debugger listens").not.toHaveBeenCalled();
+        // The listening debugger is this run's own, not another instance to stop first.
+        useDebugRunSessions.setState({
+          serviceSessions: [{ id: 1, config: php, processId: null, status: "running", stop: vi.fn() }] as never,
+        });
+        started = await arg.startProcess();
+      });
+      await executeAction("run.debugConfig", php.id);
+      expect(startConfig).not.toHaveBeenCalled();
+      expect(ipc.runContainerXdebug).toHaveBeenCalledWith("py");
+      expect(attach).toHaveBeenCalledWith(
+        expect.objectContaining({ adapter: "php-debug", port: 41777, mounts: [["/workspaces/proj", "/p"]] }),
+      );
+      expect(ipc.runStart).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "app", params: { targetDebug: "true", targetDebugPort: "41777" } }),
+        expect.anything(),
+        expect.any(Number),
+      );
+      expect(started).toBe(3);
+      expect(confirmRerun).not.toHaveBeenCalled();
+
+      const stop = vi.fn();
+      const other = vi.fn();
+      useDebugRunSessions.setState({
+        serviceSessions: [
+          { id: 1, config: php, processId: 3, status: "running", stop },
+          { id: 2, config: php, processId: 4, status: "running", stop: other },
+        ] as never,
+      });
+      onRunExited(3, 0);
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith({ stopProcess: false }));
+      expect(other).not.toHaveBeenCalled();
+      useDebugRunSessions.setState({ serviceSessions: [] });
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("says why PHP debugging could not start, without running anything", async () => {
+      const php = cfg("app", { target: "py", kind: "php", command: "php", debugAdapter: "php-debug" });
+      useRun.setState({ configs: [php], loaded: true });
+      ipc.runContainerXdebug.mockResolvedValueOnce(fail("no service app", "invalid"));
+      await executeAction("run.debugConfig", php.id);
+      expect(attach).not.toHaveBeenCalled();
+      expect(ipc.runStart).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Cannot start container debugging", body: "no service app", level: "error" }),
+      );
+    });
+
+    it("keeps PHP blocked on an SSH host: Xdebug could not connect back", async () => {
+      const php = cfg("app", { target: "box", kind: "php", command: "php", debugAdapter: "php-debug" });
+      useRun.setState({ configs: [php], loaded: true });
+      await executeAction("run.debugConfig", php.id);
+      expect(ipc.runContainerXdebug).not.toHaveBeenCalled();
+      expect(ipc.runStart).not.toHaveBeenCalled();
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Only Python and Node.js can be debugged on SSH run targets" }),
+      );
+    });
+
     it("keeps npm scripts blocked", async () => {
       const npm = cfg("app", {
         target: "py",
@@ -535,7 +613,7 @@ describe("remote debugging", () => {
       await executeAction("run.debugConfig", npm.id);
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Only Python and Node.js can be debugged in containers" }),
+        expect.objectContaining({ title: "Only Python, Node.js and PHP can be debugged in containers" }),
       );
     });
 
@@ -545,7 +623,10 @@ describe("remote debugging", () => {
       await executeAction("run.debugConfig", go.id);
       expect(ipc.runStart).not.toHaveBeenCalled();
       expect(notify).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "Only Python and Node.js can be debugged in containers", level: "warning" }),
+        expect.objectContaining({
+          title: "Only Python, Node.js and PHP can be debugged in containers",
+          level: "warning",
+        }),
       );
     });
   });
@@ -556,6 +637,18 @@ describe("remote debugging", () => {
     expect(remoteDebugBlocked(local)).toBe(false);
     await executeAction("run.debugConfig", local.id);
     expect(startConfig).toHaveBeenCalledWith(local);
+  });
+
+  it("reruns the configuration as saved now, edited since the session started (#7750)", async () => {
+    const started = cfg("app", { debugAdapter: "debugpy" });
+    const edited = { ...started, args: ["main.py", "--verbose"] };
+    useRun.setState({ configs: [edited], loaded: true });
+    await executeAction("run.debugConfig", { config: started, saved: true });
+    expect(startConfig).toHaveBeenCalledWith(edited);
+    // One that was deleted since still reruns as it started.
+    useRun.setState({ configs: [], loaded: true });
+    await executeAction("run.debugConfig", { config: started, saved: true });
+    expect(startConfig).toHaveBeenLastCalledWith(started);
   });
 });
 

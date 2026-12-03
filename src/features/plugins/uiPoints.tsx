@@ -102,7 +102,8 @@ interface MenuDecl {
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
-    | "openIn";
+    | "openIn"
+    | "runConsole.toolbar";
   view?: string | null;
   command: string;
   when?: string | null;
@@ -298,7 +299,12 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
   }
-  if (decl.menu === "commit.message" || decl.menu === "editor.title" || decl.menu === "mainToolbar") {
+  if (
+    decl.menu === "commit.message" ||
+    decl.menu === "editor.title" ||
+    decl.menu === "mainToolbar" ||
+    decl.menu === "runConsole.toolbar"
+  ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {

@@ -179,12 +179,18 @@ describe("scriptPackageManager", () => {
     expect(scriptPackageManager(null, ["bun.lock", "yarn.lock"])).toBe("yarn");
     expect(scriptPackageManager(null, [])).toBe("npm");
   });
+
+  it("prefers an explicit configured package manager over declarations and lockfiles", () => {
+    expect(scriptPackageManager({ packageManager: "pnpm@9" }, ["yarn.lock"], "npm")).toBe("npm");
+    expect(scriptPackageManager({ packageManager: "pnpm@9" }, ["yarn.lock"], "")).toBe("pnpm");
+    expect(scriptPackageManager({ packageManager: "pnpm@9" }, ["yarn.lock"], "unknown")).toBe("pnpm");
+  });
 });
 
 describe("scriptMenuItems", () => {
   beforeEach(() => {
     vi.spyOn(store, "loadConfigs").mockResolvedValue();
-    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ project: { root: "/project" } as never, settings: null });
     store.useRun.setState({ configs: [] });
     vi.spyOn(commands, "fsReadDir").mockResolvedValue({
       status: "ok",
@@ -194,7 +200,7 @@ describe("scriptMenuItems", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
-    useProject.setState({ project: null });
+    useProject.setState({ project: null, settings: null });
     store.useRun.setState({ configs: [] });
   });
 
@@ -202,6 +208,12 @@ describe("scriptMenuItems", () => {
     const items = await scriptMenuItems({ name: "new", line: 0 }, "/project/package.json", "{}");
     expect(items).toMatchObject([{ label: "Run 'pnpm run new'" }, { label: "Debug 'pnpm run new'" }]);
     expect(commands.fsReadDir).toHaveBeenCalledWith("/project/");
+  });
+
+  it("uses the configured Node.js package manager for an undetected script", async () => {
+    useProject.setState({ settings: { languages: { node: { packageManager: "npm" } } } as never });
+    const items = await scriptMenuItems({ name: "new", line: 0 }, "/project/package.json", "{}");
+    expect(items).toMatchObject([{ label: "Run 'npm run new'" }, { label: "Debug 'npm run new'" }]);
   });
 
   it("inherits the backend's workspace manager from a sibling script", async () => {

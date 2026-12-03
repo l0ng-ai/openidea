@@ -262,6 +262,7 @@ describe("SeController", () => {
           path: "/p/A.kt",
           relPath: "A.kt",
           range: { start: { line: 1, col: 0 }, end: { line: 1, col: 5 } },
+          definition: true,
           score: 1,
           indices: [0],
         },

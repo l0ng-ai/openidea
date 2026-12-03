@@ -447,6 +447,8 @@ pub enum LspRefreshKind {
     Inheritance,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
+    /// Spring bean markers of open documents may have changed.
+    SpringBeanMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

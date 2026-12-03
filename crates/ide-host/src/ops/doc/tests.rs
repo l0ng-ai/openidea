@@ -126,6 +126,10 @@ async fn save_as_copies_the_current_buffer_and_leaves_the_source_on_disk() {
     .unwrap();
     let target = f.outside.with_extension("copy.txt");
     std::fs::write(&target, "old\n").unwrap();
+    let error = doc_copy_as(&f.host, "main", original.id, target.clone()).await.unwrap_err();
+    assert_eq!(error.kind, ide_core::error::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "old\n");
+    std::fs::remove_file(&target).unwrap();
 
     assert!(doc_copy_as(&f.host, "main", original.id, target.clone()).await.unwrap());
 

@@ -560,14 +560,13 @@ test("creates, validates cron, runs, inspects provenance, exports/imports .autom
   await importDialog.getByRole("button", { name: "Import Disabled" }).click();
 
   await expect(editor).toContainText("Imported Security Audit");
-  await expect(editor.locator('[data-testid^="automation-row-"]').first()).toContainText("Paused");
+  const importedRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Imported Security Audit" });
+  await expect(importedRow).toContainText("Paused");
+  // Active schedule sorts ahead of paused imported schedule
+  await expect(editor.locator('[data-testid^="automation-row-"]').first()).toContainText("Morning PR & CI Triage");
 
   // Delete Imported Security Audit via More Actions › Delete… confirmation dialog
-  await editor
-    .locator('[data-testid^="automation-row-"]')
-    .first()
-    .getByRole("button", { name: "More Actions" })
-    .click();
+  await importedRow.getByRole("button", { name: "More Actions" }).click();
   await page.getByRole("menuitem", { name: "Delete…" }).click();
   await page.getByRole("dialog", { name: "Delete Automation" }).getByRole("button", { name: "Delete" }).click();
   await expect(editor).not.toContainText("Imported Security Audit");
@@ -891,7 +890,7 @@ test("supports Weekly day picker, Local Autonomous warning, ChatOnly workspace, 
   await page.getByRole("menuitem", { name: "Duplicate" }).click();
   await expect(editor).toContainText("Weekly Release Notes (Copy)");
 
-  const copyRow = editor.locator('[data-testid^="automation-row-"]').first();
+  const copyRow = editor.locator('[data-testid^="automation-row-"]', { hasText: "Weekly Release Notes (Copy)" });
   await copyRow.getByRole("button", { name: "Resume Schedule" }).click();
   await expect(page.getByTestId("scheduler-host-pill")).toContainText("2 active schedules");
   await copyRow.getByRole("button", { name: "Pause Schedule" }).click();
