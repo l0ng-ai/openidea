@@ -5,7 +5,14 @@ import type { RunConfig } from "@/platform/ipc";
 import { resetRuns, useRun } from "@/features/run/store";
 import { EditConfigsOverlay } from "@/features/run/EditConfigsDialog";
 import { typeForConfig } from "@/features/run/types";
-import { useRunConfigTypes } from "@/workbench/contributions";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import {
+  registerMenuSlotItem,
+  useRunConfigTypes,
+  parsePluginJavaDebug,
+  parsePluginLogFiles,
+} from "@/workbench/contributions";
+import { registerActions } from "@/platform/actions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
 import { usePlugins } from "../store";
 import { FRAME_TAG, frameDocument } from "../views/frame";
@@ -243,6 +250,8 @@ describe("plugin runConfigTypes integration", () => {
     callFrame(2, "runConfig.setHeight", { height: 520 });
     await waitFor(() => expect(frame.parentElement?.style.height).toBe("520px"));
 
+    // Errors block saving once the form changed the configuration (#7708).
+    callFrame(30, "runConfig.patch", { patch: { params: { httpPort: "8081" } } });
     callFrame(3, "runConfig.setErrors", { errors: { httpPort: "Port already in use" } });
     await waitFor(() => {
       expect(screen.getByText("Fix the highlighted fields")).toBeInTheDocument();
@@ -304,6 +313,105 @@ describe("plugin runConfigTypes integration", () => {
     expect(screen.queryByLabelText("Environment variables")).toBeNull();
     expect(screen.queryByLabelText("Run on")).toBeNull();
 
+    dispose();
+  });
+
+  it("supports API 1.21 mode, loopback javaDebug, logFiles, ownsBeforeLaunch, and runConsole.toolbar", async () => {
+    // applyRunConfigPatch validates loopback javaDebug & logFiles.
+    const base = baseConfig();
+    expect(() => applyRunConfigPatch(base, { javaDebug: { host: "example.com", port: 8000 } }, true)).toThrow(
+      /loopback/,
+    );
+    const patched = applyRunConfigPatch(
+      base,
+      {
+        javaDebug: { host: "127.0.0.1", port: 5005, timeoutMs: 5000 },
+        logFiles: [{ id: "catalina", title: "Catalina Log", path: "logs/catalina.out" }],
+      },
+      true,
+    );
+    expect(parsePluginJavaDebug(patched)).toEqual({ host: "127.0.0.1", port: 5005, timeoutMs: 5000 });
+    expect(parsePluginLogFiles(patched)).toEqual([
+      { id: "catalina", title: "Catalina Log", path: "logs/catalina.out" },
+    ]);
+
+    // prepareCommand receives mode: "debug".
+    const runCommand = vi.fn(async (_pluginId: string, _command: string, _arg: string | null) =>
+      JSON.stringify({ javaDebug: { host: "localhost", port: 8787 } }),
+    );
+    setPluginsBackend({
+      ...createMemoryPluginsBackend([]),
+      webPageUrl: async () => "about:blank",
+      runCommand,
+    });
+    usePlugins.setState({
+      plugins: [{ id: "acme.tomcat", hasCode: true, capabilities: [] } as unknown as PluginInfo],
+    });
+    const dispose = projectRunConfigType("acme.tomcat", {
+      id: "tomcat-pro",
+      label: "SmartTomcat Pro",
+      web: "web/form.html",
+      ownsBeforeLaunch: true,
+      prepareCommand: "prepare",
+    });
+    const kind = pluginRunConfigKind("acme.tomcat", "tomcat-pro");
+    const prepared = await useRunConfigTypes.getState().types.get(kind)!.prepareLaunch!(
+      baseConfig({ kind, beforeLaunch: [] }),
+      { mode: "debug" },
+    );
+    const sentSnap = JSON.parse(runCommand.mock.calls[0]![2] as string) as { mode?: string };
+    expect(sentSnap.mode).toBe("debug");
+    expect(parsePluginJavaDebug(prepared)).toEqual({ host: "localhost", port: 8787 });
+    expect(prepared.params?.__pluginDebug).toBe("1");
+
+    // ownsBeforeLaunch hides the built-in Before launch editor.
+    const cfg = baseConfig({ id: "user:pro", kind, command: "java", beforeLaunch: [{ kind: "build" } as never] });
+    useRun.setState({ configs: [cfg], editorOpen: true, editTarget: cfg.id });
+    render(<EditConfigsOverlay />);
+    await waitFor(() => expect(document.querySelector("iframe")).not.toBeNull());
+    expect(screen.queryByText("Before launch")).toBeNull();
+
+    // runConsole.toolbar ContributedToolbar filters by whenContext and uses defaultArg.
+    const ran: unknown[] = [];
+    const offAction = registerActions([
+      {
+        id: "plugin.acme.tomcat.redeploy",
+        title: "Redeploy",
+        icon: "rerun",
+        run: ({ arg }) => {
+          ran.push(arg);
+        },
+      },
+    ]);
+    const offSlot = registerMenuSlotItem("runConsole.toolbar", {
+      action: "plugin.acme.tomcat.redeploy",
+      label: "Redeploy",
+      icon: "rerun",
+      when: `runConfigKind == "${kind}" && runActive`,
+    });
+    const payload = JSON.stringify({ id: "42", configId: cfg.id, kind, running: true, debug: false });
+    const { rerender } = render(
+      <ContributedToolbar
+        slot="runConsole.toolbar"
+        whenContext={{ runConfigKind: kind, runConfigId: cfg.id, runActive: true, runDebug: false }}
+        defaultArg={payload}
+      />,
+    );
+    const btn = screen.getByRole("button", { name: "Redeploy" });
+    fireEvent.click(btn);
+    expect(ran).toEqual([payload]);
+
+    rerender(
+      <ContributedToolbar
+        slot="runConsole.toolbar"
+        whenContext={{ runConfigKind: "other", runConfigId: cfg.id, runActive: true, runDebug: false }}
+        defaultArg={payload}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Redeploy" })).toBeNull();
+
+    offSlot();
+    offAction();
     dispose();
   });
 });

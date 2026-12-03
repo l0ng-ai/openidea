@@ -143,8 +143,7 @@ pub fn single_file_target(root: &Path, model: &BuildModel, file: &Path) -> IdeRe
     let module = subdir(root, &project.dir);
     let top = maven_reactor(m, &project.dir)
         .ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let pl = maven::module_selector(root, top, project).unwrap_or_default();
     // Test sources see the test classpath and compile into test classes.
     let test = is_test_source(&rel);
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
@@ -164,8 +163,7 @@ fn module_target(root: &Path, model: &BuildModel, module: &Path, test: bool) -> 
         .ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
     let top = maven_reactor(m, &project.dir)
         .ok_or_else(|| IdeError::not_found("no linked Maven reactor found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    let pl = maven::module_selector(root, top, project).unwrap_or_default();
     let out_dir = module.join("target").join(if test { "test-classes" } else { "classes" });
     Ok(SingleFileTarget { module, test, out_dir, top: top.clone(), pl, java_version: project.java_version })
 }

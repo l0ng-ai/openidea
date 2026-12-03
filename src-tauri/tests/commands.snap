@@ -124,6 +124,7 @@ app_update_status                            always             desktop      bin
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
+build_dotnet_format                          trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
@@ -366,6 +367,7 @@ fs_read_text                                 always             project_host bin
 fs_read_texts                                always             project_host bindings async
 fs_rename                                    always             project_host bindings async
 fs_resolve_reference                         always             project_host bindings async
+fs_same_file                                 always             project_host bindings async
 fs_scratches_dir                             always             project_host bindings sync
 fs_set_writable                              always             project_host bindings async
 fs_synchronize_directories                   always             project_host bindings async
@@ -493,6 +495,7 @@ lsp_snapshot_completion                      trusted            project_host bin
 lsp_snapshot_diagnostics                     trusted            project_host bindings async
 lsp_source_action_text                       trusted            project_host bindings async
 lsp_source_definition                        trusted            project_host bindings async
+lsp_spring_bean_markers                      trusted            project_host bindings async
 lsp_stop                                     trusted            project_host bindings async
 lsp_switch_source_header                     trusted            project_host bindings async
 lsp_type_hierarchy                           trusted            project_host bindings async
@@ -601,6 +604,7 @@ plugin_run_anything_run                      trusted            project_host bin
 plugin_run_anything_suggest                  trusted            project_host bindings async
 plugin_run_command                           trusted            project_host bindings async
 plugin_run_configuration_complete            trusted            project_host bindings async
+plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
 plugin_secrets                               trusted            desktop      bindings async
@@ -659,6 +663,7 @@ refactor_can_undo_file_move                  always             project_host bin
 refactor_file_move_edits                     always             project_host bindings async
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
+refactor_python_mention_edits                always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_connect                               always             desktop      bindings async

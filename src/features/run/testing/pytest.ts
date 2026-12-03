@@ -1,21 +1,36 @@
 /** pytest: verbose lines, `-rA` / short summary lines, progress dots and failure sections. */
-import { parseDuration, type TestEvent, type TestOutputParser, type TestStatus } from "./types";
+import { parseDuration, type TestEvent, type TestLocation, type TestOutputParser, type TestStatus } from "./types";
 
 type Outcome = "PASSED" | "FAILED" | "ERROR" | "SKIPPED" | "XFAIL" | "XPASS";
 
 const OUTCOME = String.raw`(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)`;
-// `tests/test_x.py::TestC::test_y[1] PASSED   [ 50%]`
-const VERBOSE_RE = new RegExp(String.raw`^(\S+\.py::.+?)\s+${OUTCOME}(?:\s|$)`);
-// `[gw0] PASSED tests/test_x.py::test_add` (xdist) and short summary `FAILED tests/test_x.py::test_sub - msg`
-const PREFIX_RE = new RegExp(
-  String.raw`^(?:\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?)?${OUTCOME}\s+(\S+\.py::.+?)(?:\s+-\s+.*)?$`,
-);
+/** `-vv` adds the file an inherited test is declared in. */
+const INHERITED = String.raw`(?: <- \S+\.py)?`;
+// `tests/test_x.py::TestC::test_y[1] PASSED   [ 50%]`; a case's `[id]` may hold spaces and outcome words.
+const VERBOSE_RE = new RegExp(String.raw`^(\S+\.py::(?:[^[]+?|[^[]+\[.*?\]))${INHERITED}\s+${OUTCOME}(?:\s|$)`);
+// `[gw0] [ 50%] PASSED tests/test_x.py::test_add` (xdist)
+const XDIST_RE = new RegExp(String.raw`^\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?${OUTCOME}\s+(\S+\.py::.+?)${INHERITED}\s*$`);
+// Short summary: `FAILED tests/test_x.py::test_sub - msg`
+const SHORT_SUMMARY_RE = new RegExp(String.raw`^${OUTCOME}\s+(\S+\.py::.+?)\s*$`);
+// Short summary of a file that can't be collected: `ERROR tests/test_x.py - msg`
+const COLLECT_ERROR_RE = /^ERROR (\S+\.py)(?: - .*)?$/;
 // `tests/test_x.py .F.s                                   [100%]`
 const PROGRESS_RE = /^(\S+\.py) ([.FEsxX]+)\s*(?:\[\s*\d+%\])?$/;
-const SECTION_RE = /^_{3,} (.+?) _{3,}$/;
+const SECTION_RE = /^(_+) (.+) (_+)$/;
 const LOCATION_RE = /^(\S+\.py):(\d+): /;
 const SUMMARY_RE = /^=+ (.*\b(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|no tests ran)\b.*?) =+$/;
-const BANNER_RE = /^=+ .* =+$/;
+const BANNER_RE = /^=+ (.*) =+$/;
+
+/** The banner over the sections of the tests with an outcome. */
+const BANNERS = new Map<string, Outcome>([
+  ["ERRORS", "ERROR"],
+  ["FAILURES", "FAILED"],
+  ["PASSES", "PASSED"],
+  ["XFAILURES", "XFAIL"],
+  ["XPASSES", "XPASS"],
+]);
+
+const isFailure = (outcome: Outcome) => outcome === "FAILED" || outcome === "ERROR";
 
 function status(outcome: Outcome): Exclude<TestStatus, "running"> {
   switch (outcome) {
@@ -70,62 +85,67 @@ function declarations(path: string[], status: TestStatus): TestEvent[] {
 }
 
 export function pytestParser(): TestOutputParser {
-  /** Node ids reported so far, used to resolve failure section titles. */
-  const known: string[][] = [];
-  let failure: string[] | null = null;
-  let locationFound = false;
-  /**
-   * Failure sections seen before the test's node id (non-verbose runs print
-   * names only in the short summary at the end): buffered until resolved.
-   */
-  let pending: { parts: string[]; events: TestEvent[] } | null = null;
-  const unresolved: Array<{ parts: string[]; events: TestEvent[] }> = [];
+  /** Tests in the order pytest reported them: as they ran, and in the short summary. */
+  let live = new ReportedTests();
+  let summary = new ReportedTests();
+  /** The outcome whose sections the last banner opened. */
+  let banner: Outcome | null = null;
+  let section: Section | null = null;
+  let shortSummary = false;
+  /** Sections wait for the end of the run: without `-v`, ids come after them, in the short summary. */
+  let sections: Section[] = [];
+  const titles = new Set<string>();
 
-  const endsWith = (path: string[], parts: string[]) => {
-    const tail = path.slice(path.length - parts.length);
-    return tail.length === parts.length && tail.every((p, i) => p === parts[i]);
+  const add = (to: ReportedTests, outcome: Outcome, path: string[]): TestEvent[] => {
+    to.add(outcome, path);
+    const result = status(outcome);
+    return [{ type: "result", path, status: result }, ...declarations(path, result)];
   };
 
-  /** Records a node id; returns buffered failure events that now belong to it. */
-  const remember = (path: string[]): TestEvent[] => {
-    if (!known.some((k) => k.join("::") === path.join("::"))) known.push(path);
-    const out: TestEvent[] = [];
-    for (let i = unresolved.length - 1; i >= 0; i--) {
-      const u = unresolved[i]!;
-      if (!endsWith(path, u.parts)) continue;
-      unresolved.splice(i, 1);
-      for (const e of u.events) if (e.type === "output" || e.type === "location") out.push({ ...e, path });
+  /** The id in `id - message`: the message, and a case's `[id]`, may hold ` - ` too. */
+  const summaryId = (text: string) => {
+    const ends = [...text.matchAll(/ - |$/g)].map((m) => text.slice(0, m.index)).reverse();
+    return (
+      ends.find((id) => live.ids.has(id)) ??
+      ends.find((id) => id.includes("[") && titles.has(titleOf(split(id)))) ??
+      ends.reverse().find((id) => !id.includes("[", id.indexOf("::")) || id.endsWith("]")) ??
+      text
+    );
+  };
+
+  /** Gives each section to a reported test of its outcome and title. */
+  const resolve = (): TestEvent[] => {
+    const events: TestEvent[] = [];
+    const unresolved: Section[] = [];
+    for (const group of groupBy(sections, (s) => `${s.outcome} ${s.title}`)) {
+      const { outcome, title, collecting } = group[0]!;
+      const reported = summary.outcomes.has(outcome) ? summary : live;
+      const candidates = collecting
+        ? summary.titled(outcome, "").filter((p) => isCollected(p, title))
+        : reported.titled(outcome, title);
+      const owners = ownersOf(group, candidates);
+      group.forEach((s, i) => {
+        const path = owners[i];
+        if (!path) return unresolved.push(s);
+        reported.remove(outcome, path);
+        events.push(...sectionEvents(s, path));
+      });
     }
-    return out;
-  };
-
-  /** Section titles are `test_name`, `TestClass.test_name` or either with a case id (`test_name[1.5]`). */
-  const titleParts = (title: string) => {
-    const name = title.replace(/^(ERROR at \w+ of |ERROR collecting )/, "");
-    const open = name.indexOf("[");
-    const parts = (open < 0 ? name : name.slice(0, open)).split(".");
-    if (open > 0) parts.push(name.slice(open));
-    return parts;
+    sections = unresolved;
+    return events;
   };
 
   return {
     feed(line) {
       const events: TestEvent[] = [];
       let m: RegExpExecArray | null;
-      if ((m = VERBOSE_RE.exec(line))) {
-        const path = split(m[1]!);
-        const outcome = status(m[2] as Outcome);
-        events.push({ type: "result", path, status: outcome }, ...declarations(path, outcome), ...remember(path));
-        return events;
+      if ((m = VERBOSE_RE.exec(line))) return add(live, m[2] as Outcome, split(m[1]!));
+      if ((m = XDIST_RE.exec(line))) return add(live, m[1] as Outcome, split(m[2]!));
+      if ((m = SHORT_SUMMARY_RE.exec(line))) {
+        section = null;
+        return add(summary, m[1] as Outcome, split(summaryId(m[2]!)));
       }
-      if ((m = PREFIX_RE.exec(line))) {
-        const path = split(m[2]!);
-        const outcome = status(m[1] as Outcome);
-        events.push({ type: "result", path, status: outcome }, ...declarations(path, outcome), ...remember(path));
-        failure = null;
-        pending = null;
-        return events;
-      }
+      if (shortSummary && (m = COLLECT_ERROR_RE.exec(line))) return add(summary, "ERROR", [m[1]!]);
       if ((m = PROGRESS_RE.exec(line))) {
         const failed = /[FE]/.test(m[2]!);
         const allSkipped = /^[sx]+$/.test(m[2]!);
@@ -137,7 +157,9 @@ export function pytestParser(): TestOutputParser {
         return events;
       }
       if ((m = SUMMARY_RE.exec(line))) {
-        failure = null;
+        section = null;
+        shortSummary = false;
+        events.push(...resolve());
         const counts: { passed?: number; failed?: number; skipped?: number } = {};
         for (const c of m[1]!.matchAll(/(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)/g)) {
           const n = Number(c[1]);
@@ -153,42 +175,139 @@ export function pytestParser(): TestOutputParser {
         });
         return events;
       }
-      if ((m = SECTION_RE.exec(line))) {
-        const parts = titleParts(m[1]!);
-        const hit = known.find((k) => endsWith(k, parts));
-        failure = hit ?? parts;
-        pending = hit ? null : { parts, events: [] };
-        if (pending) unresolved.push(pending);
-        locationFound = false;
+      const title = banner && sectionTitle(line);
+      if (banner && title) {
+        shortSummary = false;
+        section = {
+          outcome: banner,
+          title: title.replace(/^ERROR (?:at \w+ of|collecting) /, "").replace(/^\[doctest\] /, ""),
+          collecting: title.startsWith("ERROR collecting "),
+          lines: [],
+        };
+        sections.push(section);
+        titles.add(section.title);
         return events;
       }
-      if (BANNER_RE.test(line)) {
-        failure = null;
-        pending = null;
-        return events;
-      }
-      if (failure) {
-        const sink = pending ? pending.events : events;
-        sink.push({ type: "output", path: failure, line });
-        const loc = LOCATION_RE.exec(line);
-        if (loc && !locationFound) {
-          locationFound = true;
-          sink.push({
-            type: "location",
-            path: failure,
-            location: { path: loc[1]!, line: Number(loc[2]), resolve: "path" },
-          });
+      if ((m = BANNER_RE.exec(line))) {
+        // A runner that repeats pytest (`ptw`) starts over; a test that runs pytest prints its banner in a section.
+        if (m[1] === "test session starts" && !section) {
+          live = new ReportedTests();
+          summary = new ReportedTests();
         }
+        section = null;
+        shortSummary = m[1] === "short test summary info";
+        banner = BANNERS.get(m[1]!) ?? banner;
+        return events;
+      }
+      if (section) {
+        section.lines.push(line);
+        const loc = LOCATION_RE.exec(line);
+        if (loc) section.location ??= { path: loc[1]!, line: Number(loc[2]), resolve: "path" };
       }
       return events;
     },
     end() {
-      // Sections that never got a node id: report them under their title.
-      const out: TestEvent[] = [];
-      for (const u of unresolved.splice(0)) {
-        out.push({ type: "result", path: u.parts, status: "failed" }, ...u.events);
+      const events = resolve();
+      // Failures that never got a node id: report them under their title.
+      for (const s of sections.splice(0)) {
+        if (!isFailure(s.outcome)) continue;
+        const path = s.collecting ? [s.title] : titleParts(s.title);
+        events.push({ type: "result", path, status: "failed" }, ...sectionEvents(s, path));
       }
-      return out;
+      return events;
     },
   };
+}
+
+/** Reported tests by outcome and section title, each list in report order. */
+class ReportedTests {
+  readonly ids = new Set<string>();
+  readonly outcomes = new Set<Outcome>();
+  private readonly byTitle = new Map<string, string[][]>();
+
+  add(outcome: Outcome, path: string[]) {
+    this.ids.add(pytestNodeId(path));
+    this.outcomes.add(outcome);
+    const key = `${outcome} ${titleOf(path)}`;
+    const paths = this.byTitle.get(key);
+    if (paths) paths.push(path);
+    else this.byTitle.set(key, [path]);
+  }
+
+  titled(outcome: Outcome, title: string): readonly string[][] {
+    return this.byTitle.get(`${outcome} ${title}`) ?? [];
+  }
+
+  remove(outcome: Outcome, path: string[]) {
+    const key = `${outcome} ${titleOf(path)}`;
+    const paths = this.byTitle.get(key) ?? [];
+    this.byTitle.set(
+      key,
+      paths.filter((p) => p !== path),
+    );
+  }
+}
+
+/** A test's details (traceback, captured output) under its title. */
+interface Section {
+  outcome: Outcome;
+  /** `test_name`, `TestClass.test_name` or either with a case id (`test_name[1.5]`); the file when `collecting`. */
+  title: string;
+  collecting: boolean;
+  lines: string[];
+  location?: TestLocation;
+}
+
+/** The title of a section heading: it is underlined to the terminal's width, by one `_` at each end when it is longer. */
+function sectionTitle(line: string): string | null {
+  const m = SECTION_RE.exec(line);
+  // `_ _ _ _` separates a traceback's frames.
+  if (!m || !/[^_ ]/.test(m[2]!)) return null;
+  const fill = m[1]!.length;
+  if (fill < 3 && m[2]!.length < 30) return null;
+  return m[3]!.length === fill || m[3]!.length === fill + 1 ? m[2]! : null;
+}
+
+/** The title pytest gives the section of the test at `path`. */
+function titleOf(path: readonly string[]): string {
+  const last = path[path.length - 1];
+  return isCase(last) ? `${path.slice(1, -1).join(".")}${last}` : path.slice(1).join(".");
+}
+
+function titleParts(title: string): string[] {
+  const open = title.indexOf("[");
+  const parts = (open < 0 ? title : title.slice(0, open)).split(".").filter(Boolean);
+  if (open >= 0) parts.push(title.slice(open));
+  return parts;
+}
+
+/** A collection error's title is relative to the root directory, ids to the working directory. */
+const isCollected = (path: readonly string[], title: string) =>
+  path.length === 1 && (`/${path[0]}`.endsWith(`/${title}`) || `/${title}`.endsWith(`/${path[0]}`));
+
+const slashed = (path: string) => path.replace(/\\/g, "/");
+
+/** The test each of the sections with one title belongs to: pytest prints both in the order the tests ran. */
+function ownersOf(group: readonly Section[], candidates: readonly string[][]): Array<string[] | undefined> {
+  const left = [...candidates];
+  const take = (i: number) => (i < 0 ? undefined : left.splice(i, 1)[0]);
+  if (candidates.length >= group.length) {
+    // Only passing tests with captured output have a section: with one missing, the rest can't be told apart.
+    if (!isFailure(group[0]!.outcome) && candidates.length > group.length) return [];
+    return group.map(() => take(0));
+  }
+  // With `-s`, an id whose test printed before its outcome isn't seen: the traceback names the file.
+  return group.map((s) => take(left.findIndex((p) => !!s.location && slashed(s.location.path) === p[0])));
+}
+
+function sectionEvents(section: Section, path: string[]): TestEvent[] {
+  const events: TestEvent[] = section.lines.map((line) => ({ type: "output", path, line }));
+  if (section.location) events.push({ type: "location", path, location: section.location });
+  return events;
+}
+
+function groupBy<T>(items: readonly T[], key: (item: T) => string): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) groups.set(key(item), [...(groups.get(key(item)) ?? []), item]);
+  return [...groups.values()];
 }

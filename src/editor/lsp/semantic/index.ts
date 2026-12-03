@@ -23,6 +23,7 @@ import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh } from "../availability";
 import { languageSemantics, type SemanticRange } from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
+import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
 // Language folders register their semantics by importing this module; lookups
 // elsewhere go through the re-exported `languageSemantics`.
@@ -61,6 +62,13 @@ const TYPE_CLASS: Record<string, string> = {
   record: "type",
   recordComponent: "property",
   attribute: "annotation",
+  // Roslyn extensions
+  recordClass: "type",
+  recordStruct: "type",
+  delegate: "type",
+  extensionMethod: "function",
+  field: "property",
+  constant: "constant",
   enumMember: "constant",
   property: "property",
   parameter: "parameter",
@@ -251,6 +259,17 @@ const semanticPlugin = ViewPlugin.fromClass(
       }
       const rainbow = editorPrefs().semanticHighlighting;
       const docstringFormat = editorPrefs().docstringFormat;
+      // The None highlighting level takes the semantic colouring out too; coming back
+      // re-decorates from the cached answer without a new request.
+      if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setHighlightingLevel)))) {
+        const last = this.last;
+        queueMicrotask(() => {
+          if (this.destroyed) return;
+          if (last && last.doc === this.view.state.doc) this.decorate(last.doc, last.tokens);
+          else this.refresh();
+        });
+        return;
+      }
       if (rainbow === this.rainbow && docstringFormat === this.docstringFormat) return;
       this.rainbow = rainbow;
       this.docstringFormat = docstringFormat;
@@ -263,6 +282,10 @@ const semanticPlugin = ViewPlugin.fromClass(
       else this.refresh();
     }
     refreshSyntax(doc: Text) {
+      if (highlightingLevelOf(this.view.state) === "none") {
+        this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
+        return;
+      }
       const tree = syntaxTree(this.view.state);
       const semantics = languageSemantics(docOf(this.view)?.language);
       const symbols = semantics?.symbolKinds ? semantics.symbolKinds(tree, doc) : undefined;
@@ -297,6 +320,10 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      if (highlightingLevelOf(this.view.state) === "none") {
+        this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
+        return;
+      }
       const ranges = semanticRanges(
         doc,
         tokens ?? { data: [], tokenTypes: [], tokenModifiers: [] },

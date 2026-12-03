@@ -33,6 +33,7 @@ import { currentThemeChoice, useThemeOverride } from "./theme";
 import styles from "./TitleBar.module.css";
 import { useNativeTitlebar } from "./nativeTitlebar";
 import { useDocumentTitle } from "./documentTitle";
+import { keepFocusOnPress } from "./focus";
 import { windowDragRegion } from "./window-drag";
 import { useToolbarCenter } from "./toolbarCenter";
 import { useProjectGradientAnchor } from "./projectGradient";
@@ -95,7 +96,7 @@ function ProjectButton() {
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       {Popup ? (
         open && <Slot component={Popup} anchor={ref} onClose={() => setOpen(false)} />
@@ -133,7 +134,7 @@ function VcsFallback() {
         <span className={styles.widgetText} data-toolbar-label="">
           <T>Version Control</T>
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label="Version Control" />
     </>
@@ -291,6 +292,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
+        onMouseDown={keepFocusOnPress}
       />
     </div>
   );

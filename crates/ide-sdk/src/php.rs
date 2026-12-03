@@ -229,6 +229,32 @@ pub fn configure_phoxite(cfg: &mut LanguageServerConfig, root: &Path, s: &Settin
     cfg.settings = Some(settings);
 }
 
+/// What PHPantom reads from the editor. It only starts in a trusted project, so it is told
+/// that, and runs the project's PHPStan, PHP_CodeSniffer and formatters without asking again.
+/// The excluded folders and the extensions added to PHP in Settings › File Types become its
+/// `indexing` filters, which it adds to those of the project's `.phpantom.toml`. It reads the
+/// PHP version from `composer.json` or `.phpantom.toml` itself.
+///
+/// The filters are sent at startup and, under `phpantom`, with every
+/// `workspace/didChangeConfiguration`, so a change applies without a restart.
+pub fn configure_phpantom(cfg: &mut LanguageServerConfig, s: &Settings) {
+    let extensions: Vec<String> = s
+        .files
+        .file_types
+        .get("php")
+        .into_iter()
+        .flat_map(|php| &php.patterns)
+        .filter_map(|pattern| pattern.trim().strip_prefix("*."))
+        .filter(|ext| !ext.is_empty() && !ext.contains(['.', '*', '?', '/', '\\']))
+        .map(str::to_owned)
+        .collect();
+    let indexing = json!({ "exclude": s.exclude_globs(), "extensions": extensions });
+    merge_init_options(cfg, json!({ "workspaceTrusted": true, "indexing": indexing.clone() }));
+    let mut settings = cfg.settings.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
+    merge(&mut settings, json!({ "phpantom": { "indexing": indexing } }));
+    cfg.settings = Some(settings);
+}
+
 /// `vendor/bin/phpstan analyse` of `files` with a JSON report and the configuration file of
 /// Settings › PHP, run from `root` with Xdebug off: in debug mode it would try to reach a
 /// debugger on every run. The selected PHP runs the script itself (and is first on `PATH`, as for

@@ -16,7 +16,9 @@
   min-height: 0;
 }
 .search {
-  margin: 7px 5px 6px;
+  /* WebStorm: a 28px field 8px from the sidebar edges, 9px above the first row (SettingsEditor's
+     search panel border 7 at the top). */
+  margin: 7px 8px 9px;
 }
 .tree {
   flex: 1;
@@ -43,12 +45,9 @@
   border-radius: 0;
 }
 .tree [data-tree-toggle] {
-  margin-inline-start: var(--space-2);
-  width: var(--space-3);
-}
-.tree [data-tree-toggle] svg {
-  width: var(--space-3);
-  height: var(--space-3);
+  /* The row padding is 0 (Tree.border sits in the inset, which this list drops). With the tree's
+     own 16px chevron (Tree.expandedIcon), labels sit at 30/46/62 like WebStorm's. */
+  margin-inline-start: 10px;
 }
 .tree [role="treeitem"][aria-selected="true"] {
   background: var(--bg-tree-selected);
@@ -83,8 +82,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-  min-height: 40px;
-  padding: 0 12px 0 20px;
+  /* WebStorm: the breadcrumb centres 14px below the title bar, 16px in from the pane (the content
+     border's left inset). */
+  min-height: var(--h-field);
+  padding: 0 12px 0 16px;
 }
 /* Controls a page puts beside its title (e.g. Plugins' tabs), centred in the header. */
 .headerSlot {
@@ -133,7 +134,6 @@
   background: none;
   color: inherit;
   font: inherit;
-  font-weight: 500;
   cursor: pointer;
 }
 .crumbLink:hover {
@@ -202,7 +202,8 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px 20px 20px;
+  /* ConfigurableEditor content border: 11, 16, 16, 16. */
+  padding: 11px 16px 16px;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -287,9 +288,12 @@
 }
 .windowFooter {
   flex: none;
+  /* WebStorm separates the button bar from the pages with a hairline. */
+  border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-3);
-  padding: 12px 16px;
+  /* WebStorm: buttons 12px below the hairline (with it), 11px above the window edge, 15px from its right. */
+  padding: 11px 15px 11px 16px;
 }

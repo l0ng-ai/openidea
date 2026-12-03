@@ -595,6 +595,31 @@ fn run_configs_use_selected_interpreter_and_package_manager() {
 }
 
 #[test]
+fn package_manager_override_updates_detected_npm_config_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Settings::default();
+    s.languages.node.package_manager = "npm".into();
+
+    let mut install = run("npm", "bun", &["install"]);
+    install.name = "bun install".into();
+    let mut dev = run("npm", "bun", &["run", "dev"]);
+    dev.name = "bun run dev".into();
+    let mut workspace = run("npm", "bun", &["run", "build"]);
+    workspace.name = "packages/web: bun run build".into();
+    let mut user = run("npm", "bun", &["run", "custom"]);
+    user.name = "bun run custom".into();
+    user.detected = false;
+
+    let mut configs = vec![install, dev, workspace, user];
+    apply_to_run_configs(&mut configs, tmp.path(), &s);
+
+    assert_eq!((configs[0].command.as_str(), configs[0].name.as_str()), ("npm", "npm install"));
+    assert_eq!((configs[1].command.as_str(), configs[1].name.as_str()), ("npm", "npm run dev"));
+    assert_eq!((configs[2].command.as_str(), configs[2].name.as_str()), ("npm", "packages/web: npm run build"));
+    assert_eq!((configs[3].command.as_str(), configs[3].name.as_str()), ("bun", "bun run custom"));
+}
+
+#[test]
 fn saved_python_configs_keep_their_explicit_interpreter() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -3309,6 +3334,47 @@ fn phoxite_gets_the_php_settings_at_startup_and_on_every_configuration_change() 
     }
 
     let mut other = server("intelephense");
+    configure_server(&mut other, tmp.path(), tmp.path(), &s);
+    assert_eq!(other.settings, None);
+}
+
+#[test]
+fn phpantom_is_trusted_and_gets_the_file_filters_at_startup_and_on_every_configuration_change() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Settings::default();
+    s.project_structure.excluded = vec!["storage/".into()];
+    s.files.file_types.insert(
+        "php".into(),
+        ide_core::settings::FileTypeAssociation {
+            // Only the patterns that name an extension: `inc`, `module`.
+            patterns: vec![
+                "*.inc".into(),
+                " *.module ".into(),
+                "*.blade.php".into(),
+                "Jenkinsfile".into(),
+                "*.".into(),
+            ],
+            ..Default::default()
+        },
+    );
+    let mut cfg = server("phpantom");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    let options = serde_json::to_value(&cfg.initialization_options).unwrap();
+    assert_eq!(options["workspaceTrusted"], json!(true));
+    let indexing = &options["indexing"];
+    assert_eq!(indexing["extensions"], json!(["inc", "module"]));
+    assert_eq!(indexing["exclude"], json!(s.exclude_globs()));
+    assert!(s.exclude_globs().contains(&"/storage".to_owned()));
+    // What `workspace/didChangeConfiguration` carries: PHPantom reads the `phpantom` section.
+    assert_eq!(cfg.settings, Some(json!({"phpantom": {"indexing": indexing}})));
+
+    // An empty list is sent too: it clears what an earlier notification set.
+    let mut cfg = server("phpantom");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &Settings::default());
+    assert_eq!(cfg.settings.unwrap()["phpantom"]["indexing"]["extensions"], json!([]));
+
+    let mut other = server("phoxite");
     configure_server(&mut other, tmp.path(), tmp.path(), &s);
     assert_eq!(other.settings, None);
 }

@@ -927,6 +927,52 @@ impl LspManager {
         .await
     }
 
+    fn jdtls_server(&self, path: &Path) -> Option<Arc<Server>> {
+        self.servers_for(&LanguageId::new("java"), path).into_iter().find(|s| s.name == SERVER)
+    }
+
+    /// Whether no jdtls serves `path` and none comes back by itself: not configured, not
+    /// installed, stopped on request or given up on.
+    pub fn jdtls_stopped(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_none_or(|s| s.is_stopped())
+    }
+
+    /// Whether [`Self::wait_jdtls_imported`] would return at once.
+    pub fn jdtls_imported(&self, path: &Path) -> bool {
+        self.jdtls_server(path).is_some_and(|s| {
+            s.running().is_some_and(|run| !crate::java_project::reports_import(&s) || s.java_ready(run.generation))
+        })
+    }
+
+    /// Waits until the jdtls serving `path`, started if needed, imported the project: it holds
+    /// commands until then, so their timeout would count the import. Past `deadline` this
+    /// returns as well, for a server that never reports its import.
+    pub async fn wait_jdtls_imported(
+        &self,
+        path: &Path,
+        deadline: tokio::time::Instant,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        loop {
+            let (server, run) = self.jdtls(path, cancel).await?;
+            if !crate::java_project::reports_import(&server) {
+                return Ok(());
+            }
+            let imported = tokio::time::timeout_at(deadline, server.wait_java_ready(run.generation));
+            match cancellable_wait(cancel, imported).await? {
+                Ok(true) => return Ok(()),
+                Ok(false) if server.is_stopped() => {
+                    return Err(IdeError::unavailable("jdtls stopped before it imported the project"));
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    tracing::warn!("jdtls: no ServiceReady yet; sending commands anyway");
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     /// Like [`jdtls_command`](Self::jdtls_command), retried while the project is still importing.
     async fn jdtls_project_command(
         &self,

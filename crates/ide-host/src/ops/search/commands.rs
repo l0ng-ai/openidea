@@ -149,10 +149,11 @@ pub async fn replace_preview(
     .map_err(|e| ide_core::IdeError::internal(e.to_string()))?
 }
 
-/// Validates a query (e.g. regex syntax) while the user types.
+/// Validates a query (e.g. regex syntax), and what Replace would insert, while the user types.
 #[command(trust = always)]
-pub fn search_validate(query: SearchQuery) -> IdeResult<()> {
-    ide_search::validate_query(&query)
+pub fn search_validate(query: SearchQuery, replacement: Option<String>) -> IdeResult<()> {
+    ide_search::validate_query(&query)?;
+    replacement.map_or(Ok(()), |r| ide_search::validate_replacement(&query, &r))
 }
 
 ide_command::domain!(search_commands: replace_in_files, replace_preview, search_validate);

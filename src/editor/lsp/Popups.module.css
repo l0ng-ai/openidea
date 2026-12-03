@@ -269,7 +269,7 @@
 }
 .itemIcon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .iconSpacer {
   width: 14px;
@@ -340,6 +340,7 @@
   font-size: var(--fs-ui);
 }
 .renameContext,
+.symbolRenameOption,
 .symbolRenameNote {
   grid-column: 1 / -1;
   min-width: 0;
@@ -701,6 +702,27 @@
 .previewCount {
   flex: none;
   font-variant-numeric: tabular-nums;
+}
+
+.previewMatches {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 8px;
+}
+.previewMatchRow {
+  min-width: 0;
+  white-space: pre;
+}
+.previewMatchRow > span:last-child {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.previewLocation {
+  flex: none;
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
 }
 
 .previewWarning {

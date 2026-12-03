@@ -18,6 +18,7 @@ import { isTauri } from "@/platform/ipc";
 import { ProviderAcquisitions } from "@/workbench/providerAcquisition";
 import { registerConversions } from "./convert";
 import { connectJupyterServer, JupyterServerDialog, removeJupyterServer } from "./jupyterServer";
+import { registerRunCellActions } from "./runCell";
 import {
   closeNotebook,
   existingNotebookSession,
@@ -66,10 +67,11 @@ const VARIABLES = "jupyterVariables";
 export function activate(): () => void {
   const disposers = [
     registerConversions(),
+    registerRunCellActions(),
     registerToolWindow({
       id: VARIABLES,
       title: "Jupyter Variables",
-      icon: "file-jupyter",
+      icon: "toolwindow-jupyter-variables",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects have no notebooks.
       stripe: "onUse",

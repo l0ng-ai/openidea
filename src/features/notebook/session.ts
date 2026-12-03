@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { EditorState } from "@codemirror/state";
+import type { VirtualItem } from "@tanstack/react-virtual";
 import type {
   JupyterServer,
   NotebookCellDoc,
@@ -76,12 +77,19 @@ export interface NotebookViewState {
   reveal: CellReveal | null;
 }
 
+/** Identifies one notebook editor among those showing a session (split panes). */
+export type NotebookView = object;
+
 export interface CellReveal {
   cell: string;
   /** 0-based line, UTF-16 column within the cell. */
   selection?: { line: number; col: number };
   /** Where the cell lands in the viewport: at the top, or scrolled only as far as needed. */
   align?: "start" | "auto";
+  /** What takes focus: the cell's text (default), or the cell itself, selected without editing it. */
+  target?: "cell";
+  /** The only editor to act on it; every one when absent. */
+  view?: NotebookView;
   seq: number;
 }
 
@@ -165,6 +173,8 @@ export class NotebookSession {
   /** The cell whose editor holds DOM focus, tracked so history can put its caret back. */
   focusedCell: string | null = null;
   scrollTop = 0;
+  /** Measured cell heights must travel with the scroll offset when a tab remounts. */
+  measurements: VirtualItem[] = [];
   /** The last `reveal` request a cell editor carried out. */
   revealed = 0;
 
@@ -258,9 +268,27 @@ export class NotebookSession {
     return null;
   }
   /** Shows `cell` (and a location in it) in the notebook's editor. */
-  reveal(cell: string, selection?: { line: number; col: number }, align: CellReveal["align"] = "start") {
+  reveal(
+    cell: string,
+    selection?: { line: number; col: number },
+    align: CellReveal["align"] = "start",
+    options?: Pick<CellReveal, "target" | "view">,
+  ) {
     this.selectedCell = cell;
-    this.publish({ reveal: { cell, selection, align, seq: ++this.revealSeq } });
+    this.publish({ reveal: { cell, selection, align, ...options, seq: ++this.revealSeq } });
+  }
+  /** Claims a request for the cell it names; false once it has been carried out. */
+  takeReveal(reveal: CellReveal): boolean {
+    if (this.revealed >= reveal.seq) return false;
+    this.revealed = reveal.seq;
+    return true;
+  }
+  /** Shows a Markdown cell's source, or its rendered text. */
+  setMarkdownEditing(cell: string, editing: boolean) {
+    if (this.markdownEditing.has(cell) === editing) return;
+    if (editing) this.markdownEditing.add(cell);
+    else this.markdownEditing.delete(cell);
+    this.publish();
   }
   /**
    * Moves the caret from `cell` into the nearest cell before or after it that shows an editor
