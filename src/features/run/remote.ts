@@ -82,12 +82,16 @@ export function containerTarget(
 /**
  * A Python configuration, or a Node.js one (a Node.js configuration or a `.js` / `.ts` file run; not
  * npm scripts, whose child processes would need js-debug's auto attach there), on an SSH, Docker
- * or Compose target: debugged there (`debugOnTarget`).
+ * or Compose target, or a PHP one in a Docker or Compose target: debugged there (`debugOnTarget`).
  */
 export function targetDebuggable(config: RunConfig, targets: readonly RuntimeRunTarget[] = allRunTargets()): boolean {
+  config = withRunTarget(config);
   const target = targetOf(config, targets);
+  if (!target) return false;
+  // Xdebug connects from the container to the debugger here; over SSH nothing forwards that way.
+  if (config.debugAdapter === "php-debug") return inContainer(target);
   const supported = config.debugAdapter === "debugpy" || (config.debugAdapter === "js-debug" && config.kind === "node");
-  return !!target && (target.kind === "ssh" || inContainer(target)) && supported;
+  return (target.kind === "ssh" || inContainer(target)) && supported;
 }
 
 /**
@@ -105,7 +109,7 @@ export function remoteDebugBlocked(config: RunConfig, targets: readonly RuntimeR
     key: "run.remoteDebug",
     title:
       where && inContainer(where)
-        ? "Only Python and Node.js can be debugged in containers"
+        ? "Only Python, Node.js and PHP can be debugged in containers"
         : where?.kind === "ssh"
           ? "Only Python and Node.js can be debugged on SSH run targets"
           : "Debugging on run targets is not supported",

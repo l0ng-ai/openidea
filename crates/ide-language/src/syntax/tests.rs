@@ -513,6 +513,17 @@ fn outline_c() {
 }
 
 #[test]
+fn c_tags_distinguish_prototypes_from_definitions() {
+    let src = "int add(int a, int b);\nint add(int a, int b) { return a + b; }\n\
+               #ifndef MIN_H\n#define MIN_H\nstatic inline int min(int a, int b) { return a < b ? a : b; }\n#endif\n";
+    let t = syntax().tags(&lang("c"), src);
+    let definitions: Vec<bool> = t.iter().filter(|t| t.name == "add").map(|t| t.definition).collect();
+    assert_eq!(definitions, [false, true]);
+    let min = t.iter().find(|t| t.name == "min").expect("static inline min");
+    assert!(min.definition, "a static inline function carries its body");
+}
+
+#[test]
 fn outline_cpp() {
     let src = r#"#include <vector>
 namespace app {

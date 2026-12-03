@@ -349,3 +349,161 @@
   color: var(--fg-muted);
   line-height: 1.4;
 }
+
+/* MCP Registry browser. */
+.registryExpandBtn {
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.registryExpandBtn > svg {
+  margin-top: 9px;
+}
+
+.registryIconBox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  margin-top: 1px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+
+.registryIconImg {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: var(--radius-small);
+}
+
+.registryIconFallback {
+  color: var(--fg-muted);
+}
+
+.registryIconDark {
+  display: none;
+}
+
+:global(:root[data-theme^="dark"]) .registryIconLight {
+  display: none;
+}
+
+:global(:root[data-theme^="dark"]) .registryIconDark {
+  display: block;
+}
+
+.registryCount {
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.customRegistryBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.loadingRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.registryDesc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg-secondary);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.registryOptions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border);
+}
+
+.registryOptionRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.registryOptionInfo {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  flex: 1;
+}
+
+.optionLabel {
+  font-weight: 600;
+  font-size: var(--fs-small);
+  color: var(--fg-strong);
+}
+
+.scrollSentinel {
+  min-height: 1px;
+}
+
+.loadingMoreRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1-5);
+  padding: var(--space-2) 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+
+.loadMoreError {
+  align-items: center;
+}
+
+.loadMoreErrorText {
+  flex: 1;
+  min-width: 0;
+}
+
+.previewBox {
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--fg-strong);
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
+.runtimeWarn {
+  color: var(--warning);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.requiredMark {
+  color: var(--danger);
+}
