@@ -1,4 +1,3 @@
-import type { AgentTask } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { Icon } from "@/ui";
 import clsx from "clsx";
@@ -7,7 +6,7 @@ import styles from "../Session.module.css";
 import { summarizeWork, workParts, type WorkSummary } from "../timeline";
 import { liveTool, sameRow, type IndexedEntry, type ProcessRow, type ToolEntryData } from "./conversationRows";
 import { Fold } from "./Folds";
-import { commandTitle, samePropsExcept, shortTitle } from "./shared";
+import { commandTitle, type RowTask, samePropsExcept, shortTitle } from "./shared";
 import { ThoughtEntry, ToolEntry } from "./toolEntries";
 
 /** "Edited 2 files · Ran 3 commands": what a run of work did; "Reasoning" when it only thought. */
@@ -20,7 +19,7 @@ function workSummaryText(work: WorkSummary, tx: ReturnType<typeof useTx>, toolCa
 
 interface ProcessRunProps {
   row: ProcessRow;
-  task: AgentTask;
+  task: RowTask;
   lastIndex: number;
   busy: boolean;
   /** How long each finished thought took, by entry index. */

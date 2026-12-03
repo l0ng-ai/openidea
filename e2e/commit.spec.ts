@@ -782,7 +782,7 @@ test("Commit Options applies a named TODO filter independently of the TODO windo
 
 test("commit check text scrolls independently of its status icon and retry action", async ({ workbench: page }) => {
   await stubRepository(page);
-  await page.setViewportSize({ width: 850, height: 650 });
+  await page.setViewportSize({ width: 850, height: 670 });
   await page.evaluate(async () => {
     const registryPath = "/src/features/vcs/commitCheckRegistry.ts";
     const layoutPath = "/src/workbench/toolwindows/store.ts";
