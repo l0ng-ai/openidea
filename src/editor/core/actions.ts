@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import {
   cursorCharLeft,
   cursorCharRight,
+  cursorDocEnd,
+  cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineBoundaryForward,
   cursorLineStart,
@@ -13,6 +15,8 @@ import {
   moveLineUp,
   selectCharLeft,
   selectCharRight,
+  selectDocEnd,
+  selectDocStart,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
@@ -1277,6 +1281,22 @@ export function registerEditorActions(): () => void {
     caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
       category: "Editor Actions",
       keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
+    caret("editor.textStart", "Move Caret to Text Start", (v) => cursorDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start", "home", "cursorHome"],
+    }),
+    caret("editor.textEnd", "Move Caret to Text End", (v) => cursorDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end", "end", "cursorEnd"],
+    }),
+    caret("editor.textStartWithSelection", "Move Caret to Text Start with Selection", (v) => selectDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => selectDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end with selection", "end", "cursorEndSelect"],
     }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),

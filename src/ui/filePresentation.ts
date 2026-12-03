@@ -1,7 +1,7 @@
 /** Visible-file JVM presentation: one bounded IPC batch, shared cache and watcher. */
 import { useEffect, useMemo } from "react";
 import { create } from "zustand";
-import { fileIconName, useFileIconRevision, type IconName } from "./icons";
+import { fileIconName, fileIconsForCode, useFileIconRevision, type IconName } from "./icons";
 import { call, commands, isTauri, onIdeEvent, type JvmPresentation } from "@/platform/ipc";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { rootFor, type RootFolder } from "@/platform/languageSettings";
@@ -113,21 +113,16 @@ function mount(path: string) {
   };
 }
 
-export function presentationIcon(
+/** The code element icon of a Java/Kotlin file, or null when it has none (no declaration, not loaded yet). */
+function codeIcon(
   path: string,
   info: JvmPresentation | null | undefined,
   roots: readonly RootFolder[],
   root: string | null,
-  spring: boolean,
-): IconName {
+): IconName | null {
+  if (!info?.kind) return null;
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
-  if (
-    /^(application|bootstrap).*\.(yml|yaml|properties)$/.test(name) &&
-    (spring || role === "resources" || role === "testResources")
-  )
-    return "spring-config";
-  if (!info?.kind) return fileIconName(name, path);
   if (info.springBoot) return "spring-boot";
   if (/(Tests?|[a-z\d]IT)\.(java|kt)$/.test(name) || role === "test") return "jvm-test";
   const kind: Record<NonNullable<JvmPresentation["kind"]>, IconName> = {
@@ -141,6 +136,32 @@ export function presentationIcon(
     object: "kotlin-object",
   };
   return kind[info.kind];
+}
+
+export function presentationIcon(
+  path: string,
+  info: JvmPresentation | null | undefined,
+  roots: readonly RootFolder[],
+  root: string | null,
+  spring: boolean,
+): IconName {
+  const name = basename(path);
+  const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
+  const config = /^(application|bootstrap).*\.(yml|yaml|properties)$/.exec(name);
+  if (config && (spring || role === "resources" || role === "testResources"))
+    return config[2] === "properties" ? "spring-config-properties" : "spring-config-yaml";
+  const code = codeIcon(path, info, roots, root);
+  return code && !fileIconsForCode() ? code : fileIconName(name, path);
+}
+
+/** The code element icon, as a corner badge, while the file icon theme's icon stands in for it. */
+export function presentationBadge(
+  path: string,
+  info: JvmPresentation | null | undefined,
+  roots: readonly RootFolder[],
+  root: string | null,
+): IconName | null {
+  return fileIconsForCode() ? codeIcon(path, info, roots, root) : null;
 }
 
 export function useJvmPresentation(path: string, mtime?: number | null) {

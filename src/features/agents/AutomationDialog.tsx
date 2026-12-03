@@ -102,7 +102,7 @@ function toDatetimeLocalValue(ms: number): string {
 export function AutomationDialog({ backend = defaultAutomationsBackend }: { backend?: AutomationsBackend }) {
   const dialog = useAutomations((s) => s.dialog);
   if (!dialog.open) return null;
-  const formKey = `${dialog.editing?.id ?? "new"}:${dialog.editing?.updatedMs ?? 0}:${dialog.prefillName}:${dialog.prefillPrompt}:${dialog.prefillTask?.id ?? ""}`;
+  const formKey = `${dialog.editing?.id ?? "new"}:${dialog.editing?.updatedMs ?? 0}:${dialog.prefillName}:${dialog.prefillPrompt}:${JSON.stringify(dialog.prefillSettings)}`;
   return <AutomationDialogBody key={formKey} backend={backend} />;
 }
 
@@ -115,7 +115,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const draftProvider = useAgents((s) => s.draft.provider);
 
   const editing = dialog.editing;
-  const preTask = dialog.prefillTask;
+  const preSettings = dialog.prefillSettings;
   const defaultRoot = project?.root ?? "";
   const fallbackProvider = providers[0]?.id ?? draftProvider ?? "claude";
 
@@ -128,35 +128,36 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   });
   const [projectRoot, setProjectRoot] = useState(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.root || defaultRoot;
-    return preTask?.projectRoot ?? defaultRoot;
+    return preSettings?.projectRoot ?? defaultRoot;
   });
   const [isolation, setIsolation] = useState<Isolation>(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.isolation;
-    return preTask?.isolation ?? "worktree";
+    return preSettings?.isolation ?? "worktree";
   });
   const [baseBranch, setBaseBranch] = useState<string>(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.base ?? "";
-    return preTask?.base ?? "";
+    return preSettings?.base ?? "";
   });
   const [autoCleanWorktree, setAutoCleanWorktree] = useState(() =>
     editing && editing.workspace.kind === "project" ? editing.workspace.autoCleanWorktree : true,
   );
   const [continuity, setContinuity] = useState<AutomationContinuity>(() => editing?.continuity ?? "newTask");
-  const [providerId, setProviderId] = useState(() => editing?.provider || preTask?.provider || fallbackProvider);
+  const [providerId, setProviderId] = useState(() => editing?.provider || preSettings?.provider || fallbackProvider);
   const [configMap, setConfigMap] = useState<Record<string, string>>(() => {
     if (editing) return Object.fromEntries(editing.config.map((c) => [c.id, c.value]));
-    if (preTask) return Object.fromEntries(preTask.config.filter((c) => c.current).map((c) => [c.id, c.current!]));
+    if (preSettings)
+      return Object.fromEntries(preSettings.config.filter((c) => c.current).map((c) => [c.id, c.current!]));
     return {};
   });
   const [permissions, setPermissions] = useState<AutomationPermissionMode>(() => editing?.permissions ?? "assisted");
   const [mcpOverrides, setMcpOverrides] = useState<Record<string, boolean>>(() => ({
-    ...(editing?.mcpOverrides ?? preTask?.mcpOverrides ?? {}),
+    ...(editing?.mcpOverrides ?? preSettings?.mcpOverrides ?? {}),
   }));
   const [skillOverrides, setSkillOverrides] = useState<Record<string, AgentSkillMode>>(() => ({
-    ...(editing?.skillOverrides ?? preTask?.skillOverrides ?? {}),
+    ...(editing?.skillOverrides ?? preSettings?.skillOverrides ?? {}),
   }));
   const [memoryOverrides, setMemoryOverrides] = useState<AgentMemoryOverrides | null>(
-    () => editing?.memoryOverrides ?? preTask?.memoryOverrides ?? null,
+    () => editing?.memoryOverrides ?? preSettings?.memoryOverrides ?? null,
   );
 
   const [triggerKind, setTriggerKind] = useState<TriggerKind>(() => editing?.trigger.kind ?? "weekdays");
