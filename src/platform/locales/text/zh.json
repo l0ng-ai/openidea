@@ -5267,6 +5267,8 @@
   "New Agent Task": "新建 Agent 任务",
   "Close Agent Task": "关闭 Agent 任务",
   "Close and New Agent Task": "关闭并新建 Agent 任务",
+  "New Agent Task with {name}": "使用 {name} 新建 Agent 任务",
+  "Choose Agent": "选择 Agent",
   "Focus Agent Input": "聚焦 Agent 输入框",
   "Focuses the message input of the current agent task, or of the one on screen when focus is elsewhere and no panel claims the shortcut, without moving the caret.": "聚焦当前 Agent 任务的消息输入框；焦点在其他位置且没有面板占用该快捷键时，聚焦屏幕上显示的任务的输入框。不移动光标。",
   "Cycle Agent Effort": "循环切换 Agent 思考强度",
