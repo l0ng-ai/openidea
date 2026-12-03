@@ -5416,5 +5416,8 @@
   "GitHub MCP Registry": "GitHub MCP Registry",
   "Official MCP Registry": "Official MCP Registry",
   "Official GitHub Copilot plugins marketplace": "Official GitHub Copilot plugins marketplace",
-  "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace"
+  "Official Anthropic Claude plugins marketplace": "Official Anthropic Claude plugins marketplace",
+  "Set AutoTest Delay": "Set AutoTest Delay",
+  "1 second": "1 second",
+  "{seconds} seconds": "{seconds} seconds"
 }

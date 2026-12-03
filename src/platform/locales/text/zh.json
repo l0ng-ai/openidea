@@ -12310,5 +12310,8 @@
   "GitHub MCP Registry": "GitHub MCP 注册表",
   "Official MCP Registry": "官方 MCP 注册表",
   "Official GitHub Copilot plugins marketplace": "GitHub Copilot 官方插件市场",
-  "Official Anthropic Claude plugins marketplace": "Anthropic Claude 官方插件市场"
+  "Official Anthropic Claude plugins marketplace": "Anthropic Claude 官方插件市场",
+  "Set AutoTest Delay": "设置自动测试延迟",
+  "1 second": "1 秒",
+  "{seconds} seconds": "{seconds} 秒"
 }
