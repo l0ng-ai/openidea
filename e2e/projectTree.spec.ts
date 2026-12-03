@@ -47,7 +47,7 @@ test("a single click shows the file in the preview tab, which the next one reuse
 });
 
 test("Always Select Opened File keeps the clicked row in place for the second click", async ({ workbench: page }) => {
-  await page.setViewportSize({ width: 1200, height: 420 });
+  await page.setViewportSize({ width: 1200, height: 440 });
   const tree = page.getByRole("tree", { name: "Project" });
   const tabs = page.getByRole("tablist", { name: "Editor tabs" });
   await page.evaluate(async () => {

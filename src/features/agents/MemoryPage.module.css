@@ -77,7 +77,7 @@
 .dialogBody {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2-5);
+  gap: 10px;
   padding: 12px 16px;
   min-width: min(480px, 84vw);
 }
@@ -141,4 +141,34 @@
   flex: none;
   margin-top: 2px;
   color: var(--danger);
+}
+
+/* Auto-memory rows of the memory picker (MemoryPicker.tsx). */
+.autoRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 10px 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.autoInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.autoTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 600;
+  color: var(--fg-strong);
+  font-size: var(--fs-ui);
+}
+.autoSub {
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
 }

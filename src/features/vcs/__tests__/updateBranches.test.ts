@@ -129,7 +129,7 @@ describe("Update Selected", () => {
     const [action] = mocks.notify.mock.lastCall![0].actions;
     expect(action.label).toBe("Open Worktree topic");
     action.run();
-    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic", true);
+    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic");
   });
 
   it("offers GitHub account settings for an unchecked branch's HTTPS failure", async () => {
