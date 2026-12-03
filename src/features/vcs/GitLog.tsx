@@ -263,18 +263,18 @@ export function LogView() {
       <div className={styles.log}>
         <FilterBar fileHistory />
         <SplitGroup
-          orientation="vertical"
+          orientation="horizontal"
           id="git-file-history"
           storageKey={`openidea.vcs.fileHistorySplit.${showDetails ? "details" : "noDetails"}`}
           className={styles.split}
         >
-          <SplitPanel id="revisions" defaultSize="70%" minSize="25%">
+          <SplitPanel id="revisions" style={PANE_STYLE} defaultSize="66%" minSize="25%">
             <CommitList fileHistory />
           </SplitPanel>
           {showDetails && (
             <>
               <SplitHandle aria-label={tx("Details")} />
-              <SplitPanel id="details" defaultSize="30%" minSize="20%">
+              <SplitPanel id="details" style={PANE_STYLE} defaultSize="34%" minSize="15%">
                 <CommitDetails key={selection.join(" ") || "none"} commits={commits} fileHistory />
               </SplitPanel>
             </>

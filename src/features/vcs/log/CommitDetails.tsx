@@ -365,12 +365,8 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
   };
 
   const messagePanel = (
-    <SplitPanel id="message" style={PANE_STYLE} minSize={fileHistory ? "30%" : "60px"}>
-      <div
-        className={clsx(styles.messageBox, fileHistory && styles.historyMessageBox)}
-        role={fileHistory ? "region" : undefined}
-        aria-label={fileHistory ? tx("Commit message") : undefined}
-      >
+    <SplitPanel id="message" style={PANE_STYLE} minSize="60px">
+      <div className={styles.messageBox}>
         {many ? (
           chosen.map((c) => <CommitMessage key={commitKey(c)} commit={c} compact />)
         ) : (
@@ -380,23 +376,13 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
     </SplitPanel>
   );
   const details = (
+    // File history lays its details out like the repository log: changed files above the message.
     <SplitGroup
-      orientation={fileHistory ? "horizontal" : "vertical"}
+      orientation="vertical"
       id={fileHistory ? "git-file-history-details" : "git-log-details"}
-      storageKey={fileHistory ? "openidea.vcs.fileHistoryDetailsSplit" : "openidea.vcs.logDetailsSplit"}
+      storageKey="openidea.vcs.logDetailsSplit"
     >
-      {fileHistory && (
-        <>
-          {messagePanel}
-          <SplitHandle />
-        </>
-      )}
-      <SplitPanel
-        id="files"
-        style={PANE_STYLE}
-        defaultSize={fileHistory ? "32%" : "60%"}
-        minSize={fileHistory ? "25%" : "60px"}
-      >
+      <SplitPanel id="files" style={PANE_STYLE} defaultSize="60%" minSize="60px">
         <div
           ref={filesPane}
           className={styles.filesPane}
@@ -526,12 +512,8 @@ export function CommitDetails({ commits, fileHistory = false }: { commits: Commi
           )}
         </div>
       </SplitPanel>
-      {!fileHistory && (
-        <>
-          <SplitHandle />
-          {messagePanel}
-        </>
-      )}
+      <SplitHandle />
+      {messagePanel}
     </SplitGroup>
   );
   const embedded = preview && diffLocation !== "editor";
