@@ -42,7 +42,7 @@ Content-Type: application/json
 | 请求行    | `METHOD URL [HTTP/版本]`，只写 URL 时为 `GET`。支持的方法：`GET`、`POST`、`PUT`、`DELETE`、`PATCH`、`HEAD`、`OPTIONS`、`TRACE`、`CONNECT`。 |
 | 长 URL    | 以 `?`、`&` 或 `/` 开头的缩进行会接到 URL 后面。                                                                                            |
 | 相对 URL  | `GET /path` 需要 `Host:` 请求头。没有协议的 URL 会补上 `http://`。                                                                          |
-| 请求头    | 第一个空行之前的 `Name: value` 行。                                                                                                         |
+| 请求头    | 第一个空行之前的 `Name: value` 行。`Authorization: Basic user password` 会以 Base64 编码发送。                                              |
 | 请求体    | 空行之后的所有内容。`< ./file` 按原始字节发送文件内容，路径相对于 `.http` 文件。                                                            |
 | Multipart | `Content-Type` 为 `multipart/*` 时，请求体各行用 CRLF 连接。边界需要自己写。                                                                |
 
