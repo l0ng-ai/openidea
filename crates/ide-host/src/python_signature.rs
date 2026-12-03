@@ -226,18 +226,10 @@ pub async fn change_signature(
     Ok(ServerRefactored { problems: Vec::new(), edit: Some(edit), confirmation: None })
 }
 
-/// The text of `path` as the editor has it: an open document, else the file on disk.
+/// The text of `path` as the editor has it or would open it: decoded in its own encoding and
+/// without a byte order mark, so the edits computed against it apply to the same characters.
 fn current_text(project: &crate::Project, path: &std::path::Path) -> IdeResult<String> {
-    for id in project.documents.open_documents() {
-        if let Ok(doc) = project.documents.snapshot(id)
-            && doc.path.0 == path
-        {
-            return Ok(doc.text);
-        }
-    }
-    Ok(std::fs::read_to_string(path)
-        .map_err(|e| IdeError::new(ErrorKind::Io, format!("{}: {e}", path.display())))?
-        .replace("\r\n", "\n"))
+    ide_workspace::file_moves::read_text(&project.documents, path)
 }
 
 /// Editor text and the helper's compare without byte order mark and line ending differences.

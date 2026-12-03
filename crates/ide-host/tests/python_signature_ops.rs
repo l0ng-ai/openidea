@@ -91,3 +91,28 @@ async fn changes_a_signature_from_unsaved_buffers_then_undoes_it() {
     assert_eq!(error.kind, ErrorKind::InvalidInput);
     assert!(error.message.contains("Duplicate"), "{}", error.message);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp with rope on PATH"]
+async fn a_closed_file_with_a_byte_order_mark_keeps_its_first_character() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("lib.py"), "def f(a, b):\n    return a\n").unwrap();
+    std::fs::write(root.join("use.py"), "\u{feff}from lib import f\n\nf(1, 2)\n").unwrap();
+    let host =
+        Host::new(HostConfig { sink_for: Box::new(|_| Arc::new(|_| {})), ..common::host_config(&root.join(".app")) });
+    host.set_project_trust(&root, true, false).await.unwrap();
+    host.open_project("main", &root).unwrap();
+    let lib = ops::doc::doc_open(&host, "main", root.join("lib.py")).await.unwrap();
+    let caret = Pos::new(0, 4);
+    let mut changed = ops::lsp::lsp_signature_info(&host, "main", RequestId(1), lib.id, caret).await.unwrap();
+    changed.parameters = vec![row("b", "", 1), row("a", "", 0)];
+    let answer =
+        ops::lsp::lsp_change_signature(&host, "main", RequestId(2), lib.id, caret, changed, false, None).await.unwrap();
+    ops::lsp::apply_workspace_edit(&host, "main", answer.edit.expect("an edit")).await.unwrap();
+    let usage = ops::doc::doc_open(&host, "main", root.join("use.py")).await.unwrap();
+    assert_eq!(usage.text, "from lib import f\n\nf(2, 1)\n");
+    let bytes = std::fs::read(root.join("use.py")).unwrap();
+    assert!(bytes.starts_with("\u{feff}from lib".as_bytes()), "{bytes:?}");
+}
