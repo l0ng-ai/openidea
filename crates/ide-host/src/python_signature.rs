@@ -31,6 +31,8 @@ struct Answer {
 struct Info {
     name: String,
     params: Vec<Row>,
+    #[serde(rename = "returnType")]
+    return_type: String,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +41,8 @@ struct Row {
     name: String,
     default_value: String,
     original_index: i32,
+    #[serde(rename = "type")]
+    type_name: String,
 }
 
 #[derive(Deserialize)]
@@ -140,13 +144,13 @@ pub async fn signature_info(
     Ok(MethodSignature {
         method_identifier: String::new(),
         modifier: String::new(),
-        return_type: String::new(),
+        return_type: info.return_type,
         method_name: info.name,
         parameters: info
             .params
             .into_iter()
             .map(|r| SignatureParameter {
-                type_name: String::new(),
+                type_name: r.type_name,
                 name: r.name,
                 default_value: r.default_value,
                 original_index: r.original_index,

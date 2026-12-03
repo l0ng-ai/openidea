@@ -60,6 +60,8 @@ describe("change signature of a Python function", () => {
   it("previews a def with the defaults", () => {
     expect(signatureText(f, "python")).toBe("def f(\n    a,\n    b=2,\n    *args,\n    key=1,\n    **kw\n)");
     expect(signatureText({ ...f, parameters: [row("a"), row("*")] }, "python")).toBe("def f(a, *)");
+    const typed = { ...row("a", "1"), type: "int" };
+    expect(signatureText({ ...f, returnType: "str", parameters: [typed] }, "python")).toBe("def f(a: int = 1) -> str");
   });
 
   it("accepts star parameters and markers and refuses names Python rejects", () => {

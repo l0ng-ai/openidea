@@ -99,7 +99,7 @@ class Row:
         return self.name.lstrip("*")
 
     def as_json(self):
-        return {"name": self.name, "defaultValue": self.default, "originalIndex": self.index, "type": ""}
+        return {"name": self.name, "defaultValue": self.default, "originalIndex": self.index, "type": self.annotation}
 
 
 class Def:
@@ -487,6 +487,7 @@ def info(req):
             "kind": kind,
             "isInit": d.node.name == "__init__",
             "params": [r.as_json() for r in d.rows],
+            "returnType": d.src.text[slice(*d.src.span(d.node.returns))] if d.node.returns else "",
             "decorators": decorators,
             "implicit": 0 if kind in ("function", "static") else 1,
             "file": res.real_path,

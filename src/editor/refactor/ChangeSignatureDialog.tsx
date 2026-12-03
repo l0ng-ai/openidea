@@ -144,7 +144,7 @@ function ChangeSignatureDialogInner({ request }: { request: SignatureRequest }) 
       }
     >
       <div className={styles.body} style={codeStyle}>
-        <div className={styles.header}>
+        <div className={python ? styles.field : styles.header}>
           {!python && (
             <label className={styles.field}>
               <T>Visibility:</T>

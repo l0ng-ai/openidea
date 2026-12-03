@@ -52,9 +52,14 @@ export function signatureText(
   language = "java",
 ): string {
   if (language === "python") {
-    const params = sig.parameters.map((p) => (p.defaultValue.trim() ? `${p.name}=${p.defaultValue.trim()}` : p.name));
+    // 与实际写入一致：保留注解；有注解时默认值的等号两侧带空格
+    const params = sig.parameters.map((p) => {
+      const value = p.defaultValue.trim();
+      const name = p.type ? `${p.name}: ${p.type}` : p.name;
+      return value ? `${name}${p.type ? " = " : "="}${value}` : name;
+    });
     const args = params.length > 2 ? `\n    ${params.join(",\n    ")}\n` : params.join(", ");
-    return `def ${sig.methodName}(${args})`;
+    return `def ${sig.methodName}(${args})${sig.returnType ? ` -> ${sig.returnType}` : ""}`;
   }
   return javaSignatureText(sig);
 }
