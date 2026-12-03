@@ -2873,6 +2873,7 @@
   "Search for references": "搜尋引用",
   "Search frames": "搜尋幀",
   "Search in comments and strings": "在註解和字串中搜尋",
+  "Non-code usages": "非程式碼用法",
   "Search packages": "搜尋軟體包",
   "Search plugins": "搜尋外掛",
   "Search installed plugins": "搜尋已安裝的外掛",
@@ -9620,6 +9621,12 @@
   "Last turn": "上一輪",
   "Compact Conversation": "壓縮對話",
   "Premium requests": "進階請求",
+  "From file:": "來源檔案：",
+  "To file:": "目標檔案：",
+  "Elements to Move": "要移動的元素",
+  "Select the elements to move": "請選取要移動的元素",
+  "The destination must be a .py file": "目標必須是 .py 檔案",
+  "The destination is the file itself": "目標就是檔案本身",
   "Find in Documentation": "在文件中查詢",
   "Previous Match": "上一個相符項目",
   "Next Match": "下一個相符項目",
@@ -9757,5 +9764,11 @@
   "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff 會讀取最近的 pyproject.toml（[tool.ruff]）、ruff.toml 或 .ruff.toml。選擇 Ruff 後，它會先於語言伺服器格式化 Python，即使所在的 pyproject.toml 含有 [tool.black]。",
   "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.": "此處選擇了 Ruff，Black 頁也選擇了 Black。兩者都選擇時由 Black 格式化 Python；要將本頁的格式化改用 Ruff，請把此處的格式化工具改回自動。",
   "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.": "此處選擇了 Black，Ruff 頁也選擇了 Ruff。兩者都選擇時由 Black 格式化 Python。",
-  "Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.": "在含 [tool.black] 的 pyproject.toml 所在目錄及其子目錄中，Black 取代 Ruff 格式化 Python。選擇 Black 後，沒有 [tool.black] 時也由它格式化，並優先於已選擇的 Ruff。"
+  "Black formats Python instead of Ruff below a pyproject.toml with [tool.black]. When selected, Black formats Python without [tool.black] too, and before a selected Ruff.": "在含 [tool.black] 的 pyproject.toml 所在目錄及其子目錄中，Black 取代 Ruff 格式化 Python。選擇 Black 後，沒有 [tool.black] 時也由它格式化，並優先於已選擇的 Ruff。",
+  "CSharpier formatting failed": "CSharpier 格式化失敗",
+  "CSharpier formatting timed out": "CSharpier 格式化逾時",
+  "Run dotnet format": "執行 dotnet format",
+  "Verify dotnet format (No Changes)": "驗證 dotnet format（不變更）",
+  "dotnet format completed": "dotnet format 已完成",
+  "dotnet format failed": "dotnet format 失敗"
 }
