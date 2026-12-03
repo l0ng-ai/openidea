@@ -51,6 +51,7 @@ import {
   useDebug,
   type DebugSession,
 } from "../state";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
 import { remoteWaitingNote } from "../remote";
 import { sessionTabs } from "./sessionTabs";
 import { debugTabMenu } from "../tabActions";
@@ -348,6 +349,24 @@ function DebugView({ consolePane, sideDocked = false }: { consolePane?: ReactNod
             className={styles.tool}
             onClick={() => setMuted(!muted)}
           />
+          {rootSession?.runConfig && (
+            <ContributedToolbar
+              slot="runConsole.toolbar"
+              whenContext={{
+                runConfigKind: rootSession.runConfig.kind,
+                runConfigId: rootSession.runConfig.id,
+                runActive: isLive(rootSession),
+                runDebug: true,
+              }}
+              defaultArg={JSON.stringify({
+                id: rootSession.process !== null ? String(rootSession.process) : rootSession.id,
+                configId: rootSession.runConfig.id,
+                kind: rootSession.runConfig.kind,
+                running: isLive(rootSession),
+                debug: true,
+              })}
+            />
+          )}
           <MoreActions />
         </Toolbar>
         <div role="tablist" aria-label={tx("Debug views")} className={styles.tabs}>
