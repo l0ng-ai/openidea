@@ -2,7 +2,9 @@
 import clsx from "clsx";
 import { useEffect, useRef } from "react";
 import { OverlayHost } from "@/workbench/OverlayHost";
+import { useTx } from "@/platform/i18n";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { TitleBar } from "@/workbench/TitleBar";
 import { useApplyTheme } from "@/workbench/theme";
 import { SettingsFooter, SettingsLayout, useSettingsTitle } from "../dialog/SettingsDialog";
@@ -16,6 +18,9 @@ export function SettingsWindow() {
   const open = useSettingsDialog((s) => s.open);
   const pagesLoading = useSettingsDialog((s) => s.pagesLoading);
   const title = useSettingsTitle();
+  // IDEA titles the window "Settings – <project>".
+  const projectName = useProject((s) => s.project?.displayName ?? s.project?.name);
+  const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -27,7 +32,7 @@ export function SettingsWindow() {
   return (
     <div ref={ref} className={clsx(styles.window, os === "linux" && styles.windowEdge)}>
       {/* macOS overlays traffic lights on it; Windows and Linux are frameless (tauri.<os>.conf.json). */}
-      {ownTitleBar && <TitleBar minimal dialog title={title} />}
+      {ownTitleBar && <TitleBar minimal dialog title={projectName ? `${tx(title)} – ${projectName}` : title} />}
       {open && (
         <>
           <div className={styles.windowBody}>
