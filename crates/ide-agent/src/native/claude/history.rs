@@ -209,6 +209,17 @@ pub(super) fn cut(chain: &[&Value], turns: usize) -> Result<Option<String>, Stri
     Ok(parent(first_dropped).map(str::to_owned))
 }
 
+/// Where to fork `chain` to keep only its first `turns` turns: the entry the last kept
+/// turn ends with, as [`cut`] reports it. `None` when the chain has fewer turns.
+pub(super) fn keep(chain: &[&Value], turns: usize) -> Option<Option<String>> {
+    let total = chain.iter().filter(|e| is_turn_start(e)).count();
+    if turns > total {
+        return None;
+    }
+    // A turn that runs now is in the chain up to where it got: it is dropped like any other.
+    cut(chain, total - turns).ok()
+}
+
 /// The newest title Claude Code gave the session.
 pub(crate) fn title(entries: &[Value]) -> Option<String> {
     entries
