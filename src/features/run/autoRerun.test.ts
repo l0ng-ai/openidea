@@ -26,7 +26,7 @@ import {
   type ToolWindowService,
 } from "@/workbench/contributions";
 import { autoTestDelay, setAutoTestDelay, toggleAutoRerun, watchSavesForAutoRerun } from "./autoRerun";
-import { closeSession, resetRuns, startRun, useRun } from "./store";
+import { closeSession, setBeforeLaunchRunner, resetRuns, startRun, stopSession, useRun } from "./store";
 
 const config = (id = "pytest:a"): RunConfig =>
   ({
@@ -135,6 +135,32 @@ describe("Rerun Automatically", () => {
     expect(ipc.runStop).not.toHaveBeenCalled();
     finish();
     await wait(10);
+    expect(runs()).toBe(2);
+  });
+
+  it("runs a pending rerun after the user stops the run, as IDEA", async () => {
+    useRun.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x, status: "running" as const, runId: 7 })) }));
+    save();
+    await wait();
+    await stopSession(id);
+    finish();
+    await wait(10);
+    expect(runs()).toBe(2);
+  });
+
+  it("keeps the old results when the build before launch fails, and tries again on the next save", async () => {
+    const build = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    setBeforeLaunchRunner(build);
+    useRun.setState((s) => ({
+      sessions: s.sessions.map((x) => ({ ...x, config: { ...x.config, beforeLaunch: [{}] } as RunConfig })),
+    }));
+    save();
+    await wait();
+    await wait(20_000);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(runs()).toBe(1);
+    save();
+    await wait();
     expect(runs()).toBe(2);
   });
 
