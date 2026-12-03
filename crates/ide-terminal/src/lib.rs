@@ -251,6 +251,7 @@ struct Session {
     /// The first input was logged (startup diagnostics, see `spawn`).
     input_logged: AtomicBool,
     /// The process started is a launcher of the real shell (see [`is_git_launcher`]).
+    #[cfg_attr(not(windows), allow(dead_code))]
     launcher: bool,
 }
 
