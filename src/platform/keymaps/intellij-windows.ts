@@ -487,6 +487,10 @@ export const intellijWindows: Record<string, string[]> = {
   "db.openValueWindow": [],
   "db.findInValue": ["Ctrl+F"],
   "db.execute": ["Ctrl+Enter"],
+  // Notebook (keyWhen: notebookFocus); Alt+Enter stays Show Intentions.
+  "notebook.runCell": ["Ctrl+Enter"],
+  "notebook.runCellSelectBelow": ["Shift+Enter"],
+  "notebook.runCellInsertBelow": [],
   "python.console.executeSelection": ["Alt+Shift+E"],
   "db.nextResultTab": ["Alt+Right"],
   "db.previousResultTab": ["Alt+Left"],

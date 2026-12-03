@@ -5377,6 +5377,8 @@
   "Set AutoTest Delay": "Set AutoTest Delay",
   "1 second": "1 second",
   "{seconds} seconds": "{seconds} seconds",
+  "Run Cell and Select Below": "Run Cell and Select Below",
+  "Run Cell and Insert Below": "Run Cell and Insert Below",
   "Suggested": "Suggested",
   "Install Plugin from Path or Repo…": "Install Plugin from Path or Repo…",
   "Manage Marketplaces…": "Manage Marketplaces…",

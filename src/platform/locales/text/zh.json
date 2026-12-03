@@ -7095,6 +7095,8 @@
   "Retry Pending Edits": "重试待提交更改",
   "Run All": "运行全部",
   "Run Cell": "运行单元格",
+  "Run Cell and Select Below": "运行单元格并选择下方单元格",
+  "Run Cell and Insert Below": "运行单元格并在下方插入",
   "Debug Cell": "调试单元格",
   "Select Python interpreter": "选择 Python 解释器",
   "Static notebook HTML output": "笔记本静态 HTML 输出",

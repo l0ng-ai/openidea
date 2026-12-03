@@ -218,8 +218,7 @@ export function CellEditor({
   }, [docId, docUri, type]);
   useLayoutEffect(() => {
     const editor = view.current;
-    if (!editor || !reveal || reveal.cell !== id || session.revealed >= reveal.seq) return;
-    session.revealed = reveal.seq;
+    if (!editor || !reveal || reveal.cell !== id || !session.takeReveal(reveal)) return;
     if (reveal.selection) {
       const text = editor.state.doc;
       const line = text.line(Math.min(reveal.selection.line + 1, text.lines));
