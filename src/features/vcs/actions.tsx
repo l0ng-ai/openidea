@@ -936,6 +936,18 @@ export function registerVcsActions(): () => void {
           await openVcsDiff({ ...data, line });
           return;
         }
+        // Several selected changed files (a changelist node) open as one diff chain,
+        // as the modal interface does; a path that the tree lists once keeps its group.
+        if (targets.length > 1 && targets.every((t) => typeof t !== "string")) {
+          await openVcsDiff({
+            ...withChain(
+              targets.map((t) => changeNodeDiff(t)),
+              0,
+            ),
+            line,
+          });
+          return;
+        }
         for (const target of targets.slice(0, 5)) {
           const data = typeof target === "string" ? groupDiffData(tree, target) : changeNodeDiffData(tree, target);
           // oxlint-disable-next-line no-await-in-loop -- diff tabs open in selection order

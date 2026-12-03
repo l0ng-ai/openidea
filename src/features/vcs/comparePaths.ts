@@ -46,6 +46,9 @@ export async function showDirectoryWorkingDiff(paths: string[]): Promise<boolean
   if (paths.length && paths.every((path) => statusOf(path))) {
     const entries = await loadDiffEntries(paths.flatMap((path) => ["WT", ":0", "HEAD"].map((rev) => ({ path, rev }))));
     if (entries?.some((entry) => entry?.mode === GITLINK_MODE)) return false;
+    // A selection of changed files (a changelist node, several file rows) opens the
+    // file diff chain, like a single file does; the comparison stays for directories.
+    return false;
   }
   if (!scope.repositories.length) {
     notifications().notify({
