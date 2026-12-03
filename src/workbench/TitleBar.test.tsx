@@ -6,7 +6,9 @@ vi.mock("./WindowControls", () => ({
   ),
 }));
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { commands, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
@@ -254,11 +256,19 @@ describe("compact window header", () => {
 });
 
 describe("main toolbar action buttons", () => {
-  it("prevents mousedown focus loss so editor-focused actions stay enabled", () => {
+  it("keeps editor focus on click, and takes focus when a tool window has it", async () => {
     const savedProject = useProject.getState();
-    const run = vi.fn();
+    const focused: (Element | null)[] = [];
     disposers.push(
-      registerActions([{ id: "code.foldAll", title: "Collapse All", category: "Folding", icon: "collapse-all", run }]),
+      registerActions([
+        {
+          id: "code.foldAll",
+          title: "Collapse All",
+          category: "Folding",
+          icon: "collapse-all",
+          run: () => void focused.push(document.activeElement),
+        },
+      ]),
     );
     useProject.setState({
       settings: {
@@ -268,13 +278,24 @@ describe("main toolbar action buttons", () => {
       } as Settings,
     });
     try {
-      render(<TitleBar />);
+      render(
+        <>
+          <TitleBar />
+          <textarea aria-label="Editor" />
+        </>,
+      );
+      const editor = screen.getByRole("textbox", { name: "Editor" });
       const button = screen.getByRole("button", { name: "Collapse All" });
-      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
-      button.dispatchEvent(down);
-      expect(down.defaultPrevented).toBe(true);
-      fireEvent.click(button);
-      expect(run).toHaveBeenCalledOnce();
+      editor.focus();
+      await userEvent.click(button);
+      expect(focused).toEqual([editor]);
+      expect(editor).toHaveFocus();
+
+      // Actions gated on `!toolWindowFocus` need the click to leave the tool window.
+      setContext("toolWindowFocus", true);
+      disposers.push(() => setContext("toolWindowFocus", false));
+      await userEvent.click(button);
+      expect(button).toHaveFocus();
     } finally {
       useProject.setState(savedProject);
     }
