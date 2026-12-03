@@ -163,7 +163,7 @@ test("main toolbar editor actions keep editor focus and run Collapse All / Expan
           ...settings?.appearance,
           mainToolbar: {
             left: ["project"],
-            center: ["action:code.foldAll", "action:code.unfoldAll"],
+            center: ["action:code.foldAll", "action:code.unfoldAll", "action:editor.nextTab"],
             right: ["action:navigate.searchEverywhere"],
             hidden: [],
           },
@@ -180,4 +180,14 @@ test("main toolbar editor actions keep editor focus and run Collapse All / Expan
   await bar.getByRole("button", { name: "Expand All", exact: true }).click({ delay: 80 });
   await expect(editor.locator(".cm-foldPlaceholder")).toHaveCount(0);
   await expect(content).toBeFocused();
+
+  // With focus in a tool window, a toolbar click still leaves it so `!toolWindowFocus` actions run.
+  await openFromTree(page, "README.md");
+  const activeTab = page.locator("[role=tab][aria-selected=true]");
+  await expect(activeTab).toContainText("README.md");
+  const projectTree = page.getByRole("tree", { name: "Project" });
+  await projectTree.click();
+  await expect(projectTree).toBeFocused();
+  await bar.getByRole("button", { name: "Select Next Tab", exact: true }).click({ delay: 80 });
+  await expect(activeTab).toContainText("App.tsx");
 });
