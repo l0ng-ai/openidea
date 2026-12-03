@@ -24,11 +24,12 @@ test("Settings aligns search results with their parent pages and honors smaller 
         }),
       ),
     );
-  await expect.poll(insets).toEqual([28, 44, 60]);
+  // WebStorm 2026.3 draws the labels at 30/46/62: the 16px chevron (Tree.expandedIcon) and 16px per level.
+  await expect.poll(insets).toEqual([30, 46, 62]);
   await page.setViewportSize({ width: 580, height: 720 });
-  await expect.poll(insets).toEqual([28, 44, 60]);
+  await expect.poll(insets).toEqual([30, 46, 62]);
   await page.evaluate(() => document.documentElement.style.setProperty("--tree-indent", "12px"));
-  await expect.poll(insets).toEqual([28, 40, 52]);
+  await expect.poll(insets).toEqual([30, 42, 54]);
 
   await search.press("ArrowUp");
   await expect(scheme).toHaveAttribute("aria-selected", "true");

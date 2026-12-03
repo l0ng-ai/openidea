@@ -134,6 +134,7 @@
   "Could not load ignored files": "无法加载已忽略文件",
   "{folders} folder": "{folders} 个文件夹",
   "{folders} folders": "{folders} 个文件夹",
+  "{title} – {project}": "{title} – {project}",
   "Stage All Tracked": "暂存所有已跟踪文件",
   "Commit All when Nothing Is Staged": "未暂存任何文件时提交全部",
   "Could not save settings": "无法保存设置",

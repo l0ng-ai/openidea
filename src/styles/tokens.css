@@ -342,6 +342,8 @@ html[data-os="windows"] {
   --h-titlebar: 40px;
   /* IDEA's compact header (HEADER_HEIGHT_DFM), the same in compact mode. */
   --h-compact-header: 30px;
+  /* Dialog window title bar (Settings): WebStorm's traffic lights centre 16px from the top. */
+  --h-dialog-titlebar: 32px;
   --titlebar-tool-button: 30px;
   /* main toolbar dropdowns: project, VCS branch, run configuration */
   --h-toolbar-widget: 30px;
