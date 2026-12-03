@@ -939,6 +939,8 @@ export const commands = {
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
+	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
+	fsSameFile: (a: string, b: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_same_file", { a, b })),
 	/**
 	 *  The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 	 *  keeps its scratches on the server, where its file commands run.
@@ -2282,8 +2284,8 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
-	/**  Validates a query (e.g. regex syntax) while the user types. */
-	searchValidate: (query: SearchQuery) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query })),
+	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
+	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
 	 *  Replaces the project groups; returns them as saved (names trimmed and unique, each
 	 *  project in one group, only recent projects).
@@ -2734,7 +2736,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
-	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
+	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
 	vcsRenameBranch: (repo: string | null, from: string, to: string, unsetUpstream: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_rename_branch", { repo, from, to, unsetUpstream })),
@@ -15566,7 +15568,12 @@ export type RemoteLaunch = {
 
 export type RemoteOp = { op: "fetch"; 
 /**  The incoming-commit poll keeps Git's tag handling and uses saved credentials only. */
-background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | { op: "updateSubmodule"; parent: string } | 
+background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | 
+/**
+ *  Subversion › Update File / Update Directory: `svn update` of these paths of the
+ *  working copy only.
+ */
+{ op: "updateFiles"; paths: string[] } | { op: "updateSubmodule"; parent: string } | 
 /**  Git › Pull LFS Objects. */
 { op: "pullLfs" } | 
 /**  Git › Submodules › Initialize Submodules. */
@@ -15600,7 +15607,7 @@ set_upstream?: boolean; no_verify?: boolean } |
 /**  Explicit rebase or merge. Null uses Git's configured pull behavior. */
 rebase: boolean | null; options: MergeOptions };
 
-export type RemoteOpReport = PushReport | FetchReport;
+export type RemoteOpReport = PushReport | FetchReport | UpdateReport;
 
 export type RemoteProgress = {
 	stage: RemoteStage,
@@ -18269,6 +18276,12 @@ export type UpdateProgress =
 { type: "downloading"; downloaded: number | null; total: number | null } | 
 /**  Download done; the new version is being written over this one. */
 { type: "installing" };
+
+/**  What an update of a non-Git working copy (`svn update`) changed. */
+export type UpdateReport = {
+	/**  Files and folders added, deleted, changed or merged. */
+	updatedFiles: number,
+};
 
 export type UpdateSource = "github" | "cnb";
 

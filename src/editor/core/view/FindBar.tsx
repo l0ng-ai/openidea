@@ -27,6 +27,7 @@ import {
   regexValid,
   replaceAll,
   replaceNext,
+  replacementError,
   setFindMarks,
   setFindOpen,
   setFindScope,
@@ -588,13 +589,16 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
 
   const invalid = opts.regexp && !!opts.search && !regexValid(opts.search);
   const none = !!opts.search && !invalid && count?.total === 0;
+  const badReplacement = replace ? replacementError(opts) : null;
   const counter = invalid
     ? "Bad regex"
-    : !opts.search
-      ? ""
-      : !count || count.total === 0
-        ? "0 results"
-        : `${count.current || "?"}/${count.total}${count.capped ? "+" : ""}`;
+    : badReplacement
+      ? tx("Bad replacement")
+      : !opts.search
+        ? ""
+        : !count || count.total === 0
+          ? "0 results"
+          : `${count.current || "?"}/${count.total}${count.capped ? "+" : ""}`;
 
   const filterItems: MenuItem[] = [
     {
@@ -711,7 +715,11 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
           />
         </div>
         <div className={styles.findButtons}>
-          <span className={clsx(styles.findCount, (none || invalid) && styles.findCountNone)} aria-live="polite">
+          <span
+            className={clsx(styles.findCount, (none || invalid || badReplacement) && styles.findCountNone)}
+            title={badReplacement ?? undefined}
+            aria-live="polite"
+          >
             {counter}
           </span>
           <IconButton
@@ -748,6 +756,8 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
                 onChange={(value) => setOpts({ replace: value })}
                 placeholder="Replace"
                 aria-label="Replace"
+                invalid={!!badReplacement}
+                title={badReplacement ?? undefined}
                 multiline
                 maxRows={3}
                 onHistory={() => setHistoryMenu("replace")}
@@ -768,7 +778,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
                 size="small"
                 title={tx`Replace (${formatBinding("Alt+P")})`}
                 onClick={doReplace}
-                disabled={!canReplace}
+                disabled={!canReplace || !!badReplacement}
               >
                 <T>Replace</T>
               </Button>
@@ -776,7 +786,7 @@ export function FindPanel({ target, version, replace, seq, onReplaceShown, onClo
                 size="small"
                 title={tx`Replace All (${formatBinding("Alt+A")})`}
                 onClick={doReplaceAll}
-                disabled={!canReplace}
+                disabled={!canReplace || !!badReplacement}
               >
                 <T>Replace All</T>
               </Button>

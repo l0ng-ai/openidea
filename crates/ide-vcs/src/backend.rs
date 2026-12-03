@@ -216,9 +216,11 @@ pub trait Backend: Send + Sync + Any {
     // ---- shared actions a backend may support ----
 
     /// Update Project (`vcs.update`): brings the working copy up to date with the
-    /// server (`svn update`, `p4 sync`), sending output lines to `output`. Git's
-    /// pull stays on [`Repo`].
-    fn update(&self, _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<()> {
+    /// server (`svn update`, `p4 sync`), sending output lines to `output`. `paths`
+    /// limits it to those files and folders (Update File / Update Directory); empty
+    /// is the whole working copy. Returns how many files and folders it changed.
+    /// Git's pull stays on [`Repo`].
+    fn update(&self, _paths: &[PathBuf], _cancel: &CancellationToken, _output: &dyn Fn(String)) -> IdeResult<usize> {
         Err(IdeError::unavailable("this version control system cannot update the working copy"))
     }
 

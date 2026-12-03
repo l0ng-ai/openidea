@@ -136,7 +136,8 @@ fn apply_in_sandbox(
     let boundary =
         std::env::join_paths([dunce::canonicalize(root)?]).map_err(|error| IdeError::invalid(error.to_string()))?;
     let strip = strip_option(prefix);
-    let mut args = vec!["-c", autocrlf, "apply", "--binary"];
+    let mut args = vec!["-c", autocrlf];
+    args.extend(super::APPLY);
     args.extend(strip.as_deref());
     args.push("-");
     let output = run_raw_env(&worktree, &args, Some(patch.as_bytes()), &[("GIT_CEILING_DIRECTORIES", &boundary)])?;

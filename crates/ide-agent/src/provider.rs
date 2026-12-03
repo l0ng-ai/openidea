@@ -91,6 +91,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("vibe", "Mistral Vibe", Driver::Acp, &["vibe-acp"], "Run `vibe` in a terminal and sign in."),
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
+    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
 ];
 
 fn builtins() -> Vec<ProviderSpec> {
@@ -230,7 +231,9 @@ impl ProviderSpec {
             });
         }
 
-        if let Some(builtin) = builtin_spec(&self.id) {
+        if let Some(builtin) = builtin_spec(&self.id)
+            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&self.id))
+        {
             let args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
@@ -595,6 +598,13 @@ const UNLISTED: &[&str] = &["claude-acp", "codex-acp"];
 
 pub(crate) fn is_unlisted(spec: &ProviderSpec) -> bool {
     UNLISTED.contains(&spec.id.as_str()) && builtin_spec(&spec.id).as_ref() == Some(spec)
+}
+
+/// Built-in CLI agents whose ACP Registry archive ships a separate ACP server binary
+/// rather than the CLI itself, so the built-in CLI's login subcommand does not apply
+/// to a registry install.
+fn registry_uses_separate_binary(id: &str) -> bool {
+    id == "antigravity-acp"
 }
 
 fn uses_package_runner(command: &str) -> bool {
@@ -1064,7 +1074,9 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
         };
         match specs.iter_mut().find(|s| s.id == spec.id) {
             Some(existing) => {
-                spec.login_hint = existing.login_hint.clone();
+                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec.id)) {
+                    spec.login_hint = existing.login_hint.clone();
+                }
                 if !explicit_driver && existing.driver == Driver::Copilot && spec.driver == Driver::Acp {
                     // Registry installs (`github-copilot-cli`) record `args = ["--acp"]` with no
                     // `driver`; upgrade them in place to the native headless driver (which
@@ -1134,6 +1146,55 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_is_built_in_over_acp() {
+        let spec = builtin_spec("antigravity-acp").unwrap();
+        assert_eq!(spec.driver, Driver::Acp);
+        assert!(!is_builtin("antigravity-acp"));
+        let info = describe(&spec);
+        assert_eq!((info.name.as_str(), info.command.as_str()), ("Google Antigravity", "agy acp"));
+        assert_eq!(info.login_hint.as_deref(), Some("Run `agy acp --login` in a terminal."));
+        assert!(info.command_editable);
+        assert_eq!(info.additional_args, Some(vec![]));
+    }
+
+    #[test]
+    fn registry_antigravity_does_not_inherit_cli_login_subcommand() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(if cfg!(windows) { "agy_acp_server.exe" } else { "agy_acp_server.par" });
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        CustomAgent {
+            name: Some("Google Antigravity".into()),
+            driver: Driver::Acp,
+            command: bin.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            additional_args: Vec::new(),
+            env: BTreeMap::new(),
+            registry: Some(RegistryRef { id: "antigravity-acp".into(), version: "1.5.2".into() }),
+        }
+        .write(&dir.path().join("antigravity-acp.toml"))
+        .unwrap();
+
+        let reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(reg.source, AgentSource::Registry { version: "1.5.2".into(), update: None });
+        assert_eq!(reg.login_hint, "Sign in with the agent's own command line first.");
+        assert_eq!(describe(&reg).login_hint.as_deref(), Some("Sign in with the agent's own command line first."));
+        assert!(reg.login_launch(dir.path(), None).is_none());
+        let terminal_launch = reg.login_launch(dir.path(), Some(&["--login".into()])).unwrap();
+        assert_eq!(terminal_launch.program, bin);
+        assert_eq!(terminal_launch.args, ["--login"]);
+
+        std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
+        let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(builtin.source, AgentSource::Builtin);
+        assert_eq!((builtin.command.as_str(), builtin.args.as_slice()), ("agy", &["acp".to_owned()][..]));
+    }
+
+    #[test]
     fn qoder_global_and_cn_editions_are_both_built_in() {
         let info = |id: &str| describe(&load(None, None).into_iter().find(|s| s.id == id).unwrap());
         let (global, cn) = (info("qoder"), info("qodercn"));
@@ -1185,6 +1246,7 @@ mod tests {
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
+        assert_eq!(args("antigravity-acp"), ["acp", "--login"]);
         assert!(args("qwen").is_empty());
     }
 
@@ -1311,10 +1373,10 @@ mod tests {
         for p in &defaults {
             assert_eq!(p.source, AgentSource::Builtin);
             assert!(p.default_program.is_some());
-            assert_eq!(p.command_editable, !p.id.ends_with("-acp"));
+            assert_eq!(p.command_editable, !uses_package_runner(&p.program));
             assert_eq!(
                 p.command_read_only_reason,
-                p.id.ends_with("-acp").then_some(AgentCommandReadOnlyReason::PackageRunner)
+                uses_package_runner(&p.program).then_some(AgentCommandReadOnlyReason::PackageRunner)
             );
         }
         set_builtin_command(dir.path(), None, "codex", Some("/path with spaces/codex")).unwrap();
