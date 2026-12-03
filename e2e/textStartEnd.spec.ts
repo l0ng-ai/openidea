@@ -1,6 +1,6 @@
 import { expect, openFromTree, test } from "./fixtures";
 
-test("Move Caret to Text Start/End moves every caret and extends selection", async ({ workbench: page }) => {
+test("Move Caret to Text Start/End moves the caret and extends the selection", async ({ workbench: page }) => {
   await openFromTree(page, "build.gradle.kts");
   const editor = page.locator(".cm-editor").first();
   await editor.locator(".cm-content").focus();
@@ -17,7 +17,8 @@ test("Move Caret to Text Start/End moves every caret and extends selection", asy
     });
   const run = (id: string) =>
     page.evaluate(async (action) => {
-      const { executeAction } = await import(/* @vite-ignore */ "/src/platform/actions.ts");
+      const path = "/src/platform/actions.ts";
+      const { executeAction } = await import(/* @vite-ignore */ path);
       await executeAction(action);
     }, id);
   const before = await state();
@@ -32,7 +33,5 @@ test("Move Caret to Text Start/End moves every caret and extends selection", asy
   expect(extended.head).toBe(extended.docLength);
   expect(extended.anchor).toBe(0);
   await run("editor.textStartWithSelection");
-  const back = (await state())!;
-  expect(back.head).toBe(0);
-  expect(back.anchor).toBe(extended.docLength);
+  expect(await state()).toMatchObject({ anchor: 0, head: 0 });
 });

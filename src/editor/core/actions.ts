@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import {
   cursorCharLeft,
   cursorCharRight,
+  cursorDocEnd,
+  cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineBoundaryForward,
   cursorLineStart,
@@ -13,6 +15,8 @@ import {
   moveLineUp,
   selectCharLeft,
   selectCharRight,
+  selectDocEnd,
+  selectDocStart,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
@@ -902,19 +906,6 @@ export function registerEditorActions(): () => void {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
     return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
   };
-  /** Move to the start / end of the whole document, extending each caret's selection when asked. */
-  const textBoundary = (view: EditorView, atEnd: boolean, select: boolean) => {
-    const { state } = view;
-    const target = atEnd ? state.doc.length : 0;
-    const ranges = state.selection.ranges.map((r) =>
-      select ? EditorSelection.range(r.head, target) : EditorSelection.cursor(target),
-    );
-    view.dispatch({
-      selection: EditorSelection.create(ranges, state.selection.mainIndex),
-      scrollIntoView: true,
-      userEvent: select ? "select" : "select.navigate",
-    });
-  };
   const activePaneTab = () => {
     const s = useTabs.getState();
     const pane = s.panes[s.activePane];
@@ -1291,24 +1282,19 @@ export function registerEditorActions(): () => void {
       category: "Editor Actions",
       keywords: ["line end with selection", "end", "cursorEndSelect"],
     }),
-    caret("editor.textStart", "Move Caret to Text Start", (v) => textBoundary(v, false, false), {
+    caret("editor.textStart", "Move Caret to Text Start", (v) => cursorDocStart(v), {
       category: "Editor Actions",
       keywords: ["text start", "home", "cursorHome"],
     }),
-    caret("editor.textEnd", "Move Caret to Text End", (v) => textBoundary(v, true, false), {
+    caret("editor.textEnd", "Move Caret to Text End", (v) => cursorDocEnd(v), {
       category: "Editor Actions",
       keywords: ["text end", "end", "cursorEnd"],
     }),
-    caret(
-      "editor.textStartWithSelection",
-      "Move Caret to Text Start with Selection",
-      (v) => textBoundary(v, false, true),
-      {
-        category: "Editor Actions",
-        keywords: ["text start with selection", "home", "cursorHomeSelect"],
-      },
-    ),
-    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => textBoundary(v, true, true), {
+    caret("editor.textStartWithSelection", "Move Caret to Text Start with Selection", (v) => selectDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => selectDocEnd(v), {
       category: "Editor Actions",
       keywords: ["text end with selection", "end", "cursorEndSelect"],
     }),

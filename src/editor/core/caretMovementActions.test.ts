@@ -112,31 +112,36 @@ describe("Caret movement actions", () => {
       expect(IDEA_ACTIONS[ideaId]).toBe(id);
       expect(resolveActionId(ideaId)).toBe(id);
     }
-    expect(intellijWindows["editor.textStart"]).toEqual(["Ctrl+Home"]);
-    expect(intellijWindows["editor.textEnd"]).toEqual(["Ctrl+End"]);
-    expect(intellijWindows["editor.textStartWithSelection"]).toEqual(["Ctrl+Shift+Home"]);
-    expect(intellijWindows["editor.textEndWithSelection"]).toEqual(["Ctrl+Shift+End"]);
-    expect(intellijMacos["editor.textStart"]).toEqual(["Meta+Up"]);
-    expect(intellijMacos["editor.textEnd"]).toEqual(["Meta+Down"]);
-    expect(intellijMacos["editor.textStartWithSelection"]).toEqual(["Meta+Shift+Up"]);
-    expect(intellijMacos["editor.textEndWithSelection"]).toEqual(["Meta+Shift+Down"]);
+    for (const preset of [intellijMacos, intellijWindows]) {
+      for (const [id] of TEXT_ACTIONS) expect(preset[id]).toEqual([]);
+    }
   });
 
-  it("moves to the document start / end and extends the selection with the With Selection variants", async () => {
+  it("moves to the document start / end and extends the selection from its anchor", async () => {
     const view = makeView("alpha\n    beta\ngamma", 12); // "    be|ta"
     _setFocusedCellEditor(view);
+
+    await executeAction("editor.textStartWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 12, head: 0 });
+
+    await executeAction("editor.textEndWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 12, head: 20 });
 
     await executeAction("editor.textStart");
     expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
 
     await executeAction("editor.textEnd");
     expect(view.state.selection.main).toMatchObject({ anchor: 20, head: 20 });
+  });
 
-    await executeAction("editor.textStartWithSelection");
-    expect(view.state.selection.main).toMatchObject({ anchor: 20, head: 0 });
+  it("leaves a single caret at the document boundary", async () => {
+    const view = makeView("alpha\n    beta\ngamma", 12);
+    view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(2), EditorSelection.cursor(12)], 1) });
+    _setFocusedCellEditor(view);
 
-    await executeAction("editor.textEndWithSelection");
-    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 20 });
+    await executeAction("editor.textEnd");
+    expect(view.state.selection.ranges).toHaveLength(1);
+    expect(view.state.selection.main.head).toBe(20);
   });
 
   it("maps IDEA action ids for IdeaVim and imported keymaps without default shortcuts", () => {

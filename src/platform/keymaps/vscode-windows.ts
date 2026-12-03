@@ -27,11 +27,6 @@ export const vscodeWindows: Record<string, string[]> = {
   "find.previous": ["Shift+F3"],
   "editor.scrollUp": ["Ctrl+Up"],
   "editor.scrollDown": ["Ctrl+Down"],
-  // VS Code uses Home / End on Windows; the derived ⌘↑ / ⌘↓ would collide with scroll.
-  "editor.textStart": ["Ctrl+Home"],
-  "editor.textEnd": ["Ctrl+End"],
-  "editor.textStartWithSelection": ["Ctrl+Shift+Home"],
-  "editor.textEndWithSelection": ["Ctrl+Shift+End"],
   "find.popup.nextResult": ["F3"],
   "find.popup.previousResult": ["Shift+F3"],
   "code.extendSelection": ["Alt+Shift+Right"],
