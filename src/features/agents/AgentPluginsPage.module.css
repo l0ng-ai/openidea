@@ -283,6 +283,11 @@
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
+.candidateIcon {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
 .candidateMain {
   display: flex;
   flex-direction: column;

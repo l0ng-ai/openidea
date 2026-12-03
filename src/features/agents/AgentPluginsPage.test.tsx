@@ -168,6 +168,8 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
             version: "2.1.0",
             description: "Kubernetes cluster diagnostics",
             marketplace: "acme-mkt",
+            iconUrl: "https://github.com/acme.png?size=64",
+            iconDarkUrl: null,
             sourceSpec: "acme/plugins/k8s-ops#main",
             subpath: "k8s-ops",
             alreadyInstalledUser: false,
@@ -188,6 +190,8 @@ function createMockBackend(initial: AgentPluginCatalog = SAMPLE_CATALOG) {
       displayName: "k8s-ops",
       version: "2.1.0",
       description: "Kubernetes cluster diagnostics",
+      iconUrl: "https://github.com/acme.png?size=64",
+      iconDarkUrl: null,
       formats: ["claude", "copilot", "codex"],
       capabilities: {
         skillCount: 3,
@@ -300,8 +304,18 @@ describe("AgentPluginsPage", () => {
     fireEvent.click(within(installDlg).getByRole("button", { name: "awesome-copilot" }));
     const previewButton = await within(installDlg).findByRole("button", { name: "Preview…" });
     await waitFor(() => expect(previewButton).toBeEnabled());
+    // Candidate row renders its resolved plugin icon with `no-referrer` and falls back cleanly on error.
+    const candidateImg = installDlg.querySelector("img");
+    expect(candidateImg).not.toBeNull();
+    expect(candidateImg).toHaveAttribute("src", "https://github.com/acme.png?size=64");
+    expect(candidateImg).toHaveAttribute("referrerpolicy", "no-referrer");
+    fireEvent.error(candidateImg!);
+    expect(installDlg.querySelector("img")).toBeNull();
+
     fireEvent.click(previewButton);
     await within(installDlg).findByLabelText("Target harness");
+    // Preview header renders its resolved plugin icon too.
+    expect(installDlg.querySelector("img")).toHaveAttribute("src", "https://github.com/acme.png?size=64");
 
     expect(within(installDlg).queryByLabelText("Replace the existing plugin directory")).toBeNull();
     const harness = within(installDlg).getByLabelText("Target harness");

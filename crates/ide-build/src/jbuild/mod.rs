@@ -543,15 +543,11 @@ fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<Pa
     Ok(out)
 }
 
-/// `-g`, `-g:lines,vars` or `-g:none`, as maven-compiler-plugin passes them.
-fn debug_args(c: &CompilerConfig) -> Vec<String> {
-    if c.debug == Some(false) {
-        return vec!["-g:none".into()];
-    }
-    match c.debuglevel.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-        Some(level) => vec![format!("-g:{level}")],
-        None => vec!["-g".into()],
-    }
+/// A javac debug-info option (`-g`, `-g:none`, `-g:lines,vars`). The IDE's build always
+/// compiles with `-g`: breakpoints need line numbers and local variables, whatever
+/// maven-compiler-plugin's `<debug>` / `<debuglevel>` ask of Maven's own build (#7786).
+fn is_debug_option(arg: &str) -> bool {
+    arg == "-g" || arg.starts_with("-g:")
 }
 
 /// The JDK feature version of `release` / `source` (`1.8` → 8).
@@ -587,7 +583,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
     }
-    args.extend(debug_args(&c));
+    args.push("-g".into());
     if c.parameters == Some(true) {
         args.push("-parameters".into());
     }
@@ -616,15 +612,19 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         }
     }
     for (key, value) in &c.compiler_arguments {
-        args.push(if key.starts_with('-') { key.clone() } else { format!("-{key}") });
+        let key = if key.starts_with('-') { key.clone() } else { format!("-{key}") };
+        if is_debug_option(&key) {
+            continue;
+        }
+        args.push(key);
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
             args.push(value.clone());
         }
     }
     if let Some(argument) = &c.compiler_argument {
-        args.extend(argument.split_whitespace().map(str::to_owned));
+        args.extend(argument.split_whitespace().filter(|a| !is_debug_option(a)).map(str::to_owned));
     }
-    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty()).cloned());
+    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
     args
 }
 

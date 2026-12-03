@@ -1,4 +1,9 @@
-import { useContributedIconThemes, type IconThemeChoice, type IconThemeDetails } from "@/platform/themes";
+import {
+  useContributedIconThemes,
+  type IconThemeChoice,
+  type IconThemeDetails,
+  type IconThemePreviews,
+} from "@/platform/themes";
 import { registerSettingsPage } from "@/workbench/contributions";
 import { IconThemeSettings } from "./pages/IconThemeSettings";
 
@@ -14,13 +19,28 @@ function keywords(theme: IconThemeChoice, details: IconThemeDetails): string[] {
   return [theme.origin ?? "", ...words].filter(Boolean);
 }
 
-function register(theme: IconThemeChoice, page: string, details: IconThemeDetails): () => void {
-  return registerSettingsPage({
+/** The icons of the theme that its groups and choice options show. */
+function previewIcons(details: IconThemeDetails): string[] {
+  const icons = [...details.groups.map((g) => g.icon), ...details.choices.flatMap((c) => c.options.map((o) => o.icon))];
+  return [...new Set(icons.filter((icon): icon is string => !!icon))];
+}
+
+function register(
+  theme: IconThemeChoice,
+  page: string,
+  details: IconThemeDetails,
+  previews?: IconThemePreviews,
+): () => void {
+  const unregister = registerSettingsPage({
     id: page,
     title: theme.label,
     keywords: keywords(theme, details),
-    component: () => <IconThemeSettings themeKey={theme.id} details={details} />,
+    component: () => <IconThemeSettings themeKey={theme.id} details={details} iconName={previews?.name} />,
   });
+  return () => {
+    unregister();
+    previews?.release();
+  };
 }
 
 export function trackIconThemePages(): () => void {
@@ -31,7 +51,13 @@ export function trackIconThemePages(): () => void {
     try {
       const details = await theme.details?.();
       if (!pending.has(theme) || !details?.settings.length) return;
-      pages.set(theme, register(theme, page, details));
+      const icons = previewIcons(details);
+      const previews = icons.length ? await theme.previews?.(icons).catch(() => undefined) : undefined;
+      if (!pending.has(theme)) {
+        previews?.release();
+        return;
+      }
+      pages.set(theme, register(theme, page, details, previews));
     } catch (e) {
       console.warn(`icon theme ${theme.id}: cannot load its settings`, e);
     } finally {

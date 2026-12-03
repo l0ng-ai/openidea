@@ -690,7 +690,7 @@ fn javac_options_follow_the_compiler_configuration() {
         "-processorpath /p.jar",
         "-processor a.P",
         "-proc:none",
-        "-g:lines,vars",
+        "-g",
         "-parameters",
         "-nowarn",
         "-encoding UTF-8",
@@ -703,6 +703,28 @@ fn javac_options_follow_the_compiler_configuration() {
     // JDK 8 has no --release: source and target instead.
     let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
     assert!(old.contains("-source 1.8") && !old.contains("--release"), "{old}");
+}
+
+#[test]
+fn javac_options_always_keep_debug_info() {
+    // `<debug>false</debug>` makes Maven pass `-g:none`; the IDE's build still emits the line
+    // numbers and variables the debugger needs (#7786).
+    let set = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            debug: Some(false),
+            debuglevel: Some("source".into()),
+            compiler_args: vec!["-g:none".into(), "-Xlint:all".into()],
+            compiler_argument: Some("-g:source -Xlint:none".into()),
+            compiler_arguments: [("g:none".to_owned(), None)].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
+    assert_eq!(debug, ["-g"], "{args:?}");
+    assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
 }
 
 #[test]
