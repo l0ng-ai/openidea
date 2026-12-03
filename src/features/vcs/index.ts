@@ -298,7 +298,8 @@ export function activate(): () => void {
       title: "Git",
       icon: "toolwindow-git",
       anchor: "bottom",
-      order: 5,
+      // WebStorm 2026.3's stripe: Run, Terminal, Problems, then Git.
+      order: 32,
       component: lazyComponent(() => import("./GitLog").then((m) => m.GitToolWindow), { prefetch: true }),
       headerContent: lazyComponent(() => import("./GitLog").then((m) => m.GitTabs)),
     }),

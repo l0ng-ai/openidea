@@ -11,9 +11,10 @@
   color: var(--fg-strong);
   font-size: var(--fs-chrome);
 }
-/* Room for the native macOS traffic lights, including in full screen (#4746). */
+/* Room for the native macOS traffic lights, including in full screen (#4746). WebStorm 2026.3's first
+   toolbar widget starts 83px in, its project badge at 93px. */
 .overlay {
-  padding-left: max(82px, calc(82px / var(--titlebar-zoom, 1)));
+  padding-left: max(83px, calc(83px / var(--titlebar-zoom, 1)));
   /* Keep the gear on the icon-only right stripe's centre line, including compact mode. */
   padding-right: calc(var(--stripe-outer-padding) + (var(--stripe-icon-button) - var(--titlebar-tool-button)) / 2);
 }

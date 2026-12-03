@@ -36,8 +36,8 @@ export function activate(): () => void {
       title: "GraphQL",
       icon: "toolwindow-graphql",
       anchor: "bottom",
-      // IDEA's stripe: right above Git (order 5).
-      order: 4,
+      // IDEA's stripe: right above Git (order 32).
+      order: 31,
       stripe: "onUse",
       component: GraphQLView,
       headerContent: GraphQLTabs,

@@ -1,3 +1,19 @@
+/* Status bar icons take the widget foreground, as IDEA's LanguageServiceWidget colorizes them. */
+.widgetIcon {
+  position: relative;
+  display: inline-flex;
+}
+.widgetIcon > :first-child {
+  filter: grayscale(1);
+}
+.badge {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
 .dot {
   width: 6px;
   height: 6px;

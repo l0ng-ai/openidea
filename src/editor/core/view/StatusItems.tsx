@@ -348,7 +348,7 @@ export function Breadcrumbs({ className, inStatusBar = false }: { className?: st
 
 /** The status bar instance of the navigation bar; renders only for `statusBar`. */
 export function StatusBarBreadcrumbs() {
-  return <Breadcrumbs inStatusBar />;
+  return <Breadcrumbs className={`${styles.status} ${styles.statusCrumbs}`} inStatusBar />;
 }
 
 /**

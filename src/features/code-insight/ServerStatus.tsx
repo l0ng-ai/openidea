@@ -2,7 +2,8 @@
 import { useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { getAction, executeAction } from "@/platform/actions";
-import { BarButton, Button, IconButton, Popup, T } from "@/ui";
+import { BarButton, Button, Icon, IconButton, Popup, T, fileIconName } from "@/ui";
+import { useContextKeys } from "@/platform/context";
 import { downloadJdkActions } from "@/platform/jdk";
 import { relativePath, useProject } from "@/platform/project";
 import { STATUS_LABEL, restartServer, servedByOther, serverLabel, serversSummary, useServers } from "./servers";
@@ -15,7 +16,11 @@ export function ServerStatus() {
   const root = useProject((s) => s.project?.root ?? "");
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
-  const summary = serversSummary(servers);
+  const path = useContextKeys((c) => (typeof c.editorPath === "string" ? c.editorPath : null));
+  const language = useContextKeys((c) => (typeof c.editorLangId === "string" ? c.editorLangId : null));
+  // IDEA's LanguageServiceWidget: the current file's services as an icon with a liveness badge, `{}` without one.
+  const fileServers = language ? servers.filter((s) => s.status !== "stopped" && s.languages.includes(language)) : [];
+  const summary = serversSummary(fileServers.length ? fileServers : servers);
   // features/tools owns installing; without it, fall back to the manual hint text.
   const canInstall = !!getAction("tools.install");
   const canConfigure = !!getAction("tools.languageServers");
@@ -26,11 +31,13 @@ export function ServerStatus() {
         ref={ref}
         aria-expanded={open}
         aria-label={tx`Language servers: ${summary.text}`}
-        tooltip="Language servers"
+        tooltip={tx`Language servers: ${summary.text}`}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className={clsx(styles.dot, styles[summary.tone])} aria-hidden />
-        {summary.text}
+        <span className={styles.widgetIcon} aria-hidden>
+          <Icon name={path && fileServers.length ? fileIconName(path) : "language-services"} size={16} />
+          {summary.tone !== "idle" && <span className={clsx(styles.badge, styles[summary.tone])} />}
+        </span>
       </BarButton>
       <Popup
         open={open}
