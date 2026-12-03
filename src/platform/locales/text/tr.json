@@ -660,7 +660,7 @@
   "Update channel": "Güncelleme kanalı",
   "Stable": "Kararlı",
   "Nightly": "Gecelik",
-  "Nightly builds are made from the latest code every night and are less tested. Switching back to Stable keeps the installed nightly until the next stable release. Nightlies are downloaded from GitHub only, whatever the update source. Both channels share settings, so a setting a nightly changes may not read back in an older stable release.": "Gecelik sürümler her gece en güncel koddan derlenir ve daha az test edilir. Kararlı kanala dönüldüğünde yüklü gecelik sürüm bir sonraki kararlı sürüme kadar korunur. Gecelik sürümler, güncelleme kaynağı ne olursa olsun yalnızca GitHub'dan indirilir. İki kanal ayarları paylaşır; bu nedenle gecelik sürümün değiştirdiği bir ayar daha eski bir kararlı sürümde okunamayabilir.",
+  "Nightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.": "Gecelik sürümler daha az test edilir ve yalnızca GitHub'dan indirilir. Kararlı kanala dönüldüğünde gecelik sürüm bir sonraki kararlı sürüme kadar korunur. Ayarlar ortaktır; daha eski bir kararlı sürüm, gecelik sürümün değiştirdiği ayarları okuyamayabilir.",
   "Remote connection cancelled": "Uzak bağlantı iptal edildi",
   "Xdebug is not loaded in PHP {version}": "Xdebug, PHP {version} içinde yüklü değil",
   "{php} runs without Xdebug, so breakpoints are skipped. Install Xdebug 3 for this PHP or choose another PHP interpreter.": "{php}, Xdebug olmadan çalışıyor; bu nedenle kesme noktaları atlanıyor. Bu PHP sürümü için Xdebug 3 yükleyin veya başka bir PHP yorumlayıcısı seçin.",

@@ -310,9 +310,9 @@ describe("update channel", () => {
     });
     const hint = (channel as { hint: string }).hint;
     // No downgrade when switching back, GitHub only, shared settings.
-    expect(hint).toContain("keeps the installed nightly until the next stable release");
+    expect(hint).toContain("keeps the nightly until the next stable release");
     expect(hint).toContain("from GitHub only");
-    expect(hint).toContain("share settings");
+    expect(hint).toContain("Settings are shared");
     expect(CLIENT_SETTINGS_KEYS).toContain("general.updateChannel");
   });
 

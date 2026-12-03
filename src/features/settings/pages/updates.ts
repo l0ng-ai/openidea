@@ -27,7 +27,7 @@ export const UPDATES_PAGE: PageSpec = {
           kind: "select",
           key: "general.updateChannel",
           label: "Update channel",
-          hint: "Nightly builds are made from the latest code every night and are less tested. Switching back to Stable keeps the installed nightly until the next stable release. Nightlies are downloaded from GitHub only, whatever the update source. Both channels share settings, so a setting a nightly changes may not read back in an older stable release.",
+          hint: "Nightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.",
           options: [
             { value: "stable", label: "Stable" },
             { value: "nightly", label: "Nightly" },

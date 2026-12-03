@@ -7451,7 +7451,7 @@
   "Update channel": "更新通道",
   "Stable": "穩定版",
   "Nightly": "Nightly 版",
-  "Nightly builds are made from the latest code every night and are less tested. Switching back to Stable keeps the installed nightly until the next stable release. Nightlies are downloaded from GitHub only, whatever the update source. Both channels share settings, so a setting a nightly changes may not read back in an older stable release.": "Nightly 版每晚由最新程式碼建置，測試較少。切回穩定版後，已安裝的 Nightly 版會保留到下一個穩定版發布，不會降級。無論更新源選哪個，Nightly 版都只從 GitHub 下載。兩個通道共用設定，Nightly 版改過的設定在較舊的穩定版裡可能讀不出來。",
+  "Nightly builds are less tested and come from GitHub only. Switching back to Stable keeps the nightly until the next stable release. Settings are shared, and an older stable may not read ones a nightly changed.": "Nightly 版測試較少，只從 GitHub 下載。切回穩定版後會保留 Nightly 版，直到下一個穩定版發布。設定是共用的，Nightly 版改過的設定在較舊的穩定版裡可能讀不出來。",
   "Remote connection cancelled": "遠端連線已取消",
   "Xdebug is not loaded in PHP {version}": "PHP {version} 未載入 Xdebug",
   "{php} runs without Xdebug, so breakpoints are skipped. Install Xdebug 3 for this PHP or choose another PHP interpreter.": "{php} 執行時沒有 Xdebug，斷點會被跳過。請為此 PHP 安裝 Xdebug 3，或選擇其他 PHP 直譯器。",
