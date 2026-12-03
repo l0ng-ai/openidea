@@ -21,6 +21,8 @@
   font-size: inherit;
   color: inherit;
 }
+/* StatusBar.Widget.widgetInsets 6,8 with hoverInsets 3,4,1,4: the hover fills all but 4px of
+   each side, so the item keeps 4px and its button the other 4px around the text. */
 .item {
   flex: none;
   display: flex;
