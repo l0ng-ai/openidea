@@ -110,27 +110,15 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
     }
     fs::write(cache.join("artifact-id.txt"), id)?;
     if let Some(pom) = id.strip_prefix("maven:") {
-        let p = model
-            .maven
-            .as_ref()
-            .and_then(|m| m.projects.iter().find(|p| p.pom == pom && p.packaging == "war"))
-            .ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
-        let projects = &model.maven.as_ref().unwrap().projects;
-        let top = projects
+        let maven = model.maven.as_ref().ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
+        let p = maven
+            .projects
             .iter()
-            .filter(|t| {
-                !t.aggregated && (t.dir.is_empty() || p.dir == t.dir || p.dir.starts_with(&format!("{}/", t.dir)))
-            })
-            .max_by_key(|t| t.dir.len())
-            .unwrap_or(p);
+            .find(|p| p.pom == pom && p.packaging == "war")
+            .ok_or_else(|| IdeError::invalid("Choose a Maven WAR module"))?;
+        let top = crate::maven::reactor_for_pom(maven, &p.pom).unwrap_or(p);
         let mut args = top.options.clone();
-        if top.pom != p.pom {
-            let module = root
-                .join(&p.dir)
-                .strip_prefix(root.join(&top.dir))
-                .map_err(|e| IdeError::invalid(e.to_string()))?
-                .to_string_lossy()
-                .replace('\\', "/");
+        if let Some(module) = crate::maven::module_selector(root, top, p) {
             args.extend(["-pl".into(), module, "-am".into()]);
         }
         // help:evaluate runs once, in the reactor's first project. Query the selected
@@ -314,6 +302,92 @@ mod tests {
             // The configuration cache can't serialize a task or project the action refers to.
             let action = &script[script.find("doLast").unwrap()..script.find("// `register`").unwrap()];
             assert!(!action.contains("p.") && !action.contains("war."), "{action}");
+        }
+    }
+
+    #[test]
+    fn maven_sibling_reactor_builds_war_through_aggregator_with_relative_pl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["parent", "common", "app"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join("parent/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("common/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("app/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId><packaging>war</packaging><dependencies><dependency><groupId>test</groupId><artifactId>common</artifactId><version>1</version></dependency></dependencies></project>",
+        )
+        .unwrap();
+
+        let model = crate::load(root, &root.join("cache"), None);
+        let a = artifacts(root, &model);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, "maven:app/pom.xml");
+
+        let plan = build(root, &model, &a[0].id, &root.join("base")).unwrap();
+        assert_eq!(plan.cwd, "parent");
+        assert_eq!(&plan.args[..3], &["-pl", "../app", "-am"]);
+        let (probe, _) = plan.maven_project.as_ref().unwrap();
+        assert!(probe.contains(&root.join("app/pom.xml").to_string_lossy().into_owned()));
+    }
+
+    #[test]
+    fn maven_subfolder_aggregator_builds_root_war_with_parent_pl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["parent", "common"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(
+            root.join("pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>parent/pom.xml</relativePath></parent><artifactId>app</artifactId><packaging>war</packaging></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("parent/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../</module><module>../common</module></modules></project>",
+        )
+        .unwrap();
+        fs::write(
+            root.join("common/pom.xml"),
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>test</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        )
+        .unwrap();
+
+        let settings =
+            ide_core::settings::MavenSettings { linked_projects: vec!["parent/pom.xml".into()], ..Default::default() };
+        let model = crate::load_linked(root, &root.join("cache"), None, &settings, &Default::default());
+        let plan = build(root, &model, "maven:pom.xml", &root.join("base")).unwrap();
+        assert_eq!(plan.cwd, "parent");
+        assert_eq!(&plan.args[..3], &["-pl", "..", "-am"]);
+    }
+
+    #[test]
+    fn maven_independent_sibling_wars_keep_own_reactor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for dir in ["a", "b"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(
+                root.join(dir).join("pom.xml"),
+                format!("<project><modelVersion>4.0.0</modelVersion><groupId>test</groupId><artifactId>{dir}</artifactId><version>1</version><packaging>war</packaging></project>"),
+            )
+            .unwrap();
+        }
+        let model = crate::load(root, &root.join("cache"), None);
+        for dir in ["a", "b"] {
+            let plan = build(root, &model, &format!("maven:{dir}/pom.xml"), &root.join("base")).unwrap();
+            assert_eq!(plan.cwd, dir);
+            assert!(!plan.args.contains(&"-pl".into()));
         }
     }
 }

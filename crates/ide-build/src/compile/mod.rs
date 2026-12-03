@@ -359,16 +359,14 @@ pub(super) fn maven_steps(
     };
     // The reactor root containing the module builds it with what it depends on (`-pl … -am`).
     let rel = rel_str(root, module);
-    if !m.projects.iter().any(|p| p.dir == rel) {
+    let Some(target) = m.projects.iter().find(|p| p.dir == rel) else {
         return Err(IdeError::not_found("no linked Maven project found for module"));
-    }
+    };
     let top = maven_reactor(m, &rel).ok_or_else(|| IdeError::not_found("no linked Maven project found for module"))?;
-    let top_dir = subdir(root, &top.dir);
-    if module == top_dir {
-        return Ok(vec![step(top, &[])]);
+    if let Some(pl) = maven::module_selector(root, top, target) {
+        return Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])]);
     }
-    let pl = module.strip_prefix(&top_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or(rel);
-    Ok(vec![step(top, &["-pl".into(), pl, "-am".into()])])
+    Ok(vec![step(top, &[])])
 }
 
 fn gradle_steps(root: &Path, model: &BuildModel, kind: BuildKind, module: Option<&Path>) -> IdeResult<Vec<BuildStep>> {
@@ -980,17 +978,7 @@ pub fn has_non_java_sources(module: &Path) -> bool {
 }
 
 fn reactor_projects<'a>(m: &'a maven::MavenModel, top: &'a maven::MavenProject) -> Vec<&'a maven::MavenProject> {
-    let mut projects = Vec::new();
-    let mut pending = vec![top];
-    let mut seen = HashSet::new();
-    while let Some(p) = pending.pop() {
-        if !seen.insert(&p.pom) {
-            continue;
-        }
-        projects.push(p);
-        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
-    }
-    projects
+    maven::reactor_projects(m, top)
 }
 
 /// A step running Maven, its output parsed as Maven's.
@@ -1016,7 +1004,7 @@ pub(crate) fn reactor_projects_of<'a>(
 }
 
 fn maven_reactor<'a>(m: &'a maven::MavenModel, module: &str) -> Option<&'a maven::MavenProject> {
-    m.projects.iter().filter(|p| !p.aggregated).find(|top| reactor_projects(m, top).iter().any(|p| p.dir == module))
+    maven::reactor_for_dir(m, module)
 }
 
 /// Launch module first, followed by its upstream modules in the same Maven reactor.
@@ -2081,6 +2069,34 @@ mod tests {
             merged_launch_plan(root, &model, &modules(&["app", "unrelated"]), false, BuildKind::Build, &cancel)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn sibling_reactor_launch_uses_relative_module_selector() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "parent/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><modules><module>../common</module><module>../app</module></modules></project>",
+        );
+        write(
+            root,
+            "common/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>common</artifactId></project>",
+        );
+        write(
+            root,
+            "app/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version><relativePath>../parent/pom.xml</relativePath></parent><artifactId>app</artifactId></project>",
+        );
+        let model = BuildModel { maven: Some(maven::load(root)), ..Default::default() };
+        let plan =
+            launch_plan(root, &model, &root.join("app"), false, BuildKind::Build, &CancellationToken::new()).unwrap();
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].cwd, root.join("parent"));
+        let pl = plan.steps[0].args.iter().position(|a| a == "-pl").unwrap();
+        assert_eq!(&plan.steps[0].args[pl..pl + 3], &["-pl", "../app", "-am"]);
     }
 
     #[cfg(unix)]
