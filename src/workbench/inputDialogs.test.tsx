@@ -291,6 +291,30 @@ describe("blocking prompt keyboard ownership", () => {
     await expect(result).resolves.toEqual(["b"]);
   });
 
+  it("matches a pasted full URL against a label that holds only its path", async () => {
+    let result!: Promise<string[] | null>;
+    act(() => {
+      result = pickItems({
+        title: "Enter service URL path",
+        multiple: false,
+        filter: true,
+        // The label a route picker renders is the path; the user pastes the address they called,
+        // host and all, so the scheme and authority have to come off before matching.
+        items: [
+          { key: "a", label: "/api/inspiration/notes/{id}/sharing" },
+          { key: "b", label: "/api/orders" },
+        ],
+        signal: signal(),
+      });
+    });
+    const field = screen.getByRole("textbox", { name: "Enter service URL path" });
+    fireEvent.change(field, { target: { value: "http://localhost:8080/api/inspiration/notes/1/sharing" } });
+    // A concrete id in the query matches the `{id}` the route was declared with.
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["/api/inspiration/notes/{id}/sharing"]);
+    await act(async () => press(field, "Enter", "Enter"));
+    await expect(result).resolves.toEqual(["a"]);
+  });
+
   it("preserves multiple-choice selection and confirmation", async () => {
     let result!: Promise<string[] | null>;
     act(() => {

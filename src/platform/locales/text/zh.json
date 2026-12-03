@@ -5145,7 +5145,6 @@
   "View Mode": "视图模式",
   "Value must not be empty": "值不能为空",
   "Nothing to choose from": "没有可选择的内容",
-  "Nothing matches the filter": "没有匹配筛选条件的内容",
   "Project Widget": "项目微件",
   "Editor Color Scheme": "编辑器配色方案",
   "Quick Switch Scheme…": "快速切换方案…",
@@ -12350,5 +12349,6 @@
   "Official Anthropic Claude plugins marketplace": "Anthropic Claude 官方插件市场",
   "Set AutoTest Delay": "设置自动测试延迟",
   "1 second": "1 秒",
-  "{seconds} seconds": "{seconds} 秒"
+  "{seconds} seconds": "{seconds} 秒",
+  "Nothing matches the filter": "没有匹配筛选条件的内容"
 }

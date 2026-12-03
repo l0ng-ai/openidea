@@ -269,7 +269,7 @@ struct KeymapDecl {
 const ESCAPE: &str = "Escape";
 
 const MODIFIERS: [&str; 4] = ["Meta", "Ctrl", "Alt", "Shift"];
-const NAMED_KEYS: [&str; 22] = [
+const NAMED_KEYS: [&str; 24] = [
     "Enter",
     "Escape",
     "Tab",
@@ -292,6 +292,8 @@ const NAMED_KEYS: [&str; 22] = [
     "Slash",
     "Semicolon",
     "Quote",
+    "Backslash",
+    "Backquote",
 ];
 
 /// `Ctrl+Alt+C`, `Meta+K Meta+C` (a chord): at least one modifier per

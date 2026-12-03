@@ -541,7 +541,17 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       }
     }
     case "quickPick":
-      return pickItems({ title: prompt.title, items: prompt.items, multiple: prompt.multiple, signal, verbatim: true });
+      // A plugin asks for a pick precisely so the user can choose from what it searched; the
+      // list is often longer than a screen, and even a short one is easier to narrow than to
+      // arrow through. So the field is always there, not gated on the item count.
+      return pickItems({
+        title: prompt.title,
+        items: prompt.items,
+        multiple: prompt.multiple,
+        signal,
+        verbatim: true,
+        filter: true,
+      });
     case "input": {
       const text = await promptInput({
         title: prompt.prompt,

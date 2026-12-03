@@ -83,6 +83,34 @@ export interface PickItemsOptions {
  */
 const FILTER_FROM = 15;
 
+/**
+ * How long a quick-pick waits after a keystroke before asking the plugin again. Short enough to
+ * feel immediate, long enough that typing a word is one provider call rather than one per letter.
+ */
+
+const SCHEME_HOST = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i;
+
+/**
+ * The strings to try a query against, most specific first.
+ *
+ * A plugin that lists URLs gets pasted full addresses — `http://localhost:8080/api/notes` — while
+ * the label it renders is the path alone, so a plain substring search finds nothing: the host is
+ * not in the text. Dropping the scheme and authority leaves the part the label actually holds.
+ *
+ * The path is then offered with `{id}`-style placeholders and numeric segments collapsed, because
+ * the caller types the concrete value an address has, not the pattern the route was declared with.
+ * Both forms are tried so either spelling of the same route matches.
+ */
+function queryForms(query: string): string[] {
+  const bare = query.replace(SCHEME_HOST, "");
+  const forms = [query];
+  if (bare !== query) forms.push(bare);
+  // No digit-run match is needed: a path segment that is all digits is the concrete form of a parameter.
+  const loosened = bare.replace(/\/\d+(?=\/|$)/g, "/{id}");
+  if (loosened !== bare) forms.push(loosened);
+  return forms;
+}
+
 type Request =
   | { kind: "prompt"; id: number; options: PromptInputOptions; resolve: (v: string | null) => void }
   | { kind: "choose"; id: number; options: ChooseItemOptions; resolve: (v: string | null) => void }
@@ -324,7 +352,12 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   const items = useMemo(() => {
     if (!filtering || !query.trim()) return options.items;
     const q = query.trim();
-    return options.items.filter((i) => fuzzyMatch(i.label, q) || (i.description && fuzzyMatch(i.description, q)));
+    const needles = queryForms(q);
+    return options.items.filter((i) => {
+      if (needles.some((n) => fuzzyMatch(i.label, n))) return true;
+      const description = i.description;
+      return !!description && needles.some((n) => fuzzyMatch(description, n));
+    });
   }, [filtering, options.items, query]);
   // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
   // Reset from the change that causes it rather than from an effect, which would render twice.
