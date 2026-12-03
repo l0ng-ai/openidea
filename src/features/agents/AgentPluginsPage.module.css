@@ -218,6 +218,10 @@
   min-width: 0;
 }
 
+.chipSep {
+  color: var(--fg-faint);
+}
+
 .dialogBody {
   display: flex;
   flex-direction: column;

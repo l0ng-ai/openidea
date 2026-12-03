@@ -1,6 +1,6 @@
 //! Xcode schemes read straight from the `.xcscheme` files of the `.xcodeproj` / `.xcworkspace`
-//! bundles at a project root. `xcodebuild -list` would also know the schemes Xcode autocreates for
-//! projects without any, but it takes a second or two, too slow for detection.
+//! bundles at a project root. A project without any (a new or XcodeGen project whose schemes
+//! Xcode autocreates) gets one per target, read from its `project.pbxproj`.
 //!
 //! A scheme's run configuration builds it for the iOS Simulator and launches the app there with
 //! `simctl`, for a connected iPhone or iPad and launches it there with `devicectl`, or, for a
@@ -21,7 +21,8 @@ pub struct XcodeScheme {
     pub name: String,
     /// The `.xcodeproj` or `.xcworkspace` the scheme belongs to.
     pub container: PathBuf,
-    /// False for a scheme only found under `xcuserdata/` (not shared with the team).
+    /// False for a scheme only found under `xcuserdata/` (not shared with the team), or one Xcode
+    /// autocreates.
     pub shared: bool,
     pub launch_configuration: Option<String>,
     pub test_configuration: Option<String>,
@@ -116,7 +117,59 @@ fn container_schemes(container: &Path) -> Vec<XcodeScheme> {
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
+    if out.is_empty() && container.join("project.pbxproj").is_file() {
+        out = autocreated_schemes(container);
+    }
     out
+}
+
+/// The schemes Xcode autocreates for a project without `.xcscheme` files: one per target other
+/// than a test bundle (which the app's scheme tests), named after it, as `xcodebuild -list` names
+/// them. Read from `project.pbxproj` rather than asked of `xcodebuild -list`, which resolves the
+/// project's Swift packages first: seconds online, and a hang behind an unreachable network.
+/// They have no settings of their own: Xcode builds them with its defaults.
+fn autocreated_schemes(project: &Path) -> Vec<XcodeScheme> {
+    let Ok(pbxproj) = fs::read_to_string(project.join("project.pbxproj")) else { return Vec::new() };
+    target_schemes(&pbxproj)
+        .into_iter()
+        .map(|name| XcodeScheme { name, container: project.to_owned(), ..Default::default() })
+        .collect()
+}
+
+/// The names of the non-test targets in a `project.pbxproj` as Xcode, XcodeGen, Tuist and
+/// CocoaPods write it: an object per target in the `PBX…Target` sections, one key per line.
+/// Sorted, as `xcodebuild -list` sorts schemes.
+fn target_schemes(pbxproj: &str) -> Vec<String> {
+    let unquote = |v: &str| {
+        let v = v.trim().trim_end_matches(';').trim();
+        v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map_or_else(|| v.to_owned(), |v| v.replace("\\\"", "\""))
+    };
+    let mut names = Vec::new();
+    let (mut in_section, mut in_list) = (false, false);
+    let (mut name, mut is_test) = (None, false);
+    for line in pbxproj.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix("/* Begin ") {
+            in_section =
+                ["PBXNativeTarget ", "PBXAggregateTarget ", "PBXLegacyTarget "].iter().any(|t| section.starts_with(t));
+        } else if line.starts_with("/* End ") {
+            in_section = false;
+        } else if !in_section {
+        } else if in_list {
+            in_list = line != ");";
+        } else if line.ends_with("= (") {
+            in_list = true;
+        } else if line == "};" {
+            names.extend(name.take().filter(|_| !is_test));
+            is_test = false;
+        } else if let Some(value) = line.strip_prefix("name = ") {
+            name = Some(unquote(value));
+        } else if let Some(value) = line.strip_prefix("productType = ") {
+            is_test = [".unit-test", ".ui-testing"].iter().any(|t| unquote(value).ends_with(t));
+        }
+    }
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Parses one `.xcscheme` file. `name` and `shared` are left for the caller, which knows the file.
