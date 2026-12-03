@@ -113,7 +113,7 @@ export function docCommentFolds(state: EditorState, info: LanguageInfo | undefin
   );
 }
 
-export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | "library" | null;
+export type Banner = "binary" | "tooLarge" | "codeInsightDisabled" | "readOnly" | null;
 
 /** A view attached to a document outside the tab system (see `attachment.ts`). */
 export interface DocAttachmentTarget {
@@ -155,11 +155,11 @@ const GRAMMAR_SUPPLEMENTED = new Set(["kotlin", "shellscript", "fsharp", "fsharp
 function bannerFor(info: DocumentInfo): Banner {
   // Virtual documents (library classes) get their own notice from the editor area.
   if (info.uri) return null;
-  if (isLibraryPath(info.path)) return "library";
   if (info.readOnly && !info.text.length) return "binary";
   if (info.tooLarge ?? (info.readOnly && info.large)) return "tooLarge";
   if (info.large) return "codeInsightDisabled";
-  return info.readOnly ? "readOnly" : null;
+  // Library sources are read-only without a notice, as in IDEA; the status bar's lock shows it.
+  return info.readOnly && !isLibraryPath(info.path) ? "readOnly" : null;
 }
 
 /** Ranges touched since the last save (in current-document coordinates). */
@@ -659,8 +659,8 @@ export class DocModel {
     this.setMeta({
       readOnly,
       banner: readOnly
-        ? (banner ?? (this.virtual ? null : "readOnly"))
-        : banner === "readOnly" || banner === "library"
+        ? (banner ?? (this.virtual || isLibraryPath(this.path) ? null : "readOnly"))
+        : banner === "readOnly"
           ? null
           : banner,
     });
