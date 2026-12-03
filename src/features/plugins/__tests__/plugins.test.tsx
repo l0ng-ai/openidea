@@ -15,6 +15,7 @@ import {
   searchCategories,
   onEndpointsChanged,
   provideNotificationService,
+  registerSettingsPage,
   searchEndpoints,
   type NotificationService,
 } from "@/workbench/contributions";
@@ -32,6 +33,7 @@ import {
 } from "../bridge";
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
+import { IconThemesDetails } from "../corePoints";
 import { SecretsDetails } from "../secrets";
 import { handleRuntimeEvent, startRuntimeUi, statusMenuItems, usePluginStatusItems } from "../runtimeUi";
 import { evaluateWhen, getContext } from "@/platform/context";
@@ -2118,6 +2120,51 @@ describe("icon themes", () => {
     } finally {
       clearUiContributions();
     }
+  });
+
+  describe("details pane", () => {
+    const items = [iconThemeUi("acme.icons", "atom.dark"), iconThemeUi("acme.icons", "plain")];
+    const PAGE = "plugins.acme-icons.atom-dark";
+    const settingsButton = (label: string) =>
+      screen.queryByRole("button", { name: `Settings for icon theme ${label}` });
+    const renderDetails = () => render(<IconThemesDetails plugin={plugin({ id: "acme.icons" })} items={items} />);
+    const registerPage = (id: string) => registerSettingsPage({ id, title: id, component: () => null });
+
+    it("links a theme to its settings page once that page is registered", async () => {
+      renderDetails();
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+      let unregister = () => {};
+      act(() => {
+        unregister = registerPage(PAGE);
+      });
+      expect(settingsButton("ATOM.DARK")).not.toBeNull();
+      expect(settingsButton("PLAIN")).toBeNull();
+      act(() => unregister());
+      expect(settingsButton("ATOM.DARK")).toBeNull();
+    });
+
+    it("opens Settings at the theme's page", async () => {
+      const run = vi.fn();
+      const offAction = registerAction({ id: "file.settings", title: "Settings…", run });
+      const offPage = registerPage(PAGE);
+      try {
+        renderDetails();
+        await userEvent.setup().click(settingsButton("ATOM.DARK")!);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(run.mock.calls[0]?.[0].arg).toBe(PAGE);
+      } finally {
+        offPage();
+        offAction();
+      }
+    });
+
+    it("leaves themes without a settings page as before", () => {
+      renderDetails();
+      expect(screen.queryAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+        "Apply icon theme ATOM.DARK",
+        "Apply icon theme PLAIN",
+      ]);
+    });
   });
 
   it("adopts nothing for plugins without icon themes", async () => {

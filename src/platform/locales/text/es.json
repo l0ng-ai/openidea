@@ -5837,6 +5837,7 @@
   "{icons} icons": "{icons} iconos",
   "Use Default Icons": "Usar iconos predeterminados",
   "Apply icon theme {label}": "Aplicar tema de iconos {label}",
+  "Settings for icon theme {label}": "Configuración del tema de iconos {label}",
   "File Icon Themes": "Temas de iconos de archivo",
   "File Icons": "Iconos de archivo",
   "File Templates": "Plantillas de archivo",

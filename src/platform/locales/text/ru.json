@@ -7416,6 +7416,7 @@
   "{icons} icons": "Значков: {icons}",
   "Use Default Icons": "Использовать значки по умолчанию",
   "Apply icon theme {label}": "Применить тему значков {label}",
+  "Settings for icon theme {label}": "Настройки темы значков {label}",
   "File Icon Themes": "Темы значков файлов",
   "File Icons": "Значки файлов",
   "File Templates": "Шаблоны файлов",

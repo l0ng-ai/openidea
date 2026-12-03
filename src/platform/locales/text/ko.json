@@ -5903,6 +5903,7 @@
   "{icons} icons": "아이콘 {icons}개",
   "Use Default Icons": "기본 아이콘 사용",
   "Apply icon theme {label}": "아이콘 테마 {label} 적용",
+  "Settings for icon theme {label}": "아이콘 테마 {label} 설정",
   "File Icon Themes": "파일 아이콘 테마",
   "File Icons": "파일 아이콘",
   "File Templates": "파일 템플릿",

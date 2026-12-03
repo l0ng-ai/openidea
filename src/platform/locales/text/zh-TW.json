@@ -7024,6 +7024,7 @@
   "{icons} icons": "{icons} 個圖示",
   "Use Default Icons": "使用預設圖示",
   "Apply icon theme {label}": "應用圖示主題 {label}",
+  "Settings for icon theme {label}": "圖示主題 {label} 的設定",
   "File Icon Themes": "檔案圖示主題",
   "File Icons": "檔案圖示",
   "File Templates": "檔案範本",

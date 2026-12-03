@@ -8480,6 +8480,7 @@
   "{icons} icons": "{icons} simge",
   "Use Default Icons": "Varsayılan Simgeleri Kullan",
   "Apply icon theme {label}": "{label} simge temasını uygula",
+  "Settings for icon theme {label}": "{label} simge temasının ayarları",
   "File Icon Themes": "Dosya Simge Temaları",
   "File Icons": "Dosya Simgeleri",
   "File Templates": "Dosya Şablonları",

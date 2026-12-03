@@ -5581,6 +5581,7 @@
   "{icons} icons": "{icons} icônes",
   "Use Default Icons": "Utiliser les icônes par défaut",
   "Apply icon theme {label}": "Appliquer le thème d'icônes {label}",
+  "Settings for icon theme {label}": "Paramètres du thème d'icônes {label}",
   "File Icon Themes": "Thèmes d'icônes de fichiers",
   "Secrets": "Secrets",
   "Stored": "Enregistré",

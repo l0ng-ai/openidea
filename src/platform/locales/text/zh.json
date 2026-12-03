@@ -7951,6 +7951,7 @@
   "{icons} icons": "{icons} 个图标",
   "Use Default Icons": "使用默认图标",
   "Apply icon theme {label}": "应用图标主题 {label}",
+  "Settings for icon theme {label}": "图标主题 {label} 的设置",
   "File Icon Themes": "文件图标主题",
   "File Icons": "文件图标",
   "File Templates": "文件模板",

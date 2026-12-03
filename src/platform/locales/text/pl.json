@@ -5747,6 +5747,7 @@
   "{icons} icons": "Ikony: {icons}",
   "Use Default Icons": "Użyj ikon domyślnych",
   "Apply icon theme {label}": "Zastosuj motyw ikon {label}",
+  "Settings for icon theme {label}": "Ustawienia motywu ikon {label}",
   "File Icon Themes": "Motywy ikon plików",
   "File Icons": "Ikony plików",
   "File Templates": "Szablony plików",

@@ -5762,6 +5762,7 @@
   "{icons} icons": "{icons} ícones",
   "Use Default Icons": "Usar ícones padrão",
   "Apply icon theme {label}": "Aplicar tema de ícones {label}",
+  "Settings for icon theme {label}": "Configurações do tema de ícones {label}",
   "File Icon Themes": "Temas de ícones de arquivo",
   "File Icons": "Ícones de arquivo",
   "File Templates": "Modelos de arquivo",
