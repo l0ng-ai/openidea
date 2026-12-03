@@ -57,7 +57,7 @@ Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别�
 
 - **PHP 解释器**：运行脚本、PHPUnit、Composer、`artisan` 以及 phpactor 等基于 PHP 的服务器所用的 `php`。**默认** 表示使用 `PATH` 上的 `php`。所选解释器的目录会被放到 `PATH` 最前面，因此 `vendor/bin/phpunit` 等 `#!/usr/bin/env php` 脚本也会用同一个 PHP。列表包括 `PATH` 上的 PHP（含 `php8.3` 这类带版本号的可执行文件）、Homebrew、phpbrew、phpenv、Laravel Herd，Windows 上还有 XAMPP 和 Laragon。
 - **在目标中运行**：在本机，或在 **设置 › 构建、执行、部署 › 运行目标** 中的某个运行目标里执行 PHP 和 Composer 命令。目标默认运行它自己 `PATH` 上的 `php`；要换一个（例如 `/usr/local/bin/php8.3`），请填写该目标的 **PHP 解释器**。
-- 页面会显示所选 PHP 的版本和已加载的 Xdebug 版本（未加载时显示 **未安装**）。
+- 页面会显示所选 PHP 的版本和已加载的 Xdebug 版本（未加载时显示 **未安装**）。PHP 在 Docker 或 Docker Compose 运行目标中运行时，显示的是容器里那个 PHP 的版本和 Xdebug：IDE 会在一个新容器中启动它一次（退出后即删除）并记住结果。镜像变化后请点击刷新按钮。
 
 ### 语言级别
 

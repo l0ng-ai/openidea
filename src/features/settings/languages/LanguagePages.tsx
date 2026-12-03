@@ -7,7 +7,8 @@ import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { call, commands, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { call, commands, type ContainerPhp, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
@@ -159,6 +160,42 @@ function useXdebug(php: Sdk | undefined): string | null | undefined {
   return found && found.php === php ? found.xdebug : undefined;
 }
 
+/**
+ * The PHP of the Docker or Compose run target `target`, read by running it in a new container;
+ * `refresh` reads it again (after the image changed).
+ */
+function useContainerPhp(target: string | null) {
+  const [state, setState] = useState<{ target: string; info: ContainerPhp | null; error: string | null } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback((target: string, refresh: boolean) => {
+    return call(commands.sdkContainerPhp(target, refresh))
+      .then((info) => ({ target, info, error: null }))
+      .catch((e: unknown) => ({ target, info: null, error: String((e as Error)?.message ?? e) }));
+  }, []);
+  useEffect(() => {
+    if (!target) return;
+    let live = true;
+    void load(target, false).then((s) => live && setState(s));
+    return () => {
+      live = false;
+    };
+  }, [target, load]);
+  const refresh = useCallback(() => {
+    if (!target) return;
+    setRefreshing(true);
+    void load(target, true)
+      .then(setState)
+      .finally(() => setRefreshing(false));
+  }, [target, load]);
+  const same = !!target && state?.target === target;
+  return {
+    info: same ? state.info : null,
+    error: same ? state.error : null,
+    loading: (!!target && !same) || refreshing,
+    refresh,
+  };
+}
+
 export function PhpPage() {
   const [interpreter] = useSetting<string>("languages.php.interpreter");
   const [level, setLevel] = useSetting<string>("languages.php.languageLevel");
@@ -169,6 +206,13 @@ export function PhpPage() {
   // Default runs the `php` on PATH: the list is newest first, so it isn't necessarily `list[0]`.
   const selected = list.find((s) => s.path === (interpreter || pathPhp));
   const xdebug = useXdebug(selected);
+  const [runTarget] = useSetting<string>("languages.php.runTarget");
+  const [defaultTarget] = useSetting<string>("run.defaultTarget");
+  const targets = useRunTargets();
+  // PHP runs in this Docker or Compose target: its PHP is the project's, not this machine's.
+  const targetId = runTarget === "local" ? "" : runTarget || defaultTarget || "";
+  const containerTarget = targets.find((t) => t.id === targetId && inContainer(t)) ?? null;
+  const container = useContainerPhp(containerTarget?.id ?? null);
   return (
     <FormGroup className={styles.toolchainSettings}>
       <Section stackFields>
@@ -230,8 +274,35 @@ export function PhpPage() {
           aria-label="PHP interpreter"
           hint="Runs PHP scripts, PHPUnit, Composer and artisan, and the PHP-based language servers (phpactor). Its folder is put first on PATH, so vendor/bin/phpunit and other #!/usr/bin/env php scripts use it too."
         />
-        {selected?.version && <Row label="Version">{selected.version}</Row>}
-        {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+        {containerTarget ? (
+          <>
+            <Row
+              label="Version"
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer and artisan. The interpreter above still runs PHPStan, PHP-CS-Fixer and the PHP-based language servers."
+            >
+              <span className={styles.alignedField}>
+                {container.info
+                  ? tx`${container.info.phpVersion}, run target ${containerTarget.name}`
+                  : container.loading
+                    ? tx`Starting the PHP of ${containerTarget.name}…`
+                    : (container.error ?? "")}
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  title="Read the run target's PHP again"
+                  disabled={container.loading}
+                  onClick={container.refresh}
+                />
+              </span>
+            </Row>
+            {container.info && <Row label="Xdebug">{container.info.xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        ) : (
+          <>
+            {selected?.version && <Row label="Version">{selected.version}</Row>}
+            {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        )}
       </Section>
     </FormGroup>
   );

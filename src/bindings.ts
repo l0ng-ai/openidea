@@ -2103,6 +2103,11 @@ export const commands = {
 	scaffoldTargetTaken: (location: string, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("scaffold_target_taken", { location, name })),
 	scopeFiles: (pattern: string, limit: number) => typedError<ScopeFiles, IdeError>(__TAURI_INVOKE("scope_files", { pattern, limit })),
 	/**
+	 *  The version of the PHP of the run target `target` (a Docker or Compose one) and of the Xdebug
+	 *  it loads. Asked once per target configuration; `refresh` asks again (after the image changed).
+	 */
+	sdkContainerPhp: (target: string, refresh: boolean) => typedError<ContainerPhp, IdeError>(__TAURI_INVOKE("sdk_container_php", { target, refresh })),
+	/**
 	 *  The project interpreter when it is a Docker or Compose run target's, with its snapshot.
 	 *  Off the calling thread: a WSL interpreter's packages are read over `\\wsl.localhost`.
 	 */
@@ -7013,6 +7018,16 @@ export type ConsoleSettings = {
 };
 
 export type ContainerOp = "start" | "stop" | "restart" | "pause" | "unpause" | "kill";
+
+/**  What a run target's PHP is. */
+export type ContainerPhp = {
+	/**  The run target's id and name. */
+	target: string,
+	name: string,
+	phpVersion: string,
+	/**  The Xdebug version; `None`: not loaded. */
+	xdebug: string | null,
+};
 
 /**  The project interpreter when it is a run target's. */
 export type ContainerPython = {
