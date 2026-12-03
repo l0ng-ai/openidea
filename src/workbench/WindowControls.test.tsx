@@ -64,6 +64,16 @@ describe("caption buttons per side", () => {
     expect(captionButtons(layout, side, true)).toEqual(["close"]);
     expect(captionButtons(layout, side === "left" ? "right" : "left", true)).toEqual([]);
   });
+
+  it.each([
+    ["default", "right", ["maximize", "close"]],
+    ["kdeLeft", "left", ["close", "maximize"]],
+    ["split", "left", ["close", "maximize"]],
+  ] as const)("%s maximizable dialog puts maximize beside close on the %s", (name, side, buttons) => {
+    const layout = layouts[name];
+    expect(captionButtons(layout, side, true, true)).toEqual(buttons);
+    expect(captionButtons(layout, side === "left" ? "right" : "left", true, true)).toEqual([]);
+  });
 });
 
 describe("WindowControls", () => {
@@ -87,6 +97,12 @@ describe("WindowControls", () => {
     usePlatform.setState({ windowButtons: layouts.closeOnly });
     render(<WindowControls side="right" />);
     expect(labels()).toEqual(["Close"]);
+  });
+
+  it("gives a maximizable dialog maximize beside its close button", async () => {
+    usePlatform.setState({ windowButtons: layouts.default });
+    render(<WindowControls side="right" dialog maximize />);
+    await waitFor(() => expect(labels()).toEqual(["Maximize", "Close"]));
   });
 
   it("restores a full-screen window from the maximize button instead of maximizing it", async () => {

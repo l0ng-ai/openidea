@@ -1184,7 +1184,7 @@ impl Documents {
         })
     }
 
-    /// Copies the current buffer without changing the source; another open target is never overwritten.
+    /// Copies the current buffer without changing the source; an existing target is never overwritten.
     pub fn copy_as(&self, doc: DocId, target: &Path) -> IdeResult<bool> {
         // Keep the operation lock across the target check and write so opening cannot race the copy.
         let _operation = self.operations.lock();
@@ -1210,7 +1210,12 @@ impl Documents {
         if st.uri.is_some() || ide_vfs::is_archive_path(&st.path) {
             return Err(IdeError::invalid("only a file document can be copied to a new path"));
         }
-        Self::write_to(&st, &target).map(|_| true)
+        // Claims the name, so whatever exists there is refused; `write_to` would replace it.
+        ide_vfs::create_file(&target)?;
+        Self::write_to(&st, &target).inspect_err(|_| {
+            let _ = std::fs::remove_file(&target);
+        })?;
+        Ok(true)
     }
 
     pub fn has_unsaved_changes(&self) -> bool {

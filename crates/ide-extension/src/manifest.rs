@@ -34,7 +34,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MANIFEST_FILE: &str = "plugin.toml";
 /// The plugin API (engine) version this host implements.
-pub const ENGINE_VERSION: &str = "1.20.0";
+pub const ENGINE_VERSION: &str = "1.21.0";
 /// The longest `[capabilities.reasons]` entry, in characters: a sentence or two.
 pub const MAX_CAPABILITY_REASON: usize = 500;
 /// The 0.1 API, still accepted for contribution-only packages and 0.1 components.
@@ -168,6 +168,7 @@ impl ActivationEvent {
 pub const EVENT_KINDS: &[&str] = &[
     "document-changed",
     "websocket-ready",
+    "run-started",
     "run-exited",
     "terminal-exited",
     "content-tab-action",
@@ -474,6 +475,9 @@ impl Manifest {
             if matches!(event, ActivationEvent::Event(kind) if kind == "project-closed" || kind == "watched-files-changed")
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
+            }
+            if matches!(event, ActivationEvent::Event(kind) if kind == "run-started") {
+                self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {
                 return Err(format!("duplicate activation event {event}"));

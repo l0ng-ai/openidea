@@ -36,7 +36,7 @@ sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
 crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.20.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.21.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -991,8 +991,11 @@ then run `openidea-plugin check`.
 | `host::open_terminal(title, program, args)`                                                                    | `views.open-terminal`                        | A terminal tab in the invoking window running the approved `process:<program>` in the project root: output that keeps coming, interactive sessions.                                                                                                                                                                                                                                                                                         |
 | `host::register_run_target(project, target)`                                                                   | `run-targets.register`                       | API 1.4: project-scoped, read-only argv wrapper; requires its process grant, executable pin and project trust; remote projects run on the server.                                                                                                                                                                                                                                                                                           |
 | `host::unregister_run_target(project, id)`                                                                     | `run-targets.unregister`                     | Withdraw this plugin's target; remembered prompt answers remain.                                                                                                                                                                                                                                                                                                                                                                            |
-| `host::start_run(config, args, debug)`                                                                         | `run.start`                                  | API 1.4: start an owned configuration in this window's Run tool window; returns an id, followed by `run-exited`. Approved `process:` program; commands/events only.                                                                                                                                                                                                                                                                         |
+| `host::start_run(config, args, debug)`                                                                         | `run.start`                                  | API 1.4: start an owned configuration in this window's Run tool window; returns an id, followed by `run-started` (API 1.21) and `run-exited`. Approved `process:` program; commands/events only.                                                                                                                                                                                                                                            |
 | `host::start_run_with_options(config, args, options)`                                                          | `run.start-with-options`                     | API 1.18: start an owned configuration with `RunStartOptions` (`debug` and optional per-launch `output_mode`); user-saved override wins over `options.output_mode`, which wins over plugin default.                                                                                                                                                                                                                                         |
+| `host::stop_run(id)`                                                                                           | `run.stop`                                   | API 1.21: stop an active run started from one of this plugin's own configurations (by operation id or run id).                                                                                                                                                                                                                                                                                                                              |
+| `host::upsert_run_configuration(draft)`                                                                        | `run.upsert-configuration`                   | API 1.21: create or update a saved configuration of one of this plugin's own `[[contributes.runConfigTypes]]` in the invoking window; returns the saved configuration id.                                                                                                                                                                                                                                                                   |
+| `host::open_edit_configurations(config_id)`                                                                    | `run.open-edit-configurations`               | API 1.21: open the Run/Debug Configurations dialog in the invoking window, optionally selecting `config_id`.                                                                                                                                                                                                                                                                                                                                |
 | `host::open_terminal_session(key, title, cmd)`                                                                 | `views.open-terminal-session`                | API 1.4: keyed, pinned terminal in this window, append-only env; returns its operation id and later `terminal-exited`.                                                                                                                                                                                                                                                                                                                      |
 | `host::open_terminal_session_in(key, title, cmd, cwd)`                                                         | `views.open-terminal-session-in`             | API 1.18: the same, started in `cwd`, a directory of the project relative to its root.                                                                                                                                                                                                                                                                                                                                                      |
 | `host::write_terminal(key, text)`                                                                              | `views.write-terminal`                       | API 1.4: write only to this plugin's still-running terminal in this window; trusted project, commands/events only.                                                                                                                                                                                                                                                                                                                          |
@@ -2762,7 +2765,8 @@ layout = "embedded"           # "embedded" (default) or "full" (replaces everyth
 height = 360                  # embedded height in pixels, 120–1200
 ownsWorkingDirectory = false
 ownsEnvironment = false
-prepareCommand = "prepare"    # optional command invoked before Run/Debug; returns a JSON patch
+ownsBeforeLaunch = false    # hide built-in Before launch editor (API 1.21)
+prepareCommand = "prepare"    # optional command invoked before Run/Debug (`mode`); returns a JSON patch
 matchConfigPrefix = ""        # optional id prefix for matching plugin:<id>:<config> entries
 ```
 
@@ -2770,7 +2774,10 @@ Inside the page, `openidea.runConfig` provides `get()`, `patch(patch)`,
 `setErrors(errors)`, `setHeight(height)`, and `onChange(fn)` to read and update
 the staged `RunConfig` draft (including `params`, `command`, `args`, `cwd`, `env`,
 `debugAdapter`, and `name`), surface validation errors that block OK/Apply/Run,
-and resize embedded forms.
+and resize embedded forms. In API 1.21, `prepareCommand` receives `mode` (`"run"` |
+`"debug"`) and may also return transient `javaDebug` (`{ host?, port?, timeoutMs? }`,
+loopback only, to attach JDWP) and `logFiles` (`[{ id?, title, path }]`, tailed in
+Run console tabs when readable via `project.read` or `fs.read:<dir>`).
 
 **Process grants and host launch checks.** Every launch (Run, Debug, and any
 `stopCommand`) goes through host-owned plugin authorization:
@@ -3287,9 +3294,9 @@ See the [complete two-page fixture](../crates/ide-plugin/tests/fixtures/settings
 for a model-profile table and working Test action, and the
 [Rust SDK settings example](../sdk/rust/openidea-plugin/README.md#multi-page-settings-api-13).
 
-#### Controls, option labels and conditions (API 1.20)
+#### Controls, option labels and conditions (API 1.21)
 
-Require `engines.openidea = "^1.20"` when a property uses `presentation`,
+Require `engines.openidea = "^1.21"` when a property uses `presentation`,
 `enumOptions` or `when`:
 
 ```json
@@ -3342,7 +3349,7 @@ table columns; a plugin has at most 256 option icons.
 `minimum`, `maximum` and `step` apply to any `number` or `integer` setting or
 table column: a stored value outside the bounds reads as the default, and a
 missing `default` is 0 brought within them. Manifests that admit an API older
-than 1.20 keep ignoring these three words, as older IDEs did.
+than 1.21 keep ignoring these three words, as older IDEs did.
 
 `when` (`{"key", "equals"}` or `{"key", "in": [...]}`, 1–100 values) hides the
 setting, rather than disabling it, unless the named setting of the **same page**
@@ -3512,16 +3519,19 @@ Optional fields:
   item names an `option` the IDE implements, with the theme's `label`,
   optional `hint` and, where the option needs one, `default`:
 
-  | `option`                                                                   | Control              | Item fields                                          |
-  | -------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
-  | `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders` | checkbox             | `invert`: checked means off                          |
-  | `groups`                                                                   | a checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
-  | `choice`                                                                   | the choice's options | `choice` (its id), `label?` (default: its name)      |
-  | `accent`, `monochrome`                                                     | checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
-  | `saturation` (0–20), `opacity` (10–100), `iconSize`, `rowHeight` (px)      | checkbox and number  | `default` within the range                           |
+  | `option`                                                                                       | Control              | Item fields                                          |
+  | ---------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------- |
+  | `hideFiles`, `hideFolders`, `hideUiIcons`, `hidePsiIcons`, `hollowFolders`, `fileIconsForCode` | checkbox             | `invert`: checked means off                          |
+  | `groups`                                                                                       | a checkbox per group | `columns` (1–4), `label?` (group names are shown)    |
+  | `choice`                                                                                       | the choice's options | `choice` (its id), `label?` (default: its name)      |
+  | `accent`, `monochrome`                                                                         | checkbox and colour  | `default` (`#rrggbb`); `accent` needs `accent: true` |
+  | `saturation` (0–20), `opacity` (10–100), `iconSize`, `rowHeight` (px)                          | checkbox and number  | `default` within the range                           |
 
   `iconSize` is 12–32 and `rowHeight` 16–48. Values are kept per theme in
   `appearance.fileIconThemeOptions` and apply while the theme is selected.
+  `fileIconsForCode` (off by default) makes Java and Kotlin files in the Project
+  tree show the theme's file icon, with the element kind as a badge, instead of
+  the code element icon; it has no effect while `hideFiles` is on.
 
 The first icon theme of a plugin is selected when the plugin is installed or
 enabled while no icon theme is.

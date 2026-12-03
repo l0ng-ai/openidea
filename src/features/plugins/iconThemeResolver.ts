@@ -49,6 +49,8 @@ export interface IconThemeMap {
   fileExtensions: Record<string, string>;
   fileNames: Record<string, string>;
   folderNames?: Record<string, string>;
+  /** Folder role icons (`package`, `folder-source`, …) whose folders also match by name and folder pattern. */
+  roleFolderNames?: string[];
   patterns?: IconThemePattern[];
   overrides?: Record<string, string>;
   groups?: IconThemeGroup[];
@@ -163,6 +165,7 @@ export function iconResolver(
   const chosen = chosenOverrides(map, options);
   const generic = folderIcons(map, options);
   const overrides = map.overrides ?? {};
+  const roles = new Set(map.roleFolderNames ?? []);
   const replaced = (name: string) => {
     if (isSymbolIcon(name) ? options.hidePsiIcons : options.hideUiIcons) return null;
     if (Object.hasOwn(chosen, name)) return chosen[name];
@@ -184,11 +187,14 @@ export function iconResolver(
     return pick(map.file);
   });
   return {
+    // Hidden file icons would blank the JVM files, so the code element icons stay then.
+    fileIconsForCode: !!options.fileIconsForCode && !options.hideFiles,
     file(fileName, path) {
       if (options.hideFiles && hidden) return hidden;
       return fileIcon(fileName, normalizePath(path));
     },
-    folder(folderName, expanded, holdsOpenFile = false, path = null) {
+    folder(folderName, expanded, holdsOpenFile = false, path = null, role = null) {
+      if (role && !roles.has(role)) return null;
       if (options.hideFolders && hidden) return hidden;
       const open = !!options.hollowFolders && holdsOpenFile;
       const hit = folders.find(folderName, normalizePath(path));
@@ -196,6 +202,9 @@ export function iconResolver(
       if (matched) return matched;
       const named = pick(map.folderNames?.[folderName.toLowerCase()]);
       if (named) return named;
+      // Unmatched, a folder with a role shows the theme's icon for the role if it has one (the
+      // caller draws it), and the theme's folder otherwise.
+      if (role && (Object.hasOwn(chosen, role) || Object.hasOwn(overrides, role))) return null;
       if (open && pick(generic.folderOpen)) return pick(generic.folderOpen);
       return (expanded && pick(generic.folderExpanded)) || pick(generic.folder);
     },

@@ -371,6 +371,8 @@ function DialogInner({
     }
     const onKey = (e: KeyboardEvent) => {
       if (!layer?.isTop() || !ref.current) return;
+      // A page frozen with `inert` (a window waiting to close) still sends keys aimed at the body here.
+      if (ref.current.closest("[inert]")) return;
       if (!takesFocusRef.current && !(e.target instanceof Node && ref.current.contains(e.target))) return;
       if (e.key === "Escape") {
         e.preventDefault();

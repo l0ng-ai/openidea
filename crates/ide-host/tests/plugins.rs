@@ -3609,7 +3609,7 @@ fn settings_actions_choose_their_layer_without_losing_the_project() {
     }
 }
 
-/// API 1.20: radio, segmented, slider, colour and checkbox-list settings, `enumOptions` with
+/// API 1.21: radio, segmented, slider, colour and checkbox-list settings, `enumOptions` with
 /// icons and `when` conditions reach the page; the option icons are served sanitised.
 #[test]
 fn settings_controls_project_with_their_option_icons() {

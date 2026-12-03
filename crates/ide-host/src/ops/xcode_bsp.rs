@@ -240,8 +240,8 @@ fn index_build(
     sink: &ide_core::SharedSink,
     cancel: &CancellationToken,
 ) -> IdeResult<XcodeIndexBuild> {
-    let params = ide_run::xcode::first_run_params(root)
-        .ok_or_else(|| IdeError::unavailable("The Xcode project has no scheme to build"))?;
+    // Nothing Run could build either: no build, no warning.
+    let Some(params) = ide_run::xcode::first_run_params(root) else { return Ok(XcodeIndexBuild::NotNeeded) };
     let scheme = params.get("scheme").cloned().unwrap_or_default();
     let task = TaskId::next();
     let _cancel_handle = ide_core::task::on_cancel(task, {
@@ -270,6 +270,15 @@ ide_command::domain!(xcode_bsp: xcode_bsp_setup, xcode_bsp_generate, xcode_index
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_index_build_skips_a_project_without_a_scheme_quietly() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("App.xcodeproj")).unwrap();
+        let sink: ide_core::SharedSink = std::sync::Arc::new(ide_core::NullSink);
+        let result = index_build(tmp.path(), &tmp.path().join("DerivedData"), &sink, &CancellationToken::new());
+        assert_eq!(result.unwrap(), XcodeIndexBuild::NotNeeded);
+    }
 
     #[test]
     fn prefers_the_workspace_and_skips_configured_roots() {

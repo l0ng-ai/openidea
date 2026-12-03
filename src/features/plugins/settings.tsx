@@ -27,7 +27,7 @@ import { SecretsDetails, type SecretDecl } from "./secrets";
 import { PERMISSIONS_FOCUS, SETTINGS_PAGE_ID, usePlugins } from "./store";
 import styles from "./PluginSettings.module.css";
 
-/** API 1.20: a label, hint and package icon for one `enum` value. */
+/** API 1.21: a label, hint and package icon for one `enum` value. */
 interface SettingOption {
   value: string;
   label: string;
@@ -49,14 +49,14 @@ export interface SettingSchema {
   example?: { text: string; style: string } | null;
   items?: SettingSchema | null;
   properties?: SettingSchema[];
-  /** API 1.20: `select` (an enum's default), `radio`, `segmented`, `slider`, `color` or `checkbox-list`. */
+  /** API 1.21: `select` (an enum's default), `radio`, `segmented`, `slider`, `color` or `checkbox-list`. */
   presentation?: string | null;
-  /** API 1.20: one per `options` value, in the same order. */
+  /** API 1.21: one per `options` value, in the same order. */
   enumOptions?: SettingOption[];
   minimum?: number | null;
   maximum?: number | null;
   step?: number | null;
-  /** API 1.20: shown only while the page's setting `key` equals `equals` or one of `in`. */
+  /** API 1.21: shown only while the page's setting `key` equals `equals` or one of `in`. */
   when?: { key: string; equals?: unknown; in?: unknown[] } | null;
 }
 

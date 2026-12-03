@@ -3,6 +3,7 @@
 //! (the document layer in the app, so open editors update and each file is one
 //! undoable step).
 
+use crate::template::Template;
 use crate::{LiteralRange, Literals, SearchContext, SearchQuery, iter, query};
 use grep_matcher::{Captures, Matcher};
 use ide_core::{CancellationToken, IdeError, IdeResult, Pos, Range, TextEdit};
@@ -127,8 +128,8 @@ impl<'a> Lines<'a> {
 }
 
 /// The edits Replace makes in `text`, in document order. With `only`, just the
-/// matches starting at those positions. Regex replacements support `$1`,
-/// `${name}`, `$$` and IDEA's `\n` / `\t` escapes (see [`crate::replace_in_text`]).
+/// matches starting at those positions. Regex replacements are templates
+/// (see [`crate::replace_in_text`]).
 pub fn replacement_edits(
     text: &str,
     query: &SearchQuery,
@@ -156,7 +157,7 @@ fn edits_except(
     let compiled = query::compile(query)?;
     let matcher = &compiled.matcher;
     let haystack = text.as_bytes();
-    let template = if query.is_regex { crate::unescape_replacement(replacement) } else { replacement.to_owned() };
+    let template = Template::new(replacement, query.is_regex, &compiled)?;
     let only: Option<HashSet<Pos>> = only.map(|o| o.iter().copied().collect());
     let skip: HashSet<Pos> = skip.unwrap_or_default().iter().copied().collect();
     let lines = Lines::new(text);
@@ -172,13 +173,9 @@ fn edits_except(
         {
             return;
         }
-        let mut new_text = if query.is_regex {
-            buf.clear();
-            caps.interpolate(|name| matcher.capture_index(name), haystack, template.as_bytes(), &mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        } else {
-            template.clone()
-        };
+        buf.clear();
+        template.expand(caps, haystack, &mut buf);
+        let mut new_text = String::from_utf8_lossy(&buf).into_owned();
         if preserve {
             new_text = preserve_case(&text[m.start()..m.end()], &new_text);
         }
@@ -257,10 +254,8 @@ pub fn replace_files_in_context(
     on_event: &dyn Fn(ReplaceEvent),
 ) -> IdeResult<ReplaceSummary> {
     let literals = literals.filter(|_| query.context != SearchContext::Any);
-    // Fail fast on an invalid pattern instead of once per file.
-    if !query.pattern.is_empty() {
-        query::compile(query)?;
-    }
+    // Fail fast on an invalid pattern or replacement instead of once per file.
+    crate::validate_replacement(query, replacement)?;
     let started = Instant::now();
     let total = targets.len() as u32;
     let mut summary = ReplaceSummary::default();
