@@ -11,6 +11,7 @@ import {
 } from "react";
 import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
+import { disambiguateTitles } from "@/editor/core/model/tabTitles";
 import { executeAction } from "@/platform/actions";
 import { choosePath } from "@/platform/choosePath";
 import { setContext } from "@/platform/context";
@@ -272,6 +273,11 @@ function FindInFilesDialog() {
   }, [session, queryKey, rerun]);
 
   const rows = useMemo(() => matchRows(state.files), [state.files]);
+  // Files that share a name get the parent directory that tells them apart.
+  const directories = useMemo(
+    () => (workspace ? new Map<string, string>() : disambiguateTitles(state.files.map((f) => f.relPath))),
+    [state.files, workspace],
+  );
   const active = rows.length ? Math.min(sel.lead, rows.length - 1) : -1;
   const selected = active >= 0 ? rows[active] : undefined;
   const previewDirectory = selected?.relPath.includes("/") ? dirname(selected.relPath) : "";
@@ -620,6 +626,9 @@ function FindInFilesDialog() {
                     </>
                   )}
                   {workspace ? r.relPath : basename(r.relPath)}
+                  {directories.has(r.relPath) && (
+                    <span className={styles.rowDirectory}> {directories.get(r.relPath)}</span>
+                  )}
                 </span>{" "}
                 <span className={styles.rowLine}>{r.line + 1}</span>
               </span>
