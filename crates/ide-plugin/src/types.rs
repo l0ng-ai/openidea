@@ -156,6 +156,7 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    RunStarted,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -177,12 +178,13 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
+        Self::RunStarted,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
@@ -207,6 +209,7 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::RunStarted => "run-started",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -235,6 +238,7 @@ impl EventKind {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::Scheduled
+            | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
@@ -364,6 +368,7 @@ pub struct WebSocketBatch {
 pub enum WorkbenchEvent {
     DocumentChanged(DocumentChanged),
     WebsocketReady(WebsocketReady),
+    RunStarted(crate::RunStarted),
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
@@ -394,6 +399,7 @@ impl WorkbenchEvent {
         match self {
             Self::DocumentChanged(_) => EventKind::DocumentChanged,
             Self::WebsocketReady(_) => EventKind::WebsocketReady,
+            Self::RunStarted(_) => EventKind::RunStarted,
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
@@ -1170,6 +1176,47 @@ pub struct DependencyNode {
     pub status: DependencyStatus,
     pub requested_version: Option<String>,
     pub parent: Option<u32>,
+}
+
+/// One installed interpreter, JDK, or toolchain returned by `build.sdks` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkInfo {
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub version: Option<String>,
+    pub source: String,
+    pub home: Option<String>,
+    pub active: bool,
+}
+
+/// Origin of an artifact returned by `build.artifacts` (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactOrigin {
+    BuildModel,
+    ProjectStructure,
+}
+
+/// Packaging kind of an artifact (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactKind {
+    Jar,
+    War,
+    WarExploded,
+}
+
+/// One deployable WAR module or Project Structure › Artifacts definition returned by `build.artifacts` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    pub id: String,
+    pub origin: ArtifactOrigin,
+    pub tool: String,
+    pub name: String,
+    pub kind: ArtifactKind,
+    pub module: String,
+    pub output_directory: String,
+    pub main_class: String,
+    pub include_libraries: Vec<String>,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

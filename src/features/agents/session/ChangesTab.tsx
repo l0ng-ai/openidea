@@ -659,7 +659,7 @@ async function changeDiffData(
 }
 
 /** Opens the diff of `path` between the task's start (or its last turn's) and now. */
-export async function openChangeDiff(task: AgentTask, path: string, scope: ChangesScope = "task") {
+export async function openChangeDiff(task: DiffTask, path: string, scope: ChangesScope = "task") {
   const { changes, turnChanges } = useAgents.getState();
   const listed = (scope === "turn" ? turnChanges : changes).get(task.id) ?? [];
   const changed = listed.map((change) => change.path);

@@ -6,18 +6,30 @@ const FAIL_MARKS = "✕×✗✖";
 const SKIP_MARKS = "○↓⊘";
 const TODO_MARKS = "✎";
 
-const TEST_FILE = String.raw`[^\s>()]+\.(?:[cm]?[jt]sx?|vue|svelte|astro)`;
-const JEST_FILE_RE = new RegExp(String.raw`^\s*(PASS|FAIL)\s+(${TEST_FILE})(?:\s+\(.*\))?\s*$`);
-const VITEST_FAIL_HEADER_RE = new RegExp(String.raw`^\s*FAIL\s+(${TEST_FILE})\s+>\s+(.+?)\s*$`);
+const EXTENSION = String.raw`\.(?:[cm]?[jt]sx?|vue|svelte|astro)`;
+/** A path in text that ends it: it may hold spaces and parentheses (`app/(auth)/a.test.ts`). */
+const FILE = String.raw`[^\s>](?:[^>]*?[^\s>])?${EXTENSION}`;
+const BARE_FILE = String.raw`[^\s>(][^\s>]*?${EXTENSION}`;
+/** Vitest labels the files of a project: `|unit| src/a.test.ts`. */
+const PROJECT = String.raw`(?:\|([^|]+)\| )?`;
+const RUN_RE = /^\s*(?:RUN|DEV)\s+v(\d+)\./;
+const JEST_FILE_RE = new RegExp(String.raw`^\s*(PASS|FAIL)\s+([^>]*\S${EXTENSION})(?:\s+\([^()]*\))?\s*$`);
+const VITEST_FAIL_HEADER_RE = new RegExp(String.raw`^\s*FAIL\s+${PROJECT}(${FILE})\s+>\s+(.+?)\s*$`);
+const VITEST_FAIL_FILE_RE = new RegExp(String.raw`^\s*FAIL\s+${PROJECT}(${FILE})\s+\[ .+ \]\s*$`);
+/** `src/a.test.ts (2 tests | 1 failed) 9ms`, after the mark. */
+const VITEST_FILE_RE = new RegExp(String.raw`^${PROJECT}(${FILE}) \(\d+ tests?(?:\s*\|[^)]*)?\)`);
+const VITEST_BARE_FILE_RE = new RegExp(String.raw`^${PROJECT}(${BARE_FILE})(?=\s(?!>)|$)`);
+/** Verbose: `src/a.test.ts > suite > test`, after the mark. */
+const VITEST_FLAT_RE = new RegExp(String.raw`^${PROJECT}(${FILE})\s+>\s+(.+)$`);
 const JEST_FAIL_HEADER_RE = /^\s*● (.+)$/;
 /** Vitest: `stdout | src/a.test.ts > suite > test` heads the console output of that test, up to a blank line. */
-const VITEST_CONSOLE_RE = new RegExp(String.raw`^(?:stdout|stderr) \| (${TEST_FILE})(?:\s+>\s+(.+?))?\s*$`);
-const LOCATION_RE = new RegExp(String.raw`(?:\(|\s|^)(?:file:\/\/)?((?:\/|\.{0,2}\/?)?${TEST_FILE}):(\d+):(\d+)\)?`);
+const VITEST_CONSOLE_RE = new RegExp(String.raw`^(?:stdout|stderr) \| ${PROJECT}(${FILE})(?:\s+>\s+(.+?))?\s*$`);
+const LOCATION_RE = new RegExp(String.raw`(?:\(|\s|^)(?:file:\/\/)?(${BARE_FILE}):(\d+):(\d+)`);
+const JEST_LOCATION_RE = new RegExp(String.raw`\((?:file:\/\/)?([^()].*${EXTENSION}):(\d+):(\d+)\)$`);
 const JEST_SUMMARY_RE = /^Tests:\s+(.+?)\s*$/;
 const VITEST_SUMMARY_RE = /^\s*Tests\s+(.+?)\s+\((\d+)\)\s*$/;
 const DURATION_SUMMARY_RE = /^\s*(?:Time:|Duration)\s+([\d.]+\s*m?s)/;
 const TRAILING_DURATION_RE = /\s+\(?(\d+(?:\.\d+)?\s?m?s)\)?\s*$/;
-const FILE_COUNT_RE = /\s+\((\d+) tests?(?:\s*\|[^)]*)?\)/;
 
 function markStatus(mark: string): Exclude<TestStatus, "running"> | null {
   if (PASS_MARKS.includes(mark)) return "passed";
@@ -59,19 +71,125 @@ export function jsParser(watch = false): TestOutputParser {
   };
 }
 
+/** A test file's node: its path, then the project when the run names projects. */
+const fileNode = (file: string, project: string | undefined) => (project ? [file, `|${project}|`] : [file]);
+
+/** The project of a results path, if any. */
+export function vitestProject(path: readonly string[]): string | null {
+  return /^\|([^|]+)\|$/.exec(path[1] ?? "")?.[1] ?? null;
+}
+
+/** Jest prints a project's display name before the path: what precedes the path's first folder. */
+function jestFile(text: string): string {
+  const folder = text.indexOf("/");
+  return text.slice(text.lastIndexOf(" ", folder < 0 ? text.length : folder) + 1);
+}
+
+/** Console output of a Vitest test, printed before the line that tells the file's project. */
+interface ConsoleBlock {
+  file: string;
+  title: string | undefined;
+  lines: string[];
+  node: string[] | null;
+}
+
+const MAX_CONSOLE_LINES = 400;
+
+/**
+ * Titles of one file. Reporters join suites and test by ` > ` (Jest: ` › `), which a title may
+ * hold itself; the tree of a file's tests tells where each name ends.
+ */
+class Titles {
+  private readonly paths = new Map<string, string[]>();
+  /** Tests whose suites weren't printed. */
+  private readonly lone = new Set<string>();
+
+  constructor(
+    private readonly node: string[],
+    private readonly separator: string,
+  ) {}
+
+  /** The path of a test whose names are known, or the one its title was given before. */
+  named(names: string[]): string[] {
+    const title = names.join(this.separator);
+    const path = this.paths.get(title) ?? [...this.node, ...names];
+    this.paths.set(title, path);
+    return path;
+  }
+
+  addLone(name: string) {
+    this.lone.add(name);
+  }
+
+  titled(title: string): string[] {
+    const known = this.paths.get(title);
+    if (known) return known;
+    const last = [...this.lone].find((name) => title.endsWith(this.separator + name));
+    if (last === undefined) return this.named(title.split(this.separator));
+    return this.named([...title.slice(0, -(this.separator + last).length).split(this.separator), last]);
+  }
+}
+
 function runParser(): TestOutputParser {
-  let file: string | null = null;
+  /** Vitest's major version; 0 for other runners. From 4 on, a file's tests are printed as a tree. */
+  let vitest = 0;
+  let jest = false;
+  /** The node of the file whose tests the next lines are. */
+  let file: string[] | null = null;
   /** Jest verbose describe blocks: indentation → name. */
   let describes: Array<{ indent: number; name: string }> = [];
   let inVerboseBlock = false;
   let failure: string[] | null = null;
   let locationFound = false;
-  /** The test whose console output (Vitest `stdout | …` block) the next lines are. */
-  let consoleOf: string[] | null = null;
+  /** The Vitest `stdout | …` block the next lines are in, and the ones not reported yet. */
+  let consoleOf: ConsoleBlock | null = null;
+  let consoles: ConsoleBlock[] = [];
+  const titles = new Map<string, Titles>();
+
+  const titlesOf = (node: string[]) => {
+    const key = node.join("\u0000");
+    let t = titles.get(key);
+    if (!t) titles.set(key, (t = new Titles(node, jest ? " › " : " > ")));
+    return t;
+  };
 
   const startFailure = (path: string[]) => {
     failure = path;
     locationFound = false;
+  };
+
+  const locate = (line: string, events: TestEvent[]): boolean => {
+    const at = failure && !locationFound ? locationIn(line, failure[0]!) : null;
+    if (!at) return false;
+    locationFound = true;
+    events.push({ type: "location", path: failure!, location: { ...at, resolve: "path" } });
+    return true;
+  };
+
+  /** The console output of `node`'s file is its tests'. */
+  const claim = (node: string[]) => {
+    for (const c of consoles) if (c.file === node[0]) c.node ??= node;
+  };
+  /** Reports the claimed console output: the file's tests have all been printed. */
+  const flush = (): TestEvent[] => {
+    const ready = consoles.filter((c) => c.node);
+    consoles = consoles.filter((c) => !c.node);
+    return ready.flatMap(({ node, title, lines }) => {
+      const path = title ? titlesOf(node!).titled(title) : node!;
+      return lines.map((line): TestEvent => ({ type: "output", path, line }));
+    });
+  };
+  const flushAll = () => {
+    for (const c of consoles) c.node ??= [c.file];
+    return flush();
+  };
+  const startFile = (node: string[]): TestEvent[] => {
+    const events = flush();
+    claim(node);
+    file = node;
+    describes = [];
+    failure = null;
+    return events;
   };
 
   return {
@@ -81,32 +199,44 @@ function runParser(): TestOutputParser {
       let m: RegExpExecArray | null;
 
       if (consoleOf) {
-        if (line) events.push({ type: "output", path: consoleOf, line: raw });
-        else consoleOf = null;
+        if (!line) consoleOf = null;
+        else if (consoleOf.lines.length < MAX_CONSOLE_LINES) consoleOf.lines.push(raw);
         return events;
       }
       if ((m = VITEST_CONSOLE_RE.exec(line))) {
-        consoleOf = [m[1]!, ...(m[2] ? m[2].split(/\s+>\s+/) : [])];
+        consoleOf = { file: m[2]!, title: m[3], lines: [], node: m[1] ? fileNode(m[2]!, m[1]) : null };
+        consoles.push(consoleOf);
+        return events;
+      }
+      if ((m = RUN_RE.exec(line))) {
+        vitest = Number(m[1]);
         return events;
       }
 
       if ((m = JEST_FILE_RE.exec(line))) {
-        file = m[2]!;
-        describes = [];
+        jest = true;
+        const node = [jestFile(m[2]!)];
+        events.push(...startFile(node));
         inVerboseBlock = true;
-        failure = null;
-        events.push({ type: "result", path: [file], status: m[1] === "PASS" ? "passed" : "failed" });
+        events.push({ type: "result", path: node, status: m[1] === "PASS" ? "passed" : "failed" });
         return events;
       }
       // Vitest separators (`⎯⎯ Failed Tests 1 ⎯⎯`, `⎯⎯[1/2]⎯`) end a failure's details.
       if (line.trimStart().startsWith("⎯")) {
         failure = null;
-        return events;
+        return flush();
       }
       if ((m = VITEST_FAIL_HEADER_RE.exec(line))) {
-        const path = [m[1]!, ...m[2]!.split(/\s+>\s+/)];
+        events.push(...flush());
+        const path = titlesOf(fileNode(m[2]!, m[1])).titled(m[3]!);
         events.push({ type: "result", path, status: "failed" });
         startFailure(path);
+        return events;
+      }
+      if ((m = VITEST_FAIL_FILE_RE.exec(line))) {
+        const node = fileNode(m[2]!, m[1]);
+        events.push(...flush(), { type: "result", path: node, status: "failed" });
+        startFailure(node);
         return events;
       }
       if ((m = JEST_SUMMARY_RE.exec(line))) {
@@ -115,7 +245,7 @@ function runParser(): TestOutputParser {
         return events;
       }
       if ((m = VITEST_SUMMARY_RE.exec(line))) {
-        events.push({ type: "summary", ...counts(m[1]!) });
+        events.push(...flushAll(), { type: "summary", ...counts(m[1]!) });
         failure = null;
         return events;
       }
@@ -131,21 +261,12 @@ function runParser(): TestOutputParser {
 
       // Vitest: ` ❯ src/a.test.ts:5:13` (failure location) or ` ❯ src/a.test.ts (2 tests | 1 failed)`.
       if (mark === "❯" || mark === "→") {
-        const loc = LOCATION_RE.exec(trimmed.slice(2));
-        if (loc && failure && !locationFound) {
-          locationFound = true;
-          events.push({
-            type: "location",
-            path: failure,
-            location: { path: loc[1]!, line: Number(loc[2]), col: Number(loc[3]), resolve: "path" },
-          });
-          return events;
-        }
         const body = trimmed.slice(2);
-        const fm = new RegExp(`^(${TEST_FILE})`).exec(body);
-        if (fm && FILE_COUNT_RE.test(body)) {
-          file = fm[1]!;
-          events.push({ type: "result", path: [file], status: "failed", durationMs: trailingDuration(body) });
+        if (locate(body, events)) return events;
+        if ((m = VITEST_FILE_RE.exec(body))) {
+          const node = fileNode(m[2]!, m[1]);
+          events.push(...startFile(node));
+          events.push({ type: "result", path: node, status: "failed", durationMs: trailingDuration(body) });
           return events;
         }
         // Vitest default reporter: `   ❯ Cart (4)` opens a suite with failed tests; its tests follow, indented.
@@ -163,35 +284,47 @@ function runParser(): TestOutputParser {
         let body = trimmed.slice(2);
         const durationMs = trailingDuration(body);
         body = body.replace(TRAILING_DURATION_RE, "");
-        const fileMatch = new RegExp(`^(${TEST_FILE})(?=\\s|$)`).exec(body);
-        if (fileMatch) {
-          const rest = body.slice(fileMatch[0].length);
-          const sub = /^\s+>\s+(.+)$/.exec(rest);
-          if (sub) {
-            // Vitest verbose (flat): `✓ src/a.test.ts > suite > test 2ms`.
-            events.push({ type: "result", path: [fileMatch[1]!, ...sub[1]!.split(/\s+>\s+/)], status, durationMs });
-          } else {
-            // Vitest file line: `✓ src/a.test.ts (3 tests) 5ms`.
-            file = fileMatch[1]!;
-            describes = [];
-            events.push({ type: "result", path: [file], status, durationMs });
-          }
+        // Vitest file line: `✓ src/a.test.ts (3 tests) 5ms`. A test's title may look like one: they are indented more.
+        const fileLine = indent <= 1 ? (VITEST_FILE_RE.exec(body) ?? VITEST_BARE_FILE_RE.exec(body)) : null;
+        if (fileLine) {
+          const node = fileNode(fileLine[2]!, fileLine[1]);
+          events.push(...startFile(node), { type: "result", path: node, status, durationMs });
           return events;
         }
-        body = body.replace(FILE_COUNT_RE, "");
+        if (indent <= 1 && (m = VITEST_FLAT_RE.exec(body))) {
+          // Vitest verbose (flat): `✓ src/a.test.ts > suite > test 2ms`.
+          const node = fileNode(m[2]!, m[1]);
+          claim(node);
+          events.push(...flush(), { type: "result", path: titlesOf(node).titled(m[3]!), status, durationMs });
+          return events;
+        }
         while (describes.length && describes[describes.length - 1]!.indent >= indent) describes.pop();
-        const names = body.split(/\s+(?:>|›)\s+/);
-        const path = [...(file ? [file] : []), ...describes.map((d) => d.name), ...names];
+        if (file && vitest >= 4) {
+          // Tree reporter: `✓ suite (2)`. A test that ran ends with its duration.
+          const suite = durationMs === undefined ? /^(.+) \(\d+\)$/.exec(body) : null;
+          if (suite) {
+            describes.push({ indent, name: suite[1]! });
+            return events;
+          }
+          // Vitest 4's default reporter leaves suites out; a failed test's details name them.
+          if (indent > 3 && !describes.length) {
+            titlesOf(file).addLone(body);
+            if (status === "failed") return events;
+          }
+        }
+        const tree = jest || vitest >= 4 || describes.length > 0;
+        const separator = vitest ? " > " : /\s+(?:>|›)\s+/;
+        const names = [...describes.map((d) => d.name), ...(tree ? [body] : body.split(separator))];
+        const path = file ? titlesOf(file).named(names) : names;
         events.push({ type: "result", path, status, durationMs });
         return events;
       }
 
       if ((m = JEST_FAIL_HEADER_RE.exec(line))) {
-        const names = m[1]!.split(/\s+›\s+/);
-        if (names[0] === "Test suite failed to run") {
-          if (file) startFailure([file]);
+        if (m[1] === "Console" || m[1]!.startsWith("Test suite failed to run")) {
+          if (file) startFailure(file);
         } else {
-          const path = [...(file ? [file] : []), ...names];
+          const path = file ? titlesOf(file).titled(m[1]!) : m[1]!.split(" › ");
           events.push({ type: "result", path, status: "failed" });
           startFailure(path);
         }
@@ -209,21 +342,24 @@ function runParser(): TestOutputParser {
 
       if (failure) {
         events.push({ type: "output", path: failure, line: raw });
-        if (!locationFound && !line.includes("node_modules")) {
-          const loc = /\bat\b/.test(line) || /^\s*❯/.test(line) ? LOCATION_RE.exec(line) : null;
-          if (loc) {
-            locationFound = true;
-            events.push({
-              type: "location",
-              path: failure,
-              location: { path: loc[1]!, line: Number(loc[2]), col: Number(loc[3]), resolve: "path" },
-            });
-          }
-        }
+        if (!line.includes("node_modules") && /\bat\b/.test(line)) locate(line, events);
       }
       return events;
     },
+    end: flushAll,
   };
+}
+
+/** The place a stack line names. `file` is the failing test's: its path may hold spaces. */
+function locationIn(line: string, file: string): { path: string; line: number; col: number } | null {
+  const own = line.indexOf(`${file}:`);
+  const at =
+    own === 0 || /[\s(]/.test(line[own - 1] ?? "") ? /^:(\d+):(\d+)/.exec(line.slice(own + file.length)) : null;
+  if (own >= 0 && at) return { path: file, line: Number(at[1]), col: Number(at[2]) };
+  const m = JEST_LOCATION_RE.exec(line) ?? LOCATION_RE.exec(line);
+  // Jest misprints absolute paths with parentheses: `/p/app/(auth)../../../login.test.js`.
+  if (!m || m[1]!.includes(")../")) return null;
+  return { path: m[1]!, line: Number(m[2]), col: Number(m[3]) };
 }
 
 function trailingDuration(body: string): number | undefined {

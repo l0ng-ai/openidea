@@ -20,6 +20,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
@@ -359,7 +360,9 @@ export function Grid(props: GridProps) {
     const head = header ? cols.map((c) => columns[c]!.name) : null;
     const text =
       format === "onerow"
-        ? toOneRow(rows, (c) => !!numeric[cols[c]!])
+        ? toOneRow(rows, (v, c) =>
+            sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
+          )
         : format === "tsv"
           ? toTsv(head, rows)
           : toCsv(head, rows);

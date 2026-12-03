@@ -5,13 +5,13 @@
   min-height: 0;
   height: 100%;
 }
-/* Tree.border 4,12,4,12 minus the island padding; rows are inset so the rounded selection floats. */
+/* Tree.border 4,12,4,12 left/right; rows are inset so the rounded selection floats. */
 .tree {
   flex: 1;
   min-height: 0;
   overflow: auto;
   outline: none;
-  padding: 0 var(--tree-inset, 6px);
+  padding: 0 var(--tree-inset, 12px);
 }
 /* The thumb is translucent, so rows, including rows wider than the tree, must end where it is
    painted: the 10px track minus the thumb's 2px border (Scrollbar.module.css). */
@@ -56,8 +56,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  padding-right: 8px;
-  border-radius: var(--radius-selection, 5px);
+  /* The cell renderer's ipad (SimpleColoredComponent 1,2): text runs to 2px from the selection's end. */
+  padding-right: 2px;
+  /* Tree.Selection.arc 8 (a diameter). */
+  border-radius: var(--radius-selection);
   color: var(--fg-strong);
   white-space: nowrap;
 }
@@ -81,7 +83,7 @@
 .tinted::before {
   content: "";
   position: absolute;
-  inset: 0 calc(-1 * var(--tree-inset, 6px));
+  inset: 0 calc(-1 * var(--tree-inset, 12px));
   z-index: -1;
   background: color-mix(in srgb, var(--row-tint) var(--row-tint-strength, var(--file-tint-strength, 14%)), transparent);
   pointer-events: none;
@@ -139,7 +141,7 @@
 .icon {
   flex: none;
   margin-right: 2px;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .label {
   min-width: 0;

@@ -13,6 +13,7 @@ import {
   normalizeBinding,
   parseDoubleModifier,
   presetBindings,
+  registerExtensionBindings,
   strokeOf,
   useKeymap,
   withBindings,
@@ -26,6 +27,19 @@ describe("keymap", () => {
   it("normalizes modifier order and case", () => {
     expect(normalizeBinding("Shift+Meta+o")).toBe("Shift+Meta+O");
     expect(normalizeBinding("meta+K  meta+c")).toBe("Meta+K Meta+C");
+  });
+
+  it("reads a plugin's key names the way a keystroke is spelled", () => {
+    // A plugin names keys by event code because that is what survives a layout; the dispatcher
+    // compares the character typed. Without the translation `Ctrl+Backslash` never matched the
+    // press, so the binding looked like it was being dropped as already-taken.
+    const initial = useKeymap.getState();
+    const dispose = registerExtensionBindings("plugin.acme.go", ["Meta+Shift+Backslash"]);
+    expect(bindingsFor("plugin.acme.go")).toEqual(["Meta+Shift+\\"]);
+    expect(effectiveBindings()).toContainEqual(["Shift+Meta+\\", "plugin.acme.go"]);
+    dispose();
+    expect(bindingsFor("plugin.acme.go")).toEqual([]);
+    useKeymap.setState({ overrides: initial.overrides, extensions: initial.extensions });
   });
 
   it("serves the effective pairs from cache until the keymap changes", () => {

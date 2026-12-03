@@ -403,6 +403,7 @@ export function ConfigForm({
       .filter(
         (id) =>
           (!compound || id === "beforeLaunch") &&
+          (id !== "beforeLaunch" || !type?.ownsBeforeLaunch) &&
           (id !== "emulateTerminal" || terminal || !!config.emulateTerminal) &&
           (id !== "buildPolicy" || buildPolicyApplies(config)) &&
           (id !== "watch" || watchApplies),
@@ -762,7 +763,7 @@ export function ConfigForm({
             </Field>
           )}
 
-          {isShown("beforeLaunch") && (
+          {isShown("beforeLaunch") && !type?.ownsBeforeLaunch && (
             <Field label="Before launch" error={errors.beforeLaunch} top>
               <BeforeLaunchTasks
                 config={config}
