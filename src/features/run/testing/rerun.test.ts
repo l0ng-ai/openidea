@@ -108,7 +108,7 @@ describe("rerunFailedConfig", () => {
       "src/a.test.ts",
       "src/b.test.ts",
       "-t",
-      "^(?:math adds \\(1\\+1\\))$",
+      "^(?:math (?:[>\\u203a] )?adds \\(1\\+1\\))$",
     ]);
   });
 
