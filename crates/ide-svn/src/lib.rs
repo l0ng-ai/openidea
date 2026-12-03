@@ -17,8 +17,9 @@ pub use cli::{
     with_credentials,
 };
 pub use ops::{
-    Depth, EligibleRevision, EligibleRevisionsPage, MergeOptions, MergeResult, RemoteEntry, ResolveAccept, cat_url,
-    export_url, list_url, remote_copy, remote_delete, remote_log, remote_mkdir,
+    CleanupOptions, Depth, EligibleRevision, EligibleRevisionsPage, MergeOptions, MergeResult, PropertyDiff,
+    RemoteEntry, ResolveAccept, UpdateOptions, UpdateResult, cat_url, export_url, list_url, remote_copy, remote_delete,
+    remote_log, remote_mkdir,
 };
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};

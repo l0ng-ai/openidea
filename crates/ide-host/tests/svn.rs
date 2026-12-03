@@ -337,6 +337,78 @@ async fn svn_merge_eligible_revisions_and_revert_revision() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_wc_ops_ignore_property_diff_cleanup_update_options_and_url() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt"]);
+    fx.svn(&root, &["propset", "-q", "svn:eol-style", "native", "a.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "add a"]);
+
+    let (host, _project) = open(&fx.base, &root).await;
+    let a = root.join("a.txt");
+
+    assert!(svn::svn_item_url(&host, "main", a.clone()).await.unwrap().ends_with("/repo/trunk/a.txt"));
+
+    svn::svn_set_property_options(&host, "main", a.clone(), "svn:eol-style".into(), Some("LF".into()), false)
+        .await
+        .unwrap();
+    let diffs = svn::svn_properties_diff(&host, "main", a.clone()).await.unwrap();
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(
+        (diffs[0].name.as_str(), diffs[0].base_value.as_deref(), diffs[0].value.as_deref()),
+        ("svn:eol-style", Some("native"), Some("LF"))
+    );
+
+    let ignored = root.join("build.log");
+    std::fs::write(&ignored, "log\n").unwrap();
+    svn::svn_ignore_pattern(&host, "main", ignored.clone(), "*.log".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "build.log"));
+
+    // Ignoring a new unversioned directory sets svn:ignore on its versioned parent directory.
+    let new_dir = root.join("unversioned-dir");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    svn::svn_ignore_pattern(&host, "main", new_dir.clone(), "unversioned-dir".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "unversioned-dir"));
+
+    let untracked = root.join("scratch.tmp");
+    std::fs::write(&untracked, "tmp").unwrap();
+    svn::svn_cleanup_options(
+        &host,
+        "main",
+        None,
+        svn::SvnCleanupOptions {
+            remove_unversioned: true,
+            remove_ignored: false,
+            include_externals: false,
+            vacuum_pristines: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!untracked.exists());
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let res = svn::svn_update_options(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        vec![],
+        svn::SvnUpdateOptions {
+            revision: Some("HEAD".into()),
+            depth: Some(svn::SvnDepth::Infinity),
+            set_depth: false,
+            ignore_externals: true,
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert!(res.revision.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn svn_changelists_through_the_backend_changelist_commands() {
     let Some(fx) = fixture() else { return };
     let root = fx.checkout("wc");

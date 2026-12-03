@@ -52,6 +52,7 @@
 
 .inlineRow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -113,6 +114,24 @@
 
 .eligibleRow:hover {
   background: var(--bg-hover, var(--bg-button));
+}
+
+/* Label/field pairs of one grid, so the fields line up. */
+.fieldRows {
+  row-gap: var(--space-2);
+}
+
+.propBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.propMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-left: var(--space-1);
 }
 
 .badge {
@@ -192,6 +211,11 @@
 .disclosureSpacer {
   width: 14px;
   flex: 0 0 14px;
+}
+
+.propMeta .metaCell {
+  white-space: normal;
+  word-break: break-all;
 }
 
 .path {
