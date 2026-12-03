@@ -474,26 +474,25 @@ mod tests {
         assert_eq!(parse_sdk_kind_list(Some("jdk")).unwrap(), vec![("jdk", SdkKind::Jdk)]);
         assert!(matches!(parse_sdk_kind_list(Some("unknown")), Err(HostError::Invalid(_))));
 
-        let model = BuildModel {
-            maven: Some(ide_build::MavenModel {
-                projects: vec![
-                    MavenProject {
-                        pom: "app/pom.xml".into(),
-                        dir: "app".into(),
-                        artifact_id: "demo-app".into(),
-                        packaging: "war".into(),
-                        ..Default::default()
-                    },
-                    MavenProject {
-                        pom: "core/pom.xml".into(),
-                        dir: "core".into(),
-                        artifact_id: "core".into(),
-                        packaging: "jar".into(),
-                        ..Default::default()
-                    },
-                ],
+        let mut maven = ide_build::MavenModel::default();
+        maven.projects = vec![
+            MavenProject {
+                pom: "app/pom.xml".into(),
+                dir: "app".into(),
+                artifact_id: "demo-app".into(),
+                packaging: "war".into(),
                 ..Default::default()
-            }),
+            },
+            MavenProject {
+                pom: "core/pom.xml".into(),
+                dir: "core".into(),
+                artifact_id: "core".into(),
+                packaging: "jar".into(),
+                ..Default::default()
+            },
+        ];
+        let model = BuildModel {
+            maven: Some(maven),
             gradle: vec![ide_build::GradleModel {
                 projects: vec![ide_build::GradleProject {
                     path: ":web".into(),
