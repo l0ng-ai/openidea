@@ -1042,6 +1042,51 @@ mod imp {
             })
             .map_err(error)
     }
+    pub fn build_sdks(project: &ProjectRes, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        wit::build::sdks(project, kind)
+            .map(|sdks| {
+                sdks.into_iter()
+                    .map(|s| SdkInfo {
+                        kind: s.kind,
+                        name: s.name,
+                        path: s.path,
+                        version: s.version,
+                        source: s.source,
+                        home: s.home,
+                        active: s.active,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
+    pub fn build_artifacts(project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
+        use wit::build::{ArtifactKind as K, ArtifactOrigin as O};
+        wit::build::artifacts(project)
+            .map(|artifacts| {
+                artifacts
+                    .into_iter()
+                    .map(|a| ArtifactInfo {
+                        id: a.id,
+                        origin: match a.origin {
+                            O::BuildModel => ArtifactOrigin::BuildModel,
+                            O::ProjectStructure => ArtifactOrigin::ProjectStructure,
+                        },
+                        tool: a.tool,
+                        name: a.name,
+                        kind: match a.kind {
+                            K::Jar => ArtifactKind::Jar,
+                            K::War => ArtifactKind::War,
+                            K::WarExploded => ArtifactKind::WarExploded,
+                        },
+                        module: a.module,
+                        output_directory: a.output_directory,
+                        main_class: a.main_class,
+                        include_libraries: a.include_libraries,
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
     pub fn mcp_stdio_command() -> Option<Vec<String>> {
         wit::mcp::stdio_command()
     }
@@ -1397,6 +1442,20 @@ impl Project {
     /// trusted project.
     pub fn build_dependencies(&self, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
         imp::build_dependencies(&self.inner, module)
+    }
+
+    /// Installed interpreters, JDKs, or toolchains relevant to this project, optionally
+    /// narrowed by `kind` (`jdk`, `maven`, `python`, `node`, `php`, `package-manager`,
+    /// `rust`, `go`, `typescript`, `ruby`, `zig`, `dotnet`, `flutter`, `xcode`) (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn sdks(&self, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        imp::build_sdks(&self.inner, kind)
+    }
+
+    /// Project Structure › Artifacts definitions of this project (API 1.21).
+    /// Requires `build.read` and a trusted project.
+    pub fn artifacts(&self) -> Result<Vec<ArtifactInfo>, Error> {
+        imp::build_artifacts(&self.inner)
     }
 
     /// Find in Files with unsaved text, project excludes, cancellation and a 10,000 match cap.
