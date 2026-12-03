@@ -45,8 +45,9 @@
   border-radius: 0;
 }
 .tree [data-tree-toggle] {
-  /* The tree's own 16px chevron (Tree.expandedIcon), so labels sit at 30/46/62 like WebStorm's. */
-  margin-inline-start: var(--space-1-5);
+  /* The row padding is 0 (Tree.border sits in the inset, which this list drops). With the tree's
+     own 16px chevron (Tree.expandedIcon), labels sit at 30/46/62 like WebStorm's. */
+  margin-inline-start: 10px;
 }
 .tree [role="treeitem"][aria-selected="true"] {
   background: var(--bg-tree-selected);
