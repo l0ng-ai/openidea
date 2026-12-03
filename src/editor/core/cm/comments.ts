@@ -505,7 +505,7 @@ function lineCommentStart(state: EditorState, pos: number, token: string): numbe
  * new line that continues the comment (with the comment's own spacing).
  */
 /** Languages whose `///` (and Rust's `//!`) line comments are documentation. */
-const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsharp"]);
+const DOC_LINE_COMMENT_LANGS = new Set(["rust", "csharp", "dart", "swift", "fsharp", "fsharp.signature"]);
 
 /**
  * Enter at the end of a `///` / `//!` documentation line continues the documentation on the

@@ -638,6 +638,18 @@ describe("remote debugging", () => {
     await executeAction("run.debugConfig", local.id);
     expect(startConfig).toHaveBeenCalledWith(local);
   });
+
+  it("reruns the configuration as saved now, edited since the session started (#7750)", async () => {
+    const started = cfg("app", { debugAdapter: "debugpy" });
+    const edited = { ...started, args: ["main.py", "--verbose"] };
+    useRun.setState({ configs: [edited], loaded: true });
+    await executeAction("run.debugConfig", { config: started, saved: true });
+    expect(startConfig).toHaveBeenCalledWith(edited);
+    // One that was deleted since still reruns as it started.
+    useRun.setState({ configs: [], loaded: true });
+    await executeAction("run.debugConfig", { config: started, saved: true });
+    expect(startConfig).toHaveBeenLastCalledWith(started);
+  });
 });
 
 describe("coverage and profiling", () => {
