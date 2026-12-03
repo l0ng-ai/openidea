@@ -128,6 +128,14 @@ pub struct FrameworkFiles {
     /// Require the marker directly beside `folder`.
     #[serde(default)]
     pub root_marker_in_parent: bool,
+    /// Markers of a project the rule is not for. With these or `stop-markers`, the nearest
+    /// directory above decides (`exclude-markers` first), and the user's File Types
+    /// associations of the extension win over the rule.
+    #[serde(default)]
+    pub exclude_markers: Vec<String>,
+    /// The search does not go above a directory with one of these, nor into the home folder.
+    #[serde(default)]
+    pub stop_markers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
