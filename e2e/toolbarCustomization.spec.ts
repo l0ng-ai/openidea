@@ -84,7 +84,12 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
         ...settings,
         appearance: {
           ...settings?.appearance,
-          mainToolbar: { left: [], center: ["project"], right: ["action:navigate.searchEverywhere"], hidden: [] },
+          mainToolbar: {
+            left: [],
+            center: ["project"],
+            right: ["action:navigate.searchEverywhere"],
+            hidden: ["agents.newTask"],
+          },
         },
       },
     });
@@ -120,7 +125,12 @@ test("the project colour gradient follows the Project widget", async ({ workbenc
       const settings = useProject.getState().settings;
       useProject.setState({ settings: { ...settings, appearance: { ...settings?.appearance, mainToolbar } } });
     }, mainToolbar);
-  await layout({ left: [], center: ["project"], right: ["action:navigate.searchEverywhere"], hidden: [] });
+  await layout({
+    left: [],
+    center: ["project"],
+    right: ["action:navigate.searchEverywhere"],
+    hidden: ["agents.newTask"],
+  });
   for (const width of [1400, 900]) {
     await page.setViewportSize({ width, height: 700 });
     await expect(async () => {
@@ -132,7 +142,12 @@ test("the project colour gradient follows the Project widget", async ({ workbenc
   await page.screenshot({ path: "test-results/project-gradient-center.png", animations: "disabled" });
 
   // Without the widget the gradient goes back to the frame's corner.
-  await layout({ left: [], center: [], right: ["action:navigate.searchEverywhere"], hidden: ["project"] });
+  await layout({
+    left: [],
+    center: [],
+    right: ["action:navigate.searchEverywhere"],
+    hidden: ["project", "agents.newTask"],
+  });
   await expect(icon).toHaveCount(0);
   await expect.poll(anchor).toBe("");
 });

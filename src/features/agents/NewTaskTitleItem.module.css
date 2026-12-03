@@ -32,3 +32,14 @@
   border-radius: var(--radius-toolbar-button);
   color: var(--fg-muted);
 }
+/* A narrow window keeps the toolbar's existing widgets; New Agent Task stays on ⇧⌘I and the Agents tool window. */
+@media (max-width: 560px) {
+  .root {
+    margin-inline-start: 0;
+  }
+}
+@media (max-width: 480px) {
+  .root {
+    display: none;
+  }
+}
