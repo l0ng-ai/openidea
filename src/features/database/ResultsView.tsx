@@ -28,7 +28,7 @@ import { ChartView } from "./ChartView";
 import { ColumnsPopup } from "./ColumnsPopup";
 import { cellOf, cutLength, hasCutCells, loadCells, loadPage, rowsOf, useCutCells } from "./cutCells";
 import { DataView, ExtractorSelect, PanelToggle, copyFormatOf, exportMenu, type DataPanel } from "./DataView";
-import type { ExportData, ExportFormat } from "./export";
+import { queryTable, type ExportData, type ExportFormat } from "./export";
 import {
   buildRowEdits,
   emptyEdits,
@@ -49,7 +49,6 @@ import {
 } from "./resultEditing";
 import { formatElapsed, pageWindow } from "./resultView";
 import { resultTabMenu } from "./resultTabActions";
-import { analyze } from "./sql/analyze";
 import { nameMatcher } from "./sql/dialect";
 import {
   OUTPUT_TAB,
@@ -117,12 +116,6 @@ function Output({ path }: { path?: string }) {
       </div>
     </div>
   );
-}
-
-/** The table a query reads (target of exported SQL inserts), else IDEA's placeholder. */
-function queryTable(text: string, data: Pick<ExportData, "driver">): string {
-  const a = analyze(text, text.length, data.driver);
-  return a.refs.find((r) => r.depth === 0 && r.kind === "table")?.name ?? "MY_TABLE";
 }
 
 const PAGE_SIZES = [10, 100, 500, 1000];
@@ -488,12 +481,12 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       columns: gridColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
       rows: rowsOf(r),
       driver,
-      table: queryTable(text, { driver }),
+      ...queryTable(text, driver, tab.schema, model),
     };
   };
   const showExport = async (at: { x: number; y: number }) => {
     const data = await exportSource();
-    if (data) showContextMenu(at, exportMenu(data, queryTable(text, { driver }), extractor));
+    if (data) showContextMenu(at, exportMenu(data, data.table, extractor));
   };
 
   // Submit / Revert / Go to Column (⌘↩ / ⌥⌘Z / ⌘F12) reach the latest state through the handle, as in the table editor.

@@ -12,6 +12,7 @@ import type {
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
+import { ContextMenuHost } from "@/ui";
 import { installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
 import { ResultsContent, ResultsView } from "./ResultsView";
@@ -524,6 +525,47 @@ describe("editable result grid", () => {
     expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(true);
     expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+});
+
+describe("SQL copied from a result", () => {
+  it.each([
+    ["postgres", "SELECT * FROM users", undefined, "public.users"],
+    ["postgres", "SELECT * FROM users u", "s2", "s2.users"],
+    ["postgres", "SELECT * FROM Users", undefined, "public.Users"],
+    ["postgres", "SELECT * FROM s2.users", undefined, "s2.users"],
+    ["postgres", 'SELECT * FROM "S 2"."Users"', undefined, '"S 2"."Users"'],
+    ["sqlServer", "SELECT * FROM crm.s2.users", undefined, "crm.s2.users"],
+    ["sqlite", "SELECT * FROM users", "main", "users"],
+    // Not a table the schema is known to have (a temporary table).
+    ["postgres", "SELECT * FROM scratch", undefined, "scratch"],
+    ["postgres", "SELECT 1", undefined, '"MY_TABLE"'],
+  ] as const)("in %s from %s in schema %s is for %s", async (driver, text, schema, target) => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    backend.driver = driver;
+    Object.assign(show(text, [{ name: "id" }, { name: "name" }], [["1", "Ann"]]), { schema });
+    const table = { name: "users", kind: "table" as const, columns: [] };
+    useDatabase.setState({
+      completion: {
+        pg: {
+          defaultSchema: "public",
+          tables: ["public", "s2", "main"].map((s) => ({ ...table, schema: s })),
+          foreignKeys: [],
+        },
+      },
+    });
+    await act(async () =>
+      render(
+        <>
+          <ResultsView />
+          <ContextMenuHost />
+        </>,
+      ),
+    );
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
+    expect(writeText.mock.lastCall?.[0]).toMatch(new RegExp(`^INSERT INTO ${target.replaceAll(".", "\\.")} \\(`));
   });
 });
 
