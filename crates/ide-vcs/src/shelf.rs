@@ -819,19 +819,25 @@ fn revert_files(r: &Repo, files: &[crate::ChangedFile]) -> IdeResult<()> {
     let has_head = r.has_head()?;
     let (in_head, new): (Vec<_>, Vec<_>) = files.iter().partition(|f| has_head && f.kind != ChangeKind::Added);
     let paths = |files: &[&crate::ChangedFile]| -> Vec<String> { files.iter().map(|f| f.path.clone()).collect() };
-    if !in_head.is_empty() {
-        let args = ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"];
-        run_paths(r.root(), &args, &paths(&in_head))?;
-    }
+    // Removed first: the new name of a case-only rename is the same file as the one to restore.
     if !new.is_empty() {
-        let args = ["--literal-pathspecs", "rm", "--cached", "-q", "-r", "--ignore-unmatch", "--"];
+        // Forced: the staged content may differ from the file's, which is on the shelf.
+        let args = ["--literal-pathspecs", "rm", "--cached", "-f", "-q", "-r", "--ignore-unmatch", "--"];
         run_paths(r.root(), &args, &paths(&new))?;
+        let renames = crate::case_rename::among(r, files.iter().map(|f| (f.path.as_str(), f.kind)))?;
         for f in new {
             let abs = r.abs_path(&f.path);
             if abs.is_file() || abs.is_symlink() {
-                std::fs::remove_file(&abs)?;
+                match renames.iter().find(|rename| rename.new == f.path) {
+                    Some(rename) => rename.remove_file(r)?,
+                    None => std::fs::remove_file(&abs)?,
+                }
             }
         }
+    }
+    if !in_head.is_empty() {
+        let args = ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"];
+        run_paths(r.root(), &args, &paths(&in_head))?;
     }
     Ok(())
 }
@@ -923,7 +929,7 @@ pub fn diff_files(r: &Repo, shelf: &Path, id: &str) -> IdeResult<Vec<ShelfDiffFi
 fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDiffFile>> {
     let _scope = r.execution_scope();
     let strip = crate::patch::strip_option(prefix);
-    let mut apply = vec!["apply"];
+    let mut apply = crate::patch::APPLY.to_vec();
     apply.extend(strip.as_deref());
     let mut out = Vec::new();
     for (section, file) in crate::patch::sections(patch) {
@@ -954,12 +960,7 @@ fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDi
                 } else {
                     read(file.old_path.as_deref().unwrap_or(&file.path))?
                 };
-                run_env(
-                    r.root(),
-                    &[apply.as_slice(), &["--cached", "--binary", "--whitespace=nowarn", "-"]].concat(),
-                    Some(section.as_bytes()),
-                    &env,
-                )?;
+                run_env(r.root(), &[apply.as_slice(), &["--cached", "-"]].concat(), Some(section.as_bytes()), &env)?;
                 let after = if file.kind == ChangeKind::Deleted { String::new() } else { read(&file.path)? };
                 Ok((before, after))
             };

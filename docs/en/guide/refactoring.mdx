@@ -27,7 +27,7 @@ The **Refactor** menu has IntelliJ IDEA's refactorings with their usual shortcut
 | **Extract Interface…**   | —     | —               | Java (dialog); TypeScript: language server                 |
 | **Extract Type Alias…**  | —     | —               | TypeScript, JavaScript (`@typedef`): language server       |
 | **Inline…**              | `⌥⌘N` | `Ctrl+Alt+N`    | Language server                                            |
-| **Move…**                | `F6`  | `F6`            | Language server (symbols); the IDE (files and folders)     |
+| **Move…**                | `F6`  | `F6`            | Language server or Python (symbols); the IDE (files)       |
 | **Safe Delete…**         | `⌘⌦`  | `Alt+Delete`    | The IDE, using the server's references                     |
 | **Pull Members Up…**     | —     | —               | Java; PHP with Phoxite                                     |
 | **Push Members Down…**   | —     | —               | Java; PHP with Phoxite                                     |
@@ -66,6 +66,8 @@ When the language server cannot help, Introduce Variable and Introduce Constant 
 In the Project view, **Rename…** (`⇧F6` / `Shift+F6`), **Move…** (`F6`, drag and drop, or cut and paste) and **Copy…** (`F5`, copy and paste, or `⌥`-drag / `Alt`-drag) open a dialog. With **Search for references** on, references to the file are updated through the language servers that support it (for example imports in TypeScript); Python imports are updated by the IDE itself; **Search in comments and strings** also looks there. The changes are shown in a preview first.
 
 In the editor, **Move…** on a symbol runs the server's move refactoring, where the language has one. In Java it asks where to: a top-level class goes to another package (its package declaration, imports and every reference follow), a static member or nested class to another class, an instance method to the class of one of its fields or parameters; warnings are confirmed in **Problems Detected** first.
+
+In Python, **Move…** (`F6`) in a `.py` file moves top-level functions, classes and variables to another module. The dialog lists them (the one at the caret is checked) and takes the destination **To file**, a `.py` path inside the project that may not exist yet. Decorators and the comments above move along, both modules get the imports they need, and `from … import` statements and `module.name` uses across the project, unsaved editors included, point to the new module. A name already defined at the destination is refused; import cycles, `import *`, strings naming the old module and similar cases are listed in a confirmation first. Class methods are not moved. It runs with the Python of **pylsp-rope (Python refactorings)**.
 
 ## Safe Delete
 
