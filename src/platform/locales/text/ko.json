@@ -2004,6 +2004,7 @@
   "Search for references": "참조 검색",
   "Search frames": "프레임 검색",
   "Search in comments and strings": "주석 및 문자열에서 검색",
+  "Non-code usages": "코드가 아닌 사용",
   "Search packages": "패키지 검색",
   "Search plugins": "플러그인 검색",
   "Search projects": "프로젝트 검색",

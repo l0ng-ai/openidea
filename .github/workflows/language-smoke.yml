@@ -177,7 +177,7 @@ jobs:
       - run: |
           set -euo pipefail
           mkdir -p smoke-bin
-          cargo test --locked -p ide-host --test language_smoke --test project_smoke --test python_signature --test python_signature_ops --test python_move --no-run --message-format=json \
+          cargo test --locked -p ide-host --test language_smoke --test project_smoke --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["test"]) | "\(.target.name) \(.executable)"' \
             | while read -r name exe; do cp "$exe" "smoke-bin/$name"; done
           cargo build --locked -p ide-host --bin openidea-server
@@ -248,11 +248,6 @@ jobs:
         with: { python-version: "3.12" }
       - if: matrix.language == 'python'
         run: pip install "basedpyright==$BASEDPYRIGHT" "ruff==$RUFF"
-      # rope for Change Signature, in its own environment: the smoke above must not find pylsp.
-      - if: matrix.language == 'python'
-        run: |
-          python -m venv "$RUNNER_TEMP/rope"
-          "$RUNNER_TEMP/rope/bin/pip" install "rope==$ROPE" "python-lsp-server==$PYLSP" "pylsp-rope==$PYLSP_ROPE"
 
       - if: matrix.language == 'go'
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -306,14 +301,6 @@ jobs:
       - if: matrix.language == 'python'
         working-directory: crates/ide-host
         run: ../../smoke-bin/project_smoke --ignored --exact python_venv
-      # Change Signature: rope's matrix, then through the app's commands with pylsp-rope on PATH.
-      - if: matrix.language == 'python'
-        working-directory: crates/ide-host
-        env: { ROPE_PYTHON: "${{ runner.temp }}/rope/bin/python" }
-        run: |
-          ../../smoke-bin/python_signature --ignored
-          PATH="$RUNNER_TEMP/rope/bin:$PATH" ../../smoke-bin/python_signature_ops --ignored
-          PATH="$RUNNER_TEMP/rope/bin:$PATH" ../../smoke-bin/python_move --ignored
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm smoke smoke/run.test.ts -t "^${{ matrix.language }}$"

@@ -1,13 +1,15 @@
 /**
- * Navigate › Declaration (⌘-click, ⌘B) on `{{name}}` in a `.http` file: the key `name` in each
- * environment of the nearest `http-client.private.env.json` and `http-client.env.json`, then the
- * `@name = …` line of the same file — the variable lookup order with an environment selected.
+ * Navigate › Declaration (⌘-click, ⌘B) on `{{name}}` in a `.http` file: the definition a run in the
+ * selected environment reads — its key in the nearest `http-client.private.env.json` or
+ * `http-client.env.json`, else the last `@name = …` line of the same file. With no environment selected,
+ * or none of these, the key `name` in each environment and the `@name = …` line.
  */
 import type { Text } from "@codemirror/state";
-import { registerNavigationProvider } from "@/editor/api";
+import { invalidateNavigationProviders, registerNavigationProvider } from "@/editor/api";
 import { docOf } from "@/editor/lsp/lsp";
 import { call, commands, type Location } from "@/platform/ipc";
 import { HTTP_LANGUAGE } from "./editor";
+import { effectiveEnvironment, useHttpClient } from "./store";
 
 /** The `{{name}}` reference whose name covers document `offset`, as document offsets. */
 export function variableAt(doc: Text, offset: number): { name: string; from: number; to: number } | null {
@@ -36,19 +38,33 @@ export function fileVariableDefinitions(doc: Text, path: string, name: string): 
 }
 
 export function registerVariableNavigation(): () => void {
-  return registerNavigationProvider(async (view, offset) => {
+  // Results are cached per document: the ones found for another environment no longer apply.
+  const offEnvironment = useHttpClient.subscribe((s, prev) => {
+    if (s.envByFile !== prev.envByFile) invalidateNavigationProviders();
+  });
+  const offProvider = registerNavigationProvider(async (view, offset) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || doc.language !== HTTP_LANGUAGE) return null;
     const text = view.state.doc;
     const at = variableAt(text, offset);
     if (!at) return null;
     const inFile = fileVariableDefinitions(text, doc.path, at.name);
-    let inEnv: Location[] = [];
+    const match = (targets: Location[]) => ({ from: at.from, to: at.to, targets });
     try {
-      inEnv = await call(commands.httpVariableDefinitions(doc.path, at.name));
+      const env = effectiveEnvironment(doc.path);
+      if (env) {
+        const used = await call(commands.httpVariableDefinitions(doc.path, at.name, env));
+        if (used.length) return match(used);
+        if (inFile.length) return match(inFile.slice(-1));
+      }
+      return match([...(await call(commands.httpVariableDefinitions(doc.path, at.name, null))), ...inFile]);
     } catch {
       // No project or unreadable environment files: the file's own definitions still count.
+      return match(inFile);
     }
-    return { from: at.from, to: at.to, targets: [...inEnv, ...inFile] };
   });
+  return () => {
+    offEnvironment();
+    offProvider();
+  };
 }

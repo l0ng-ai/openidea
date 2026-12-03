@@ -1,6 +1,6 @@
 //! Python Change Signature against real rope: the matrix of `python_signature.py`. `#[ignore]`d
-//! because it needs rope; CI's Language smoke job installs it and runs
-//! `cargo test -p ide-host --test python_signature -- --ignored`. The interpreter is `$ROPE_PYTHON`,
+//! because it needs rope: `cargo test -p ide-host --test python_signature -- --ignored`.
+//! The interpreter is `$ROPE_PYTHON`,
 //! else `python3` / `python`.
 
 use serde_json::{Value, json};

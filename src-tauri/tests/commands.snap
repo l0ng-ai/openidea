@@ -43,6 +43,7 @@ agent_mcp_discover_sources                   always             project_host bin
 agent_mcp_import                             always             project_host bindings sync
 agent_mcp_import_selected                    always             project_host bindings async
 agent_mcp_list                               always             project_host bindings sync
+agent_mcp_registry_search                    always             project_host bindings async
 agent_mcp_remove                             always             project_host bindings sync
 agent_mcp_save                               always             project_host bindings sync
 agent_mcp_save_json                          always             project_host bindings sync
@@ -123,6 +124,7 @@ app_update_status                            always             desktop      bin
 app_update_window_ready                      always             desktop      bindings sync
 apply_workspace_edit                         always             project_host bindings async
 build_compile_file                           trusted            project_host bindings async
+build_dotnet_format                          trusted            project_host bindings async
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
@@ -658,6 +660,7 @@ refactor_can_undo_file_move                  always             project_host bin
 refactor_file_move_edits                     always             project_host bindings async
 refactor_file_move_text_edits                always             project_host bindings async
 refactor_move_files                          always             project_host bindings async
+refactor_python_mention_edits                always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
 remote_connect                               always             desktop      bindings async
@@ -697,6 +700,7 @@ run_attach                                   always             project_host bin
 run_close_stdin                              trusted            project_host bindings sync
 run_configs                                  trusted            project_host bindings async
 run_container_path                           trusted            project_host bindings async
+run_container_xdebug                         trusted            project_host bindings async
 run_dotnet_resolve                           trusted            project_host bindings async
 run_env_files                                trusted            project_host bindings async
 run_gradle_init_script                       trusted            project_host bindings async
@@ -732,6 +736,7 @@ scaffold_options                             always             project_host bin
 scaffold_requirements                        always             project_host bindings async
 scaffold_target_taken                        always             project_host bindings async
 scope_files                                  always             project_host bindings async
+sdk_container_php                            trusted            project_host bindings async
 sdk_container_python                         trusted            project_host bindings async
 sdk_container_python_refresh                 trusted            project_host bindings async
 sdk_detect                                   outside_restricted project_host bindings async

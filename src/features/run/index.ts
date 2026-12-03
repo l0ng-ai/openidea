@@ -8,6 +8,7 @@ import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
+import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { isSameOrInside } from "@/platform/paths";
 import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowSettings";
@@ -1203,6 +1204,8 @@ export function activate(): () => void {
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
   if (hasProject()) void loadConfigs();
+
+  disposers.push(watchSavesForAutoRerun());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(
