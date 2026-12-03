@@ -417,6 +417,63 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
 }
 
 #[test]
+fn maps_resources_to_the_output_paths_the_build_tool_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "src/main/resources/app.properties", "a=1");
+    write(&root, "src/main/resources/notes.txt", "n");
+    write(&root, "src/main/resources/deep/app.properties", "b=2");
+    let resources = root.join("src/main/resources");
+    let output = root.join("out/classes");
+    let set = SourceSet {
+        output: output.clone(),
+        resources: vec![
+            ResourceRoot { directory: resources.clone(), ..Default::default() },
+            // A `<targetPath>` and an `<includes>` pattern, as a POM can configure them.
+            ResourceRoot {
+                directory: resources,
+                target_path: Some("META-INF".into()),
+                includes: vec!["*.properties".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        resource_outputs(&set, &CancellationToken::new()).unwrap(),
+        BTreeSet::from([
+            output.join("app.properties"),
+            output.join("notes.txt"),
+            output.join("deep/app.properties"),
+            output.join("META-INF/app.properties"),
+        ])
+    );
+}
+
+#[test]
+fn deletes_the_output_of_a_resource_removed_from_the_sources() {
+    let Some(f) = Fixture::new(&[
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+        ("app/src/main/resources/app.properties", "version=${project.version}\n"),
+        ("app/src/main/resources/META-INF/spring.factories", "a.A\n"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/META-INF/spring.factories")).unwrap(), "a.A\n");
+    assert!(f.steps_of_launch().is_empty());
+
+    // A deleted resource leaves no copy behind: the launch would read a file the sources no longer have.
+    fs::remove_file(f.root.join("app/src/main/resources/META-INF/spring.factories")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(!f.out("t.app/classes/META-INF/spring.factories").exists(), "the removed resource stays on the classpath");
+    // The resource that is still there keeps its copy, and a launch with nothing changed runs nothing.
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
+    assert!(f.steps_of_launch().is_empty());
+}
+
+#[test]
 fn recompiles_the_classes_an_api_change_reaches() {
     let Some(f) = Fixture::new(&[
         ("lib/src/main/java/l/Base.java", "package l;\npublic class Base { public int m() { return 1; } }\n"),

@@ -6789,6 +6789,36 @@ fn http_setting_of<'a>(info: &'a PluginInfo, setting: &str) -> Option<&'a Plugin
     info.net_settings.iter().find(|s| s.setting == setting && s.http)
 }
 
+/// Listing a plugin with `net:setting:` grants while a grant change refreshes the
+/// pins must not deadlock: the listing reads the ledger after the plugin's state,
+/// the refresh holds the ledger and then reads each plugin's state.
+#[test]
+fn listing_plugins_while_grants_change_does_not_deadlock() {
+    let f = std::sync::Arc::new(fixture(Limits::default()));
+    f.install(&sample("net-setting"));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let lister = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                f.host.list(None);
+            }
+            done_tx.send(()).unwrap();
+        })
+    };
+    let changer = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for i in 0..2000 {
+                f.host.set_capability("netsetting", "net:setting:server", i % 2 == 0).unwrap();
+            }
+        })
+    };
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("plugin listing deadlocked");
+    changer.join().unwrap();
+    lister.join().unwrap();
+}
+
 /// `net:setting:` grants: the host is approved in Settings, materializes while
 /// the setting holds it, replaces and clears with it, and never asks at
 /// request time — a pending host stays denied without a dialog (#3809).

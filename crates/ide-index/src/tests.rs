@@ -232,6 +232,18 @@ fn shorter_paths_win_ties_and_recent_files_boost() {
 }
 
 #[test]
+fn c_function_symbols_carry_whether_they_are_definitions() {
+    let f = Fixture::new(&[
+        ("src/proto.h", "int add(int a, int b);\nint add(int a, int b) { return a + b; }\n"),
+        ("src/inline.h", "static inline int min(int a, int b) { return a < b ? a : b; }\n"),
+    ]);
+    let idx = f.open();
+    let add: Vec<bool> = idx.symbols_named("add", None, 10).into_iter().map(|s| s.definition).collect();
+    assert_eq!(add, [false, true], "a prototype is not a definition");
+    assert!(idx.symbols_named("min", None, 10).iter().all(|s| s.definition), "static inline is a definition");
+}
+
+#[test]
 fn symbol_ranking_is_idea_like() {
     let fx = sample();
     let idx = fx.open();

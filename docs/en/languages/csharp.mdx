@@ -14,6 +14,8 @@ OpenIDEA supports C# (`.cs`, `.csx`) through Microsoft's [Roslyn language server
 
 For C#, the IDE uses the Roslyn language server when it is installed and csharp-ls otherwise. Roslyn is the server of the VS Code C# extension. It needs the .NET 10 SDK or newer; csharp-ls also runs on older SDKs. With Roslyn, completion also lists types from namespaces the file doesn't import yet (shown with their namespace), and accepting one adds the `using` directive. Roslyn starts with `--autoLoadProjects`, so it finds and opens the solution or projects itself. On macOS and Linux it loads SDK-style projects only: .NET Framework projects need Mono MSBuild, which it doesn't use. Unity's Visual Studio Editor package generates SDK-style `.csproj` files.
 
+With Roslyn, the editor shows inlay hints: parameter names before literals, `new` objects and indexer arguments (not before variables or other expressions, and not where the method or argument name already says it), and the types of `var` and lambda parameters. Turn them off in **Settings › Editor › Inlay Hints** (types, parameter names, or C# altogether). The server's own options win over these defaults: set them in **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings, for example `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`. csharp-ls sends its own inlay hints. Parameter info opens after `(` and `,` and with ⌘P / Ctrl+P, with the current parameter in bold.
+
 The server loads the solution or project it finds from these markers. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
 
 When you go to the definition of a library type, the server returns decompiled source. It opens as a read-only document, and so does source-generated code.
@@ -111,7 +113,8 @@ See [Debugging](/en/guide/debugging).
 - Builds always use the `Debug` configuration; there is no setting to build `Release` from the Project view.
 - Test configurations run without a debugger; there is no Debug action for .NET tests.
 - There is no Visual Basic language server.
-- netcoredbg has no prebuilt download for Windows on Arm.
+- csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
+- netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

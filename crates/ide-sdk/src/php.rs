@@ -296,13 +296,16 @@ pub struct PhpXdebug {
 
 const XDEBUG_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// PHP code for `php -r` that prints the PHP version, then the loaded Xdebug's on its own line.
+pub const XDEBUG_PROBE: &str = r#"echo PHP_VERSION, "\n", phpversion("xdebug") ?: "";"#;
+
 /// `php` printing its version and the loaded Xdebug's (nothing without one), with Xdebug off: a
 /// php.ini with `xdebug.start_with_request=yes` would connect to a listening debugger. Xdebug stays
 /// loaded in mode `off`, so it still reports its version. Run in `cwd`, where a version manager's
 /// `php` shim (asdf, mise, phpenv) picks the PHP it starts.
 fn xdebug_command(php: &Path, cwd: Option<&Path>) -> Command {
     let mut cmd = Command::new(php);
-    cmd.args(["-r", r#"echo PHP_VERSION, "\n", phpversion("xdebug") ?: "";"#]).env("XDEBUG_MODE", "off");
+    cmd.args(["-r", XDEBUG_PROBE]).env("XDEBUG_MODE", "off");
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
@@ -321,7 +324,7 @@ pub fn xdebug(php: &Path, cwd: Option<&Path>) -> IdeResult<PhpXdebug> {
 
 /// The PHP version, then the Xdebug version when one is loaded: the last lines of the output, after
 /// the startup warnings PHP prints first with `display_startup_errors` (as a broken Xdebug build does).
-fn parse_xdebug(out: &str) -> Option<(String, Option<String>)> {
+pub fn parse_xdebug(out: &str) -> Option<(String, Option<String>)> {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     match lines[..] {
         [.., php, xdebug] if is_version(php) && is_version(xdebug) => Some((php.into(), Some(xdebug.into()))),

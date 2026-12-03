@@ -325,6 +325,38 @@ pub fn python_probe_args(target: &RunTarget, root: &Path, name: &str, code: &str
         "" => "python3",
         python => python,
     };
+    let mut args = probe_run_args(target, root)?;
+    args.extend(["--name".into(), name.to_owned(), "--label".into(), "openidea.python-probe=true".into()]);
+    args.extend(["--entrypoint".into(), python.to_owned(), probe_image(target)]);
+    args.extend(["-c".into(), code.to_owned()]);
+    Ok(args)
+}
+
+/// The docker CLI arguments that run `php -r code` in a new container of the target's image or
+/// service, removed when it exits. Xdebug is off: a php.ini with
+/// `xdebug.start_with_request=yes` would connect to a listening debugger. The image's
+/// entrypoint and the service's dependencies are skipped, as for [`python_probe_args`].
+pub fn php_probe_args(target: &RunTarget, root: &Path, code: &str) -> IdeResult<Vec<String>> {
+    let php = match target.php.trim() {
+        "" => "php",
+        php => php,
+    };
+    let mut args = probe_run_args(target, root)?;
+    args.extend(["--rm", "--label", "openidea.php-probe=true", "--env", "XDEBUG_MODE=off"].map(String::from));
+    args.extend(["--entrypoint".into(), php.to_owned(), probe_image(target)]);
+    args.extend(["-r".into(), code.to_owned()]);
+    Ok(args)
+}
+
+fn probe_image(target: &RunTarget) -> String {
+    match target.kind {
+        RunTargetKind::Compose => target.service.trim().to_owned(),
+        _ => target.image.trim().to_owned(),
+    }
+}
+
+/// `run`, or `compose --file … run` without the service's dependencies and a terminal.
+fn probe_run_args(target: &RunTarget, root: &Path) -> IdeResult<Vec<String>> {
     let mut args: Vec<String> = Vec::new();
     match target.kind {
         RunTargetKind::Docker => {
@@ -347,13 +379,6 @@ pub fn python_probe_args(target: &RunTarget, root: &Path, name: &str, code: &str
             return Err(IdeError::invalid(format!("Run target '{}' is not a container", target.name)));
         }
     }
-    args.extend(["--name".into(), name.to_owned(), "--label".into(), "openidea.python-probe=true".into()]);
-    args.extend(["--entrypoint".into(), python.to_owned()]);
-    args.push(match target.kind {
-        RunTargetKind::Compose => target.service.trim().to_owned(),
-        _ => target.image.trim().to_owned(),
-    });
-    args.extend(["-c".into(), code.to_owned()]);
     Ok(args)
 }
 
@@ -903,6 +928,31 @@ mod tests {
         assert!(python_probe_args(&ssh, root, "p", "x").unwrap_err().message.contains("not a container"));
         let empty = RunTarget { kind: RunTargetKind::Compose, name: "c".into(), ..Default::default() };
         assert!(python_probe_args(&empty, root, "p", "x").unwrap_err().message.contains("no service"));
+    }
+
+    #[test]
+    fn php_probe_runs_the_targets_php_in_a_container_removed_afterwards() {
+        let root = Path::new("proj");
+        let target = RunTarget {
+            kind: RunTargetKind::Compose,
+            service: "app".into(),
+            php: "/usr/local/bin/php8.3".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            php_probe_args(&target, root, "echo 1;").unwrap().join(" "),
+            "compose run --no-deps --no-TTY --rm --label openidea.php-probe=true --env XDEBUG_MODE=off \
+             --entrypoint /usr/local/bin/php8.3 app -r echo 1;"
+        );
+        let target = RunTarget { kind: RunTargetKind::Docker, image: "php:8.3-cli".into(), ..Default::default() };
+        assert_eq!(
+            php_probe_args(&target, root, "x").unwrap().join(" "),
+            "run --rm --label openidea.php-probe=true --env XDEBUG_MODE=off --entrypoint php php:8.3-cli -r x"
+        );
+        let ssh = RunTarget { name: "box".into(), ..Default::default() };
+        assert!(php_probe_args(&ssh, root, "x").unwrap_err().message.contains("not a container"));
+        let empty = RunTarget { kind: RunTargetKind::Docker, name: "d".into(), ..Default::default() };
+        assert!(php_probe_args(&empty, root, "x").unwrap_err().message.contains("no image"));
     }
 
     /// The container's command line of `c` debugged on `target` (after the image).

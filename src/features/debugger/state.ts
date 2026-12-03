@@ -1107,7 +1107,10 @@ export async function startSession(
         actions: [
           {
             label: missing.action ?? "Install and Debug",
-            run: () => void executeAction("tools.install", missing.tool).then(() => startSession(launch, options)),
+            run: () =>
+              void executeAction("tools.install", missing.tool).then(() =>
+                missing.manual ? undefined : startSession(launch, options),
+              ),
           },
         ],
       });
