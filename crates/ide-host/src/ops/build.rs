@@ -12,7 +12,7 @@ use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{PomCompletion, PomCompletionOption};
 use ide_build::maven::sources;
-use ide_build::maven::{PomGoto, PomManagedDeclaration, PomNavigationOptions};
+use ide_build::maven::{default_local_repo, local_repository_of, user_settings_file, PomGoto, PomManagedDeclaration, PomNavigationOptions};
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
 use ide_core::settings::Settings;
@@ -199,6 +199,55 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     let project = host.project(window)?;
     let config = host.config_dir.clone();
     blocking(move || workspace::load_project(&project, &config)).await
+}
+
+/// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+/// the `<localRepository>` of the user settings file (the configured one, else
+/// `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+/// `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
+#[command(trust = always)]
+pub async fn maven_local_repository(
+    host: &Host,
+    window: &str,
+    home: Option<String>,
+    user_settings: Option<String>,
+) -> IdeResult<Option<String>> {
+    let root = host.project(window)?.root.clone();
+    let settings = ide_core::settings::MavenSettings {
+        user_settings: user_settings.unwrap_or_default(),
+        ..Default::default()
+    };
+    blocking(move || {
+        let user = user_settings_file(&root, &settings);
+        let global = home
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(maven_installation_root)
+            .map(|h| h.join("conf").join("settings.xml"));
+        let repository = user
+            .and_then(|settings| local_repository_of(&settings))
+            .or_else(|| global.and_then(|settings| local_repository_of(&settings)))
+            .or_else(default_local_repo);
+        Ok(repository.map(|p| ide_core::ipc_path::to_ipc(&p)))
+    })
+    .await
+}
+
+/// The Maven installation `home` names: a path to `bin`, `bin/mvn(.cmd|.bat)` or `mvn`
+/// itself is reduced to the installation root.
+fn maven_installation_root(home: &str) -> PathBuf {
+    let mut root = PathBuf::from(home.trim().trim_end_matches(['/', '\\']));
+    if root.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy().to_ascii_lowercase();
+        n == "bin" || n == "mvn" || n == "mvn.cmd" || n == "mvn.bat"
+    }) {
+        root.pop();
+        if root.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase() == "bin") {
+            root.pop();
+        }
+    }
+    root
 }
 
 /// Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
@@ -1906,10 +1955,31 @@ ide_command::domain!(
     maven_dependency_declaration,
     maven_exclude_dependency,
     maven_goto_declaration,
+    maven_local_repository,
     maven_managed_declarations,
     toolchain_check,
     toolchains_detect,
 );
+
+#[cfg(test)]
+mod maven_installation_root_tests {
+    use super::maven_installation_root;
+
+    #[test]
+    fn reduces_bin_and_mvn_paths_to_the_installation_root() {
+        assert_eq!(maven_installation_root("/opt/maven-3.9"), std::path::PathBuf::from("/opt/maven-3.9"));
+        assert_eq!(maven_installation_root("/opt/maven-3.9/bin"), std::path::PathBuf::from("/opt/maven-3.9"));
+        assert_eq!(
+            maven_installation_root("/opt/maven-3.9/bin/mvn"),
+            std::path::PathBuf::from("/opt/maven-3.9")
+        );
+        assert_eq!(
+            maven_installation_root("C:\\tools\\maven\\bin\\mvn.cmd"),
+            std::path::PathBuf::from("C:\\tools\\maven")
+        );
+        assert_eq!(maven_installation_root("  /opt/maven-3.9/  "), std::path::PathBuf::from("/opt/maven-3.9"));
+    }
+}
 
 #[cfg(test)]
 mod cmake_reset_tests {

@@ -4,8 +4,8 @@ import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { stage, stagedValue, useSettingsDialog } from "../model/staging";
 
-/** Text `fsReadText` returns, per path. */
-const read = vi.hoisted(() => vi.fn<(path: string) => Promise<unknown>>());
+/** What `mavenLocalRepository` resolves, per (home, userSettings). */
+const resolve = vi.hoisted(() => vi.fn<(home: string | null, settings: string | null) => Promise<unknown>>());
 /** Paths `fsEntryKind` finds. */
 const entries = vi.hoisted(() => ({}) as Record<string, "file" | "dir">);
 const choosePath = vi.fn<() => Promise<string | null>>();
@@ -21,7 +21,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     commands: {
       ...real.commands,
       sdkDetect: async () => ok([]),
-      fsReadText: (path: string) => read(path),
+      mavenLocalRepository: (home: string | null, settings: string | null) => resolve(home, settings),
       fsEntryKind: async (path: string) => (entries[path] ? ok(entries[path]) : err),
     },
   };
@@ -29,10 +29,6 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 vi.mock("@/platform/choosePath", () => ({ choosePath: () => choosePath() }));
 
 const { MavenSettingsFields } = await import("../languages/MavenSettingsFields");
-
-const SETTINGS_XML = `<settings>
-  <localRepository>/data/m2/repository</localRepository>
-</settings>`;
 
 const SETTINGS_KEY = "languages.java.maven.userSettings";
 const REPOSITORY_KEY = "languages.java.maven.localRepository";
@@ -68,68 +64,59 @@ beforeEach(() => {
   });
   entries["/opt/maven-3.9"] = "dir";
   entries["/opt/maven-3.9/bin/mvn"] = "file";
-  read.mockReset();
-  read.mockResolvedValue(ok(SETTINGS_XML));
+  resolve.mockReset();
+  resolve.mockResolvedValue(ok("/data/m2/repository"));
   choosePath.mockReset();
 });
 afterEach(cleanup);
 
 describe("Maven settings paths", () => {
-  it("fills the settings file and the local repository when a Maven home is entered", async () => {
+  it("resolves the local repository placeholder without writing any setting", async () => {
     renderFields();
-    enterHome("/opt/maven-3.9");
-
-    await waitFor(() => expect(settingsInput().value).toBe("/opt/maven-3.9/conf/settings.xml"));
-    expect(staged(SETTINGS_KEY)).toBe("/opt/maven-3.9/conf/settings.xml");
-
-    await waitFor(() => expect(repositoryInput().value).toBe("/data/m2/repository"));
-    expect(staged(REPOSITORY_KEY)).toBe("/data/m2/repository");
-    expect(read).toHaveBeenCalledWith("/opt/maven-3.9/conf/settings.xml");
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/data/m2/repository"));
+    expect(resolve).toHaveBeenCalledWith(null, null);
+    expect(staged(SETTINGS_KEY)).toBe("");
+    expect(staged(REPOSITORY_KEY)).toBe("");
   });
 
-  it("keeps user-set settings and repository paths when the home changes", async () => {
-    stage("build.maven", "project", SETTINGS_KEY, "/custom/settings.xml");
-    stage("build.maven", "project", REPOSITORY_KEY, "/custom/repository");
+  it("recomputes the placeholder when the Maven home is entered", async () => {
     renderFields();
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/data/m2/repository"));
+    resolve.mockResolvedValue(ok("/opt/maven-3.9/repository"));
 
     enterHome("/opt/maven-3.9");
 
-    await waitFor(() => expect(home().value).toBe("/opt/maven-3.9"));
-    expect(settingsInput().value).toBe("/custom/settings.xml");
-    expect(repositoryInput().value).toBe("/custom/repository");
-    expect(read).not.toHaveBeenCalled();
+    await waitFor(() => expect(resolve).toHaveBeenLastCalledWith("/opt/maven-3.9", null));
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/opt/maven-3.9/repository"));
+    // Entering a home fills nothing: IDEA leaves both fields to the user.
+    expect(settingsInput().value).toBe("");
+    expect(staged(SETTINGS_KEY)).toBe("");
   });
 
-  it("keeps a user-set repository while still filling the settings file", async () => {
-    stage("build.maven", "project", REPOSITORY_KEY, "/custom/repository");
+  it("recomputes the placeholder when the user settings file changes", async () => {
     renderFields();
-
-    enterHome("/opt/maven-3.9");
-
-    await waitFor(() => expect(settingsInput().value).toBe("/opt/maven-3.9/conf/settings.xml"));
-    await waitFor(() => expect(read).toHaveBeenCalledWith("/opt/maven-3.9/conf/settings.xml"));
-    await act(async () => {});
-    expect(repositoryInput().value).toBe("/custom/repository");
-  });
-
-  it("fills the local repository when a typed settings file loses focus", async () => {
-    renderFields();
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/data/m2/repository"));
+    resolve.mockResolvedValue(ok("/custom/repository"));
 
     fireEvent.change(settingsInput(), { target: { value: "/custom/settings.xml" } });
-    fireEvent.blur(settingsInput());
 
-    await waitFor(() => expect(repositoryInput().value).toBe("/data/m2/repository"));
-    expect(read).toHaveBeenCalledWith("/custom/settings.xml");
+    await waitFor(() => expect(resolve).toHaveBeenLastCalledWith(null, "/custom/settings.xml"));
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/custom/repository"));
+    expect(repositoryInput().value).toBe("");
   });
 
-  it("fills the local repository when the user picks a settings file", async () => {
-    choosePath.mockResolvedValue("/custom/settings.xml");
+  it("falls back to the static hint when the backend cannot resolve a default", async () => {
+    resolve.mockResolvedValue(ok(null));
     renderFields();
+    await act(async () => {});
+    expect(repositoryInput().placeholder).toBe("From settings.xml, else ~/.m2/repository");
+  });
 
-    fireEvent.click(within(settingsInput().parentElement as HTMLElement).getByRole("button", { name: "Browse…" }));
-
-    await waitFor(() => expect(settingsInput().value).toBe("/custom/settings.xml"));
-    await waitFor(() => expect(repositoryInput().value).toBe("/data/m2/repository"));
-    expect(read).toHaveBeenCalledWith("/custom/settings.xml");
+  it("keeps a user-set repository untouched", async () => {
+    stage("build.maven", "project", REPOSITORY_KEY, "/custom/repository");
+    renderFields();
+    await waitFor(() => expect(repositoryInput().placeholder).toBe("/data/m2/repository"));
+    expect(repositoryInput().value).toBe("/custom/repository");
+    expect(staged(REPOSITORY_KEY)).toBe("/custom/repository");
   });
 });

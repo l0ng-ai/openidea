@@ -1,52 +1,53 @@
 /**
- * Settings › Build Tools › Maven › Environment: the three paths IDEA fills in for each other —
- * choosing a Maven home derives `<home>/conf/settings.xml`, and reading that file yields its
- * `localRepository`.
+ * Settings › Build Tools › Maven › Environment: the three paths IDEA keeps defaults for.
+ * Only the user fills the settings file and local repository (both stay empty otherwise);
+ * the repository's placeholder shows the effective default the backend resolves — the
+ * user settings file's `<localRepository>`, then the Maven home's global
+ * `conf/settings.xml`, then `~/.m2/repository` — recomputed when either path changes.
  */
-import { useCallback, useId, useRef } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { call, commands } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Row } from "../components/Form";
 import { useSetting } from "../components/context";
 import { SdkField } from "./components";
 import { mavenHomeProblem } from "./mavenHome";
 import { PathField } from "./PathInput";
-import { readSettingsLocalRepository, repositoryAfterSettingsRead, settingsAfterHomeChange } from "./mavenPaths";
 
 const HOME_KEY = "languages.java.maven.home";
 const SETTINGS_KEY = "languages.java.maven.userSettings";
 const REPOSITORY_KEY = "languages.java.maven.localRepository";
 
+/** Shown until the backend's answer arrives, and where it has no default. */
+const FALLBACK_PLACEHOLDER = "From settings.xml, else ~/.m2/repository";
+
+/** The local repository a build with this home and user settings reads. */
+async function resolveLocalRepository(home: string, userSettings: string): Promise<string> {
+  const resolved = await call(
+    commands.mavenLocalRepository(home.trim() || null, userSettings.trim() || null),
+  ).catch(() => null);
+  return resolved ?? FALLBACK_PLACEHOLDER;
+}
+
 export function MavenSettingsFields() {
   const [home, setHome] = useSetting<string>(HOME_KEY);
   const [settings, setSettings] = useSetting<string>(SETTINGS_KEY);
-  const [repository, setRepository] = useSetting<string>(REPOSITORY_KEY);
+  const [repositoryPlaceholder, setRepositoryPlaceholder] = useState(FALLBACK_PLACEHOLDER);
   const root = useProject((s) => s.project?.root);
   const validate = useCallback((path: string) => mavenHomeProblem(path, root), [root]);
   const settingsId = useId();
   const repositoryId = useId();
-  // The repository this component filled in, so a path the user set is never overwritten.
-  const autoRepository = useRef<string | null>(null);
 
-  const fillRepository = async (settingsPath: string) => {
-    const found = await readSettingsLocalRepository(settingsPath);
-    const next = repositoryAfterSettingsRead(repository, autoRepository.current, found);
-    if (next !== null) {
-      setRepository(next);
-      autoRepository.current = next;
-    }
-  };
-
-  const changeHome = (next: string) => {
-    const filled = settingsAfterHomeChange(settings, home, next);
-    setHome(next);
-    if (!filled) return;
-    setSettings(filled);
-    void fillRepository(filled);
-  };
-
-  const pickedSettings = (path: string) => {
-    void fillRepository(path);
-  };
+  // IDEA recomputes the repository default when the home or the settings file changes.
+  useEffect(() => {
+    let live = true;
+    void resolveLocalRepository(home, settings).then((resolved) => {
+      if (live) setRepositoryPlaceholder(resolved);
+    });
+    return () => {
+      live = false;
+    };
+  }, [home, settings]);
 
   return (
     <>
@@ -57,7 +58,7 @@ export function MavenSettingsFields() {
         <SdkField
           kind="maven"
           value={home}
-          onChange={changeHome}
+          onChange={setHome}
           emptyLabel="Auto"
           emptyDetail="Maven wrapper, else mvn on PATH"
           directory
@@ -73,15 +74,13 @@ export function MavenSettingsFields() {
           placeholder="~/.m2/settings.xml"
           title="Select Maven settings.xml"
           file
-          onPick={pickedSettings}
-          onCommit={pickedSettings}
         />
       </Row>
       <Row label="Local repository" htmlFor={repositoryId} hint="Passed as -Dmaven.repo.local.">
         <PathField
           k={REPOSITORY_KEY}
           id={repositoryId}
-          placeholder="From settings.xml, else ~/.m2/repository"
+          placeholder={repositoryPlaceholder}
           title="Select Local Repository"
         />
       </Row>
