@@ -379,7 +379,6 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 260px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -451,14 +450,16 @@
   flex: none;
 }
 .widgetChevron {
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
   flex: none;
 }
+/* WebStorm 2026.3: Run, Debug and More repeat every 34px (30px buttons, 4px apart). */
 .widgetButtons {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-0-5);
+  gap: var(--space-1);
 }
 .widgetRun:not(:disabled) {
   color: var(--success);
