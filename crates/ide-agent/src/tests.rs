@@ -65,6 +65,8 @@ struct FakeAgent {
     mcp_calls: Mutex<Vec<(String, Vec<String>)>>,
     /// The params of every `session/fork`, in order.
     forks: Mutex<Vec<Value>>,
+    /// Cuts a fork at `_meta.openidea.forkTurns` itself, as the native agents do.
+    cuts_forks: bool,
     /// The content blocks of each `session/prompt`.
     prompts: Mutex<Vec<Value>>,
     /// Queued errors returned on the next `session/prompt` calls before succeeding.
@@ -230,7 +232,13 @@ impl Handler for FakeAgent {
             "session/fork" => {
                 self.forks.lock().push(params.clone());
                 let requested = params.pointer("/_meta/openidea/forkSessionId").and_then(Value::as_str);
-                Ok(json!({ "sessionId": requested.unwrap_or("s2") }))
+                let mut reply = json!({ "sessionId": requested.unwrap_or("s2") });
+                if self.cuts_forks
+                    && let Some(turns) = params.pointer("/_meta/openidea/forkTurns")
+                {
+                    reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+                }
+                Ok(reply)
             }
             "_openidea/stop_task" => {
                 self.calls.lock().push(format!("{method} {}", params["taskId"]));
@@ -3480,6 +3488,62 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
         ),
     )
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forks_a_running_task_up_to_its_finished_turns() {
+    for cuts_forks in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent { cuts_forks, ..Default::default() });
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        mgr.prompt(&task.id, text("wait"), false).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Running).await;
+
+        // The running turn stays behind, whatever was asked for.
+        for turns in [None, Some(2)] {
+            let copy = mgr.fork(&task.id, turns).await.unwrap();
+            assert_eq!(copy.status, AgentStatus::Ready);
+            let entries = mgr.entries(&copy.id, None).unwrap();
+            assert_eq!(turn_starts(&entries).len(), 1);
+            assert!(!entries.iter().any(|e| matches!(e, AgentEntry::User { text, .. } if text == "wait")));
+            let pending = mgr.task(&copy.id).unwrap().state.lock().pending_rollback;
+            assert_eq!(pending, if cuts_forks { 0 } else { 1 });
+            assert_eq!(agent.forks.lock().last().unwrap().pointer("/_meta/openidea/forkTurns"), Some(&json!(1)));
+        }
+        assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.status, AgentStatus::Running);
+        mgr.cancel(&task.id, None).unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_first_turn_cannot_be_forked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    assert!(mgr.fork(&task.id, None).await.is_err());
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
