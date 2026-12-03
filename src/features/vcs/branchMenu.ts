@@ -187,7 +187,7 @@ export function branchMenu(
           },
         ]),
     ...(existingWorktree && !b.remote
-      ? [{ label: "Open Existing Worktree", icon: "folder", run: run(() => openWorktree(existingWorktree, true)) }]
+      ? [{ label: "Open Existing Worktree", icon: "folder", run: run(() => openWorktree(existingWorktree)) }]
       : []),
     { label: tx`New Branch from '${b.name}'…`, icon: "branch", run: run(() => newBranch(b)) },
     newWorktree,
