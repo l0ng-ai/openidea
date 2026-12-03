@@ -395,7 +395,7 @@ pub(crate) fn stage_patch(r: &Repo, patch: &str, encoding: &dyn Fn(&Path) -> Ide
         return crate::patch::stage_converted_patch(r, &patch, encoding);
     }
     let bytes = crate::patch::encode_text_patch(r, &patch, encoding)?;
-    run(r.root(), &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--recount", "-"], Some(&bytes))
+    run(r.root(), &[&crate::patch::APPLY[..], &["--cached", "--unidiff-zero", "--recount", "-"]].concat(), Some(&bytes))
         .map(|_| ())
 }
 
@@ -866,7 +866,7 @@ pub(crate) fn pending_changes(
     let names = cli::run_env(r.root(), &[&base[..], &["--name-status", "-z"]].concat(), None, env)?;
     let patch = cli::run_env(
         r.root(),
-        &[&base[..], &["--patch", "--src-prefix=a/", "--dst-prefix=b/", "--full-index"]].concat(),
+        &[&base[..], &crate::patch::DIFF_FORMAT, &["--patch", "--full-index"]].concat(),
         None,
         env,
     )?;

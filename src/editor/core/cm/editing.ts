@@ -673,6 +673,7 @@ export const KEYWORD_BLOCK_LANGS = new Set([
   "julia",
   "erlang",
   "fsharp",
+  "fsharp.signature",
   "ocaml",
   "ocaml.interface",
   "yaml",
