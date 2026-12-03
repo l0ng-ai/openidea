@@ -7123,6 +7123,11 @@ export type CoverageReportSpec =
 { kind: "simpleCov"; path: IpcPath; base: IpcPath } | 
 /**  Every JaCoCo XML report (Maven `target/site/jacoco`, Gradle `build/reports/jacoco`) under `dir`. */
 { kind: "jacoco"; dir: IpcPath } | 
+/**
+ *  The Cobertura reports `dotnet test` left in its results directory `dir`: one per test
+ *  project and target framework. `hint` explains why there might be none.
+ */
+{ kind: "cobertura"; runner: string; dir: IpcPath; base: IpcPath; hint: string } | 
 /**  The tool's raw data is exported to lcov by `argv` first (coverage.py: `… -m coverage lcov -o <lcov>`). */
 { kind: "exported"; runner: string; argv: string[]; cwd: IpcPath; env: { [key in string]: string }; lcov: IpcPath } | 
 /**  An Xcode result bundle, read with `xcrun xccov`; only files under `root` are kept. */

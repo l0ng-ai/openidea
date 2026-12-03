@@ -29,17 +29,18 @@ If the coverage tool is missing, a notification names it and offers **Install**,
 
 ## Supported runtimes
 
-| Runtime                 | Configurations                                                             | Coverage tool                                                                                     |
-| ----------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Rust                    | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)         |
-| Go                      | `go test`                                                                  | `go test -coverprofile`                                                                           |
-| Java / Kotlin (Maven)   | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                         |
-| Java / Kotlin (Gradle)  | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                            |
-| JavaScript / TypeScript | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`) |
-| Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                              |
-| Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                |
-| Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                   |
-| Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                         |
+| Runtime                 | Configurations                                                             | Coverage tool                                                                                             |
+| ----------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Rust                    | `cargo test`, `cargo run`, `cargo nextest`                                 | `cargo llvm-cov` (install `cargo-llvm-cov` and the `llvm-tools-preview` rustup component)                 |
+| Go                      | `go test`                                                                  | `go test -coverprofile`                                                                                   |
+| .NET                    | `dotnet test` configurations                                               | coverlet.collector or Microsoft.Testing.Extensions.CodeCoverage (see [C# and .NET](/en/languages/csharp)) |
+| Java / Kotlin (Maven)   | Maven configurations that run tests (`test`, `verify`)                     | JaCoCo Maven plugin goals                                                                                 |
+| Java / Kotlin (Gradle)  | Gradle configurations that run tests (`test`, `check`)                     | JaCoCo, applied through an init script                                                                    |
+| JavaScript / TypeScript | `package.json` test scripts that run vitest or jest (npm, pnpm, yarn, bun) | The runner's own `--coverage` (vitest needs `@vitest/coverage-v8` or `@vitest/coverage-istanbul`)         |
+| Node.js                 | `node`, `npx`, `tsx`, `ts-node` programs                                   | `c8`                                                                                                      |
+| Python                  | scripts, modules, pytest                                                   | coverage.py (`coverage run --branch`) in the project's interpreter                                        |
+| Ruby                    | rspec, minitest, rake, rails and plain scripts                             | SimpleCov (in the Gemfile for Bundler projects)                                                           |
+| Swift (Xcode)           | Xcode test configurations (`xcodebuild test`)                              | `-enableCodeCoverage YES`, read from the result bundle with `xcrun xccov`                                 |
 
 Not supported:
 

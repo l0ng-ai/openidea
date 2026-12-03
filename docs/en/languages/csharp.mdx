@@ -101,6 +101,19 @@ Results appear in the test tree of the Run tool window. The IDE asks VSTest for 
 
 See [Testing](/en/guide/testing) for the test tree and rerunning failed tests.
 
+### Coverage
+
+**Run with Coverage** works for `dotnet test` configurations, including a single test started from the gutter, and shows the result in the [coverage views](/en/guide/coverage). Each test project needs a collector package:
+
+| Test runner                | Package                                     |
+| -------------------------- | ------------------------------------------- |
+| VSTest (the default)       | `coverlet.collector`                        |
+| Microsoft.Testing.Platform | `Microsoft.Testing.Extensions.CodeCoverage` |
+
+The xUnit, NUnit and MSTest templates already reference `coverlet.collector`. When the package is missing from the project a configuration tests, a notification offers **Install** (`dotnet add <project> package …`). A configuration that tests a solution isn't checked: projects without the package are left out of the report.
+
+Each run writes its results to its own temporary directory, so older reports in `TestResults` are never mixed in, and the reports of several test projects are merged. A stopped run shows no coverage. Remove your own `--results-directory` from the test arguments for coverage runs.
+
 ## Debugging
 
 Running a .NET Project configuration, or a project file from the Project view, with **Debug** builds the project, asks MSBuild for its output assembly (`TargetPath`, in the Debug configuration) and launches it under netcoredbg. If netcoredbg is missing, a notification offers to install it.

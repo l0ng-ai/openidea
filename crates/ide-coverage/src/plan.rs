@@ -28,11 +28,15 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
+pub(crate) fn unsupported(reason: impl Into<String>) -> CoveragePrepared {
     CoveragePrepared::Unsupported { reason: reason.into() }
 }
 
-fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>, &Path)>) -> CoveragePrepared {
+pub(crate) fn missing(
+    tool: &str,
+    message: impl Into<String>,
+    install: Option<(Vec<String>, &Path)>,
+) -> CoveragePrepared {
     CoveragePrepared::MissingTool {
         tool: tool.to_owned(),
         message: message.into(),
@@ -43,7 +47,7 @@ fn missing(tool: &str, message: impl Into<String>, install: Option<(Vec<String>,
     }
 }
 
-fn ready(
+pub(crate) fn ready(
     runner: &str,
     config: &RunConfig,
     command: String,
@@ -69,6 +73,7 @@ pub fn prepare(root: &Path, config: &RunConfig, out: &Path) -> CoveragePrepared 
     let first = config.args.first().map(String::as_str).unwrap_or_default();
     match program.as_str() {
         "cargo" => cargo(config, &dir, out),
+        "dotnet" => crate::dotnet::prepare(config, &dir, out),
         "go" if first == "test" => go(config, &dir, out),
         "go" => unsupported("Go coverage is collected by `go test`; run a test configuration with coverage."),
         "mvn" | "mvnw" => maven(config, &dir),
