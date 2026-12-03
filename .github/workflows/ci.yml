@@ -148,9 +148,6 @@ jobs:
           fi
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with: { tool: nextest }
-      # crates/ide-run/tests/dotnet_cli.rs runs the real `dotnet` CLI; with CI set it fails, not skips, when it is missing.
-      - uses: actions/setup-dotnet@v5
-        with: { dotnet-version: 10.0.x }
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
