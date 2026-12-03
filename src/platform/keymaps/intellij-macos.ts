@@ -350,6 +350,7 @@ export const intellijMacos: Record<string, string[]> = {
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": ["Meta+Alt+Shift+H"],
 
   // Build
   "build.buildProject": ["Meta+F9"],

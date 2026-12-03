@@ -114,6 +114,8 @@ describe("IDEA keymap parity", () => {
     ["editor.toggleLocalGutterIcons", [], []],
     ["editor.toggleLocalIndentGuides", [], []],
     ["editor.toggleBreadcrumbs", [], []],
+    // PopupHector: Configure Current File Analysis.
+    ["editor.highlightingLevel", ["Meta+Alt+Shift+H"], ["Ctrl+Alt+Shift+H"]],
     // CopyAsPlainText / CopyAsRichText have no shortcut.
     ["code.copyAsPlainText", [], []],
     ["code.copyAsRichText", [], []],
