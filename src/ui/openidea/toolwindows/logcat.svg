@@ -1,0 +1,8 @@
+<!-- OpenIDEA: Logcat tool window (log stream frame) -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="#6C707E"/>
+<circle cx="4.25" cy="5.5" r="0.65" fill="#6C707E"/>
+<circle cx="4.25" cy="8" r="0.65" fill="#6C707E"/>
+<circle cx="4.25" cy="10.5" r="0.65" fill="#6C707E"/>
+<path d="M6.25 5.5H12M6.25 8H12M6.25 10.5H9.75" stroke="#6C707E" stroke-linecap="round"/>
+</svg>
