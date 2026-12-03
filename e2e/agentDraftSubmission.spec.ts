@@ -169,7 +169,7 @@ test("short prompts fit before and after a completed agent exchange", async ({ w
   await expect.poll(overflow).toEqual({ x: 0, y: 0 });
 
   await page.getByRole("button", { name: "Agents", exact: true }).click();
-  await page.getByRole("button", { name: "New Agent Task", exact: true }).click();
+  await page.getByLabel("New Agent Task", { exact: true }).click();
   await expect(box.locator(".cm-placeholder")).toBeVisible();
   await expect(scroller).toHaveCSS("overflow-x", "hidden");
   await expect.poll(overflow).toEqual({ x: 0, y: 0 });

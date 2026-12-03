@@ -44,6 +44,7 @@ import { openLocation } from "./common/open";
 import { maybeToolWindowService } from "./common/services";
 import { installTracking, resetTracking } from "./common/tracking";
 import { hideSearchEverywhere, showSearchEverywhere, useSearchEverywhere } from "./everywhere/store";
+import { canExportFind, exportFindToTextFile } from "./find/findExport";
 import { ScopesDialogOverlay, showScopesDialog } from "./find/ScopesDialog";
 import { hideFindPopup, parseFindArg, runFindPopupCommand, showFindPopup, useFindPopup } from "./find/store";
 import {
@@ -474,6 +475,18 @@ export function activate(): void | (() => void) {
         icon: "refresh",
         when: "projectOpen && activeToolWindow == 'find'",
         run: rerunActiveFindTab,
+      },
+      {
+        // IDEA's ExportToTextFile in the Find tool window (Alt+O in the results' context menu).
+        id: "find.exportToTextFile",
+        title: "Export to Text File…",
+        description: "Save the Find results as a text file",
+        category: "Find",
+        icon: "export",
+        when: "projectOpen && activeToolWindow == 'find'",
+        keywords: ["find", "results", "save", "report", "txt"],
+        enabled: () => canExportFind(),
+        run: () => exportFindToTextFile(),
       },
       {
         id: EDIT_SCOPES_ACTION,

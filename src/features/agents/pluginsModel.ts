@@ -112,10 +112,6 @@ export function pluginGroupPath(source: AgentPluginSource, scope: McpScope): str
   }
 }
 
-export function isCliDiscoveredPluginSource(source: AgentPluginSource): boolean {
-  return source === "copilotUser" || source === "claudeUser" || source === "codexUser" || source === "geminiUser";
-}
-
 export function pluginFormatLabel(fmt: AgentPluginFormat): string {
   switch (fmt) {
     case "agentPluginsV1":

@@ -8,8 +8,9 @@ import { AgentPolicyPage } from "./AgentPolicyPage";
 import { activateSettingsPages } from "./index";
 import { AGENTS_GROUP, POLICY_PAGE } from "./model";
 
-const useFormStore = create<{ agentSecurity?: unknown; staged: unknown[] }>(() => ({
+const useFormStore = create<{ agentSecurity?: unknown; approvals?: string; staged: Array<[string, unknown]> }>(() => ({
   agentSecurity: undefined,
+  approvals: "bypass",
   staged: [],
 }));
 
@@ -18,10 +19,15 @@ function FormWrapper({ children }: { children: ReactNode }) {
     () => ({
       scope: "global",
       apply: async () => true,
-      useValue: (key) => useFormStore((s) => (key === "agentSecurity" ? s.agentSecurity : undefined)),
+      useValue: (key) =>
+        useFormStore((s) =>
+          key === "agentSecurity" ? s.agentSecurity : key === "agents.newTaskApprovals" ? s.approvals : undefined,
+        ),
       set: (key, value) => {
         if (key === "agentSecurity") {
-          useFormStore.setState((s) => ({ agentSecurity: value, staged: [...s.staged, value] }));
+          useFormStore.setState((s) => ({ agentSecurity: value, staged: [...s.staged, [key, value]] }));
+        } else if (key === "agents.newTaskApprovals") {
+          useFormStore.setState((s) => ({ approvals: String(value), staged: [...s.staged, [key, value]] }));
         }
       },
       setMapEntry: () => undefined,
@@ -32,15 +38,15 @@ function FormWrapper({ children }: { children: ReactNode }) {
   return <SettingsFormContext.Provider value={form}>{children}</SettingsFormContext.Provider>;
 }
 
-describe("Command Rules sub-page", () => {
-  it("registers under Agents group in settings", () => {
+describe("Permissions sub-page", () => {
+  it("registers under Agents group in settings without project scope", () => {
     const dispose = activateSettingsPages();
     try {
       const tree = buildPageTree(useSettingsPages.getState().pages.values());
       const agentsGroup = tree.find((n) => n.title === AGENTS_GROUP);
       expect(agentsGroup).toBeDefined();
       const policyNode = agentsGroup?.children.find((n) => n.key === POLICY_PAGE);
-      expect(policyNode?.title).toBe("Command Rules");
+      expect(policyNode?.title).toBe("Permissions");
       // A project's settings file can't decide what agents run without asking.
       expect(policyNode?.page?.projectScope).not.toBe(true);
     } finally {
@@ -48,16 +54,22 @@ describe("Command Rules sub-page", () => {
     }
   });
 
-  it("stages whitelist and blacklist pattern edits via SettingsForm", () => {
-    useFormStore.setState({ agentSecurity: undefined, staged: [] });
+  it("links default approval mode with command rules and stages edits via SettingsForm", () => {
+    useFormStore.setState({ agentSecurity: undefined, approvals: "bypass", staged: [] });
     render(
       <FormWrapper>
         <AgentPolicyPage />
       </FormWrapper>,
     );
 
-    const policy = screen.getByRole("region", { name: "Command Rules" });
+    const policy = screen.getByRole("region", { name: "Permissions" });
+    expect(within(policy).getByRole("status")).toHaveTextContent(/Command rules are skipped/);
     expect(within(policy).getByText("rm -rf *")).toBeInTheDocument();
+
+    // Switching to Asking for approval removes the bypass notice.
+    fireEvent.click(within(policy).getByRole("button", { name: "New tasks start" }));
+    fireEvent.click(within(screen.getByRole("listbox", { name: "New tasks start" })).getByText("Asking for approval"));
+    expect(within(policy).queryByRole("status")).toBeNull();
 
     const addPattern = (section: string, pattern: string) => {
       const region = within(policy).getByRole("region", { name: section });
@@ -81,6 +93,6 @@ describe("Command Rules sub-page", () => {
     expect(within(policy).getByText("git push --force*")).toBeInTheDocument();
     removePattern("Blocked Commands", "git push --force*");
     expect(within(policy).queryByText("git push --force*")).toBeNull();
-    expect(useFormStore.getState().staged).toHaveLength(4);
+    expect(useFormStore.getState().staged).toHaveLength(5);
   });
 });
