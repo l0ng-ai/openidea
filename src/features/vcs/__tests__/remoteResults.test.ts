@@ -94,7 +94,7 @@ afterEach(() => {
   partialReport = null;
   remoteGate = null;
   remoteRepos = [];
-  useVcs.setState({ remoteBusy: null, roots: [], root: null, status: [] });
+  useVcs.setState({ remoteBusy: null, roots: [], root: null, status: [], kinds: {} });
   useNotifications.setState({ items: [] });
   useProject.setState({ settings: null });
   _resetI18nForTests();
@@ -382,6 +382,28 @@ describe("Update Project result notification", () => {
     expect(failures?.map(({ target }) => target.repo)).toEqual([root]);
     expect(remoteRepos).toEqual([root, other]);
     expect(notes.at(-1)).toMatchObject({ title: "Update failed", body: "p: Remote unavailable" });
+  });
+
+  it("updates every working copy and still skips a Git repository with no upstream", async () => {
+    const [boot, antd, git] = ["/w/boot", "/w/antd", "/w/git"];
+    useVcs.setState({ roots: [boot, antd, git], root: "/w", kinds: { [boot]: "subversion", [antd]: "subversion" } });
+    const op = { op: "updateProjectBranch", rebase: false } as const;
+    const earlier = useVcsConsole.getState().lines.length;
+    await runRemoteRound([boot, antd, git].map((repo) => ({ repo, op })));
+    expect(remoteRepos).toEqual([boot, antd]);
+    const lines = useVcsConsole
+      .getState()
+      .lines.slice(earlier)
+      .map(({ text }) => text);
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        "svn update (boot)",
+        "svn update (antd)",
+        "git pull (git)",
+        "No upstream branch, skipped",
+      ]),
+    );
+    expect(lines).not.toContain("git pull (boot)");
   });
 
   it("opens conflicts for the failed repository and reports other pull errors separately", async () => {
