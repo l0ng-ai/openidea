@@ -14,6 +14,7 @@ import type {
   SvnIncomingChange,
   SvnWorkingCopyInfo,
 } from "@/bindings";
+import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
@@ -402,23 +403,29 @@ export function SvnWorkingCopiesPanel() {
                 </span>
               </div>
               <div className={styles.wcActions}>
-                <Button
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
                   onClick={() => {
                     setLogFilters({ repositories: [resolveSvnRepo(info.root) ?? info.root] });
                     selectGitTab("log");
                   }}
                 >
                   <T>Show Log</T>
-                </Button>
-                <Button
+                </button>
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
                   onClick={() => void executeAction("vcs.update", { repo: resolveSvnRepo(info.root) ?? info.root })}
                 >
                   <T>Update Project…</T>
-                </Button>
-                <Button onClick={() => svnCleanup(info.root)}>
+                </button>
+                <button type="button" className={commonStyles.linkButton} onClick={() => svnCleanup(info.root)}>
                   <T>Cleanup</T>
-                </Button>
-                <Button
+                </button>
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
                   onClick={() =>
                     void svnRelocate(info.root).then(() => {
                       reload();
@@ -427,11 +434,17 @@ export function SvnWorkingCopiesPanel() {
                   }
                 >
                   <T>Relocate…</T>
-                </Button>
-                <Button onClick={() => openSvnSwitchUrlDialog(info.root, info.url)}>
+                </button>
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
+                  onClick={() => openSvnSwitchUrlDialog(info.root, info.url)}
+                >
                   <T>Switch to URL…</T>
-                </Button>
-                <Button
+                </button>
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
                   onClick={() =>
                     openSvnCompareWithBranchDialog(
                       resolveSvnRepo(info.root) ?? info.root,
@@ -440,10 +453,14 @@ export function SvnWorkingCopiesPanel() {
                   }
                 >
                   <T>Compare with Branch…</T>
-                </Button>
-                <Button onClick={() => openSvnConfigureBranchesDialog(resolveSvnRepo(info.root) ?? info.root)}>
+                </button>
+                <button
+                  type="button"
+                  className={commonStyles.linkButton}
+                  onClick={() => openSvnConfigureBranchesDialog(resolveSvnRepo(info.root) ?? info.root)}
+                >
                   <T>Configure Branches…</T>
-                </Button>
+                </button>
               </div>
             </div>
           ))}
@@ -551,7 +568,7 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
       width={540}
     >
       <div className={commonStyles.form}>
-        <div className={commonStyles.inlinePrompt}>
+        <div className={clsx(commonStyles.inlinePrompt, styles.fieldRows)}>
           <span className={commonStyles.fieldLabel}>
             <T>Trunk URL</T>
           </span>
@@ -563,9 +580,6 @@ export function SvnConfigureBranchesDialog({ repo, onClose }: { repo: string; on
             onChange={(e) => setTrunkDraft(e.target.value)}
             placeholder="https://svn.example.com/repos/project/trunk"
           />
-        </div>
-
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Branch Locations</T>
           </span>
@@ -686,46 +700,46 @@ export function SvnCompareWithBranchDialog({
       resizable="both"
     >
       <div className={commonStyles.form}>
-        {compareTargetDisplay && (
-          <div className={commonStyles.inlinePrompt}>
-            <span className={commonStyles.fieldLabel}>
-              <T>Target</T>
-            </span>
-            <span className={styles.branchesPaneUrl} title={path ?? compareTargetDisplay}>
-              {compareTargetDisplay}
-            </span>
-          </div>
-        )}
-        {layout?.currentUrl && (
-          <div className={commonStyles.inlinePrompt}>
-            <span className={commonStyles.fieldLabel}>
-              <T>Current URL</T>
-            </span>
-            <span className={styles.branchesPaneUrl} title={layout.currentUrl}>
-              {layout.currentUrl}
-            </span>
-          </div>
-        )}
-        {choices.length > 0 && (
-          <div className={commonStyles.inlinePrompt}>
-            <span className={commonStyles.fieldLabel}>
-              <T>Known Branches</T>
-            </span>
-            <Select
-              aria-label={tx("Known Branches")}
-              value={choices.some((c) => c.value === branchUrl) ? branchUrl : ""}
-              disabled={busy}
-              onChange={(v) => {
-                if (v) {
-                  setUrlDraft(v);
-                  setResults(null);
-                }
-              }}
-              options={choices}
-            />
-          </div>
-        )}
-        <div className={commonStyles.inlinePrompt}>
+        <div className={clsx(commonStyles.inlinePrompt, styles.fieldRows)}>
+          {compareTargetDisplay && (
+            <>
+              <span className={commonStyles.fieldLabel}>
+                <T>Target</T>
+              </span>
+              <span className={styles.branchesPaneUrl} title={path ?? compareTargetDisplay}>
+                {compareTargetDisplay}
+              </span>
+            </>
+          )}
+          {layout?.currentUrl && (
+            <>
+              <span className={commonStyles.fieldLabel}>
+                <T>Current URL</T>
+              </span>
+              <span className={styles.branchesPaneUrl} title={layout.currentUrl}>
+                {layout.currentUrl}
+              </span>
+            </>
+          )}
+          {choices.length > 0 && (
+            <>
+              <span className={commonStyles.fieldLabel}>
+                <T>Known Branches</T>
+              </span>
+              <Select
+                aria-label={tx("Known Branches")}
+                value={choices.some((c) => c.value === branchUrl) ? branchUrl : ""}
+                disabled={busy}
+                onChange={(v) => {
+                  if (v) {
+                    setUrlDraft(v);
+                    setResults(null);
+                  }
+                }}
+                options={choices}
+              />
+            </>
+          )}
           <span className={commonStyles.fieldLabel}>
             <T>Target URL</T>
           </span>
@@ -879,23 +893,23 @@ export function SvnSwitchUrlDialog({
       width={540}
     >
       <div className={commonStyles.form}>
-        {choices.length > 0 && (
-          <div className={commonStyles.inlinePrompt}>
-            <span className={commonStyles.fieldLabel}>
-              <T>Known Branches</T>
-            </span>
-            <Select
-              aria-label={tx("Known Branches")}
-              value={choices.some((c) => c.value === url) ? url : ""}
-              disabled={busy}
-              onChange={(v) => {
-                if (v) setUrlDraft(v);
-              }}
-              options={choices}
-            />
-          </div>
-        )}
-        <div className={commonStyles.inlinePrompt}>
+        <div className={clsx(commonStyles.inlinePrompt, styles.fieldRows)}>
+          {choices.length > 0 && (
+            <>
+              <span className={commonStyles.fieldLabel}>
+                <T>Known Branches</T>
+              </span>
+              <Select
+                aria-label={tx("Known Branches")}
+                value={choices.some((c) => c.value === url) ? url : ""}
+                disabled={busy}
+                onChange={(v) => {
+                  if (v) setUrlDraft(v);
+                }}
+                options={choices}
+              />
+            </>
+          )}
           <span className={commonStyles.fieldLabel}>
             <T>To URL</T>
           </span>
@@ -907,8 +921,6 @@ export function SvnSwitchUrlDialog({
             onChange={(e) => setUrlDraft(e.target.value)}
             placeholder="https://svn.example.com/repos/project/branches/feature"
           />
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Revision</T>
           </span>
@@ -920,8 +932,6 @@ export function SvnSwitchUrlDialog({
             onChange={(e) => setRevision(e.target.value)}
             placeholder="HEAD"
           />
-        </div>
-        <div className={commonStyles.inlinePrompt}>
           <span className={commonStyles.fieldLabel}>
             <T>Depth</T>
           </span>

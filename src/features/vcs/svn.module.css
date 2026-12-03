@@ -418,6 +418,10 @@
   min-width: 0;
 }
 
+.wcActions {
+  column-gap: var(--space-4);
+}
+
 .wcTitle {
   font-weight: 600;
   color: var(--fg-strong);
