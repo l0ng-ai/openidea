@@ -189,6 +189,7 @@ const REMOTE_TITLE: Record<RemoteOp["op"], [string, string]> = {
   unshallow: ["Fetching full Git history", "Fetch Full History"],
   pull: ["Updating project", "Update"],
   updateProjectBranch: ["Updating project", "Update"],
+  updateFiles: ["Updating files", "Update"],
   updateSubmodule: ["Updating project", "Update"],
   pullLfs: ["Pulling LFS objects", "Pull LFS Objects"],
   initSubmodules: ["Initializing submodules", "Initialize Submodules"],
@@ -420,7 +421,8 @@ export async function runRemoteRound<Op extends RemoteOp>(
       const description = target.detail ?? name ?? detail;
       // Update Project on a working copy of another system is its own update (`svn update`).
       const kind = vcsKindOf(root);
-      const ownUpdate = kind !== "git" && (op.op === "updateProjectBranch" || op.op === "pull");
+      const ownUpdate =
+        kind !== "git" && (op.op === "updateProjectBranch" || op.op === "pull" || op.op === "updateFiles");
       const line = !ownUpdate ? `git ${command}` : kind === "subversion" ? "svn update" : "p4 sync";
       logConsole("cmd", `${line}${description ? ` (${description})` : ""}`);
       // A working copy has no branch or upstream to check.
@@ -747,6 +749,7 @@ const isUpdate = (op: RemoteOp) =>
   op.op === "pullFrom" ||
   op.op === "resetToUpstream" ||
   op.op === "updateProjectBranch" ||
+  op.op === "updateFiles" ||
   op.op === "updateSubmodule";
 
 async function stoppedOnConflicts(): Promise<boolean> {

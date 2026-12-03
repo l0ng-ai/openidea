@@ -1348,9 +1348,10 @@ impl Backend for WorkingCopy {
         })
     }
 
-    /// Update Project: `svn update` of the whole working copy. Conflicts stay for the merge editor.
-    fn update(&self, cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
-        let revision = WorkingCopy::update(self, &[], None, cancel)?;
+    /// Update Project, Update File / Update Directory: `svn update` of the whole working copy
+    /// or of `paths`. Conflicts stay for the merge editor.
+    fn update(&self, paths: &[PathBuf], cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
+        let revision = WorkingCopy::update(self, paths, None, cancel)?;
         output(format!("Updated to revision {revision}."));
         Ok(())
     }
