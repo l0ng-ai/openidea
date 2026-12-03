@@ -51,11 +51,17 @@ export function enclosingName(state: EditorState, pos: number, kind: "class" | "
   return found ?? "";
 }
 
+// The document node is never one, even when named so (PHP's `Template`).
 const COMMENT_OR_STRING = /Comment|String|Docstring|Template|Char(acter)?Literal|RawString/i;
 
 export function inCommentOrString(state: EditorState, pos: number): boolean {
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
-    if (COMMENT_OR_STRING.test(n.name) && n.from < pos && (n.to > pos || !/String|Literal/.test(n.name))) {
+    if (
+      !n.type.isTop &&
+      COMMENT_OR_STRING.test(n.name) &&
+      n.from < pos &&
+      (n.to > pos || !/String|Literal/.test(n.name))
+    ) {
       // Directly after a closed string the caret is outside it.
       if (/String|Literal/i.test(n.name) && n.to === pos) return false;
       return true;

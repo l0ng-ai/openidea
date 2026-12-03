@@ -87,6 +87,29 @@ public class Words implements SubRepo {
     }
 }
 ''',
+    'Handler.java': '''package zoo;
+
+public interface Handler {
+    void handle();
+}
+''',
+    'BaseHandler.java': '''package zoo;
+
+public class BaseHandler {
+    public void handle() {
+    }
+}
+''',
+    'HandlerImpl.java': '''package zoo;
+
+public class HandlerImpl extends BaseHandler implements Handler {
+}
+''',
+    'OtherHandler.java': '''package zoo;
+
+public class OtherHandler extends BaseHandler implements Handler {
+}
+''',
     'Task.java': '''package zoo;
 
 public class Task implements Runnable {
@@ -246,6 +269,8 @@ try:
         ('Repo.java', 'save(T'): (['Anon.java:5', 'Anon.java:9', 'Longs.java:0', 'Numbers.java:3', 'Words.java:3'], True),
         ('Use.java', 'save("x")'): (['Anon.java:5', 'Anon.java:9', 'Longs.java:0', 'Numbers.java:3', 'Words.java:3'], True),
         ('Repo.java', 'name()'): (['Words.java:6'], True),
+        # Implemented by a superclass of the implementing classes, listed once.
+        ('Handler.java', 'handle()'): (['BaseHandler.java:3'], True),
         # A library type's implementations in the sources; the library has more.
         ('Use.java', 'Runnable task'): (['Task.java:2'], False),
         ('Use.java', 'run();'): (['Task.java:3'], False),

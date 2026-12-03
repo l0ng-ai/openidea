@@ -99,6 +99,8 @@ const ICONS = {
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
+  "spring-config-yaml": "openidea/runConfigurations/springBoot",
+  "spring-config-properties": "openidea/runConfigurations/springBoot",
   "gradle-project": "gradle/gradle",
   "gradle-module": "gradle/gradleSubproject",
   "spring-boot": "openidea/runConfigurations/springBoot",
@@ -243,7 +245,7 @@ const ICONS = {
   "toolwindow-structure": "toolwindows/structure",
   "toolwindow-hierarchy": "toolwindows/hierarchy",
   "toolwindow-find": "toolwindows/find",
-  "toolwindow-usages": "actions/findEntireFile",
+  "toolwindow-usages": "openidea/toolwindows/usages",
   "toolwindow-bookmarks": "toolwindows/bookmarks",
   "toolwindow-commit": "toolwindows/commit",
   "toolwindow-git": "toolwindows/vcs",
@@ -255,13 +257,20 @@ const ICONS = {
   "toolwindow-notifications": "toolwindows/notifications",
   "toolwindow-services": "toolwindows/services",
   "toolwindow-pull-requests": "toolwindows/pullRequests",
+  "toolwindow-github-actions": "openidea/toolwindows/githubActions",
   "toolwindow-inspection": "toolwindows/toolWindowInspection",
   "toolwindow-duplicates": "toolwindows/toolWindowDuplicates",
   "toolwindow-changes": "toolwindows/changes",
+  "toolwindow-documentation": "openidea/toolwindows/documentation",
   "toolwindow-database": "openidea/toolwindows/database",
   "toolwindow-agents": "openidea/toolwindows/agents",
   "toolwindow-graphql": "openidea/toolwindows/graphql",
   "toolwindow-sbt": "openidea/toolwindows/sbt",
+  "toolwindow-python-console": "openidea/toolwindows/pythonConsole",
+  "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
+  "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
+  "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-ports": "openidea/toolwindows/ports",
   // Coding agents (logos via Paseo)
   "agent-claude": "openidea/agents/claude",
   "agent-codex": "openidea/agents/codex",
@@ -433,6 +442,7 @@ const ICONS = {
   "db-schema": "openidea/database/schema",
   "db-database": "openidea/database/database",
   "db-console": "openidea/database/console",
+  "db-consoles": "openidea/database/consoles",
   "db-matview": "openidea/database/matview",
   "db-routine": "openidea/database/routine",
   "db-trigger": "openidea/database/trigger",
@@ -500,15 +510,15 @@ const ICONS = {
   debug: "run/debug",
   "run-coverage": "run/runWithCoverage",
   profile: "run/profile",
-  "toolwindow-coverage": "toolwindows/coverage",
+  "toolwindow-coverage": "openidea/toolwindows/coverage",
   "toolwindow-profiler": "toolwindows/profiler",
-  "toolwindow-logcat": "openidea/fileTypes/log",
-  "toolwindow-flutter-inspector": "flutter/inspector",
-  "toolwindow-flutter-devtools": "flutter/devTools",
-  "toolwindow-flutter-deep-links": "flutter/deepLinks",
-  "toolwindow-flutter-extensions": "flutter/extensions",
-  "toolwindow-flutter-property-editor": "flutter/propertyEditor",
-  "toolwindow-flutter-widget-preview": "flutter/widgetPreview",
+  "toolwindow-logcat": "openidea/toolwindows/logcat",
+  "toolwindow-flutter-inspector": "openidea/toolwindows/flutterInspector",
+  "toolwindow-flutter-devtools": "openidea/toolwindows/flutterDevTools",
+  "toolwindow-flutter-deep-links": "openidea/toolwindows/flutterDeepLinks",
+  "toolwindow-flutter-extensions": "openidea/toolwindows/flutterExtensions",
+  "toolwindow-flutter-property-editor": "openidea/toolwindows/flutterPropertyEditor",
+  "toolwindow-flutter-widget-preview": "openidea/toolwindows/flutterWidgetPreview",
   "gutter-navigate": "general/autoscrollToSource",
   "gutter-run": "gutter/run",
   "gutter-run-all": "actions/runAll",
@@ -520,6 +530,8 @@ const ICONS = {
   "gutter-overriding": "gutter/overridingMethod",
   "gutter-javadoc-read": "gutter/javadocRead",
   "gutter-javadoc-edit": "gutter/javadocEdit",
+  "gutter-spring-to-bean": "openidea/gutter/springBeanToBean",
+  "gutter-spring-to-injection-point": "openidea/gutter/springBeanToInjectionPoint",
   stop: "run/stop",
   rerun: "run/rerun",
   "rerun-automatically": "actions/rerunAutomatically",
@@ -730,8 +742,23 @@ export type IconName = BaseName | `symbol-${SymbolKind}`;
 
 export const ICON_NAMES = Object.keys(ICONS) as BaseName[];
 
-function iconPath(name: string): string | undefined {
+/**
+ * Specific icon names that fall back to a more general one: they look the same by default, and a
+ * theme that overrides only the general name still restyles both. Overriding the specific name wins.
+ */
+const ICON_FALLBACKS = {
+  "spring-config-yaml": "spring-config",
+  "spring-config-properties": "spring-config",
+} as const satisfies Partial<Record<BaseName, BaseName>>;
+
+function themedIcon(name: string): string | null | undefined {
   const themed = fileIconTheme?.icon?.(name);
+  if (themed || !Object.hasOwn(ICON_FALLBACKS, name)) return themed;
+  return fileIconTheme?.icon?.(ICON_FALLBACKS[name as keyof typeof ICON_FALLBACKS]);
+}
+
+function iconPath(name: string): string | undefined {
+  const themed = themedIcon(name);
   if (themed && EXTERNAL.has(themed)) return themed;
   if (name.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.has(name) ? name : undefined;
   if (name.startsWith("symbol-")) {
@@ -770,12 +797,28 @@ export function registerExternalIcons(icons: ReadonlyArray<readonly [name: strin
 /** A file icon theme (plugin `iconThemes`). Each method returns an icon name, or null for the built-in one. */
 export interface FileIconTheme {
   file(fileName: string, path?: string | null): string | null;
-  /** Plain folders only: folders with a role (source root, excluded, …) keep their built-in icons. */
-  folder(folderName: string, expanded: boolean, holdsOpenFile?: boolean, path?: string | null): string | null;
+  /**
+   * A folder's icon. `role` is the role icon (`package`, `folder-source`, …) of a folder with a role:
+   * the theme returns a name or pattern match only for the roles it lists, and null otherwise.
+   */
+  folder(
+    folderName: string,
+    expanded: boolean,
+    holdsOpenFile?: boolean,
+    path?: string | null,
+    role?: string | null,
+  ): string | null;
   icon?(name: string): string | null;
+  /** The user's choice: Java and Kotlin files show the theme's file icon instead of their code element icon. */
+  fileIconsForCode?: boolean;
 }
 
 let fileIconTheme: FileIconTheme | null = null;
+
+/** True while an icon theme is applied and its user asked for file icons on JVM source files. */
+export function fileIconsForCode(): boolean {
+  return !!fileIconTheme?.fileIconsForCode;
+}
 
 /** Bumped when the file icon theme changes; file lists subscribe to redraw their icons. */
 export const useFileIconRevision = create<number>(() => 0);
@@ -790,13 +833,18 @@ export function setFileIconTheme(theme: FileIconTheme | null) {
   useFileIconRevision.setState((n) => n + 1, true);
 }
 
-/** The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one. */
+/**
+ * The icon theme's (or plugin path provider's) icon for a plain folder, or null to keep the built-in one.
+ * With `role` (the folder's role icon), only the icon theme's name match for that role.
+ */
 export function themedFolderIconName(
   folderName: string,
   expanded = false,
   holdsOpenFile = false,
   path: string | null = null,
+  role: IconName | null = null,
 ): IconName | null {
+  if (role) return (fileIconTheme?.folder(folderName, expanded, holdsOpenFile, path, role) ?? null) as IconName | null;
   if (path) {
     const normalized = path.replace(/\\/g, "/");
     for (const provide of pathIconProviders) {

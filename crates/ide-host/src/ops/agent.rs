@@ -13,9 +13,9 @@ use ide_agent::{
     AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
     AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
     CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
-    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult,
-    RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -1205,6 +1205,42 @@ pub async fn agent_mcp_import_selected(
     })
 }
 
+/// Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
+/// When `registry_url` is omitted or blank, uses `agents.mcpRegistryUrl` or GitHub's MCP Registry.
+#[command(trust = always)]
+pub async fn agent_mcp_registry_search(
+    host: &Host,
+    registry_url: Option<String>,
+    query: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    request: RequestId,
+) -> IdeResult<McpRegistryPage> {
+    let effective_url =
+        registry_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| {
+            let configured = host.global_settings.effective().agents.mcp_registry_url;
+            let trimmed = configured.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+    let cancel = host.begin_request(request);
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::mcp_registry::HttpMcpRegistryFetcher::new(&search_path)?;
+        ide_agent::mcp_registry::search_registry(
+            &fetcher,
+            effective_url.as_deref(),
+            query.as_deref(),
+            cursor.as_deref(),
+            limit,
+            &search_path,
+            &cancel,
+        )
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
 #[command(trust = trusted)]
 pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<McpProbeResult> {
@@ -1440,11 +1476,12 @@ fn resolve_skills_with_host_plugins(
     );
     let projected = ide_agent::plugins::projected_skill_roots(&plug_states, None);
     ide_agent::skills::resolve(
-        ide_agent::skills::discover_skills_with_agent_plugins(
+        ide_agent::skills::discover_skills_with_indexed_files(
             &policy.workspace_roots,
             home,
             &policy.plugin_dirs,
             &projected,
+            &policy.indexed_skill_files,
         ),
         None,
         &policy.workspace,
@@ -1664,6 +1701,13 @@ pub(crate) fn workspace_skill_roots(root: &std::path::Path) -> Vec<std::path::Pa
     roots
 }
 
+/// Non-ignored `SKILL.md` files currently known to `index`, used to discover deeply nested
+/// workspace skills without walking the filesystem again.
+pub(crate) fn indexed_skill_files(index: &ide_index::ProjectIndex) -> Vec<std::path::PathBuf> {
+    let names = std::collections::HashSet::from([std::ffi::OsStr::new("SKILL.md")]);
+    index.files_with_names(&names)
+}
+
 /// The skill policies a session of `project` (or global Settings without a project) resolves against.
 fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPolicy {
     match project {
@@ -1684,6 +1728,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted,
                 workspace_roots: workspace_skill_roots(&project.root),
                 plugin_dirs,
+                indexed_skill_files: indexed_skill_files(&project.index),
             }
         }
         None => {
@@ -1694,6 +1739,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted: true,
                 workspace_roots: Vec::new(),
                 plugin_dirs,
+                indexed_skill_files: Vec::new(),
             }
         }
     }
@@ -2888,6 +2934,7 @@ ide_command::domain!(
     agent_mcp_import,
     agent_mcp_import_selected,
     agent_mcp_list,
+    agent_mcp_registry_search,
     agent_mcp_remove,
     agent_mcp_save,
     agent_mcp_save_json,

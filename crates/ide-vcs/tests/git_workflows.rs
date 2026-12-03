@@ -655,6 +655,145 @@ fn interactive_rebase_conflict_stops_then_continues_with_reword() {
     assert_eq!(fx.subjects(), vec!["one", "two first", "base"]);
 }
 
+/// How a rebase step that stopped on a conflict ends without the commit it was to make.
+#[derive(Clone, Copy, Debug)]
+enum WithoutCommit {
+    Skip,
+    ContinueWithTheirs,
+}
+
+/// "published" <- "other" (its own file) <- "one" <- "two", the last two editing the same line, so
+/// that "two" conflicts wherever "one" is not below it.
+fn conflicting_tail() -> (Fixture, String, [String; 3]) {
+    let fx = Fixture::new();
+    fx.write("f.txt", "0\n");
+    let published = fx.commit_all("published");
+    fx.write("other.txt", "other\n");
+    let other = fx.commit_all("other");
+    fx.write("f.txt", "1\n");
+    let one = fx.commit_all("one");
+    fx.write("f.txt", "2\n");
+    let two = fx.commit_all("two");
+    (fx, published, [other, one, two])
+}
+
+#[test]
+fn a_rebase_step_without_a_commit_leaves_the_message_of_the_commit_below_it() {
+    use RebaseAction::{Drop, Fixup, Pick, Reword, Squash};
+    const NEW: Option<&str> = Some("new message");
+    // Indexes into `conflicting_tail`'s commits, and the subjects expected once "two" is left out.
+    type Plan<'a> = &'a [(usize, RebaseAction, Option<&'a str>)];
+    let plans: &[(Plan, &[&str])] = &[
+        (&[(2, Reword, NEW), (0, Pick, None), (1, Pick, None)], &["one", "other", "published"]),
+        (&[(2, Pick, NEW), (0, Pick, None), (1, Drop, None)], &["other", "published"]),
+        (&[(0, Pick, None), (2, Reword, NEW), (1, Pick, None)], &["one", "other", "published"]),
+        (&[(0, Pick, None), (2, Squash, NEW), (1, Pick, None)], &["one", "other", "published"]),
+        (&[(0, Pick, None), (2, Fixup, NEW), (1, Pick, None)], &["one", "other", "published"]),
+        (&[(0, Reword, Some("renamed")), (2, Reword, NEW), (1, Pick, None)], &["one", "renamed", "published"]),
+        // Git melds a squash into the commit below once its own target is skipped.
+        (&[(2, Pick, None), (0, Squash, NEW), (1, Pick, None)], &["one", "published"]),
+    ];
+    let mut failures = Vec::new();
+    for (plan, expected) in plans {
+        for end in [WithoutCommit::Skip, WithoutCommit::ContinueWithTheirs] {
+            let (fx, published, ids) = conflicting_tail();
+            let repo = fx.repo();
+            let (cancel, out) = quiet();
+            let entries: Vec<_> =
+                plan.iter().map(|&(commit, action, message)| entry(&ids[commit], action, message)).collect();
+            repo.interactive_rebase(Some(&published), &entries, &cancel, &out).unwrap_err();
+            assert_eq!(repo.operation().unwrap().as_deref(), Some("rebase"), "{plan:?}");
+            match end {
+                WithoutCommit::Skip => repo.skip_operation(&cancel, &out).unwrap(),
+                WithoutCommit::ContinueWithTheirs => {
+                    fx.git(&["checkout", "HEAD", "--", "f.txt"]);
+                    repo.continue_operation(&cancel, &out).unwrap();
+                }
+            }
+            assert_eq!(repo.operation().unwrap(), None, "{plan:?} {end:?}");
+            assert!(!fx.path(".git/openidea-rebase").exists());
+            if fx.subjects() != *expected {
+                failures.push(format!("{plan:?} {end:?}: {:?}, expected {expected:?}", fx.subjects()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_reword_that_becomes_empty_leaves_the_message_of_the_commit_below_it() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "a\n");
+    let base = fx.commit_all("base");
+    fx.write("b.txt", "b\n");
+    let add = fx.commit_all("add");
+    fx.git(&["rm", "-q", "b.txt"]);
+    let remove = fx.commit_all("remove");
+    fx.write("b.txt", "b\n");
+    let again = fx.commit_all("add again");
+    let repo = fx.repo();
+    let (cancel, out) = quiet();
+    let plan = [
+        entry(&add, RebaseAction::Pick, None),
+        entry(&again, RebaseAction::Reword, Some("new message")),
+        entry(&remove, RebaseAction::Drop, None),
+    ];
+    for skip in [true, false] {
+        fx.git(&["reset", "-q", "--hard", &again]);
+        repo.interactive_rebase(Some(&base), &plan, &cancel, &out).unwrap_err();
+        if skip {
+            repo.skip_operation(&cancel, &out).unwrap();
+        } else {
+            repo.continue_operation(&cancel, &out).unwrap();
+        }
+        assert_eq!(fx.subjects(), ["add", "base"], "skip: {skip}");
+    }
+}
+
+#[test]
+fn rebase_messages_apply_to_the_commits_that_were_made() {
+    use RebaseAction::{Fixup, Pick, Reword, Squash};
+    for (action, expected) in [
+        (Reword, &["one", "new message", "other", "published"][..]),
+        (Squash, &["one", "new message", "published"]),
+        (Fixup, &["one", "new message", "published"]),
+    ] {
+        let (fx, published, [other, one, two]) = conflicting_tail();
+        let repo = fx.repo();
+        let (cancel, out) = quiet();
+        let plan =
+            [entry(&other, Pick, None), entry(&two, action, Some("new message\n\n# body")), entry(&one, Pick, None)];
+        repo.interactive_rebase(Some(&published), &plan, &cancel, &out).unwrap_err();
+        fx.write("f.txt", "2\n");
+        fx.git(&["add", "f.txt"]);
+        repo.continue_operation(&cancel, &out).unwrap_err();
+        fx.write("f.txt", "1\n");
+        fx.git(&["add", "f.txt"]);
+        repo.continue_operation(&cancel, &out).unwrap();
+        assert_eq!(fx.subjects(), expected, "{action:?}");
+        assert_eq!(fx.git(&["log", "-1", "--format=%B", "HEAD^"]), "new message\n\n# body", "{action:?}");
+    }
+
+    // The first commit of a history, and a git directory whose path has to be quoted.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("it's a project");
+    std::fs::create_dir(&dir).unwrap();
+    git_in(&dir, &["init", "-q"]);
+    configure(&dir);
+    let fx = Fixture { tmp, dir };
+    let ids: Vec<_> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| {
+            fx.write(name, name);
+            fx.commit_all(name)
+        })
+        .collect();
+    let (cancel, out) = quiet();
+    let plan = [entry(&ids[0], Pick, None), entry(&ids[1], Squash, Some("a and b")), entry(&ids[2], Reword, Some("C"))];
+    fx.repo().interactive_rebase(None, &plan, &cancel, &out).unwrap();
+    assert_eq!(fx.subjects(), ["C", "a and b"]);
+}
+
 /// `main` and `feature` both change `c.txt`: rebasing feature onto main stops on it.
 fn rebase_stopped_on_a_conflict() -> (Fixture, Repo) {
     let fx = Fixture::new();

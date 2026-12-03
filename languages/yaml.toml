@@ -34,3 +34,14 @@ install-hint = "npm i -g yaml-language-server"
   "*.compose.*.yml",
   "*.compose.*.yaml",
 ]
+
+# PHPantom, where it is the project's PHP server: completion, navigation and
+# references of the PHP classes, services, routes and other names Symfony and
+# Drupal configuration uses, and problems for the ones nothing declares.
+[[language-servers]]
+name = "phpantom"
+command = "phpantom_lsp"
+args = []
+root-markers = ["composer.json", ".phpantom.toml", "index.php"]
+joins = "php"
+install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"

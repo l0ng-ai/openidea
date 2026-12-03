@@ -10,8 +10,20 @@ describe("validateWorkflow", () => {
       interactive: true,
       useCustomConfigDir: false,
       configDir: "",
+      branchConfigurations: {},
     });
-    const svn = { executable: "/opt/svn", interactive: false, useCustomConfigDir: true, configDir: "/tmp/svn" };
+    const svn = {
+      executable: "/opt/svn",
+      interactive: false,
+      useCustomConfigDir: true,
+      configDir: "/tmp/svn",
+      branchConfigurations: {
+        "https://svn.example.com/repos/app": {
+          trunkUrl: "https://svn.example.com/repos/app/trunk",
+          branchLocations: ["https://svn.example.com/repos/app/branches"],
+        },
+      },
+    };
     expect(validateVcs({ svn }).svn).toEqual(svn);
     expect(validateVcs({ svn: { interactive: "no" } }).svn.interactive).toBe(true);
   });

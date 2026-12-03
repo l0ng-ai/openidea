@@ -21,7 +21,6 @@ import { FormGroup, NumberInput, Row, SearchLabel, Section, Select, SettingSelec
 import { useLabelMatch, useSetting } from "../components/context";
 import { selectPage, setQuery } from "../model/staging";
 import { MirrorPrefixRow } from "./DownloadSources";
-import { MCP_SERVER_PAGE } from "./mcpServer";
 import type { PageSpec } from "./spec";
 import { BoundToggle, Grid, PageLink, TableEditor } from "./workflowControls";
 import styles from "./Workflow.module.css";
@@ -43,10 +42,6 @@ const APP_TITLE_OPTIONS = [
 const WHILE_RUNNING_OPTIONS = [
   { value: "queue", label: "Queues the message for after the turn" },
   { value: "steer", label: "Sends it into the turn" },
-];
-const NEW_TASK_APPROVAL_OPTIONS = [
-  { value: "bypass", label: "Without asking for approval" },
-  { value: "ask", label: "Asking for approval" },
 ];
 const NETWORK_RETRY_WINDOW_OPTIONS = [
   { value: "off", label: "Off (ask to resume)" },
@@ -917,11 +912,14 @@ export const TOOLS_PAGES: PageSpec[] = [
   },
   {
     id: "agents.chat",
-    title: "Chat",
+    title: "General",
     group: "Agents",
-    order: 460,
+    order: 450,
+    alignFields: true,
     keywords: [
       "agent",
+      "general",
+      "chat",
       "claude",
       "codex",
       "usage",
@@ -932,9 +930,6 @@ export const TOOLS_PAGES: PageSpec[] = [
       "meter",
       "send",
       "reasoning",
-      "approval",
-      "permission",
-      "bypass",
       "resume",
       "interrupted",
       "recovery",
@@ -944,18 +939,6 @@ export const TOOLS_PAGES: PageSpec[] = [
       "font",
     ],
     sections: [
-      {
-        title: "New Tasks",
-        options: [
-          {
-            kind: "select",
-            key: "agents.newTaskApprovals",
-            label: "New tasks start",
-            options: NEW_TASK_APPROVAL_OPTIONS,
-            hint: "Without asking uses the agent's bypass or full-access mode, which skips Command Rules.",
-          },
-        ],
-      },
       {
         title: "Session Recovery",
         options: [
@@ -1091,7 +1074,6 @@ export const TOOLS_PAGES: PageSpec[] = [
       },
     ],
   },
-  MCP_SERVER_PAGE,
   {
     id: "tools.downloadSources",
     title: "Download Mirrors",

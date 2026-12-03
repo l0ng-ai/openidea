@@ -1,0 +1,17 @@
+id = "fsharp.signature"
+name = "F# Signature"
+extensions = ["fsi"]
+line-comment = "//"
+block-comment = ["(*", "*)"]
+indent = { tab-size = 4, insert-spaces = true }
+ui-mode = "F#"
+# Signature files have their own grammar.
+tree-sitter = "fsharp_signature"
+
+[[language-servers]]
+name = "fsautocomplete"
+command = "fsautocomplete"
+root-markers = ["*.sln", "*.fsproj", "global.json"]
+install-hint = "dotnet tool install --global fsautocomplete"
+language-id = "fsharp"
+initialization-options = { AutomaticWorkspaceInit = true }

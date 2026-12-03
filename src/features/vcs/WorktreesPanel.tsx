@@ -260,6 +260,9 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
       },
     });
   const openSelected = (w?: Worktree) => {
+    if (w && canOpen(w)) void openWorktree(w.path);
+  };
+  const openSelectedInNewWindow = (w?: Worktree) => {
     if (w && canOpen(w)) void openWorktree(w.path, true);
   };
   const selectedReview = current?.branch && currentGroup ? reviews?.get(currentGroup.root)?.get(current.branch) : null;
@@ -269,7 +272,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
       label: "Open in New Window",
       icon: "folder",
       disabled: !canOpen(current),
-      run: () => openSelected(current),
+      run: () => openSelectedInNewWindow(current),
     },
     ...(selectedReview
       ? [
@@ -352,7 +355,7 @@ export function WorktreesPanel({ className, listClassName }: { className?: strin
             title="Open in New Window"
             size="small"
             disabled={!canOpen(current)}
-            onClick={() => openSelected(current)}
+            onClick={() => openSelectedInNewWindow(current)}
           />
           <IconButton
             icon={current?.locked ? "unlock" : "lock"}

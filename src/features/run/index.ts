@@ -8,12 +8,14 @@ import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
+import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { isSameOrInside } from "@/platform/paths";
 import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowSettings";
 import { showContextMenu, lazyComponent, lazyWhen, type MenuItem } from "@/ui";
 import {
   menuGroupItems,
+  parsePluginJavaDebug,
   useDebugRunSessions,
   notifications,
   provideRunConfigurationChecks,
@@ -44,7 +46,7 @@ import {
 } from "./contextRun";
 import { runWithExecutor } from "./executors";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
-import { debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
 import { debugXcodeApp } from "./xcodeDebug";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
@@ -223,7 +225,7 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   let typePrepared = false;
   if (typePrepare && (config.kind.startsWith("plugin:") || typeForConfig(config)?.matches)) {
     try {
-      config = await typePrepare(config);
+      config = await typePrepare(config, { mode: "debug" });
       typePrepared = true;
     } catch (error) {
       notifications().notify({
@@ -244,6 +246,11 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // Python on an SSH / Docker / Compose target: debugpy there, the debugger attaches.
   if (targetDebuggable(config) && getAction("debug.attach")) {
     await debugOnTarget(config);
+    return;
+  }
+  // A plugin configuration declaring a loopback JDWP attach target (API 1.21).
+  if (parsePluginJavaDebug(config) && getAction("debug.attach")) {
+    await debugPluginJava(config, { origin: originalConfig, show, prepared: true, typePrepared });
     return;
   }
   // A plugin configuration whose debugger attaches to a process the run starts.
@@ -433,7 +440,9 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary } = arg as { config: RunConfig; temporary?: boolean };
+    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
+    // `saved`: a rerun launches the configuration as saved now, edited since it started.
+    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
     return temporary ? adoptTemporary(config) : config;
   }
   return arg as RunConfig;
@@ -1042,6 +1051,13 @@ export function activate(): () => void {
             debug: boolean;
             onExit: (code: number | null, stopped: boolean) => void;
           };
+          if (a.debug && parsePluginJavaDebug(a.config)) {
+            if (!getAction("debug.attach")) throw new Error("Debugger unavailable");
+            const session = await debugPluginJava(a.config, { onExit: a.onExit });
+            if (!session || session.status === "failed") throw new Error("Run did not start");
+            if (session.runId === null && session.status === "finished") a.onExit(session.exitCode, !!session.stopped);
+            return;
+          }
           if (a.debug && attachesToChild(a.config)) {
             if (!getAction("debug.attach")) throw new Error("Debugger unavailable");
             const session = await debugAttachingToChild(a.config, { onExit: a.onExit });
@@ -1057,6 +1073,105 @@ export function activate(): () => void {
           const session = await startRun(a.config, undefined, undefined, { onExit: a.onExit });
           if (!session || session.status === "failed") throw new Error("Run did not start");
           if (session.runId === null && session.status === "finished") a.onExit(session.exitCode, !!session.stopped);
+        },
+      },
+      {
+        id: "run.pluginStop",
+        title: "Stop Plugin Run",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { id } = (arg ?? {}) as { id?: string };
+          if (!id) throw new Error("Missing run id");
+          const runSession = useRun
+            .getState()
+            .sessions.find((s) => String(s.runId) === id || s.config.params?.["plugin.operation"] === id);
+          if (runSession) {
+            await stopSession(runSession.id);
+            return;
+          }
+          const dbg = useDebugRunSessions
+            .getState()
+            .serviceSessions.find((d) => String(d.processId) === id && d.status !== "terminated");
+          if (dbg) {
+            await dbg.stop();
+            return;
+          }
+          throw new Error(`No active run '${id}'`);
+        },
+      },
+      {
+        id: "run.pluginUpsert",
+        title: "Save Plugin Run Configuration",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const a = (arg ?? {}) as {
+            pluginId?: string;
+            draft?: {
+              id: string | null;
+              typeId: string;
+              name: string;
+              command: string | null;
+              args: string[];
+              cwd: string | null;
+              env: [string, string][];
+              params: [string, string][];
+              allowParallel: boolean;
+            };
+            onSaved?: (id: string) => void;
+          };
+          if (!a.pluginId || !a.draft) throw new Error("Missing run configuration draft");
+          await ensureConfigs();
+          const kind = `plugin:${a.pluginId}:${a.draft.typeId}`;
+          const existingAll = useRun.getState().configs;
+          const userConfigs = existingAll.filter((c) => !c.detected);
+          let id = a.draft.id?.trim() || "";
+          if (id) {
+            const match = existingAll.find((c) => c.id === id);
+            if (match && match.kind !== kind) {
+              throw new Error(`Configuration '${id}' belongs to '${match.kind}', not '${kind}'`);
+            }
+          } else {
+            id = `${kind}:${crypto.randomUUID().slice(0, 8)}`;
+          }
+          const base = existingAll.find((c) => c.id === id);
+          const nextConfig: RunConfig = {
+            ...(base ?? {
+              id,
+              name: a.draft.name,
+              kind,
+              command: "",
+              args: [],
+              cwd: null,
+              env: {},
+              detected: false,
+              isTest: false,
+              debugAdapter: null,
+              allowParallel: false,
+              emulateTerminal: false,
+              params: {},
+            }),
+            id,
+            kind,
+            name: a.draft.name,
+            command: a.draft.command ?? base?.command ?? "",
+            args: [...a.draft.args],
+            cwd: a.draft.cwd,
+            env: Object.fromEntries(a.draft.env),
+            params: { ...(base?.params ?? {}), ...Object.fromEntries(a.draft.params) },
+            allowParallel: a.draft.allowParallel,
+            detected: false,
+          };
+          const updated = userConfigs.some((c) => c.id === id)
+            ? userConfigs.map((c) => (c.id === id ? nextConfig : c))
+            : [...userConfigs, nextConfig];
+          const { saveUserConfigs } = await import("./store");
+          await saveUserConfigs(updated, []);
+          useRun.setState({ selectedId: id });
+          a.onSaved?.(id);
         },
       },
       {
@@ -1203,6 +1318,8 @@ export function activate(): () => void {
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
   if (hasProject()) void loadConfigs();
+
+  disposers.push(watchSavesForAutoRerun());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(

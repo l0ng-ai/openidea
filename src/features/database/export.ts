@@ -4,11 +4,15 @@
  * Values arrive as text; numeric columns are written unquoted where the format
  * distinguishes them.
  */
-import type { DbDriver } from "@/platform/ipc";
+import type { DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
 import { isNumericColumn } from "./Grid";
-import { sqlLiteral, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { analyze } from "./sql/analyze";
 import { quoteIdent } from "./sql/complete";
+import { lex } from "./sql/lexer";
+import { findTable } from "./sql/resolve";
+import { literalKind, sqlLiteral } from "./sqlLiteral";
 
 export type ExportFormat =
   | "csv"
@@ -40,9 +44,46 @@ export interface ExportData {
   /** `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. */
   columns: ReadonlyArray<{ name: string; type: string; primaryKey?: boolean }>;
   rows: ReadonlyArray<readonly Cell[]>;
-  /** Target of SQL statements (the query's table, when it reads one). */
+  /** The exported table's name (the query's table, when it reads one). */
   table: string;
+  /** The table as SQL statements name it, qualified and quoted; `table` quoted by default. */
+  target?: string;
   driver: DbDriver;
+}
+
+const isMain = (driver: DbDriver, schema: string) => driver === "sqlite" && schema === "main";
+
+/** A catalog table as statements name it; SQLite's `main` is left out, like an empty schema. */
+export function tableTarget(driver: DbDriver, schema: string, table: string, catalog?: string): string {
+  const parts = [catalog, isMain(driver, schema) ? "" : schema, table];
+  return parts.flatMap((name) => (name ? [quoteIdent(name, driver)] : [])).join(".");
+}
+
+/**
+ * The table a query reads, else IDEA's placeholder. Statements name it as the query does; a name
+ * without a schema gets the one the query ran in (`schema`) when that is known to have the table.
+ */
+export function queryTable(
+  text: string,
+  driver: DbDriver,
+  schema: string | undefined,
+  model: DbCompletion | null,
+): Pick<ExportData, "table" | "target"> {
+  const ref = analyze(text, text.length, driver).refs.find((r) => r.depth === 0 && r.kind === "table");
+  if (!ref) return { table: "MY_TABLE" };
+  const tokens = lex(text, driver).tokens;
+  let first = tokens.findIndex((t) => t.from === ref.from);
+  while (tokens[first - 1]?.text === ".") first -= 2;
+  const written = text.slice(tokens[first]!.from, ref.to);
+  const ranIn = schema ?? model?.defaultSchema;
+  const known = !ref.schema && ranIn && !isMain(driver, ranIn) && findTable(model, ranIn, ref.name, driver);
+  return { table: ref.name, target: known ? `${quoteIdent(ranIn, driver)}.${written}` : written };
+}
+
+/** How the rows' values are written as SQL literals, per column. */
+function literals(d: ExportData, numeric: readonly boolean[]): (v: Cell | undefined, col: number) => string {
+  const kinds = d.columns.map((c, i) => literalKind(d.driver, c.type, numeric[i]!));
+  return (v, col) => sqlLiteral(v ?? null, d.driver, kinds[col]);
 }
 
 /** The Export Data dialog's options (CSV, TSV and Markdown; JSON and SQL keep their shape). */
@@ -123,7 +164,7 @@ export function exportData(
       return [head.map(cell), align, ...t.rows.map((r) => r.map(cell))].map((r) => `| ${r.join(" | ")} |`).join("\n");
     }
     case "onerow":
-      return toOneRow(d.rows, (c) => numeric[c]!);
+      return toOneRow(d.rows, literals(d, numeric));
   }
 }
 
@@ -139,7 +180,7 @@ export function selectionWhere(d: ExportData, rows: readonly number[], cols: rea
     ),
   );
   const ident = (col: number) => quoteIdent(d.columns[col]!.name, d.driver);
-  const literal = (value: Cell | undefined, col: number) => sqlLiteral(value ?? null, numeric[col]!, d.driver);
+  const literal = literals(d, numeric);
   const comparison = (row: readonly Cell[], col: number) =>
     row[col] == null ? `${ident(col)} IS NULL` : `${ident(col)} = ${literal(row[col], col)}`;
 
@@ -171,8 +212,8 @@ export function selectionWhere(d: ExportData, rows: readonly number[], cols: rea
 function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly boolean[]): string {
   const ident = (name: string) => quoteIdent(name, d.driver);
   const names = d.columns.map((c) => ident(c.name));
-  const literal = (v: Cell | undefined, i: number) => sqlLiteral(v ?? null, numeric[i]!, d.driver);
-  const table = ident(d.table);
+  const literal = literals(d, numeric);
+  const table = d.target ?? ident(d.table);
   if (format === "sql")
     return d.rows
       .map((r) => `INSERT INTO ${table} (${names.join(", ")}) VALUES (${r.map(literal).join(", ")});`)
@@ -188,8 +229,9 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
     return `${note}WHERE ${body}`;
   }
   if (format === "sqlDeletes") return note + d.rows.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
-  // Updates set the other columns (every column when no key is known).
-  const set = keys.length ? names.flatMap((_, i) => (keys.includes(i) ? [] : [i])) : match;
+  // Updates set the other columns (every column when no key is known or all are keys).
+  const set =
+    keys.length < names.length && keys.length ? names.flatMap((_, i) => (keys.includes(i) ? [] : [i])) : match;
   return (
     note +
     d.rows

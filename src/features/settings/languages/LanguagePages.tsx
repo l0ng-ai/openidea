@@ -7,7 +7,8 @@ import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { call, commands, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { call, commands, type ContainerPhp, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
 import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
@@ -15,7 +16,7 @@ import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
-import { mavenHomeProblem } from "./mavenHome";
+import { MavenSettingsFields } from "./MavenSettingsFields";
 import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
 
@@ -159,6 +160,42 @@ function useXdebug(php: Sdk | undefined): string | null | undefined {
   return found && found.php === php ? found.xdebug : undefined;
 }
 
+/**
+ * The PHP of the Docker or Compose run target `target`, read by running it in a new container;
+ * `refresh` reads it again (after the image changed).
+ */
+function useContainerPhp(target: string | null) {
+  const [state, setState] = useState<{ target: string; info: ContainerPhp | null; error: string | null } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback((target: string, refresh: boolean) => {
+    return call(commands.sdkContainerPhp(target, refresh))
+      .then((info) => ({ target, info, error: null }))
+      .catch((e: unknown) => ({ target, info: null, error: String((e as Error)?.message ?? e) }));
+  }, []);
+  useEffect(() => {
+    if (!target) return;
+    let live = true;
+    void load(target, false).then((s) => live && setState(s));
+    return () => {
+      live = false;
+    };
+  }, [target, load]);
+  const refresh = useCallback(() => {
+    if (!target) return;
+    setRefreshing(true);
+    void load(target, true)
+      .then(setState)
+      .finally(() => setRefreshing(false));
+  }, [target, load]);
+  const same = !!target && state?.target === target;
+  return {
+    info: same ? state.info : null,
+    error: same ? state.error : null,
+    loading: (!!target && !same) || refreshing,
+    refresh,
+  };
+}
+
 export function PhpPage() {
   const [interpreter] = useSetting<string>("languages.php.interpreter");
   const [level, setLevel] = useSetting<string>("languages.php.languageLevel");
@@ -169,6 +206,13 @@ export function PhpPage() {
   // Default runs the `php` on PATH: the list is newest first, so it isn't necessarily `list[0]`.
   const selected = list.find((s) => s.path === (interpreter || pathPhp));
   const xdebug = useXdebug(selected);
+  const [runTarget] = useSetting<string>("languages.php.runTarget");
+  const [defaultTarget] = useSetting<string>("run.defaultTarget");
+  const targets = useRunTargets();
+  // PHP runs in this Docker or Compose target: its PHP is the project's, not this machine's.
+  const targetId = runTarget === "local" ? "" : runTarget || defaultTarget || "";
+  const containerTarget = targets.find((t) => t.id === targetId && inContainer(t)) ?? null;
+  const container = useContainerPhp(containerTarget?.id ?? null);
   return (
     <FormGroup className={styles.toolchainSettings}>
       <Section stackFields>
@@ -230,8 +274,35 @@ export function PhpPage() {
           aria-label="PHP interpreter"
           hint="Runs PHP scripts, PHPUnit, Composer and artisan, and the PHP-based language servers (phpactor). Its folder is put first on PATH, so vendor/bin/phpunit and other #!/usr/bin/env php scripts use it too."
         />
-        {selected?.version && <Row label="Version">{selected.version}</Row>}
-        {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+        {containerTarget ? (
+          <>
+            <Row
+              label="Version"
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers."
+            >
+              <span className={styles.alignedField}>
+                {container.info
+                  ? tx`${container.info.phpVersion}, run target ${containerTarget.name}`
+                  : container.loading
+                    ? tx`Starting the PHP of ${containerTarget.name}…`
+                    : (container.error ?? "")}
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  title="Read the run target's PHP again"
+                  disabled={container.loading}
+                  onClick={container.refresh}
+                />
+              </span>
+            </Row>
+            {container.info && <Row label="Xdebug">{container.info.xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        ) : (
+          <>
+            {selected?.version && <Row label="Version">{selected.version}</Row>}
+            {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        )}
       </Section>
     </FormGroup>
   );
@@ -547,8 +618,6 @@ export function MavenPage() {
   const [updateSnapshots, setUpdateSnapshots] = useSetting<boolean>("languages.java.maven.updateSnapshots");
   const [threads, setThreads] = useSetting<string>("languages.java.maven.threads");
   const threadsInvalid = !!threads?.trim() && !isMavenThreadCount(threads);
-  const root = useProject((s) => s.project?.root);
-  const validateMavenHome = useCallback((path: string) => mavenHomeProblem(path, root), [root]);
   const [activeProfiles, setActiveProfiles] = useSetting<string>("languages.java.maven.activeProfiles");
   const id = useId();
   return (
@@ -589,33 +658,7 @@ export function MavenPage() {
         </Row>
       </Section>
       <Section title="Environment" stackFields>
-        <SdkRow
-          k="languages.java.maven.home"
-          label="Maven home path"
-          kind="maven"
-          emptyLabel="Auto"
-          emptyDetail="Maven wrapper, else mvn on PATH"
-          directory
-          browseTitle="Select Maven Home Directory"
-          aria-label="Maven home path"
-          validate={validateMavenHome}
-          hint="Runs sync, builds and Maven run configurations. A chosen home is used instead of the project's mvnw. Bypassed while the Maven daemon is enabled."
-        />
-        <PathInput
-          k="languages.java.maven.userSettings"
-          label="User settings file"
-          placeholder="~/.m2/settings.xml"
-          title="Select Maven settings.xml"
-          file
-          hint="Passed as -s (mirrors, servers, proxies)."
-        />
-        <PathInput
-          k="languages.java.maven.localRepository"
-          label="Local repository"
-          placeholder="From settings.xml, else ~/.m2/repository"
-          title="Select Local Repository"
-          hint="Passed as -Dmaven.repo.local."
-        />
+        <MavenSettingsFields />
         <PathInput
           k="languages.java.maven.toolchains"
           label="Toolchains file"

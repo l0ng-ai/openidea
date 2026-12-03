@@ -39,7 +39,7 @@ function trackPortsWindow(): () => void {
       off = registerToolWindow({
         id: "remote.ports",
         title: "Ports",
-        icon: "web",
+        icon: "toolwindow-ports",
         anchor: "bottom",
         order: 40,
         stripe: "onUse",

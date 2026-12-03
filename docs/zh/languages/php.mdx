@@ -1,6 +1,6 @@
 ---
 title: "PHP"
-description: "Intelephense 与 Phoxite、PHP 解释器与语言级别、Composer、PHPUnit 与 Pest、PHPStan、Xdebug 调试、Blade 与 Twig 模板，以及 Laravel、Symfony 等框架支持。"
+description: "Intelephense、PHPantom 与 Phoxite、PHP 解释器与语言级别、Composer、PHPUnit 与 Pest、PHPStan、Xdebug 调试、Blade 与 Twig 模板，以及 Laravel、Symfony 等框架支持。"
 ---
 
 OpenIDEA 开箱即可高亮 PHP 文件（`.php`、`.phtml`、`.phpt` 以及老式的 `.php3`–`.php5`，还有以 `<?php` 或 `php` shebang 开头的文件）、Blade 视图（`.blade.php`）和 Twig 模板（`.twig`）。补全、跳转、重构和诊断由 Intelephense 提供。Composer 脚本、PHPUnit/Pest 测试套件以及 Laravel 的开发服务器会被识别为运行配置，Xdebug 调试通过 PHP Debug 适配器进行。其他语言见[支持矩阵](/zh/languages/index)。
@@ -10,13 +10,15 @@ OpenIDEA 开箱即可高亮 PHP 文件（`.php`、`.phtml`、`.phpt` 以及老�
 | 服务器            | 启用条件                                                                                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | `intelephense`    | 默认。工作区根：`composer.json`、`.phpactor.json` 或 `index.php`。                                                                             |
-| `phpantom`        | 备选：仅在未安装 Intelephense 时使用。                                                                                                         |
+| `phpantom`        | 备选，自带框架、Blade 和 Twig 支持（见[框架](#框架)）：在未安装 Intelephense 时使用，或在 **设置 › 语言和框架 › 语言服务器** 中选中它时使用。  |
 | `phpactor`        | 备选：仅在以上两个服务器都未安装时使用。                                                                                                       |
 | `phoxite`         | 备选，自带框架、Blade 和 Twig 支持（见[框架](#框架)）：仅在以上服务器都未安装时使用，或在 **设置 › 语言和框架 › 语言服务器** 中选中它时使用。  |
 | `devsense-php-ls` | 备选，引擎为各平台原生构建，服务器本身无需 Node 或 PHP：仅在以上服务器都未安装时使用，或在 **设置 › 语言和框架 › 语言服务器** 中选中它时使用。 |
 | `laravel-lsp`     | 仅限 Laravel 项目（`artisan` 文件所在目录之下）：在 `config('…')`、`route('…')`、`view('…')` 中提供悬停、跳转和补全。                          |
 
-Blade 视图由为项目 PHP 文件提供服务的同一组服务器处理。Phoxite 或 DEVSENSE 为项目提供服务时不会启动 `laravel-lsp`：Laravel 相关的字符串由它们自己处理。
+Blade 视图由为项目 PHP 文件提供服务的同一组服务器处理。PHPantom、Phoxite 或 DEVSENSE 为项目提供服务时不会启动 `laravel-lsp`：Laravel 相关的字符串由它们自己处理。
+
+PHPantom 作为项目的 PHP 服务器时，还会读取 Twig 模板，以及 YAML 和 XML 文件：Symfony 和 Drupal 的配置、Doctrine 映射和 XLIFF 翻译目录。这些文件共用同一个 PHPantom 进程，与各自语言的服务器并存；没有 PHP 的项目不会启动它。
 
 Phoxite 作为项目的 PHP 服务器时，还会读取其他语言的文件：Twig 模板、`.env` 文件和 Laravel 的 `lang/*.json`。这些文件共用同一个 Phoxite 进程，与各自语言的服务器并存；没有 PHP 的项目不会启动它。
 
@@ -57,7 +59,7 @@ Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别�
 
 - **PHP 解释器**：运行脚本、PHPUnit、Composer、`artisan` 以及 phpactor 等基于 PHP 的服务器所用的 `php`。**默认** 表示使用 `PATH` 上的 `php`。所选解释器的目录会被放到 `PATH` 最前面，因此 `vendor/bin/phpunit` 等 `#!/usr/bin/env php` 脚本也会用同一个 PHP。列表包括 `PATH` 上的 PHP（含 `php8.3` 这类带版本号的可执行文件）、Homebrew、phpbrew、phpenv、Laravel Herd，Windows 上还有 XAMPP 和 Laragon。
 - **在目标中运行**：在本机，或在 **设置 › 构建、执行、部署 › 运行目标** 中的某个运行目标里执行 PHP 和 Composer 命令。目标默认运行它自己 `PATH` 上的 `php`；要换一个（例如 `/usr/local/bin/php8.3`），请填写该目标的 **PHP 解释器**。
-- 页面会显示所选 PHP 的版本和已加载的 Xdebug 版本（未加载时显示 **未安装**）。
+- 页面会显示所选 PHP 的版本和已加载的 Xdebug 版本（未加载时显示 **未安装**）。PHP 在 Docker 或 Docker Compose 运行目标中运行时，显示的是容器里那个 PHP 的版本和 Xdebug：IDE 会在一个新容器中启动它一次（退出后即删除）并记住结果。镜像变化后请点击刷新按钮。
 
 ### 语言级别
 
@@ -70,6 +72,8 @@ Intelephense 会按项目的 PHP 版本检查代码（见下文“语言级别�
 
 Phoxite 也会收到这些设置：你选定的语言级别（**自动** 时它自己读取 `composer.json`）、包含路径、附加存根，以及运行分析器所用的 PHP 解释器。它自己的设置，例如用 `frameworks` 开启或关闭某个框架的支持（`{ "frameworks": { "wordpress": "disabled" } }`），写在 **设置 › 语言和框架 › 语言服务器 › Phoxite › 工作区配置** 中，或项目根目录的 `phoxite.json` 里。
 
+PHPantom 自己从 `composer.json`（或它自己的 `.phpantom.toml`）读取 PHP 版本，不使用包含路径和附加存根。IDE 会告知它项目已受信任，因此它无需再询问即可运行项目的 PHPStan、PHP_CodeSniffer 和格式化工具；它会跳过 **设置 › 项目结构** 和 **设置 › 编辑器 › 文件类型** 中排除的目录，并索引在那里为 PHP 添加的扩展名（例如 Drupal 的 `module`）。它自己的设置写在项目根目录的 `.phpantom.toml` 中。
+
 ### Composer
 
 Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一致时，PHP 文件和 `composer.json` 顶部会出现 “未安装 Composer 依赖” 横幅，提供 **安装**（用所配置的 PHP 执行 `composer install`）和 **忽略**。
@@ -77,6 +81,7 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 ## 静态分析与格式化
 
 - **PHPStan**：项目中有 `vendor/bin/phpstan` 时，保存的文件会交给它检查，结果显示为诊断。**PHPStan › 配置文件** 用于指定配置；留空则使用项目根目录下的 `phpstan.neon`、`phpstan.neon.dist` 或 `phpstan.dist.neon`。
+- **在 Docker 或 Compose 运行目标中**：当 **在目标中运行** 选的是这类目标时，PHPStan 和 PHP-CS-Fixer 使用目标的 PHP 运行，每次都在一个新容器中，结束后删除；PHPStan 的结果会打开本机上的文件。容器不发布端口，跳过镜像的 entrypoint，也不启动服务的依赖。`vendor` 和配置文件必须位于容器挂载的文件夹中。PHPStan 默认把结果缓存放在容器的临时目录里，会随容器一起消失：在 `phpstan.neon` 中把 `tmpDir` 设为项目内的文件夹，可以在多次检查之间保留缓存。
 - **PHP-CS-Fixer**：当文件上层目录中有 `.php-cs-fixer.php` 或 `.php-cs-fixer.dist.php`，且项目有 `vendor/bin/php-cs-fixer` 时，**重新格式化代码**（`⌥⌘L` / `Ctrl+Alt+L`）改用 PHP-CS-Fixer，而不是语言服务器。
 - **对齐**：**设置 › 编辑器 › 代码样式 › PHP › 对齐** 提供与 PhpStorm 相同的 **对齐键值对**（多行数组中的 `=>`）和 **对齐连续赋值**（相邻行赋值语句中的 `=`），默认都关闭。它们在语言服务器或 PHP-CS-Fixer 格式化之后生效，保存时格式化也一样；格式化选区时只作用于选中的行。空行、注释行、其他语句或跨多行的值会开始新的一组，嵌套数组单独对齐。
 
@@ -99,38 +104,50 @@ PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤�
 调试使用 PHP Debug（vscode-php-debug）配合 Xdebug。所选 PHP 必须已加载 Xdebug 扩展，PHP 设置页会显示是否已加载。
 
 - **调试** 适用于 PHP 文件、PHPUnit/Pest、`artisan serve` 和 Symfony server。IDE 通过 `-d` 选项为本次会话开启 Xdebug 并使用空闲端口，不需要改 `php.ini`，也不会与另一个监听 9003 端口的 IDE 冲突。
-- **PHP 远程调试 (Xdebug)** 是一种运行配置类型，用于监听外部的 Xdebug 连接（默认端口 9003），适合调试 php-fpm、容器等其他地方处理的请求。其 **远程端启动命令** 字段给出对应的 `php -dxdebug.mode=debug …` 命令；Web 请求可使用 `XDEBUG_SESSION` cookie 或查询参数。用 **本地根目录** 和 **远程根目录** 做路径映射。
+- **在 Docker 或 Docker Compose 运行目标中**（**在目标中运行**），同样的配置也可以调试。调试器先在一个空闲端口上监听，然后在新容器中启动运行，并设置 `XDEBUG_MODE=debug`、`XDEBUG_SESSION=1`，以及让 Xdebug 连接 `host.docker.internal` 和该端口的 `XDEBUG_CONFIG`；容器挂载的文件夹会映射到本机对应的文件夹。镜像中的 PHP 必须加载 Xdebug 3（PHP 设置页会显示是否已加载）。Docker Desktop 能解析 `host.docker.internal`；在 Linux 上，Docker 目标通过 `--add-host` 获得它，Compose 服务则需要 `extra_hosts: ["host.docker.internal:host-gateway"]`。SSH 运行目标上的 PHP 不能这样调试，请使用 PHP Remote Debug。
+- **PHP Remote Debug (Xdebug)** 是一种运行配置类型，用于监听外部的 Xdebug 连接（默认端口 9003），适合调试 php-fpm、容器等其他地方处理的请求。其 **远程端启动命令** 字段给出对应的 `php -dxdebug.mode=debug …` 命令；Web 请求可使用 `XDEBUG_SESSION` cookie 或查询参数。用 **本地根目录** 和 **远程根目录** 做路径映射。
 
 详见[调试](/zh/guide/debugging)。
 
 ## 框架
 
-运行配置和模板高亮适用于任何 PHP 服务器。框架为各种东西起的名字（路由、视图、服务、配置键、钩子）由 Phoxite 理解：下文标注“使用 Phoxite 时”的功能，需要在 **设置 › 语言和框架 › 语言服务器** 中把它选为 PHP 服务器。Phoxite 根据 `composer.json` 和各框架的标志文件识别项目使用的框架，并为识别出的每个框架提供支持。
+运行配置和模板高亮适用于任何 PHP 服务器。框架为各种东西起的名字（路由、视图、服务、配置键、钩子）由 PHPantom 和 Phoxite 理解：下文标注“使用 PHPantom 时”或“使用 Phoxite 时”的功能，需要在 **设置 › 语言和框架 › 语言服务器** 中把对应的服务器选为 PHP 服务器。两者都从项目本身识别所用的框架，无需配置。
 
 ### Laravel
 
 - **运行与调试**：`artisan serve` 配置。
 - **Blade 视图**（`.blade.php`）有语法高亮：HTML、指令、`{{ }}` 和 `{!! !!}` 输出及其中的 PHP，注释为 `{{-- --}}`。
 - **Laravel LSP**（配合 Intelephense）：在 `config('…')`、`route('…')`、`view('…')` 中提供悬停、跳转和补全。
+- **使用 PHPantom 时**：路由名、视图、配置键、翻译键、中间件、Gate 和策略、Eloquent 关联、作用域和字段、Livewire 组件和 Folio 页面的补全、跳转、查找用法和“未知”警告；Blade 视图内的补全、悬停、跳转和问题检查，并推断渲染视图时传入的变量类型。
 - **使用 Phoxite 时**：路由名、视图、配置键、翻译键、环境变量、验证规则、Eloquent 字段和关联、Livewire 组件和 Inertia 页面的补全、跳转、查找用法、重命名和“未定义”警告；Blade 视图内的补全、悬停、签名帮助和跳转；`.env` 和 `lang/*.json` 中键的查找用法和重命名。
 
 ### Symfony
 
 - **Twig 模板**（`.twig`）有语法高亮：HTML，以及标签、表达式和 `{# #}` 注释；块可以折叠。
+- **使用 PHPantom 时**：在 PHP、YAML、XML 和 Twig 中，路由名、模板名、服务和参数、翻译键、表单和验证选项、事件和 Messenger 处理器的补全、跳转、查找用法和“未知”警告；Doctrine 实体、仓库、映射文件和 DQL。在 Twig 模板中（无论是否为 Symfony 项目）：模板名、块、过滤器、函数以及渲染时传入的变量的补全、悬停、跳转和问题检查。
 - **使用 Phoxite 时**：路由名、模板名、服务和参数、翻译键、Doctrine 字段的补全、跳转和重命名；在 Twig 模板中提供补全、悬停、跳转（到被继承或包含的模板、函数、过滤器、路由）、重命名、大纲、格式化和问题检查。
 
 ### WordPress、Drupal、Magento 和 Joomla
 
+使用 PHPantom 时，对 WordPress 和 Drupal：Composer 安装 `php-stubs/wordpress-stubs` 后，WordPress 核心的类型来自它，返回类型随参数而定；钩子名可以补全、在触发和监听它的位置之间跳转，并可重命名。Drupal 的服务、实体类型、钩子、路由、权限、配置名和插件 ID 在 PHP 和模块的 YAML 中可以补全和跳转，未声明的名字会被报告。
+
 使用 Phoxite 时，在 PHP 中为平台的名字提供补全、跳转和查找用法，例如 WordPress 的钩子、短代码、选项和区块名，Drupal 的服务、路由和权限，Magento 的事件、配置路径、ACL 资源和布局句柄，Joomla 的语言键、布局和表单字段。
 
-不使用 Phoxite 时，在 **附加存根** 中加入平台的 stub（例如 `wordpress`），在 **包含路径** 中加入平台代码目录。
+使用 Intelephense 时，在 **附加存根** 中加入平台的 stub（例如 `wordpress`），在 **包含路径** 中加入平台代码目录。
 
 ### CodeIgniter、Yii、CakePHP 和 Laminas
 
 使用 Phoxite 时，在 PHP 中为框架的名字（路由、视图或模板、配置键、翻译消息、服务和组件）提供补全、跳转和查找用法，并推断框架提供的服务、模型和视图变量的类型。
 
+使用 PHPantom 时，对 Yii 3：路由名、视图、别名、DI 定义、params 和翻译消息 ID 可以补全、跳转并被检查，均从应用配置中读取，无需启动应用。
+
+### Tempest
+
+使用 PHPantom 时：`.view.php` 模板和视图组件内的补全、悬停、跳转和问题检查，并推断渲染视图时传入的数据类型；组件标签和视图路径可以补全和跳转。
+
 ## 已知限制
 
-- 使用 Intelephense、PHPantom、Phpactor 或 DEVSENSE 时，Blade 视图和 Twig 模板只有语法高亮，没有针对模板的代码智能（Blade 视图被当作 PHP 读取）；使用 Phoxite 时则有。
+- 使用 Intelephense、Phpactor 或 DEVSENSE 时，Blade 视图和 Twig 模板只有语法高亮，没有针对模板的代码智能（Blade 视图被当作 PHP 读取）；使用 PHPantom 或 Phoxite 时则有。
 - PHPUnit 不支持使用覆盖率运行。
 - 调试需要 PHP 已安装 Xdebug 扩展，IDE 不负责安装。
+- **在目标中运行** 设为 Docker 或 Compose 目标时，语言服务器仍在本机运行并读取挂载的文件；Phpactor 仍需要本机的 `php`。

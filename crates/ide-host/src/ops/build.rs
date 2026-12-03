@@ -12,7 +12,9 @@ use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{PomCompletion, PomCompletionOption};
 use ide_build::maven::sources;
-use ide_build::maven::{PomGoto, PomManagedDeclaration, PomNavigationOptions};
+use ide_build::maven::{
+    PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
+};
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
 use ide_core::settings::Settings;
@@ -74,14 +76,7 @@ fn maven_modules(
 /// the Maven home and options from Settings › Maven.
 pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     let jdk = ide_sdk::apply::project_jdk(root, settings);
-    let mut model = ide_build::load_linked_with_jdk(
-        root,
-        cache,
-        ide_sdk::apply::maven_local_repository(root, settings),
-        &settings.languages.java.maven,
-        &settings.languages.java.gradle,
-        ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major),
-    );
+    let mut model = load_synced(root, cache, settings);
     if let Some(m) = &mut model.maven {
         let mvn = ide_sdk::apply::maven_command(root, settings);
         let options = ide_sdk::apply::maven_options(root, settings);
@@ -127,6 +122,49 @@ pub fn load(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
     model
 }
 
+/// The build model as [`sync_options`] syncs it: a load that differs in the JDK or the linked
+/// projects finds its own last sync out of date.
+fn load_synced(root: &Path, cache: &Path, settings: &Settings) -> BuildModel {
+    ide_build::load_linked_with_jdk(
+        root,
+        cache,
+        ide_sdk::apply::maven_local_repository(root, settings),
+        &settings.languages.java.maven,
+        &settings.languages.java.gradle,
+        maven_jdk_version(root, settings),
+    )
+}
+
+/// The JDK `<activation><jdk>` profiles are matched against.
+fn maven_jdk_version(root: &Path, settings: &Settings) -> Option<u32> {
+    ide_sdk::apply::maven_jdk(root, settings, None).map(|jdk| jdk.major)
+}
+
+fn sync_options(
+    root: &Path,
+    settings: &Settings,
+    current: &BuildModel,
+    offline: bool,
+    profiles: &[String],
+) -> SyncOptions {
+    let env = current
+        .maven
+        .as_ref()
+        .and_then(|m| m.projects.iter().find(|p| !p.env.is_empty()))
+        .map(|p| p.env.clone())
+        .unwrap_or_default();
+    SyncOptions {
+        offline,
+        profiles: profiles.to_vec(),
+        env,
+        jdk_version: maven_jdk_version(root, settings),
+        maven_command: ide_sdk::apply::maven_command(root, settings).map(|p| p.to_string_lossy().into_owned()),
+        maven_options: ide_sdk::apply::maven_options(root, settings),
+        maven_settings: settings.languages.java.maven.clone(),
+        gradle_command: None,
+    }
+}
+
 /// POM navigation follows the same profile choices as the last Maven sync and
 /// resolves JDK-activated profiles with the project's selected Maven runtime.
 fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigationOptions {
@@ -140,7 +178,7 @@ fn pom_navigation_options(project: &Project, settings: &Settings) -> PomNavigati
         local_repo: ide_sdk::apply::maven_local_repository(&project.root, settings)
             .or_else(ide_build::maven::default_local_repo),
         profiles,
-        jdk_version: ide_sdk::apply::maven_jdk(&project.root, settings, None).map(|jdk| jdk.major),
+        jdk_version: maven_jdk_version(&project.root, settings),
     }
 }
 
@@ -199,6 +237,57 @@ pub async fn build_model(host: &Host, window: &str) -> IdeResult<BuildModel> {
     let project = host.project(window)?;
     let config = host.config_dir.clone();
     blocking(move || workspace::load_project(&project, &config)).await
+}
+
+/// Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+/// the `<localRepository>` of the user settings file (the configured one, else
+/// `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+/// `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
+#[command(trust = always)]
+pub async fn maven_local_repository(
+    host: &Host,
+    window: &str,
+    home: Option<String>,
+    user_settings: Option<String>,
+) -> IdeResult<Option<String>> {
+    let root = host.project(window)?.root.clone();
+    let settings =
+        ide_core::settings::MavenSettings { user_settings: user_settings.unwrap_or_default(), ..Default::default() };
+    blocking(move || {
+        let user = user_settings_file(&root, &settings);
+        let global = home
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(maven_installation_root)
+            .map(|h| h.join("conf").join("settings.xml"));
+        let repository = user
+            .and_then(|settings| local_repository_of(&settings))
+            .or_else(|| global.and_then(|settings| local_repository_of(&settings)))
+            .or_else(default_local_repo);
+        Ok(repository.map(|p| ide_core::ipc_path::to_ipc(&p)))
+    })
+    .await
+}
+
+/// The Maven installation `home` names: a path to `bin`, `bin/mvn(.cmd|.bat)` or `mvn`
+/// itself is reduced to the installation root. Either separator is accepted, so a Windows
+/// path is reduced on any host.
+fn maven_installation_root(home: &str) -> PathBuf {
+    let mut root = home.trim().trim_end_matches(['/', '\\']);
+    fn last(s: &str) -> String {
+        s.rsplit(['/', '\\']).next().unwrap_or(s).to_ascii_lowercase()
+    }
+    fn parent(s: &str) -> &str {
+        s.rfind(['/', '\\']).map_or("", |i| &s[..i])
+    }
+    if matches!(last(root).as_str(), "bin" | "mvn" | "mvn.cmd" | "mvn.bat") {
+        root = parent(root);
+        if last(root) == "bin" {
+            root = parent(root);
+        }
+    }
+    PathBuf::from(root)
 }
 
 /// Settings › CMake and the toolbar switcher: every profile, saved ones then presets (with
@@ -524,21 +613,7 @@ pub async fn build_sync(
                     false
                 });
             }
-            let env = current
-                .maven
-                .as_ref()
-                .and_then(|m| m.projects.iter().find(|p| !p.env.is_empty()))
-                .map(|p| p.env.clone())
-                .unwrap_or_default();
-            let options = SyncOptions {
-                offline,
-                profiles: profiles.clone(),
-                env,
-                maven_command: ide_sdk::apply::maven_command(root, settings).map(|p| p.to_string_lossy().into_owned()),
-                maven_options: ide_sdk::apply::maven_options(root, settings),
-                maven_settings: settings.languages.java.maven.clone(),
-                gradle_command: None,
-            };
+            let options = sync_options(root, settings, &current, offline, &profiles);
             let progress = |p: SyncProgress| {
                 let _ = on_progress.send(p);
             };
@@ -808,14 +883,7 @@ pub(crate) fn analyzed_dependencies(
 ) -> IdeResult<crate::plugins::BuildGraph> {
     let mut graph = crate::plugins::BuildGraph::default();
     for scope in workspace::scopes(project, config)?.iter().filter(|s| root == project.root || s.root == root) {
-        let settings = &scope.settings;
-        let model = ide_build::load_linked(
-            &scope.root,
-            &scope.cache,
-            ide_sdk::apply::maven_local_repository(&scope.root, settings),
-            &settings.languages.java.maven,
-            &settings.languages.java.gradle,
-        );
+        let model = load_synced(&scope.root, &scope.cache, &scope.settings);
         graph.maven.extend(model.maven.into_iter().flat_map(|m| m.projects));
         for build in &model.gradle {
             let reports =
@@ -1502,6 +1570,45 @@ pub async fn build_compile_file(
     Ok(outcome)
 }
 
+/// Run dotnet format: `dotnet format` on a solution or project file (`verify`:
+/// `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
+#[command(trust = trusted)]
+pub async fn build_dotnet_format(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    verify: bool,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let (root, sink) = (project.root.clone(), project.sink.clone());
+    let file = ide_core::project_roots::resolve(&root, &file);
+    let token = host.begin_project_request(window, request);
+    let result = blocking(move || {
+        for path in clear {
+            sink.emit(IdeEvent::Diagnostics {
+                path: path.into(),
+                source: compile::DIAGNOSTICS_SOURCE.into(),
+                items: Vec::new(),
+            });
+        }
+        let plan = compile::dotnet_format_plan(&file, verify)?;
+        let result = compile::run(&root, &plan, &token, &|e| {
+            let _ = on_event.send(e);
+        })?;
+        for (path, items) in compile::diagnostics(&result.messages) {
+            sink.emit(IdeEvent::Diagnostics { path: path.into(), source: compile::DIAGNOSTICS_SOURCE.into(), items });
+        }
+        Ok::<_, IdeError>(result)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 #[cfg(test)]
 mod build_tool_settings_tests {
     use super::*;
@@ -1701,6 +1808,58 @@ mod build_tool_settings_tests {
         }
     }
 
+    /// Each root (a project, or a member of a workspace) with its own JDK and a linked reactor.
+    #[cfg(unix)]
+    #[test]
+    fn a_maven_sync_is_current_for_the_jdk_of_its_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(tmp.path()).unwrap();
+        let mvn = base.join("maven/bin/mvn");
+        std::fs::create_dir_all(mvn.parent().unwrap()).unwrap();
+        std::fs::write(&mvn, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&mvn, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for (name, version) in [("jdk8", "1.8"), ("jdk17", "17"), ("jdk21", "21")] {
+            let home = base.join(name);
+            std::fs::create_dir_all(home.join("bin")).unwrap();
+            std::fs::write(home.join("bin/java"), "").unwrap();
+            std::fs::write(home.join("release"), format!("JAVA_VERSION=\"{version}\"\n")).unwrap();
+        }
+        let reactor = |dir: &Path, jdk: &str| {
+            std::fs::create_dir_all(dir.join("extra")).unwrap();
+            let pom = format!(
+                "<project><groupId>g</groupId><artifactId>a</artifactId><version>1</version><packaging>pom</packaging>\
+                 <profiles><profile><id>p</id><activation><jdk>{jdk}</jdk></activation>\
+                 <modules><module>extra</module></modules></profile></profiles></project>"
+            );
+            std::fs::write(dir.join("pom.xml"), pom).unwrap();
+            let module = "<project><groupId>g</groupId><artifactId>extra</artifactId><version>1</version></project>";
+            std::fs::write(dir.join("extra/pom.xml"), module).unwrap();
+        };
+        let scope = |name: &str, jdk: &str| {
+            let mut settings = Settings::default();
+            settings.languages.java.jdk = base.join(jdk).to_string_lossy().into_owned();
+            settings.languages.java.maven.home = base.join("maven").to_string_lossy().into_owned();
+            settings.languages.java.maven.linked_projects = vec!["linked/pom.xml".into()];
+            (base.join(name), base.join(name).join("cache"), settings)
+        };
+        let maven = |(root, cache, settings): &(PathBuf, PathBuf, Settings)| {
+            load(root, cache, settings).maven.map(|m| (m.projects.len(), m.stale)).unwrap()
+        };
+        let scopes = [scope("first", "jdk8"), scope("second", "jdk17"), scope("third", "jdk21")];
+        for scope in &scopes {
+            let (root, cache, settings) = scope;
+            reactor(root, "[11,)");
+            reactor(&root.join("linked"), "[21,)");
+            let current = load(root, cache, settings);
+            let options = sync_options(root, settings, &current, false, &[]);
+            ide_build::sync_maven(root, cache, &options, &ide_core::CancellationToken::new(), &|_| {}).unwrap();
+        }
+        assert_eq!(scopes.each_ref().map(maven), [(2, false), (3, false), (4, false)]);
+        assert_eq!(maven(&scope("second", "jdk8")), (2, true));
+        assert_eq!(maven(&scope("second", "jdk21")), (4, true));
+    }
+
     #[test]
     fn model_for_sync_tasks_and_compile_uses_gradle_settings() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1892,6 +2051,7 @@ mod maven_completion_tests {
 ide_command::domain!(
     build:
     build_compile_file,
+    build_dotnet_format,
     build_model,
     build_run,
     build_sync,
@@ -1906,10 +2066,28 @@ ide_command::domain!(
     maven_dependency_declaration,
     maven_exclude_dependency,
     maven_goto_declaration,
+    maven_local_repository,
     maven_managed_declarations,
     toolchain_check,
     toolchains_detect,
 );
+
+#[cfg(test)]
+mod maven_installation_root_tests {
+    use super::maven_installation_root;
+
+    #[test]
+    fn reduces_bin_and_mvn_paths_to_the_installation_root() {
+        assert_eq!(maven_installation_root("/opt/maven-3.9"), std::path::PathBuf::from("/opt/maven-3.9"));
+        assert_eq!(maven_installation_root("/opt/maven-3.9/bin"), std::path::PathBuf::from("/opt/maven-3.9"));
+        assert_eq!(maven_installation_root("/opt/maven-3.9/bin/mvn"), std::path::PathBuf::from("/opt/maven-3.9"));
+        assert_eq!(
+            maven_installation_root("C:\\tools\\maven\\bin\\mvn.cmd"),
+            std::path::PathBuf::from("C:\\tools\\maven")
+        );
+        assert_eq!(maven_installation_root("  /opt/maven-3.9/  "), std::path::PathBuf::from("/opt/maven-3.9"));
+    }
+}
 
 #[cfg(test)]
 mod cmake_reset_tests {

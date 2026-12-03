@@ -162,6 +162,9 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
+    /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
     #[serde(deserialize_with = "or_default")]
@@ -211,6 +214,7 @@ impl Default for AgentSettings {
             confirm_terminate_on_close: true,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
+            mcp_registry_url: String::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
@@ -253,6 +257,14 @@ pub struct AgentMcpServer {
     /// empty means enabled for all agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 impl Default for AgentMcpServer {
@@ -266,6 +278,8 @@ impl Default for AgentMcpServer {
             url: None,
             headers: BTreeMap::new(),
             agents: Vec::new(),
+            registry_name: None,
+            registry_url: None,
         }
     }
 }
@@ -1347,6 +1361,7 @@ pub struct FileIconThemeOptions {
     pub hollow_folders: bool,
     pub hide_ui_icons: bool,
     pub hide_psi_icons: bool,
+    pub file_icons_for_code: bool,
     pub monochrome: Option<String>,
     pub saturation: Option<u8>,
     pub opacity: Option<u8>,
@@ -2594,12 +2609,12 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"fileIconTheme":"p/t"}}"#).unwrap();
         assert!(old.appearance.file_icon_theme_options.is_empty());
         let json = serde_json::json!({"appearance":{"fileIconThemeOptions":{"p/t":{
-            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,
+            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,"fileIconsForCode":true,
             "monochrome":"#546e7a","saturation":5,"opacity":80,"iconSize":20,"rowHeight":30,"accent":"#009688"}}}});
         let settings: Settings = serde_json::from_value(json.clone()).unwrap();
         let options = &settings.appearance.file_icon_theme_options["p/t"];
         assert!(options.hide_files && options.hollow_folders && !options.hide_folders);
-        assert!(options.hide_ui_icons && !options.hide_psi_icons);
+        assert!(options.hide_ui_icons && !options.hide_psi_icons && options.file_icons_for_code);
         assert!(options.groups["tests"]);
         assert_eq!(options.choices["arrows"], "plusminus");
         assert_eq!(
@@ -2615,6 +2630,7 @@ mod tests {
         assert_eq!(plain["hideFiles"], false);
         assert_eq!(plain["hideUiIcons"], false);
         assert_eq!(plain["hidePsiIcons"], false);
+        assert_eq!(plain["fileIconsForCode"], false);
         assert_eq!(plain["monochrome"], serde_json::Value::Null);
         assert_eq!(plain["groups"], serde_json::json!({}));
     }

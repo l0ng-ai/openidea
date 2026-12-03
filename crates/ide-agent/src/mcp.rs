@@ -70,6 +70,8 @@ fn to_mcp_server(scope: McpScope, name: &str, cfg: &AgentMcpServer) -> McpServer
         unapproved: false,
         plugin_id: None,
         plugin_name: None,
+        registry_name: cfg.registry_name.clone(),
+        registry_url: cfg.registry_url.clone(),
     }
 }
 
@@ -254,6 +256,28 @@ pub fn apply_save(
     if input.scope == McpScope::Workspace && !has_workspace {
         return Err("Open a project to configure workspace MCP servers".into());
     }
+    let existing_meta = input.id.as_deref().and_then(parse_server_id).and_then(|(prev_scope, prev_name)| {
+        let map = match prev_scope {
+            McpScope::User => &*user,
+            McpScope::Workspace => &*workspace,
+        };
+        map.get(prev_name).map(|prev| (prev.registry_name.clone(), prev.registry_url.clone()))
+    });
+    let registry_name = input
+        .registry_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing_meta.as_ref().and_then(|(rn, _)| rn.clone()));
+    let registry_url = input
+        .registry_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing_meta.and_then(|(_, ru)| ru));
+
     let cfg = match input.transport {
         McpTransport::Stdio => {
             let cmd = input.command.as_deref().map(str::trim).unwrap_or_default();
@@ -277,6 +301,8 @@ pub fn apply_save(
                 url: None,
                 headers: BTreeMap::new(),
                 agents: normalize_agents_list(input.agents),
+                registry_name,
+                registry_url,
             }
         }
         McpTransport::Http | McpTransport::Sse => {
@@ -301,6 +327,8 @@ pub fn apply_save(
                 url: Some(url.to_owned()),
                 headers,
                 agents: normalize_agents_list(input.agents),
+                registry_name,
+                registry_url,
             }
         }
     };
@@ -1018,6 +1046,8 @@ fn parse_one_server_def(obj: &serde_json::Map<String, Value>) -> Option<AgentMcp
         url,
         headers: parse_key_values_map(obj.get("headers")),
         agents,
+        registry_name: None,
+        registry_url: None,
     })
 }
 
@@ -1272,6 +1302,8 @@ mod tests {
             unapproved: false,
             plugin_id: None,
             plugin_name: None,
+            registry_name: None,
+            registry_url: None,
         }
     }
 
@@ -1327,6 +1359,8 @@ mod tests {
                 url: None,
                 headers: Vec::new(),
                 agents: Vec::new(),
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();
@@ -1347,6 +1381,8 @@ mod tests {
                 url: None,
                 headers: Vec::new(),
                 agents: Vec::new(),
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();
@@ -1367,6 +1403,8 @@ mod tests {
                 url: Some("https://example.com/mcp".into()),
                 headers: vec![McpKeyValue { name: "Authorization".into(), value: "Bearer secret".into() }],
                 agents: vec!["claude".into()],
+                registry_name: None,
+                registry_url: None,
             },
         )
         .unwrap();

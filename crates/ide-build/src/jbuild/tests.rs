@@ -416,6 +416,104 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     assert!(f.out("t.app/test-classes/a/AggTest.class").is_file());
 }
 
+/// #7743: a dependency's own dependencies come before its next sibling on the classpath, as in
+/// `mvn compile`, so of two artifacts with the same classes (`dom4j:dom4j` 1.x and
+/// `org.dom4j:dom4j` 2.x) javac sees the one Maven does.
+#[test]
+fn maven_classpath_lists_dependencies_in_maven_order() {
+    let module = |name: &str, deps: &[&str]| {
+        let deps: String = deps
+            .iter()
+            .map(|d| {
+                format!("<dependency><groupId>t</groupId><artifactId>{d}</artifactId><version>1</version></dependency>")
+            })
+            .collect();
+        format!(
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>root</artifactId>\
+             <version>1</version></parent><artifactId>{name}</artifactId><dependencies>{deps}</dependencies></project>"
+        )
+    };
+    let root = ROOT_POM.replace(
+        "<module>lib</module>",
+        "<module>newdom</module><module>olddom</module><module>x</module><module>lib</module>",
+    );
+    let (newdom, olddom, x, lib) =
+        (module("newdom", &[]), module("olddom", &[]), module("x", &["newdom"]), module("lib", &["x", "olddom"]));
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &root),
+        ("newdom/pom.xml", &newdom),
+        ("olddom/pom.xml", &olddom),
+        ("x/pom.xml", &x),
+        ("lib/pom.xml", &lib),
+        ("newdom/src/main/java/d/Element.java", "package d;\npublic class Element { public void fresh() {} }\n"),
+        ("olddom/src/main/java/d/Element.java", "package d;\npublic class Element {}\n"),
+        ("app/src/main/java/a/A.java", "package a;\nclass A { void f() { new d.Element().fresh(); } }\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let position = |name: &str| built.class_paths.iter().position(|p| *p == f.out(&format!("t.{name}/classes")));
+    assert!(position("newdom") < position("olddom"), "{:?}", built.class_paths);
+}
+
+#[test]
+fn maps_resources_to_the_output_paths_the_build_tool_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "src/main/resources/app.properties", "a=1");
+    write(&root, "src/main/resources/notes.txt", "n");
+    write(&root, "src/main/resources/deep/app.properties", "b=2");
+    let resources = root.join("src/main/resources");
+    let output = root.join("out/classes");
+    let set = SourceSet {
+        output: output.clone(),
+        resources: vec![
+            ResourceRoot { directory: resources.clone(), ..Default::default() },
+            // A `<targetPath>` and an `<includes>` pattern, as a POM can configure them.
+            ResourceRoot {
+                directory: resources,
+                target_path: Some("META-INF".into()),
+                includes: vec!["*.properties".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        resource_outputs(&set, &CancellationToken::new()).unwrap(),
+        BTreeSet::from([
+            output.join("app.properties"),
+            output.join("notes.txt"),
+            output.join("deep/app.properties"),
+            output.join("META-INF/app.properties"),
+        ])
+    );
+}
+
+#[test]
+fn deletes_the_output_of_a_resource_removed_from_the_sources() {
+    let Some(f) = Fixture::new(&[
+        ("app/src/main/java/a/A.java", "package a;\npublic class A {}\n"),
+        ("app/src/main/resources/app.properties", "version=${project.version}\n"),
+        ("app/src/main/resources/META-INF/spring.factories", "a.A\n"),
+    ]) else {
+        return;
+    };
+    assert_eq!(f.launch(false).failure, None);
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/META-INF/spring.factories")).unwrap(), "a.A\n");
+    assert!(f.steps_of_launch().is_empty());
+
+    // A deleted resource leaves no copy behind: the launch would read a file the sources no longer have.
+    fs::remove_file(f.root.join("app/src/main/resources/META-INF/spring.factories")).unwrap();
+    let steps = f.steps_of_launch();
+    assert!(steps.iter().any(|s| s.contains("resources:resources")), "{steps:?}");
+    assert!(!f.out("t.app/classes/META-INF/spring.factories").exists(), "the removed resource stays on the classpath");
+    // The resource that is still there keeps its copy, and a launch with nothing changed runs nothing.
+    assert_eq!(fs::read_to_string(f.out("t.app/classes/app.properties")).unwrap(), "version=1\n");
+    assert!(f.steps_of_launch().is_empty());
+}
+
 #[test]
 fn recompiles_the_classes_an_api_change_reaches() {
     let Some(f) = Fixture::new(&[
@@ -592,7 +690,7 @@ fn javac_options_follow_the_compiler_configuration() {
         "-processorpath /p.jar",
         "-processor a.P",
         "-proc:none",
-        "-g:lines,vars",
+        "-g",
         "-parameters",
         "-nowarn",
         "-encoding UTF-8",
@@ -605,6 +703,28 @@ fn javac_options_follow_the_compiler_configuration() {
     // JDK 8 has no --release: source and target instead.
     let old = javac_options(&set, &[], Path::new("/gen"), Some(8)).join(" ");
     assert!(old.contains("-source 1.8") && !old.contains("--release"), "{old}");
+}
+
+#[test]
+fn javac_options_always_keep_debug_info() {
+    // `<debug>false</debug>` makes Maven pass `-g:none`; the IDE's build still emits the line
+    // numbers and variables the debugger needs (#7786).
+    let set = SourceSet {
+        output: PathBuf::from("/o"),
+        compiler: Some(CompilerConfig {
+            debug: Some(false),
+            debuglevel: Some("source".into()),
+            compiler_args: vec!["-g:none".into(), "-Xlint:all".into()],
+            compiler_argument: Some("-g:source -Xlint:none".into()),
+            compiler_arguments: [("g:none".to_owned(), None)].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let args = javac_options(&set, &[], Path::new("/gen"), Some(21));
+    let debug: Vec<_> = args.iter().filter(|a| a.starts_with("-g")).collect();
+    assert_eq!(debug, ["-g"], "{args:?}");
+    assert!(args.iter().any(|a| a == "-Xlint:all") && args.iter().any(|a| a == "-Xlint:none"), "{args:?}");
 }
 
 #[test]
