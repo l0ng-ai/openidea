@@ -416,6 +416,47 @@ fn builds_maven_modules_with_javac_and_only_what_changed() {
     assert!(f.out("t.app/test-classes/a/AggTest.class").is_file());
 }
 
+/// #7743: a dependency's own dependencies come before its next sibling on the classpath, as in
+/// `mvn compile`, so of two artifacts with the same classes (`dom4j:dom4j` 1.x and
+/// `org.dom4j:dom4j` 2.x) javac sees the one Maven does.
+#[test]
+fn maven_classpath_lists_dependencies_in_maven_order() {
+    let module = |name: &str, deps: &[&str]| {
+        let deps: String = deps
+            .iter()
+            .map(|d| {
+                format!("<dependency><groupId>t</groupId><artifactId>{d}</artifactId><version>1</version></dependency>")
+            })
+            .collect();
+        format!(
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>root</artifactId>\
+             <version>1</version></parent><artifactId>{name}</artifactId><dependencies>{deps}</dependencies></project>"
+        )
+    };
+    let root = ROOT_POM.replace(
+        "<module>lib</module>",
+        "<module>newdom</module><module>olddom</module><module>x</module><module>lib</module>",
+    );
+    let (newdom, olddom, x, lib) =
+        (module("newdom", &[]), module("olddom", &[]), module("x", &["newdom"]), module("lib", &["x", "olddom"]));
+    let Some(f) = Fixture::new(&[
+        ("pom.xml", &root),
+        ("newdom/pom.xml", &newdom),
+        ("olddom/pom.xml", &olddom),
+        ("x/pom.xml", &x),
+        ("lib/pom.xml", &lib),
+        ("newdom/src/main/java/d/Element.java", "package d;\npublic class Element { public void fresh() {} }\n"),
+        ("olddom/src/main/java/d/Element.java", "package d;\npublic class Element {}\n"),
+        ("app/src/main/java/a/A.java", "package a;\nclass A { void f() { new d.Element().fresh(); } }\n"),
+    ]) else {
+        return;
+    };
+    let built = f.launch(false);
+    assert_eq!(built.failure, None, "{:?}", built.messages);
+    let position = |name: &str| built.class_paths.iter().position(|p| *p == f.out(&format!("t.{name}/classes")));
+    assert!(position("newdom") < position("olddom"), "{:?}", built.class_paths);
+}
+
 #[test]
 fn maps_resources_to_the_output_paths_the_build_tool_writes() {
     let tmp = tempfile::tempdir().unwrap();
