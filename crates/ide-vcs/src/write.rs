@@ -1,6 +1,7 @@
 //! Operations delegated to the git CLI (all writes, plus blame and textual diffs).
 
 use crate::TextEncoding;
+use crate::case_rename;
 use crate::cli::{self, run};
 use crate::push_report;
 use crate::repo::{gx, resolve};
@@ -356,7 +357,7 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
 }
 
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
-    let rel = r.rel_paths(paths)?;
+    let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {
         run_paths(r, &["restore", "--staged"], &rel)
     } else {
@@ -472,6 +473,13 @@ pub(crate) fn discard(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
             } else {
                 untracked.push(p);
             }
+        }
+    }
+    // Git leaves a file that has its content alone, so its old name would not come back.
+    for rename in case_rename::unstaged(r, paths)? {
+        let file = r.abs_path(&rename.new);
+        if tracked.contains(&rename.old) && (file.is_file() || file.is_symlink()) {
+            rename.remove_file(r)?;
         }
     }
     run_paths(r, &["restore", "--worktree"], &tracked)?;
@@ -634,7 +642,7 @@ pub(crate) fn fill_commit_index(
         let paths: Vec<PathBuf> = paths.iter().map(|p| p.0.clone()).collect();
         r.rel_paths(&paths)
     };
-    let exclude = rel_paths(&options.exclude)?;
+    let exclude = case_rename::with_both_names(r, rel_paths(&options.exclude)?)?;
     if !exclude.is_empty() {
         let args: &[&str] = if r.has_head()? {
             &["--literal-pathspecs", "reset", "-q", "HEAD", "--"]

@@ -2,6 +2,7 @@
 //! and applying them (falling back to a 3-way merge that leaves conflicts for the
 //! merge UI), as Create Patch / Apply Patch / Shelve do in IDEA.
 
+use crate::case_rename::{self, CaseRename};
 use crate::cli::{self, TempIndex, run, run_env};
 use crate::repo::gx;
 use crate::{ApplyOutcome, ChangeKind, ChangedFile, PatchFile, Repo, Repos, StagingPatchEntry, StagingPatchSide};
@@ -57,7 +58,13 @@ pub(crate) fn working_patch_with_prefix(
     } else {
         run_env(r.root(), &["read-tree", "--empty"], None, &env)?;
     }
-    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], rel_paths, None, &env)?;
+    // `git add` updates the entry of the old name when only the case of a name differs.
+    let renames = case_rename::staged(r, rel_paths)?;
+    case_rename::rename_in_index(r, &renames, &env)?;
+    let mut paths: Vec<_> =
+        rel_paths.iter().filter(|rel| !renames.iter().any(|rename| rename.old == **rel)).cloned().collect();
+    paths.extend(renames.into_iter().map(|rename| rename.new));
+    cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], &paths, None, &env)?;
     let mut diff = vec!["diff", "--cached", "--binary", "--full-index"];
     diff.push(if detect_renames { "-M" } else { "--no-renames" });
     diff.extend(DIFF_FORMAT);
@@ -383,6 +390,12 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         // An error we could not attribute to a file: nothing applies cleanly.
         if files.iter().all(|f| f.applies) {
             files.iter_mut().for_each(|f| f.applies = false);
+        } else {
+            // The new name of such a rename is taken by the file it renames.
+            for rename in case_rename::among(r, files.iter().map(|file| (file.path.as_str(), file.kind)))? {
+                let applies = files.iter().any(|f| f.path == rename.old && f.applies);
+                files.iter_mut().filter(|f| f.path == rename.new).for_each(|f| f.applies = applies);
+            }
         }
     }
     for file in &mut files {
@@ -590,6 +603,12 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
                 .ok_or_else(|| IdeError::invalid("The patch contains a path outside its repository"))
         })
         .collect::<IdeResult<Vec<_>>>()?;
+    let renames = case_rename::among(r, files.iter().map(|file| (file.path.as_str(), file.kind)))?;
+    if !renames.is_empty()
+        && let Some(outcome) = apply_case_renames(r, &patch, renames, prefix, identify_conflicts)?
+    {
+        return Ok(outcome);
+    }
     let strip = strip_option(prefix);
     let mut args = APPLY.to_vec();
     args.extend(strip.as_deref());
@@ -625,6 +644,50 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
         cli::run_paths(r.root(), &["--literal-pathspecs", "reset", "-q", "--"], &clean)?;
     }
     Ok(ApplyOutcome { applied: clean, conflicts })
+}
+
+/// Git does not add a file under a name the disk still has for the one being deleted, so the
+/// deletions go first, and come back if the rest fails. The index takes the new names, which a
+/// worktree that ignores case cannot show. `None` when the old files do not have their old content.
+fn apply_case_renames(
+    r: &Repo,
+    patch: &str,
+    mut renames: Vec<CaseRename>,
+    prefix: &str,
+    identify_conflicts: bool,
+) -> IdeResult<Option<ApplyOutcome>> {
+    let mut deletions = String::new();
+    let mut rest = String::new();
+    for (section, file) in sections(patch) {
+        let renamed = renames.iter().any(|rename| rename.old == file.path);
+        if renamed { &mut deletions } else { &mut rest }.push_str(section);
+    }
+    // Several commits can rename a file there and back; such a patch is Git's to apply in order.
+    if rest.is_empty() {
+        return Ok(None);
+    }
+    let strip = strip_option(prefix);
+    let mut args = APPLY.to_vec();
+    args.extend(strip.as_deref());
+    let deletions = deletions.as_bytes();
+    let check = cli::run_raw(r.root(), &[args.as_slice(), &["--check", "-"]].concat(), Some(deletions))?;
+    if check.code != Some(0) {
+        return Ok(None);
+    }
+    run(r.root(), &[args.as_slice(), &["-"]].concat(), Some(deletions))?;
+    let mut outcome = match apply_patch(r, &rest, prefix, identify_conflicts) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            run(r.root(), &[args.as_slice(), &["-R", "-"]].concat(), Some(deletions))?;
+            return Err(error);
+        }
+    };
+    for name in renames.iter_mut().flat_map(|rename| [&mut rename.old, &mut rename.new]) {
+        *name = name.strip_prefix(prefix).unwrap_or(name).to_owned();
+    }
+    case_rename::rename_in_index(r, &renames, &[])?;
+    outcome.applied.extend(renames.into_iter().map(|rename| rename.old));
+    Ok(Some(outcome))
 }
 
 fn unmerged(r: &Repo) -> IdeResult<Vec<String>> {

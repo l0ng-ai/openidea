@@ -1034,6 +1034,7 @@ mod backend;
 mod bek;
 mod blame;
 mod block_history;
+mod case_rename;
 pub mod changelists;
 mod cherry_pick_plan;
 mod cli;
