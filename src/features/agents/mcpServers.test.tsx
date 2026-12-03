@@ -687,6 +687,17 @@ describe("McpServersPage", () => {
       fireEvent.click(within(markitdownRow).getByRole("button", { name: "Install…" }));
       const dialog = await screen.findByRole("dialog", { name: "Install MCP Server — MarkItDown" });
       expect(within(dialog).getByText(/`uvx` was not found on PATH/)).toBeInTheDocument();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+      // The install method rows in the expanded card confirm a missing runtime the same way.
+      fireEvent.click(within(markitdownRow).getByRole("button", { name: /MarkItDown/ }));
+      expect(within(markitdownRow).getByText("PyPI (uvx)")).toBeInTheDocument();
+      const installButtons = within(markitdownRow).getAllByRole("button", { name: "Install…" });
+      expect(installButtons).toHaveLength(2);
+      fireEvent.click(installButtons[1]!);
+      expect(await screen.findByRole("dialog", { name: "Install MCP Server — MarkItDown" })).toBeInTheDocument();
+      expect(backend.saved).toHaveLength(0);
     } finally {
       vi.unstubAllGlobals();
     }

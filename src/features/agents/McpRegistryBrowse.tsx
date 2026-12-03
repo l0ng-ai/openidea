@@ -512,14 +512,20 @@ export function McpRegistryBrowse({
                                 size="small"
                                 disabled={isBusy}
                                 onClick={() => {
-                                  if (opt.inputs.every((f) => !f.required)) {
+                                  if (opt.runtimeAvailable && opt.inputs.every((f) => !f.required)) {
                                     void runDirectInstall(entry, opt);
                                   } else {
                                     setConfiguring({ entry, optionId: opt.id });
                                   }
                                 }}
                               >
-                                {opt.inputs.some((f) => f.required) ? <T>Configure &amp; Install…</T> : <T>Install</T>}
+                                {opt.inputs.some((f) => f.required) ? (
+                                  <T>Configure &amp; Install…</T>
+                                ) : opt.runtimeAvailable ? (
+                                  <T>Install</T>
+                                ) : (
+                                  <T>Install…</T>
+                                )}
                               </Button>
                             )}
                           </div>

@@ -389,11 +389,11 @@
   display: none;
 }
 
-:global(:root[data-theme="dark"]) .registryIconLight {
+:global(:root[data-theme^="dark"]) .registryIconLight {
   display: none;
 }
 
-:global(:root[data-theme="dark"]) .registryIconDark {
+:global(:root[data-theme^="dark"]) .registryIconDark {
   display: block;
 }
 
