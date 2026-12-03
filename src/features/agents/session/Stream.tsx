@@ -621,7 +621,10 @@ export function Stream({
     // before it paints. Following the end, the end stays in view.
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(() => (position.current.stick ? followEnd() : holdShownRow()));
+    const resize = new ResizeObserver(() => {
+      holdShownRow();
+      if (position.current.stick) followEnd();
+    });
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
     };
