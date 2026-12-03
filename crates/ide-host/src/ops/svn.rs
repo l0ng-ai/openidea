@@ -375,20 +375,34 @@ pub async fn svn_version(host: &Host, window: &str, executable: String) -> IdeRe
     .await
 }
 
-/// Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
-/// window's project settings when it has a project, the global ones otherwise. svn's progress
-/// lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
-#[command(trust = always)]
-pub async fn svn_checkout(
-    host: &Host,
-    window: &str,
-    request: ide_core::RequestId,
-    url: String,
-    dest: PathBuf,
-    on_output: crate::ops::Channel<String>,
-) -> IdeResult<()> {
+/// One entry returned by `svn_list_url` for the Repository Browser.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnRemoteEntry {
+    pub name: String,
+    pub kind: String,
+    pub size: Option<f64>,
+    pub revision: Option<u32>,
+    pub author: String,
+    pub time_ms: f64,
+}
+
+impl From<ide_svn::RemoteEntry> for SvnRemoteEntry {
+    fn from(entry: ide_svn::RemoteEntry) -> Self {
+        Self {
+            name: entry.name,
+            kind: entry.kind,
+            size: entry.size.map(|n| n as f64),
+            revision: entry.revision.and_then(|r| u32::try_from(r).ok()),
+            author: entry.author,
+            time_ms: entry.time_ms,
+        }
+    }
+}
+
+fn svn_context_for_window(host: &Host, window: &str) -> Arc<ide_svn::SvnContext> {
     let project = host.project(window).ok();
-    let ctx = match project.as_ref().and_then(|p| p.svn.clone()) {
+    match project.as_ref().and_then(|p| p.svn.clone()) {
         Some(ctx) => {
             if let Some(p) = &project {
                 p.apply_svn_settings();
@@ -401,13 +415,196 @@ pub async fn svn_checkout(
             ctx.set_settings(crate::svn::settings(&host.global_settings.read_effective(|s| s.vcs.svn.clone())));
             ctx
         }
-    };
+    }
+}
+
+/// Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
+/// window's project settings when it has a project, the global ones otherwise. svn's progress
+/// lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
+#[command(trust = always)]
+#[allow(clippy::too_many_arguments)]
+pub async fn svn_checkout(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    dest: PathBuf,
+    on_output: crate::ops::Channel<String>,
+    revision: Option<String>,
+    depth: Option<SvnDepth>,
+    ignore_externals: Option<bool>,
+) -> IdeResult<()> {
+    let ctx = svn_context_for_window(host, window);
     let cancel = host.begin_request(request);
     let result = blocking(move || {
         let report = |line: String| {
             let _ = on_output.send(line);
         };
-        WorkingCopy::checkout_reporting(&url, None, &dest, ide_svn::Depth::Infinity, ctx, &cancel, &report).map(|_| ())
+        WorkingCopy::checkout_with_options(
+            &url,
+            revision.as_deref(),
+            &dest,
+            depth.map(Into::into).unwrap_or_default(),
+            ignore_externals.unwrap_or(false),
+            ctx,
+            &cancel,
+            &report,
+        )
+        .map(|_| ())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Lists direct child entries of a remote repository URL (`svn list --xml`).
+#[command(trust = outside_restricted)]
+pub async fn svn_list_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+) -> IdeResult<Vec<SvnRemoteEntry>> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::list_url(&url, revision.as_deref(), ctx, &cancel).map(|v| v.into_iter().map(Into::into).collect())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Fetches recent commits for a remote Subversion URL (`svn log --xml`).
+#[command(trust = outside_restricted)]
+pub async fn svn_remote_log(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+    limit: Option<u32>,
+) -> IdeResult<Vec<ide_vcs::Commit>> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let count = limit.unwrap_or(100) as usize;
+    let result = blocking(move || ide_svn::remote_log(&url, revision.as_deref(), count, ctx, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// Reads the text contents of a remote file URL (`svn cat`, max 4 MiB).
+#[command(trust = outside_restricted)]
+pub async fn svn_cat_url(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    revision: Option<String>,
+) -> IdeResult<String> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || ide_svn::cat_url(&url, revision.as_deref(), ctx, &cancel)).await;
+    host.end_request(request);
+    result
+}
+
+/// Exports an unversioned tree from a repository URL or working copy path into `dest`.
+#[command(trust = outside_restricted)]
+#[allow(clippy::too_many_arguments)]
+pub async fn svn_export(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    source: String,
+    dest: PathBuf,
+    revision: Option<String>,
+    depth: Option<SvnDepth>,
+    ignore_externals: Option<bool>,
+    overwrite: Option<bool>,
+    on_output: crate::ops::Channel<String>,
+) -> IdeResult<()> {
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let report = |line: String| {
+            let _ = on_output.send(line);
+        };
+        ide_svn::export_url(
+            &source,
+            &dest,
+            revision.as_deref(),
+            depth.map(Into::into).unwrap_or_default(),
+            ignore_externals.unwrap_or(false),
+            overwrite.unwrap_or(false),
+            ctx,
+            &cancel,
+            &report,
+        )
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Creates a directory at a remote repository URL (`svn mkdir --parents`).
+#[command(trust = trusted)]
+pub async fn svn_remote_mkdir(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_mkdir(&url, &message, ctx, &cancel).map(|r| r.and_then(|n| u32::try_from(n).ok()))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Copies a remote repository URL to another URL (`svn copy --parents`).
+#[command(trust = trusted)]
+pub async fn svn_remote_copy(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    source_url: String,
+    dest_url: String,
+    revision: Option<String>,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_copy(&source_url, &dest_url, revision.as_deref(), &message, ctx, &cancel)
+            .map(|r| r.and_then(|n| u32::try_from(n).ok()))
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Deletes a remote repository URL (`svn delete`).
+#[command(trust = trusted)]
+pub async fn svn_remote_delete(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    url: String,
+    message: String,
+) -> IdeResult<Option<u32>> {
+    host.require_trust(window)?;
+    let ctx = svn_context_for_window(host, window);
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        ide_svn::remote_delete(&url, &message, ctx, &cancel).map(|r| r.and_then(|n| u32::try_from(n).ok()))
     })
     .await;
     host.end_request(request);
@@ -668,10 +865,13 @@ pub async fn svn_item_url(host: &Host, window: &str, path: PathBuf) -> IdeResult
 ide_command::domain!(
     svn:
     svn_accept_incoming_delete,
+    svn_cat_url,
     svn_checkout,
     svn_cleanup,
     svn_cleanup_options,
     svn_eligible_revisions,
+    svn_export,
+    svn_list_url,
     svn_ignore_pattern,
     svn_item_url,
     svn_lock,
@@ -680,6 +880,10 @@ ide_command::domain!(
     svn_properties,
     svn_properties_diff,
     svn_relocate,
+    svn_remote_copy,
+    svn_remote_delete,
+    svn_remote_log,
+    svn_remote_mkdir,
     svn_repository_file_at,
     svn_repository_info,
     svn_revert_revision,

@@ -1805,6 +1805,9 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       ? [
           action("svn.merge", "Merge From…"),
           action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),

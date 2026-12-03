@@ -764,6 +764,9 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 vec![
                     act("svn.merge", "Merge From…"),
                     act("svn.updateOptions", "Update Directory…"),
+                    act("svn.browseRepository", "Browse Repository…"),
+                    act("svn.export", "Export…"),
+                    SEP,
                     act("svn.cleanup", "Cleanup"),
                     act("svn.lock", "Lock…"),
                     act("svn.unlock", "Unlock"),
