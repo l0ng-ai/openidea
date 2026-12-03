@@ -252,3 +252,31 @@ describe("compact window header", () => {
     expect(document.querySelector("header[data-titlebar='compact']")!.textContent).toBe("notes.txt");
   });
 });
+
+describe("main toolbar action buttons", () => {
+  it("prevents mousedown focus loss so editor-focused actions stay enabled", () => {
+    const savedProject = useProject.getState();
+    const run = vi.fn();
+    disposers.push(
+      registerActions([{ id: "code.foldAll", title: "Collapse All", category: "Folding", icon: "collapse-all", run }]),
+    );
+    useProject.setState({
+      settings: {
+        appearance: {
+          mainToolbar: { left: [], center: ["action:code.foldAll"], right: [], hidden: [] },
+        },
+      } as Settings,
+    });
+    try {
+      render(<TitleBar />);
+      const button = screen.getByRole("button", { name: "Collapse All" });
+      const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      button.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+      fireEvent.click(button);
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      useProject.setState(savedProject);
+    }
+  });
+});
