@@ -939,6 +939,8 @@ export const commands = {
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
+	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
+	fsSameFile: (a: string, b: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_same_file", { a, b })),
 	/**
 	 *  The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 	 *  keeps its scratches on the server, where its file commands run.
@@ -2282,8 +2284,8 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
-	/**  Validates a query (e.g. regex syntax) while the user types. */
-	searchValidate: (query: SearchQuery) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query })),
+	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
+	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
 	 *  Replaces the project groups; returns them as saved (names trimmed and unique, each
 	 *  project in one group, only recent projects).

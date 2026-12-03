@@ -1034,6 +1034,7 @@ mod backend;
 mod bek;
 mod blame;
 mod block_history;
+mod case_rename;
 pub mod changelists;
 mod cherry_pick_plan;
 mod cli;
@@ -1691,7 +1692,8 @@ impl Repo {
         let rel = path.map(|p| self.rel_path(p)).transpose()?;
         let overrides = cli::filter_overrides(self.root(), cancel)?;
         let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
-        args.extend(["--literal-pathspecs", "--no-pager", "diff", "--no-ext-diff", "--no-textconv"]);
+        args.extend(["--literal-pathspecs", "--no-pager", "diff"]);
+        args.extend(patch::DIFF_FORMAT);
         args.extend_from_slice(cli::submodule_guards());
         args.extend([rev, "--"]);
         if let Some(rel) = &rel {
