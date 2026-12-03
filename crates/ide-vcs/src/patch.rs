@@ -19,6 +19,15 @@ pub use mapping::{
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// `git diff` options for text that is parsed as a patch. The user's `diff.*` config must not move
+/// a path (`git apply` strips one component), drop the context or replace a submodule's section.
+/// A prefix passed after these wins.
+pub(crate) const DIFF_FORMAT: [&str; 7] =
+    ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U3", "--submodule=short"];
+
+/// `git apply` writing exactly what the patch says, whatever the user's `apply.*` config is.
+pub(crate) const APPLY: [&str; 4] = ["apply", "--binary", "--whitespace=nowarn", "--no-ignore-whitespace"];
+
 /// Binary-safe patch of the working-tree changes (staged or not, untracked files
 /// included) of `rel_paths` against HEAD, plus the files it touches (renames split
 /// into delete + add). The real index is left untouched.
@@ -49,16 +58,9 @@ pub(crate) fn working_patch_with_prefix(
         run_env(r.root(), &["read-tree", "--empty"], None, &env)?;
     }
     cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "--"], rel_paths, None, &env)?;
-    let mut diff = vec![
-        "diff",
-        "--cached",
-        "--binary",
-        "--full-index",
-        if detect_renames { "-M" } else { "--no-renames" },
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-    ];
+    let mut diff = vec!["diff", "--cached", "--binary", "--full-index"];
+    diff.push(if detect_renames { "-M" } else { "--no-renames" });
+    diff.extend(DIFF_FORMAT);
     if reverse {
         diff.push("-R");
     }
@@ -129,19 +131,9 @@ pub(crate) fn staging_patch(r: &Repo, entries: &[StagingPatchEntry], reverse: bo
     let (a, b) = if reverse { ("b", "a") } else { ("a", "b") };
     let src = format!("--src-prefix={a}/{prefix}");
     let dst = format!("--dst-prefix={b}/{prefix}");
-    let mut options = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--binary",
-        "--full-index",
-        "-M",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ita-invisible-in-index",
-        &src,
-        &dst,
-    ];
+    let mut options = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M", "--ita-invisible-in-index"];
+    options.extend(DIFF_FORMAT);
+    options.extend([src.as_str(), dst.as_str()]);
     if reverse {
         options.push("-R");
     }
@@ -186,7 +178,8 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
             let parent = commit.parent_ids().next().map(|p| p.detach().to_string());
             (parent.unwrap_or_else(|| EMPTY_TREE.to_string()), id.to_string())
         };
-        let mut args = vec!["diff", "--binary", "--full-index", "-M", "--no-color", "--no-ext-diff", "--no-textconv"];
+        let mut args = vec!["diff", "--binary", "--full-index", "-M"];
+        args.extend(DIFF_FORMAT);
         if reverse {
             args.push("-R");
         }
@@ -198,24 +191,11 @@ pub(crate) fn commits_patch(r: &Repo, commits: &[String], reverse: bool) -> IdeR
 
 /// An automatic Shelf snapshot follows the same per-path layout as a manually created shelf.
 pub(crate) fn shelf_tree_patch_with_prefix(r: &Repo, base: &str, tree: &str, prefix: &str) -> IdeResult<String> {
-    lossless_diff(
-        r,
-        &[
-            "diff",
-            "--binary",
-            "--full-index",
-            "--no-renames",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            &format!("--src-prefix=a/{prefix}"),
-            &format!("--dst-prefix=b/{prefix}"),
-            base,
-            tree,
-            "--",
-        ],
-        &[],
-    )
+    let (src, dst) = (format!("--src-prefix=a/{prefix}"), format!("--dst-prefix=b/{prefix}"));
+    let mut args = vec!["diff", "--binary", "--full-index", "--no-renames"];
+    args.extend(DIFF_FORMAT);
+    args.extend([src.as_str(), dst.as_str(), base, tree, "--"]);
+    lossless_diff(r, &args, &[])
 }
 
 pub(crate) fn revisions_patch(r: &Repo, before: &str, after: &str, paths: &[PathBuf]) -> IdeResult<String> {
@@ -233,21 +213,9 @@ pub(crate) fn revisions_patch(r: &Repo, before: &str, after: &str, paths: &[Path
     };
     let before = if before == EMPTY_TREE { empty_tree.as_str() } else { before };
     let after = if after == EMPTY_TREE { empty_tree.as_str() } else { after };
-    let args = vec![
-        "--literal-pathspecs",
-        "diff",
-        "--binary",
-        "--full-index",
-        "-M",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--src-prefix=a/",
-        "--dst-prefix=b/",
-        before,
-        after,
-        "--",
-    ];
+    let mut args = vec!["--literal-pathspecs", "diff", "--binary", "--full-index", "-M"];
+    args.extend(DIFF_FORMAT);
+    args.extend([before, after, "--"]);
     selected_diff(r, args, &paths, "", &[])
 }
 
@@ -401,9 +369,9 @@ fn preview_with_prefix(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<Pat
         return Err(IdeError::invalid("no file changes found in the patch"));
     }
     let strip = strip_option(prefix);
-    let mut args = vec!["apply", "--check", "--binary"];
+    let mut args = APPLY.to_vec();
     args.extend(strip.as_deref());
-    args.push("-");
+    args.extend(["--check", "-"]);
     let out = cli::run_raw(r.root(), &args, Some(patch.as_bytes()))?;
     if out.code != Some(0) {
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -623,7 +591,7 @@ fn apply_patch(r: &Repo, patch: &str, prefix: &str, identify_conflicts: bool) ->
         })
         .collect::<IdeResult<Vec<_>>>()?;
     let strip = strip_option(prefix);
-    let mut args = vec!["apply", "--binary"];
+    let mut args = APPLY.to_vec();
     args.extend(strip.as_deref());
     let check = cli::run_raw(r.root(), &[args.as_slice(), &["--check", "-"]].concat(), Some(patch.as_bytes()))?;
     if check.code == Some(0) {
@@ -908,7 +876,7 @@ pub(crate) fn stage_converted_patch(
     }
     run_env(
         r.root(),
-        &["apply", "--cached", "--unidiff-zero", "--whitespace=nowarn", "--recount", "-"],
+        &[&APPLY[..], &["--cached", "--unidiff-zero", "--recount", "-"]].concat(),
         Some(patch.as_bytes()),
         &env,
     )?;
