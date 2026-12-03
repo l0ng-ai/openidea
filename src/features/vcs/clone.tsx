@@ -28,7 +28,7 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
-import logo from "../../../src-tauri/icons/128x128.png";
+import logo from "@/assets/openidea-logo.png";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";

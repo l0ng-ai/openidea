@@ -506,6 +506,10 @@ export const vscodeMacos: Record<string, string[]> = {
   "db.openValueWindow": [],
   "db.findInValue": ["Meta+F"],
   "db.execute": ["Meta+Enter"],
+  // Notebook (keyWhen: notebookFocus)
+  "notebook.runCell": ["Ctrl+Enter", "Meta+Enter"],
+  "notebook.runCellSelectBelow": ["Shift+Enter"],
+  "notebook.runCellInsertBelow": ["Alt+Enter"],
   "db.nextResultTab": ["Meta+Alt+Right", "Meta+Shift+]"],
   "db.previousResultTab": ["Meta+Alt+Left", "Meta+Shift+["],
   "db.showToolWindow": [],

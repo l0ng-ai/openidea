@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { AgentTask } from "@/bindings";
+import type { RowTask } from "./session/shared";
 import { IconButton } from "@/ui";
 import { Markdown } from "./Markdown";
 import { copyReplyAction, type CopyReply } from "./replyActions";
@@ -17,7 +17,7 @@ export function AgentReply({
 }: {
   text: string;
   cwd: string;
-  task?: AgentTask;
+  task?: RowTask;
   reply?: ReplyTurn;
   turnCount?: number;
   onDiagramDrawn?: () => void;
@@ -52,7 +52,7 @@ export function ReplyActions({
   turnCount = 0,
 }: {
   text: string;
-  task?: AgentTask;
+  task?: RowTask;
   reply?: ReplyTurn;
   turnCount?: number;
 }) {

@@ -1,6 +1,14 @@
 /** Open/close state of the debugger's overlays (rendered by `Overlays.tsx`). */
 import { create } from "zustand";
-import type { AttachableProcess, DebugSessionId, RunConfig, StepInTarget, StreamChainInfo } from "@/platform/ipc";
+import { movedPath } from "@/platform/fileOps";
+import type {
+  AttachableProcess,
+  DebugSessionId,
+  FileMove,
+  RunConfig,
+  StepInTarget,
+  StreamChainInfo,
+} from "@/platform/ipc";
 
 /** A Smart Step Into target placed on the paused line (UTF-16 offsets within the line). */
 export interface InlineStepTarget {
@@ -62,6 +70,12 @@ export function openBreakpointPopover(path: string, id: string, at: { x: number;
 
 export function closeBreakpointPopover() {
   useOverlays.setState({ popover: null });
+}
+
+/** The popover stays on its breakpoint when the file is renamed or moved. */
+export function moveBreakpointPopover(moves: readonly FileMove[]) {
+  const { popover } = useOverlays.getState();
+  if (popover) useOverlays.setState({ popover: { ...popover, path: movedPath(popover.path, moves) } });
 }
 
 export function openTableView(expression: string, session: DebugSessionId) {

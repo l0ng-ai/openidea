@@ -1,4 +1,4 @@
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.21.0;
 
 /// Workbench events, delivered in batches to `event-handler.handle`.
 interface events {
@@ -41,13 +41,16 @@ interface events {
     /// work waits for it; it requires `events`) through `other`.
     /// API 1.18 also delivers `project-closed` (JSON project root string) and
     /// `watched-files-changed` (see `watch-paths`) through `other`.
+    /// API 1.21 also delivers `run-started` (JSON {id, config, debug}) through `other`
+    /// whenever one of this plugin's configurations starts (whether launched by the plugin
+    /// or by the user), and delivers `run-exited` for user-launched plugin configurations too.
     /// Kinds: `file-opened`, `file-saved`, `document-changed` (versioned UTF-16
     /// replacements from explicit path subscriptions), `websocket-ready`
     /// (a host-owned connection has messages to drain), `caret-moved`, `files-changed` (batched disk changes
     /// as `other`, with created/modified/removed path lists in JSON), `editor-focused` (the focused editor
     /// changed), `vcs-changed` (a repository's state changed: commit,
     /// checkout, fetch…), `action-performed` (an IDE action ran),
-    /// `project-closed` (a project closed) and
+    /// `project-closed` (a project closed), `run-started`, `run-exited`, and
     /// `scheduled` (the `on-schedule` period elapsed); later IDEs add more,
     /// and an IDE that doesn't know one fails with `invalid`.
     /// Requires `events` (`events.input` for `action-performed`).

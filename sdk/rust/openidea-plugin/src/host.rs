@@ -1105,6 +1105,26 @@ mod imp {
         wit::run::start_with_options(config, args, wit::run::StartOptions { debug: options.debug, output_mode: mode })
             .map_err(error)
     }
+    pub fn stop_run(id: &str) -> Result<(), Error> {
+        wit::run::stop(id).map_err(error)
+    }
+    pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+        wit::run::upsert_configuration(&wit::run::RunConfigDraft {
+            id: draft.id.clone(),
+            type_id: draft.type_id.clone(),
+            name: draft.name.clone(),
+            command: draft.command.clone(),
+            args: draft.args.clone(),
+            cwd: draft.cwd.clone(),
+            env: draft.env.clone(),
+            params: draft.params.clone(),
+            allow_parallel: draft.allow_parallel,
+        })
+        .map_err(error)
+    }
+    pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+        wit::run::open_edit_configurations(config_id).map_err(error)
+    }
     pub fn open_terminal_session(key: &str, title: &str, cmd: &super::Command) -> Result<String, Error> {
         wit::views::open_terminal_session(
             key,
@@ -2402,6 +2422,18 @@ pub fn start_run_with_options(
     options: &crate::RunStartOptions,
 ) -> Result<String, Error> {
     imp::start_run_with_options(config, args, options)
+}
+/// Stops an active run started from one of this plugin's configurations (API 1.21).
+pub fn stop_run(id: &str) -> Result<(), Error> {
+    imp::stop_run(id)
+}
+/// Creates or updates a saved run configuration of one of this plugin's own types (API 1.21).
+pub fn upsert_run_configuration(draft: &crate::RunConfigDraft) -> Result<String, Error> {
+    imp::upsert_run_configuration(draft)
+}
+/// Opens the Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+pub fn open_edit_configurations(config_id: Option<&str>) -> Result<(), Error> {
+    imp::open_edit_configurations(config_id)
 }
 /// Opens/reuses a keyed, approved terminal with append-only environment variables.
 pub fn open_terminal_session(key: &str, title: &str, cmd: &Command) -> Result<String, Error> {

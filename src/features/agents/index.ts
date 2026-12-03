@@ -23,10 +23,12 @@ import {
   registerOverlay,
   registerRunningAgentTasksProvider,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import {
   AUTOMATIONS_KIND,
@@ -264,6 +266,13 @@ export function activate(): () => void {
       label: "Generate Commit Message with Agent",
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
+    }),
+    registerTitleItem({
+      id: "agents.newTask",
+      title: "New Agent Task",
+      align: "right",
+      priority: 10,
+      component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
