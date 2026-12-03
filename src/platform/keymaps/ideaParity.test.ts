@@ -143,12 +143,17 @@ describe("IDEA keymap parity", () => {
     ["editor.right", [], []],
     ["editor.lineStart", [], []],
     ["editor.lineEnd", [], []],
+    // EditorTextStart / End: ⌘↑ / ⌘↓ on macOS, Ctrl+Home / Ctrl+End elsewhere (with Shift to select).
+    ["editor.textStart", ["Meta+Up"], ["Ctrl+Home"]],
+    ["editor.textEnd", ["Meta+Down"], ["Ctrl+End"]],
     ["editor.upWithSelection", [], []],
     ["editor.downWithSelection", [], []],
     ["editor.leftWithSelection", [], []],
     ["editor.rightWithSelection", [], []],
     ["editor.lineStartWithSelection", [], []],
     ["editor.lineEndWithSelection", [], []],
+    ["editor.textStartWithSelection", ["Meta+Shift+Up"], ["Ctrl+Shift+Home"]],
+    ["editor.textEndWithSelection", ["Meta+Shift+Down"], ["Ctrl+Shift+End"]],
     // EditorForwardParagraph / EditorBackwardParagraph (and with Selection) have no shortcut.
     ["editor.paragraphForward", [], []],
     ["editor.paragraphBackward", [], []],

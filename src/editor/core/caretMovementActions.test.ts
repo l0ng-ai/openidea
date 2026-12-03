@@ -10,6 +10,8 @@ import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import { IDEA_ACTIONS } from "@/platform/ideaActions";
 import { parseIdeaKeymap } from "@/platform/ideaKeymap";
 import { installKeyboardDispatcher, normalizeBinding, PRESETS, useKeymap } from "@/platform/keymap";
+import { intellijMacos } from "@/platform/keymaps/intellij-macos";
+import { intellijWindows } from "@/platform/keymaps/intellij-windows";
 import { useProject } from "@/platform/project";
 import { registerEditorActions } from "./actions";
 import { stickySelectionField, toggleStickySelection } from "./cm/stickySelection";
@@ -28,6 +30,13 @@ const ACTIONS = [
   ["editor.rightWithSelection", "EditorRightWithSelection", "Move Caret Right with Selection"],
   ["editor.lineStartWithSelection", "EditorLineStartWithSelection", "Move Caret to Line Start with Selection"],
   ["editor.lineEndWithSelection", "EditorLineEndWithSelection", "Move Caret to Line End with Selection"],
+] as const;
+
+const TEXT_ACTIONS = [
+  ["editor.textStart", "EditorTextStart", "Move Caret to Text Start"],
+  ["editor.textEnd", "EditorTextEnd", "Move Caret to Text End"],
+  ["editor.textStartWithSelection", "EditorTextStartWithSelection", "Move Caret to Text Start with Selection"],
+  ["editor.textEndWithSelection", "EditorTextEndWithSelection", "Move Caret to Text End with Selection"],
 ] as const;
 
 let dispose: () => void;
@@ -94,6 +103,40 @@ describe("Caret movement actions", () => {
     expect(search("Right with Selection")).toContain("editor.rightWithSelection");
     expect(search("Line Start with Selection")).toContain("editor.lineStartWithSelection");
     expect(search("Line End with Selection")).toContain("editor.lineEndWithSelection");
+  });
+
+  it("registers the text start / end actions in Editor Actions with IDEA ids and default shortcuts", () => {
+    for (const [id, ideaId, title] of TEXT_ACTIONS) {
+      expect(getAction(id)).toMatchObject({ title, category: "Editor Actions" });
+      expect(getAction(id)?.hidden).not.toBe(true);
+      expect(IDEA_ACTIONS[ideaId]).toBe(id);
+      expect(resolveActionId(ideaId)).toBe(id);
+    }
+    expect(intellijWindows["editor.textStart"]).toEqual(["Ctrl+Home"]);
+    expect(intellijWindows["editor.textEnd"]).toEqual(["Ctrl+End"]);
+    expect(intellijWindows["editor.textStartWithSelection"]).toEqual(["Ctrl+Shift+Home"]);
+    expect(intellijWindows["editor.textEndWithSelection"]).toEqual(["Ctrl+Shift+End"]);
+    expect(intellijMacos["editor.textStart"]).toEqual(["Meta+Up"]);
+    expect(intellijMacos["editor.textEnd"]).toEqual(["Meta+Down"]);
+    expect(intellijMacos["editor.textStartWithSelection"]).toEqual(["Meta+Shift+Up"]);
+    expect(intellijMacos["editor.textEndWithSelection"]).toEqual(["Meta+Shift+Down"]);
+  });
+
+  it("moves to the document start / end and extends the selection with the With Selection variants", async () => {
+    const view = makeView("alpha\n    beta\ngamma", 12); // "    be|ta"
+    _setFocusedCellEditor(view);
+
+    await executeAction("editor.textStart");
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 0 });
+
+    await executeAction("editor.textEnd");
+    expect(view.state.selection.main).toMatchObject({ anchor: 20, head: 20 });
+
+    await executeAction("editor.textStartWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 20, head: 0 });
+
+    await executeAction("editor.textEndWithSelection");
+    expect(view.state.selection.main).toMatchObject({ anchor: 0, head: 20 });
   });
 
   it("maps IDEA action ids for IdeaVim and imported keymaps without default shortcuts", () => {
