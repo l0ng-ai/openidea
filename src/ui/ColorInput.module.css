@@ -8,6 +8,7 @@
 .swatch {
   flex: none;
   display: inline-flex;
+  align-items: stretch;
   width: var(--h-field);
   height: var(--h-field);
   padding: 3px;
