@@ -235,6 +235,24 @@ fn csv_records(text: &str) -> Vec<Vec<String>> {
 /// `(function, file, line)` of a memray stack.
 type MemrayFrame<'a> = (&'a str, &'a str, u32);
 
+/// The frames of a `stack_trace`. memray escapes nothing, so a frame ends at a `|` that
+/// follows `;<line>`; any other `|` belongs to a path.
+fn memray_frames(trace: &str) -> Vec<MemrayFrame<'_>> {
+    let mut frames = Vec::new();
+    let mut start = 0;
+    for end in trace.match_indices('|').map(|(i, _)| i).chain([trace.len()]) {
+        let frame = trace[start..end].split_once(';').and_then(|(name, rest)| {
+            let (file, line) = rest.rsplit_once(';')?;
+            Some((name, file, line.parse().ok()?))
+        });
+        if let Some(frame) = frame {
+            frames.push(frame);
+            start = end + 1;
+        }
+    }
+    frames
+}
+
 /// Adds `memray transform csv`: one row per allocation site with its `size` in bytes and a
 /// leaf-first `stack_trace` of `function;file;line` joined by `|`. The frames of `launcher`
 /// and `runpy` below the program are left out. memray gives the line being executed, not the
@@ -254,18 +272,17 @@ pub(crate) fn add_memray_csv(b: &mut TreeBuilder, text: &str, base: &Path, launc
             // A capture cut short (the disk filled) ends in a partial row.
             continue;
         };
-        let mut frames: Vec<MemrayFrame> = trace
-            .split('|')
-            .filter_map(|f| {
-                let (name, rest) = f.split_once(';')?;
-                let (file, line) = rest.rsplit_once(';')?;
-                Some((name, file, line.parse().unwrap_or(0)))
-            })
-            .collect();
+        let mut frames: Vec<MemrayFrame> = memray_frames(trace);
         frames.reverse();
         let own = frames
             .iter()
-            .take_while(|(_, file, _)| *file == "<frozen runpy>" || Path::new(file).ends_with(&tail))
+            .take_while(|(name, file, _)| {
+                // `runpy` is frozen from 3.11 on, a file before.
+                let runpy = *file == "<frozen runpy>"
+                    || (Path::new(file).ends_with("runpy.py")
+                        && ["_run_code", "_run_module_code", "run_path"].contains(name));
+                runpy || Path::new(file).ends_with(&tail)
+            })
             .count();
         // What the launcher itself allocated is not the program's.
         if own > 0 && own == frames.len() {
@@ -523,6 +540,17 @@ mod tests {
         assert_eq!(p.total, 15.0);
         assert_eq!(frame(&p, "成长").file.as_deref(), Some(Path::new("/p/数据, 一;x/a.py")));
         frame(&p, "mine");
+    }
+
+    #[test]
+    fn memray_pipes_in_paths_and_unfrozen_runpy() {
+        let p = memray(concat!(
+            "MALLOC,1,10,1,0x1,f;/p/a|b/x.py;2|<module>;/p/a|b/x.py;4|_run_code;/usr/lib/python3.10/runpy.py;86",
+            "|run;/tmp/run1/python_profile.py;55\n",
+        ))
+        .unwrap();
+        assert_eq!(frame(&p, "f").file.as_deref(), Some(Path::new("/p/a|b/x.py")));
+        assert_eq!(p.frames.len(), 3, "all, f and <module>: {:?}", p.frames);
     }
 
     #[test]

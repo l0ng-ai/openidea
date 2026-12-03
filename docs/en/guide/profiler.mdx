@@ -35,7 +35,7 @@ Not supported: Bun and Deno programs, JVM programs on Windows, native programs a
 
 On macOS and Linux, **Profile '…' Allocations** runs a Python script, module or pytest configuration with [memray](https://github.com/bloomberg/memray) tracking its memory allocations. memray has to be installed in the project's interpreter; when it is missing, the notification offers the command that installs it. memray does not run on Windows.
 
-The snapshot shows what was allocated **at the moment memory use was highest**, by allocation stack, with sizes in bytes. Memory freed before that moment is not listed. Only the profiled process is tracked, not its child processes.
+The snapshot shows what was allocated **at the moment memory use was highest**, by allocation stack, with sizes in bytes. Memory freed before that moment is not listed. Every Python object allocation is tracked, so the program runs slower than usual. Only the profiled process is tracked, not its child processes.
 
 ## Read the results
 

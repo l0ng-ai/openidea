@@ -269,7 +269,13 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             let csv = dir.join("memray.csv");
             let out = ide_core::process::prepare(&mut Command::new(program))
                 .args(interpreter_args)
-                .args(["-m", "memray", "transform", "csv", "-f", "-o"])
+                // `-m memray` would put the project folder first on `sys.path`.
+                .args(["-E", "-c"])
+                .arg(format!(
+                    "{}import runpy; runpy.run_module('memray', run_name='__main__', alter_sys=True)",
+                    plan::WITHOUT_CWD
+                ))
+                .args(["transform", "csv", "-f", "-o"])
                 .args([&csv, &data])
                 .current_dir(root)
                 .envs(env)
@@ -284,8 +290,11 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             let text = String::from_utf8_lossy(&std::fs::read(&csv)?).into_owned();
             formats::add_memray_csv(&mut b, &text, root.as_ref(), &dir.join("python_profile.py"))
                 .map_err(|e| IdeError::invalid(format!("Cannot read the memray report: {e}")))?;
-            if b.is_empty() {
-                return Err(nothing_recorded("memray recorded no allocations"));
+            // Both can be large and are read once; a program that allocated nothing is an empty snapshot.
+            for file in [&data, &csv] {
+                if let Err(e) = std::fs::remove_file(file) {
+                    tracing::debug!("{}: {e}", file.display());
+                }
             }
             Ok(b.finish("memray", "bytes", ProfileMode::Allocations))
         }

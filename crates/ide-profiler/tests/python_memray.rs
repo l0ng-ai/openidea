@@ -148,6 +148,35 @@ fn a_stopped_run_still_has_its_allocations() {
 }
 
 #[test]
+fn small_objects_belong_to_the_function_still_holding_them() {
+    let Some(python) = python() else { return };
+    let code = "def temp():\n    junk = [bytes(200) for _ in range(100_000)]\n    return junk[::100]\ndef keeper():\n    return [bytes(200) for _ in range(150_000)]\na = temp()\nb = keeper()";
+    let (_, profile) = run(&python, &["-c", code], &fixture());
+    let p = profile.unwrap();
+    assert!(total(&p, "keeper") > 30.0 * MB && total(&p, "temp") < MB, "{} {}", total(&p, "keeper"), total(&p, "temp"));
+}
+
+#[test]
+fn a_tiny_program_still_gets_a_snapshot() {
+    let Some(python) = python() else { return };
+    let (status, profile) = run(&python, &["-c", "print('hi')"], &fixture());
+    assert!(status.success());
+    assert!(profile.unwrap().total < MB);
+}
+
+#[test]
+fn the_projects_own_modules_do_not_run_while_the_report_is_read() {
+    let Some(python) = python() else { return };
+    let project = tempfile::tempdir().unwrap();
+    // Shadows the standard library's `csv` for anything started with the project on `sys.path`.
+    std::fs::write(project.path().join("csv.py"), "open('ran', 'w')\nraise SystemExit(9)\n").unwrap();
+    let (status, profile) = run(&python, &["-c", "kept = bytearray(8_000_000)"], project.path());
+    assert!(status.success());
+    assert!(profile.unwrap().total > 7.0 * MB);
+    assert!(!project.path().join("ran").exists());
+}
+
+#[test]
 fn a_run_that_left_no_capture_says_so() {
     let Some(python) = python() else { return };
     // The program never started: the launcher did not run.

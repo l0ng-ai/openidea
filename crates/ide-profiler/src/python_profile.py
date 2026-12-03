@@ -119,7 +119,9 @@ def cprofile(out):
 def memray_allocations(out):
     import memray
 
-    tracker = memray.Tracker(os.path.join(out, "memray.bin"))
+    # Without it memray sees pymalloc's arenas, and charges small objects to whoever opened the
+    # arena, even after that code freed its own.
+    tracker = memray.Tracker(os.path.join(out, "memray.bin"), trace_python_allocators=True)
     return tracker.__enter__, lambda: tracker.__exit__(None, None, None)
 
 

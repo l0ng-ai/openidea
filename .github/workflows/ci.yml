@@ -225,7 +225,7 @@ jobs:
           PYTHON: ${{ steps.memray-python.outputs.python-path }}
         run: |
           "$PYTHON" -m venv "$RUNNER_TEMP/memray-venv"
-          "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray
+          "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
           echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
