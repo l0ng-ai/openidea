@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PageContext } from "../components/context";
 import { DEFAULT_SETTINGS } from "../model/schema";
 import { stage, stagedValue, useSettingsDialog } from "../model/staging";

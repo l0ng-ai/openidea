@@ -23,15 +23,15 @@ const FALLBACK_PLACEHOLDER = "From settings.xml, else ~/.m2/repository";
 
 /** The local repository a build with this home and user settings reads. */
 async function resolveLocalRepository(home: string, userSettings: string): Promise<string> {
-  const resolved = await call(
-    commands.mavenLocalRepository(home.trim() || null, userSettings.trim() || null),
-  ).catch(() => null);
+  const resolved = await call(commands.mavenLocalRepository(home.trim() || null, userSettings.trim() || null)).catch(
+    () => null,
+  );
   return resolved ?? FALLBACK_PLACEHOLDER;
 }
 
 export function MavenSettingsFields() {
   const [home, setHome] = useSetting<string>(HOME_KEY);
-  const [settings, setSettings] = useSetting<string>(SETTINGS_KEY);
+  const [settings] = useSetting<string>(SETTINGS_KEY);
   const [repositoryPlaceholder, setRepositoryPlaceholder] = useState(FALLBACK_PLACEHOLDER);
   const root = useProject((s) => s.project?.root);
   const validate = useCallback((path: string) => mavenHomeProblem(path, root), [root]);

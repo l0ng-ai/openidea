@@ -12,7 +12,9 @@ use ide_build::compile::{self, BuildEvent, BuildKind, BuildResult};
 use ide_build::jbuild::Target;
 use ide_build::maven::completion::{PomCompletion, PomCompletionOption};
 use ide_build::maven::sources;
-use ide_build::maven::{default_local_repo, local_repository_of, user_settings_file, PomGoto, PomManagedDeclaration, PomNavigationOptions};
+use ide_build::maven::{
+    PomGoto, PomManagedDeclaration, PomNavigationOptions, default_local_repo, local_repository_of, user_settings_file,
+};
 use ide_build::pom_edit::{ArtifactKey, Exclusion};
 use ide_build::{BuildModel, BuildTool, SyncOptions, SyncProgress};
 use ide_core::settings::Settings;
@@ -213,10 +215,8 @@ pub async fn maven_local_repository(
     user_settings: Option<String>,
 ) -> IdeResult<Option<String>> {
     let root = host.project(window)?.root.clone();
-    let settings = ide_core::settings::MavenSettings {
-        user_settings: user_settings.unwrap_or_default(),
-        ..Default::default()
-    };
+    let settings =
+        ide_core::settings::MavenSettings { user_settings: user_settings.unwrap_or_default(), ..Default::default() };
     blocking(move || {
         let user = user_settings_file(&root, &settings);
         let global = home
@@ -1969,10 +1969,7 @@ mod maven_installation_root_tests {
     fn reduces_bin_and_mvn_paths_to_the_installation_root() {
         assert_eq!(maven_installation_root("/opt/maven-3.9"), std::path::PathBuf::from("/opt/maven-3.9"));
         assert_eq!(maven_installation_root("/opt/maven-3.9/bin"), std::path::PathBuf::from("/opt/maven-3.9"));
-        assert_eq!(
-            maven_installation_root("/opt/maven-3.9/bin/mvn"),
-            std::path::PathBuf::from("/opt/maven-3.9")
-        );
+        assert_eq!(maven_installation_root("/opt/maven-3.9/bin/mvn"), std::path::PathBuf::from("/opt/maven-3.9"));
         assert_eq!(
             maven_installation_root("C:\\tools\\maven\\bin\\mvn.cmd"),
             std::path::PathBuf::from("C:\\tools\\maven")
