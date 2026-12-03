@@ -13,6 +13,7 @@ import { djangoTestsOf } from "../djangoTypes";
 import { goTestParts, withoutGoSelection } from "../goArguments";
 import { withMavenTests } from "../mavenTests";
 import { frameworkFor } from "./index";
+import { cargoRerunArgs, cargoRunOf, isCargoDoctest } from "./cargoRerun";
 import { dotnetFilter } from "./dotnet";
 import { xcodeOnlyTesting } from "./xcode";
 import { pytestNodeId } from "./pytest";
@@ -65,17 +66,6 @@ function dropFlag(args: string[], flags: string[]): string[] {
     out.push(a);
   }
   return out;
-}
-
-function cargoArgs(base: string[], paths: string[][]): string[] | null {
-  // Paths are [suite (src/lib.rs, tests/x.rs or a nextest binary id), ...module::name parts].
-  const names = unique(
-    paths.filter((p) => !p[0]?.startsWith("Doc-tests ")).map((p) => (p.length > 1 ? p.slice(1) : p).join("::")),
-  );
-  if (!names.length) return null;
-  const { before, after } = splitDashDash(base);
-  const rest = (after ?? []).filter((a) => a !== "--exact");
-  return [...before, "--", ...rest, ...names, "--exact"];
 }
 
 function dotnetArgs(base: string[], filter: string): string[] {
@@ -201,7 +191,10 @@ export function rerunFailedConfigs(config: RunConfig, paths: string[][]): RunCon
   return testsConfigs(config, paths, `Failed: ${baseName}`);
 }
 
-/** Go filters apply to every package of an invocation, Playwright's to every project: each keeps its own selection. */
+/**
+ * Go filters apply to every package of an invocation, Cargo's to every test binary, Playwright's to
+ * every project: each keeps its own selection.
+ */
 export function testsConfigs(config: RunConfig, paths: string[][], name: string): RunConfig[] | Promise<RunConfig[]> {
   if (!paths.length) return [];
   if (config.params?.framework === "plugin") {
@@ -211,9 +204,14 @@ export function testsConfigs(config: RunConfig, paths: string[][], name: string)
   }
   const groups = new Map<string, string[][]>();
   const framework = frameworkFor(config);
+  const keyOf = (path: string[]) => {
+    if (framework === "go") return path[0] ?? "";
+    if (framework === "cargo") return cargoRunOf(config.args, path);
+    return framework === "playwright" ? (playwrightProject(path) ?? "") : "";
+  };
   for (const path of paths) {
-    const key =
-      framework === "go" ? (path[0] ?? "") : framework === "playwright" ? (playwrightProject(path) ?? "") : "";
+    if (framework === "cargo" && isCargoDoctest(path)) continue;
+    const key = keyOf(path);
     const group = groups.get(key) ?? [];
     group.push(path);
     groups.set(key, group);
@@ -265,7 +263,7 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       break;
     }
     case "cargo":
-      args = cargoArgs(config.args, paths);
+      args = cargoRerunArgs(config.args, paths);
       break;
     case "js":
       args = jsArgs(config, paths);

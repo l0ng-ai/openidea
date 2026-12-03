@@ -81,11 +81,11 @@ describe("rerunFailedConfig", () => {
     expect(c.name).toBe("Failed: cargo test");
   });
 
-  it("cargo: merges an existing -- section without duplicating --exact", async () => {
+  it("cargo: replaces the names of an existing -- section, keeping its options", async () => {
     const c = (await rerunFailedConfig(cfg("cargo", "cargo", ["test", "--", "--nocapture", "--exact", "old"]), [
       ["src/lib.rs", "a"],
     ]))!;
-    expect(c.args).toEqual(["test", "--", "--nocapture", "old", "a", "--exact"]);
+    expect(c.args).toEqual(["test", "--", "--nocapture", "a", "--exact"]);
   });
 
   it.each([
