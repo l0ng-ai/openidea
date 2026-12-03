@@ -124,6 +124,11 @@ export const commands = {
 	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
 	/**  Lists configured and discovered MCP servers across User, Workspace, Plugin, and Built-In scopes. */
 	agentMcpList: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
+	/**
+	 *  Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
+	 *  When `registry_url` is omitted or blank, uses `agents.mcpRegistryUrl` or GitHub's MCP Registry.
+	 */
+	agentMcpRegistrySearch: (registryUrl: string | null, query: string | null, cursor: string | null, limit: number | null, request: RequestId) => typedError<McpRegistryPage, IdeError>(__TAURI_INVOKE("agent_mcp_registry_search", { registryUrl, query, cursor, limit, request })),
 	/**  Removes a User or Workspace MCP server and returns the updated list. */
 	agentMcpRemove: (id: string) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
 	/**  Creates or updates a User or Workspace MCP server and returns the updated list. */
@@ -1031,9 +1036,10 @@ export const commands = {
 	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
-	 *  (Navigate › Declaration on a variable), private file first.
+	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
+	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexStatus: () => typedError<IndexStatus, IdeError>(__TAURI_INVOKE("index_status")),
 	/**
@@ -3787,6 +3793,10 @@ export type AgentMcpServer_Deserialize = {
 	 *  empty means enabled for all agents.
 	 */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry. */
+	registryUrl?: string | null,
 };
 
 /**  An MCP server passed to coding agents in `session/new`, `session/load` and `session/fork`. */
@@ -3803,6 +3813,10 @@ export type AgentMcpServer_Serialize = {
 	 *  empty means enabled for all agents.
 	 */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry. */
+	registryUrl?: string | null,
 };
 
 /**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
@@ -4680,6 +4694,8 @@ export type AgentSettings_Deserialize = {
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
 	mcpServers?: { [key in string]: AgentMcpServer_Deserialize },
+	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
+	mcpRegistryUrl?: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
@@ -4764,6 +4780,8 @@ export type AgentSettings_Serialize = {
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
 	mcpServers: { [key in string]: AgentMcpServer_Serialize },
+	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
+	mcpRegistryUrl?: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
@@ -12931,6 +12949,89 @@ export type McpProbeResult = {
 	error: string | null,
 };
 
+/**  One configurable input declared by an MCP registry package or remote endpoint. */
+export type McpRegistryInputField = {
+	/**  Stable key unique within its install option. */
+	key: string,
+	/**  Short display label (env var name, header name, or variable identifier). */
+	label: string,
+	kind: McpRegistryInputKind,
+	description: string | null,
+	required: boolean,
+	secret: boolean,
+	defaultValue: string | null,
+	placeholder: string | null,
+	choices: string[],
+	/**  Target HTTP header name when `kind == Header`. */
+	headerName: string | null,
+	/**  Target CLI flag (e.g. `--dir`) when `kind == Arg` and the argument is appended dynamically. */
+	flag: string | null,
+	/**  Literal placeholder token (e.g. `{region}`) to substitute in `url`, `headers`, or `args`. */
+	templateToken: string | null,
+};
+
+/**  Kind of user-supplied input required or optional when installing an MCP server from a registry. */
+export type McpRegistryInputKind = 
+/**  Environment variable passed to a stdio server (`env`). */
+"env" | 
+/**  HTTP header value or `{var}` placeholder inside an HTTP/SSE header. */
+"header" | 
+/**  `{var}` placeholder inside an HTTP/SSE endpoint URL. */
+"urlVar" | 
+/**  CLI argument value (named flag or positional argument) or `{var}` placeholder inside `args`. */
+"arg";
+
+/**  One concrete way to install and launch an MCP registry server (either a local package or a remote URL). */
+export type McpRegistryInstallOption = {
+	id: string,
+	/**  Human-readable option label (e.g. `npm (npx)`, `PyPI (uvx)`, `Docker`, `Streamable HTTP`). */
+	label: string,
+	transport: McpTransport,
+	/**  Underlying registry type (`npm`, `pypi`, `oci`, `nuget`, `streamable-http`, `sse`). */
+	registryType: string,
+	packageIdentifier: string | null,
+	command: string | null,
+	args: string[],
+	url: string | null,
+	/**  Pre-populated or templated HTTP headers (e.g. `Authorization: Bearer {TOKEN}`). */
+	headers: McpKeyValue[],
+	/**  Declared env vars, header tokens, URL variables, and CLI arguments. */
+	inputs: McpRegistryInputField[],
+	/**
+	 *  Whether the required local runtime binary (`npx`, `uvx`, `docker`, `dnx`…) is available on `PATH`.
+	 *  Always `true` for remote HTTP/SSE endpoints.
+	 */
+	runtimeAvailable: boolean,
+};
+
+/**  Paginated response returned to Settings › Agents › MCP Connections › Browse. */
+export type McpRegistryPage = {
+	registryUrl: string,
+	servers: McpRegistryServer[],
+	nextCursor: string | null,
+	total: number | null,
+};
+
+/**  One MCP server returned by an MCP registry search or listing. */
+export type McpRegistryServer = {
+	/**  Canonical registry server identifier (e.g. `microsoft/playwright-mcp`). */
+	name: string,
+	/**  Human-friendly display title. */
+	displayName: string,
+	/**  Sanitized local configuration key suggestion (e.g. `playwright-mcp`). */
+	suggestedName: string,
+	description: string,
+	version: string,
+	publisher: string | null,
+	iconUrl: string | null,
+	iconDarkUrl: string | null,
+	repositoryUrl: string | null,
+	websiteUrl: string | null,
+	license: string | null,
+	stars: number | null,
+	installOptions: McpRegistryInstallOption[],
+};
+
 /**  Where an MCP server configuration is stored (`settings.toml` vs `.openidea/settings.toml`). */
 export type McpScope = "user" | "workspace";
 
@@ -12951,6 +13052,10 @@ export type McpServerInput = {
 	headers?: McpKeyValue[],
 	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -13097,6 +13202,10 @@ export type McpServer_Deserialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  One configured Model Context Protocol (MCP) server. */
@@ -13119,6 +13228,10 @@ export type McpServer_Serialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  One tool advertised by an MCP server during `tools/list`. */
@@ -17334,6 +17447,8 @@ export type SymbolMatch = {
 	path: IpcPath,
 	relPath: string,
 	range: Range,
+	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
+	definition: boolean,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],

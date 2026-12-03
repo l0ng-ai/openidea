@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 
 use crate::xcode;
 
-/// The DerivedData directory of the first scheme, using the selected project or workspace.
+/// The DerivedData directory of the scheme Run builds first ([`xcode::first_run_params`]), using the selected project or workspace.
 /// Used when generating the BSP config so a workspace's package schemes can be skipped.
 pub fn first_scheme_build_root(root: &Path, container: &str) -> Option<PathBuf> {
-    let scheme = xcode::schemes(root).into_iter().next()?.name;
+    let scheme = xcode::first_run_params(root)?.remove("scheme")?;
     let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
     let args = [flag, container, "-scheme", &scheme, "-showBuildSettings", "-json"].map(String::from);
     let out = xcode::output(root, "xcodebuild", &args, None).ok()?;

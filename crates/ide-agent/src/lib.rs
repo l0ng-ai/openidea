@@ -19,6 +19,7 @@ mod external;
 pub mod hermes;
 mod images;
 pub mod mcp;
+pub mod mcp_registry;
 pub mod memory;
 mod model;
 mod native;
@@ -36,6 +37,10 @@ pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
 pub use external::ExternalSession;
+pub use mcp_registry::{
+    DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
+    McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
+};
 pub use model::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use skill_installer::{
