@@ -454,12 +454,12 @@
   color: var(--fg-subtle);
   flex: none;
 }
-/* WebStorm 2026.3: Run, Debug and More repeat every 34px (30px buttons, 4px apart). */
 .widgetButtons {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  /* Run, Debug and More keep the main toolbar's 40px button pitch (MainToolbar.Icon.insets 6,5,4,5). */
+  gap: var(--toolbar-item-gap);
 }
 .widgetRun:not(:disabled) {
   color: var(--success);

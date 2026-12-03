@@ -53,9 +53,10 @@ test("the main toolbar compresses long labels before a short branch name", async
 
   await page.setViewportSize({ width: 1150, height: 620 });
   const expanded = await Promise.all(labels.map(width));
-  // 720: IDEA's 10px item gaps (MainToolbar.Icon.insets 6,5,4,5) take 30px more than the old 4px
-  // gaps, so the bar needs 30px more for the two long labels to shrink while the branch stays whole.
-  await page.setViewportSize({ width: 720, height: 620 });
+  // 732: IDEA's 10px item gaps (MainToolbar.Icon.insets 6,5,4,5) take 42px more than the old 4px
+  // gaps (30 between items, 12 between Run, Debug and More), so the bar needs 42px more for the two
+  // long labels to shrink while the branch stays whole.
+  await page.setViewportSize({ width: 732, height: 620 });
   // The label cap is applied in a ResizeObserver's animation frame, so wait until both long labels shrank.
   await expect
     .poll(async () => (await Promise.all([width(project), width(run)])).every((w) => w.shown < w.preferred))
