@@ -7,7 +7,8 @@ use sqlx::{Executor, SqlSafeStr};
 // Take the first snapshot before user SQL, fixing the transaction characteristics on this backend.
 pub(super) const BEGIN: &str = "BEGIN READ ONLY; SELECT 1";
 
-fn leading_word<'a>(input: &mut &'a str) -> &'a str {
+/// Takes the first word off `input`, past comments; empty when something else comes first.
+pub(crate) fn leading_word<'a>(input: &mut &'a str) -> &'a str {
     loop {
         *input = input.trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\x0b', ';']);
         if let Some(comment) = input.strip_prefix("--") {

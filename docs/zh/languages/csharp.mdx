@@ -12,6 +12,8 @@ OpenIDEA 通过微软的 [Roslyn 语言服务器](https://github.com/dotnet/rosl
 | C#   | roslyn-language-server 或 csharp-ls | `*.sln`、`*.slnx`、`*.csproj`、`global.json`、`Directory.Build.props`、`ProjectSettings/ProjectVersion.txt` |
 | F#   | fsautocomplete                      | `*.sln`、`*.fsproj`、`global.json`                                                                          |
 
+F# 的语法高亮、折叠、结构视图和项目符号无需语言服务器即可使用。源文件和脚本（`.fs`、`.fsx`）与签名文件（`.fsi`，语言名 **F# Signature**）使用各自的语法，并共用一个 FsAutoComplete。没有写 `interface … end` 的接口在结构视图中显示为类。
+
 C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 VS Code C# 扩展使用的服务器，需要 .NET 10 或更新的 SDK；csharp-ls 在较旧的 SDK 上也能运行。用 Roslyn 时，补全还会列出当前文件尚未导入的命名空间里的类型（附带命名空间），选中后自动加上 `using` 指令。Roslyn 以 `--autoLoadProjects` 启动，会自己找到并打开解决方案或项目。在 macOS 和 Linux 上它只加载 SDK 风格的项目：.NET Framework 项目需要 Mono MSBuild，它不使用。Unity 的 Visual Studio Editor 包生成的就是 SDK 风格的 `.csproj`。
 
 使用 Roslyn 时，编辑器显示内联提示：字面量、`new` 对象和索引器实参前的参数名（变量和其他表达式前不显示，方法名或实参名已经说明含义时也不显示），以及 `var` 和 lambda 参数的类型。可在 **Settings › Editor › Inlay Hints** 中关闭（类型、参数名，或整个 C#）。服务器自身的选项优先于这些默认值：在 **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings 中设置，例如 `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`。csharp-ls 发送它自己的内联提示。输入 `(` 和 `,` 之后或按 ⌘P / Ctrl+P 会弹出参数信息，当前参数以粗体显示。
@@ -40,6 +42,17 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 安装 csharp-ls 或 FsAutoComplete 之前，IDE 会把 `dotnet --list-sdks` 中最新的 SDK 与该工具在 nuget.org 上最新版本的目标 .NET 版本进行比较。如果 SDK 较旧，会安装能在它上面运行的最新版本，或者提示需要安装哪个 SDK。
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
+
+## 格式化
+
+**Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
+
+- 清单里有它时，用 `dotnet csharpier` 运行项目指定的版本。克隆后需要运行 `dotnet tool restore`，在此之前格式化会报这个错误。
+- 清单里没有时，运行已安装的全局工具：在 **Settings › Languages & Frameworks › Language Servers** 安装，或执行 `dotnet tool install --global csharpier`。没有安装时仍由语言服务器格式化。
+- `.csharpierignore` 中的文件和生成的文件保持不变。CSharpier 只能格式化整个文件，格式化选区时使用语言服务器。有语法错误的文件不会被修改。
+- Restricted Mode 下不运行 CSharpier。
+
+要对整个解决方案或 C# / VB 项目运行 `dotnet format` 或只做检查，在项目视图中右键选择 **运行 dotnet format** 或 **校验 dotnet format（不改动）**，也可以在 Find Action 中执行。输出和问题位置显示在 **Build** 窗口。
 
 ## 解决方案和项目
 

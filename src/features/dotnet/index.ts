@@ -1,12 +1,14 @@
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
+import type { MenuItem } from "@/ui/Menu";
 import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
 import {
   useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
+  contextTarget,
   discoverTests,
   installTrx,
   listPackages,
@@ -29,7 +31,7 @@ import {
   removeProjectFromSolution,
   removeProjectReference,
 } from "./edit";
-import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
+import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { activateTree } from "./tree";
 
 const NUGET = "nuget";
@@ -123,6 +125,16 @@ export function activate() {
         category: "Build",
         when: "projectOpen",
         run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
+      })),
+      ...[false, true].map((verify) => ({
+        id: verify ? "dotnet.formatVerify" : "dotnet.format",
+        title: verify ? "Verify dotnet format (No Changes)" : "Run dotnet format",
+        category: "Build",
+        when: "projectOpen",
+        run: async ({ arg }: { arg?: unknown }) => {
+          const file = await contextTarget(arg);
+          if (file && isDotnetFormatPath(file)) await executeAction("build.dotnetFormat", { file, verify });
+        },
       })),
       {
         id: "dotnet.audit",
@@ -267,6 +279,13 @@ export function activate() {
           { kind: "action", action: "dotnet.build", arg: path },
           { kind: "action", action: "dotnet.restore", arg: path },
           { kind: "action", action: "dotnet.clean", arg: path },
+          ...(isDotnetFormatPath(path)
+            ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({
+                kind: "action",
+                action,
+                arg: path,
+              }))
+            : []),
           ...editItems(path),
         ];
       },
