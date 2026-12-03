@@ -4,6 +4,8 @@ import styles from "./Scrollbar.module.css";
 
 const MIN_THUMB = 32;
 const HORIZONTAL_HIDE_DELAY = 1000;
+/** How close to the bottom edge the pointer reveals the horizontal overlay (its height and a little). */
+const HORIZONTAL_HOVER_EDGE = 14;
 
 /** Class for the scroller: hides its native vertical scrollbar, which `Scrollbar` replaces. */
 export const hideNativeScrollbar = styles.hideNative;
@@ -20,7 +22,7 @@ export const hideNativeHorizontalScrollbar = styles.hideNativeHorizontal;
  * Pass the scrollable content size to remeasure when content grows; content that grows without it is
  * caught by observing the scroller's children. The vertical
  * scrollbar sets `data-scrollbar-shown` when needed. The horizontal overlay appears
- * on scroll and fades when idle.
+ * on scroll or with the pointer at the bottom edge, and fades when idle.
  */
 export function Scrollbar({
   target,
@@ -115,6 +117,15 @@ export function Scrollbar({
       flush();
     };
     el.addEventListener("scroll", onScroll, { passive: true });
+    // Without a sideways wheel (a mouse) the overlay must still be reachable: the pointer near
+    // the scroller's bottom edge shows it, as an overlay scrollbar shows on hover.
+    const onPointerMove = (e: PointerEvent) => {
+      if (!horizontal || drag.current || !geometry.current || e.pointerType === "touch") return;
+      if (e.clientY < el.getBoundingClientRect().bottom - HORIZONTAL_HOVER_EDGE) return;
+      track.current?.setAttribute("data-active", "");
+      scheduleHide();
+    };
+    if (horizontal) el.addEventListener("pointermove", onPointerMove, { passive: true });
     const observer = new ResizeObserver(() => {
       lastOffset = scrollOffset();
       sync();
@@ -136,6 +147,7 @@ export function Scrollbar({
       window.clearTimeout(hideTimer.current);
       cancelAnimationFrame(frame);
       el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("pointermove", onPointerMove);
       observer.disconnect();
       replaced.disconnect();
     };

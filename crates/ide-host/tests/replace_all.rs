@@ -199,6 +199,54 @@ async fn replace_all_saves_open_buffers_without_unsaved_changes() {
     host.close_project("main");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replacement_with_an_unknown_group_changes_no_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let root = base.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let host = Host::new(common::host_config(&base));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project("main", &root).unwrap();
+    let names = ["a.txt", "b.txt"];
+    for all_in_scope in [false, true] {
+        for name in names {
+            std::fs::write(root.join(name), "foo.old();\n").unwrap();
+        }
+        let err = ops::search::replace_in_files(
+            &host,
+            "main",
+            RequestId::next(),
+            query(r"(\w+)\.old", true),
+            "$name".into(),
+            false,
+            names.map(|n| ReplaceTarget { path: root.join(n).into(), only: None, skip: None }).into(),
+            all_in_scope,
+            ops::Channel::new(|_| {}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.message, "Invalid replacement: the pattern has no group name");
+        for name in names {
+            assert_eq!(std::fs::read_to_string(root.join(name)).unwrap(), "foo.old();\n");
+        }
+    }
+    let preview = ops::search::replace_preview(
+        &host,
+        "main",
+        query(r"(\w+)\.old", true),
+        "$2".into(),
+        false,
+        root.join("a.txt"),
+        None,
+    );
+    assert_eq!(preview.await.unwrap_err().message, "Invalid replacement: the pattern has no group 2");
+    assert!(ops::search::search_validate(query("a", true), Some("$1".into())).is_err());
+    assert!(ops::search::search_validate(query("(a)", true), Some("$1_x".into())).is_ok());
+    assert!(ops::search::search_validate(query("a", true), None).is_ok());
+    host.close_project("main");
+}
+
 /// Replace All past the limit replaces what the search lists: only the matches its Search
 /// Context keeps (comments, string literals or code), as below the limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

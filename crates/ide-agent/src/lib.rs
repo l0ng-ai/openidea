@@ -19,6 +19,7 @@ mod external;
 pub mod hermes;
 mod images;
 pub mod mcp;
+pub mod mcp_registry;
 pub mod memory;
 mod model;
 mod native;
@@ -36,6 +37,10 @@ pub use automation::*;
 pub use catalogs::AgentCatalogs;
 pub use cli_update::{AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult};
 pub use external::ExternalSession;
+pub use mcp_registry::{
+    DEFAULT_MCP_REGISTRY_URL, McpRegistryInputField, McpRegistryInputKind, McpRegistryInstallOption, McpRegistryPage,
+    McpRegistryServer, OFFICIAL_MCP_REGISTRY_URL,
+};
 pub use model::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use skill_installer::{
@@ -273,6 +278,9 @@ pub struct SkillsPolicy {
     pub workspace_roots: Vec<PathBuf>,
     /// Validated `<dir>` folders contributed by live OpenIDEA plugins (`[[contributes.skills]]`).
     pub plugin_dirs: Vec<PathBuf>,
+    /// Non-ignored `SKILL.md` file paths surfaced by the project file index, enabling discovery
+    /// of deeply nested workspace skills beyond the 2-level direct directory walk.
+    pub indexed_skill_files: Vec<PathBuf>,
 }
 
 impl Default for SkillsPolicy {
@@ -283,6 +291,7 @@ impl Default for SkillsPolicy {
             workspace_trusted: true,
             workspace_roots: Vec::new(),
             plugin_dirs: Vec::new(),
+            indexed_skill_files: Vec::new(),
         }
     }
 }
@@ -718,6 +727,9 @@ struct ForkStart {
     source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+    /// The source's turns the fork keeps; the agent drops the rest as it forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turns: Option<u32>,
 }
 
 /// A canonical lowercase UUID, the only session id shape either native agent writes.
@@ -1509,6 +1521,7 @@ impl AgentManager {
                 };
                 let roots = if policy.workspace_roots.is_empty() { vec![root] } else { policy.workspace_roots };
                 let plugin_dirs = policy.plugin_dirs;
+                let indexed_skill_files = policy.indexed_skill_files;
                 let home = self.shared.paths.home_dir.clone();
                 let cmd_provider = provider.clone();
                 blocking(move || {
@@ -1520,7 +1533,13 @@ impl AgentManager {
                         plugins::resolve_plugins(plugins::discover_plugins(&roots, home.as_deref()), &p_pol, None);
                     let projected = plugins::projected_skill_roots(&p_states, Some(&cmd_provider));
                     Ok(skills::resolve(
-                        skills::discover_skills_with_agent_plugins(&roots, home.as_deref(), &plugin_dirs, &projected),
+                        skills::discover_skills_with_indexed_files(
+                            &roots,
+                            home.as_deref(),
+                            &plugin_dirs,
+                            &projected,
+                            &indexed_skill_files,
+                        ),
                         None,
                         &policy.workspace,
                         &policy.user,
@@ -1754,7 +1773,7 @@ impl AgentManager {
             pending_rollback: 0,
             title_renamed: true,
             ephemeral: false,
-            pending_native_fork: Some(ForkStart { source: session_id.to_owned(), target }),
+            pending_native_fork: Some(ForkStart { source: session_id.to_owned(), target, turns: None }),
         };
         let handle = Task::restore(file, self.shared.clone());
         let epoch = {
@@ -2295,9 +2314,17 @@ impl AgentManager {
     /// its first message.
     pub async fn fork(&self, id: &str, turns: Option<u32>) -> IdeResult<AgentTask> {
         let source = self.task(id)?;
-        if source.state.lock().busy {
-            return Err(IdeError::invalid("wait until the agent is done"));
-        }
+        // While a turn runs, the copy stops before it.
+        let running = {
+            let s = source.state.lock();
+            let turn_runs =
+                matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                    && running_turn(&s.history.conversation.main.entries).is_some();
+            if s.busy && !turn_runs {
+                return Err(IdeError::invalid("wait until the agent is done"));
+            }
+            s.busy
+        };
         let epoch = self.shared.shutdown_epoch();
         // A Codex fork must be opened by its own task: the creating app-server owns its writer.
         // It can also fork a recorded thread whose writer is held by another process.
@@ -2311,10 +2338,14 @@ impl AgentManager {
             None
         };
         let total = turn_starts(&source.state.lock().history.conversation.main.entries).len() as u32;
-        let keep = turns.unwrap_or(total).min(total);
+        let done = total - u32::from(running);
+        let keep = turns.unwrap_or(done).min(done);
         let capabilities = live.as_ref().map(|l| l.capabilities).unwrap_or(source.state.lock().task.capabilities);
         if !capabilities.fork || (keep < total && !capabilities.rollback) {
             return Err(IdeError::invalid("this agent can't copy a conversation from there"));
+        }
+        if keep == 0 && running {
+            return Err(IdeError::invalid("wait until the agent finishes its first turn"));
         }
         let session = if let Some(live) = &live {
             let (cwd, provider_id, mcp_overrides, project_root) = {
@@ -2340,19 +2371,19 @@ impl AgentManager {
                             &roots,
                         );
                         params["sessionId"] = json!(live.session);
+                        set_openidea_meta(&mut params, "forkTurns", json!(keep));
                         params
                     },
                     None,
                 )
                 .await
                 .map_err(|e| IdeError::internal(source.describe(e)))?;
-            Some(
-                reply
-                    .get("sessionId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| IdeError::internal("the agent returned no session"))?
-                    .to_owned(),
-            )
+            let id = reply
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| IdeError::internal("the agent returned no session"))?
+                .to_owned();
+            Some((id, forked_turns(&reply) == Some(keep)))
         } else {
             None
         };
@@ -2380,6 +2411,10 @@ impl AgentManager {
                 automation: None,
                 ..s.task.clone()
             };
+            let (session, cut) = match session {
+                Some((id, cut)) => (Some(id), cut),
+                None => (None, false),
+            };
             TaskFile {
                 task,
                 session_id: session,
@@ -2394,10 +2429,10 @@ impl AgentManager {
                 turn: None,
                 turns: Vec::new(),
                 subagents: s.history.conversation.saved_subagents(),
-                pending_rollback: total - keep,
+                pending_rollback: if cut { 0 } else { total - keep },
                 title_renamed: s.title_renamed,
                 ephemeral: s.ephemeral,
-                pending_native_fork: codex_source.map(|source| ForkStart { source, target: None }),
+                pending_native_fork: codex_source.map(|source| ForkStart { source, target: None, turns: Some(keep) }),
             }
         };
         // Copying may have started the source's agent: it stops again once idle.
@@ -3750,7 +3785,13 @@ impl Task {
         };
         blocking(move || {
             Ok(skills::resolve(
-                skills::discover_skills_with_agent_plugins(&roots, home.as_deref(), &policy.plugin_dirs, &[]),
+                skills::discover_skills_with_indexed_files(
+                    &roots,
+                    home.as_deref(),
+                    &policy.plugin_dirs,
+                    &[],
+                    &policy.indexed_skill_files,
+                ),
                 Some(&overrides),
                 &policy.workspace,
                 &policy.user,
@@ -5614,14 +5655,10 @@ impl Task {
             let mut params = opening_params.clone();
             params["sessionId"] = json!(&fork.source);
             if let Some(target) = &fork.target {
-                match params["_meta"].as_object_mut() {
-                    Some(meta) => {
-                        if let Some(openidea) = meta.entry("openidea").or_insert_with(|| json!({})).as_object_mut() {
-                            openidea.insert("forkSessionId".into(), json!(target));
-                        }
-                    }
-                    None => params["_meta"] = json!({ "openidea": { "forkSessionId": target } }),
-                }
+                set_openidea_meta(&mut params, "forkSessionId", json!(target));
+            }
+            if let Some(turns) = fork.turns {
+                set_openidea_meta(&mut params, "forkTurns", json!(turns));
             }
             let reply = self
                 .request_with_auth(&peer, &init, &mut tried_auth, "session/fork", params)
@@ -5635,6 +5672,9 @@ impl Task {
                     allow_acp_fallback: false,
                 })?
                 .to_owned();
+            if fork.turns.is_some() && forked_turns(&reply) == fork.turns {
+                self.state.lock().pending_rollback = 0;
+            }
             session = Some((id, reply));
         } else {
             let start_fresh = self.start_fresh.load(Ordering::Acquire);
@@ -7040,6 +7080,28 @@ fn turn_starts(entries: &[AgentEntry]) -> Vec<usize> {
         .filter(|(_, e)| matches!(e, AgentEntry::User { steered: false, .. }))
         .map(|(i, _)| i)
         .collect()
+}
+
+/// The turn running now: the last message that started one, until the turn ends.
+fn running_turn(entries: &[AgentEntry]) -> Option<usize> {
+    let last = *turn_starts(entries).last()?;
+    matches!(entries[last], AgentEntry::User { done_ms: None, .. }).then_some(last)
+}
+
+/// The source turns a `session/fork` kept, when the agent cut the copy itself.
+fn forked_turns(reply: &Value) -> Option<u32> {
+    reply.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
+}
+
+/// Sets `_meta.openidea.<key>` on request params.
+fn set_openidea_meta(params: &mut Value, key: &str, value: Value) {
+    if !params["_meta"].is_object() {
+        params["_meta"] = json!({});
+    }
+    if !params["_meta"]["openidea"].is_object() {
+        params["_meta"]["openidea"] = json!({});
+    }
+    params["_meta"]["openidea"][key] = value;
 }
 
 /// The MCP servers of a session, and the names of the ones off for it.

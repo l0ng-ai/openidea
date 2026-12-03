@@ -543,7 +543,7 @@ const surround = [
   ...group(
     "Surround",
     "surround.html",
-    ["html", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
+    ["html", "jinja-html", "xml", "axaml", "vue", "svelte", "markdown", "mdx"],
     [
       {
         abbrev: "T",

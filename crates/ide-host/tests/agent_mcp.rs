@@ -6,8 +6,8 @@ use ide_agent::{McpScope, McpServer, McpServerInput};
 use ide_core::settings::McpTransport;
 use ide_host::Host;
 use ide_host::ops::agent::{
-    agent_mcp_import as mcp_import, agent_mcp_list as mcp_list, agent_mcp_save as mcp_save,
-    agent_mcp_set_enabled as mcp_set_enabled,
+    agent_mcp_import as mcp_import, agent_mcp_list as mcp_list, agent_mcp_remove as mcp_remove,
+    agent_mcp_save as mcp_save, agent_mcp_set_enabled as mcp_set_enabled,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -58,6 +58,8 @@ async fn workspace_servers_from_the_project_file_stay_off_until_the_user_turns_t
             url: None,
             headers: vec![],
             agents: vec![],
+            registry_name: None,
+            registry_url: None,
         },
     )
     .unwrap();
@@ -68,4 +70,65 @@ async fn workspace_servers_from_the_project_file_stay_off_until_the_user_turns_t
     let imported = mcp_import(&host, "main").unwrap();
     assert!(!enabled(&imported, "workspace::imported"));
     assert!(enabled(&imported, "workspace::mine"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registry_provenance_round_trips_survives_edit_and_uninstalls_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _root) = open(tmp.path());
+
+    // Install from registry into User scope.
+    let saved = mcp_save(
+        &host,
+        "main",
+        McpServerInput {
+            id: None,
+            name: "playwright-mcp".into(),
+            scope: McpScope::User,
+            transport: McpTransport::Stdio,
+            enabled: true,
+            command: Some("npx".into()),
+            args: vec!["-y".into(), "@playwright/mcp".into()],
+            env: vec![],
+            url: None,
+            headers: vec![],
+            agents: vec![],
+            registry_name: Some("microsoft/playwright-mcp".into()),
+            registry_url: Some("https://api.mcp.github.com".into()),
+        },
+    )
+    .unwrap();
+    let installed = saved.iter().find(|s| s.id == "user::playwright-mcp").expect("installed server present");
+    assert_eq!(installed.registry_name.as_deref(), Some("microsoft/playwright-mcp"));
+    assert_eq!(installed.registry_url.as_deref(), Some("https://api.mcp.github.com"));
+
+    // Updating the server without re-sending registry fields preserves provenance.
+    let edited = mcp_save(
+        &host,
+        "main",
+        McpServerInput {
+            id: Some("user::playwright-mcp".into()),
+            name: "playwright-mcp".into(),
+            scope: McpScope::User,
+            transport: McpTransport::Stdio,
+            enabled: true,
+            command: Some("npx".into()),
+            args: vec!["-y".into(), "@playwright/mcp".into(), "--headless".into()],
+            env: vec![],
+            url: None,
+            headers: vec![],
+            agents: vec!["copilot".into()],
+            registry_name: None,
+            registry_url: None,
+        },
+    )
+    .unwrap();
+    let after_edit = edited.iter().find(|s| s.id == "user::playwright-mcp").expect("edited server present");
+    assert_eq!(after_edit.registry_name.as_deref(), Some("microsoft/playwright-mcp"));
+    assert_eq!(after_edit.registry_url.as_deref(), Some("https://api.mcp.github.com"));
+    assert_eq!(after_edit.agents, vec!["copilot"]);
+
+    // One-click uninstall removes the server cleanly.
+    let after_remove = mcp_remove(&host, "main", "user::playwright-mcp".into()).unwrap();
+    assert!(!after_remove.iter().any(|s| s.id == "user::playwright-mcp"));
 }

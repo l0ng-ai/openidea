@@ -151,13 +151,15 @@ export interface IconThemePack {
   id: string;
   name: string;
   enabled: boolean;
+  /** An icon of the theme (`iconDefinitions` id) shown next to the checkbox. */
+  icon?: string;
 }
 
 export interface IconThemeVariant {
   id: string;
   name: string;
   default: string;
-  options: readonly { id: string; name: string }[];
+  options: readonly { id: string; name: string; icon?: string }[];
 }
 
 export type IconThemeSettingOption =
@@ -197,6 +199,14 @@ export interface IconThemeDetails {
   settings: readonly IconThemeSettingsSection[];
 }
 
+/** The icons a settings page shows for a theme, which need not be the selected one. */
+export interface IconThemePreviews {
+  /** The `Icon` name for an `iconDefinitions` id; undefined when the icon could not be loaded. */
+  name(icon: string): string | undefined;
+  /** Unregisters the icons. */
+  release(): void;
+}
+
 export interface IconThemeChoice {
   /** `<pluginId>/<themeId>`: the `appearance.fileIconTheme` value. */
   id: string;
@@ -204,6 +214,8 @@ export interface IconThemeChoice {
   origin?: string;
   settingsPage?: string;
   details?: () => Promise<IconThemeDetails | null>;
+  /** Loads just these icons of the theme, without selecting it. */
+  previews?: (icons: readonly string[]) => Promise<IconThemePreviews>;
 }
 
 /** File icon themes of live plugins, for Settings › Appearance. */

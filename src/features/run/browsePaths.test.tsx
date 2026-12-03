@@ -8,8 +8,10 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
   isTauri: () => true,
 }));
 
+import { registerHostPathChooser } from "@/platform/choosePath";
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { useRemote } from "@/platform/remote";
 import { ConfigForm } from "./ConfigForm";
 import { tomcatType } from "./tomcat";
 import { newConfigOfType } from "./types";
@@ -75,5 +77,38 @@ describe("path fields", () => {
     open.mockResolvedValue("/work/app/build/app.war");
     fireEvent.click(war.parentElement!.querySelector("button")!);
     await waitFor(() => expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ directory: false })));
+  });
+});
+
+describe("in a remote window", () => {
+  it("browses the remote host for .env files and paths", async () => {
+    const choose = vi
+      .fn()
+      .mockResolvedValueOnce(["/srv/app/.env.remote", "/srv/app/config/dev.env"])
+      .mockResolvedValueOnce(["/srv/app/server"]);
+    const unregister = registerHostPathChooser(choose);
+    useRemote.setState({ session: { root: "/srv/app", os: "linux", commands: [] } as never });
+    useProject.setState({ project: { root: "/srv/app" } as never });
+    open.mockClear();
+    try {
+      const onChange = vi.fn();
+      render(
+        <ConfigForm config={config} all={[]} type={undefined} errors={{}} onChange={onChange} modifyRequest={0} />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Browse for .env Files" }));
+      await waitFor(() =>
+        expect(onChange).toHaveBeenCalledWith(
+          expect.objectContaining({ envFiles: [".env", ".env.remote", "config/dev.env"] }),
+        ),
+      );
+      expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ multiple: true, defaultPath: "/srv/app" }));
+      fireEvent.click(screen.getAllByRole("button", { name: "Browse…" })[0]!);
+      await waitFor(() => expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ cwd: "server" })));
+      expect(choose).toHaveBeenLastCalledWith(expect.objectContaining({ directory: true }));
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      useRemote.setState({ session: null });
+    }
   });
 });

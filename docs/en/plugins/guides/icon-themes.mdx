@@ -70,7 +70,8 @@ Matching:
 - Files match by exact name, then the longest extension (`a.test.ts` tries `test.ts`, then
   `ts`), then `file`.
 - Folders match by name, then `folder` / `folderExpanded`. Folders with a role (source
-  root, excluded, module) keep their built-in icons.
+  root, package, excluded, module) keep their role icon, unless the theme lists the role in
+  `roleFolderNames` (below), which makes them match by name too.
 - Names are case-insensitive.
 
 Limits: up to 5000 icons of at most 64 KiB each, and 20,000 mappings in all. Every SVG is
@@ -89,14 +90,15 @@ handlers, external references, `url()` or entities.
     { "pattern": "^src$", "icon": "folder-src", "target": "folder", "openIcon": "folder-src-open" }
   ],
   "overrides": { "chevron-right": "arrow-right", "symbol-class": "class" },
-  "groups": [{ "id": "tests", "name": "Tests", "enabled": false }],
+  "roleFolderNames": ["folder-source", "package"],
+  "groups": [{ "id": "tests", "name": "Tests", "enabled": false, "icon": "test-ts" }],
   "choices": [
     {
       "id": "arrows",
       "name": "Arrows",
       "default": "plain",
       "options": [
-        { "id": "plain", "name": "Default" },
+        { "id": "plain", "name": "Default", "icon": "arrow-right" },
         { "id": "plus", "name": "Plus-Minus", "overrides": { "chevron-right": "plus" } }
       ]
     }
@@ -115,10 +117,30 @@ handlers, external references, `url()` or entities.
 - **`openIcon`** (folder patterns) and **`folderOpen`** (other folders) are used for folders
   that hold a file open in the editor, when the theme's hollow-folders option is on.
 - **`overrides`** replace built-in IDE icons by name (`chevron-right`, `folder-source`, …);
-  symbol icons (`symbol-<kind>`, `class`, `method`, …) are the code element icons.
+  symbol icons (`symbol-<kind>`, `class`, `method`, …) are the code element icons. Spring config
+  files (`application.yml`, `bootstrap.properties`, …) use `spring-config-yaml` and
+  `spring-config-properties`, which fall back to `spring-config` when the theme overrides only that.
+- **`roleFolderNames`** lists folder roles, by their role icon, whose folders also match
+  folder patterns and `folderNames`: `folder-source`, `folder-test`, `folder-resources`,
+  `folder-test-resources`, `folder-generated-source`, `folder-generated-test`,
+  `folder-excluded`, `folder-compiled`, `folder-javadoc`, `folder-library`, `folder-github`,
+  `package`, `module`, `gradle-project`, `gradle-module`, `maven-project` and `maven-module`, each at most once.
+  A folder of a listed role whose name matches nothing keeps its role icon only if the theme
+  overrides that role icon (in `overrides` or the selected `choices` option); otherwise it
+  shows the theme's `folder` (or `folderExpanded` / `folderOpen`), like a plain folder. For
+  example, in a Gradle Kotlin project `src/main/kotlin` is a source root and `config` is a
+  package. With `roleFolderNames` listing `folder-source` and `package`, and `folderNames`
+  set to `{ "kotlin": "folder-kotlin", "config": "folder-config" }`, both folders show their
+  named icons. A package such as `utils` with no entry shows the theme's folder, or the
+  theme's own package icon if `overrides` defines one for `package`.
 - **`groups`** are packs of patterns the user turns on or off; `enabled` is the default.
 - **`choices`** are variants the user picks one of; the chosen option's `overrides` win over
   the top-level `overrides`.
+- **`icon`** (on a group, or on a choice option) is an `iconDefinitions` id of the same theme.
+  The settings page shows it before the group's checkbox label, or next to the option in the
+  choice's dropdown, so users can see what each pack or variant looks like. It appears even
+  when the theme is not the selected one. An unknown id is refused; without `icon` nothing
+  is shown.
 - **`accent: true`**: elements with `data-tint="true"` take the colour the user picks.
 - Elements with `data-themed="true"` take the accent colour of **Settings › Appearance &
   Behavior › Appearance**, or the colour theme's custom accent.
@@ -126,7 +148,8 @@ handlers, external references, `url()` or entities.
 ## A settings page
 
 `settings` describes the theme's page under **Settings › Plugins**, named after the theme's
-label. A theme without `settings` has no page.
+label. A theme without `settings` has no page. The plugin's details pane in **Settings › Plugins**
+links to the page with a **Settings…** button next to **Apply**.
 
 ```json
 {
