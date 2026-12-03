@@ -233,23 +233,6 @@ export function activate() {
         },
       },
       {
-        id: "dotnet.sources",
-        title: "Refresh NuGet Package Sources",
-        category: "Build",
-        hidden: true,
-        run: () => loadSources(),
-      },
-      {
-        id: "dotnet.sourceChange",
-        title: "Change NuGet Package Source",
-        category: "Build",
-        hidden: true,
-        run: ({ arg }) => {
-          const a = arg as { op: SourceOperation; name: string; url?: string };
-          return changeSource(a.op, a.name, a.url);
-        },
-      },
-      {
         id: "dotnet.discover",
         title: "Discover .NET Tests",
         category: "Run",
