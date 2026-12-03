@@ -175,6 +175,7 @@ impl AppState {
     pub fn record_project(&self, project: &Project) -> IdeResult<()> {
         ide_host::ops::project::record_recent(&self.recent, project)?;
         crate::jump_list::refresh(&self.app, self.recent.list());
+        crate::tray::refresh(&self.app);
         Ok(())
     }
 

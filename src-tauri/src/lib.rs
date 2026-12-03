@@ -38,6 +38,7 @@ mod state;
 mod theme_frame;
 #[cfg(target_os = "macos")]
 mod titlebar;
+mod tray;
 mod updates;
 #[cfg(any(windows, test))]
 mod window_display;
@@ -274,6 +275,7 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         application_focus::observe(app.handle());
         app.manage(menu_state);
+        app.manage(tray::TrayState::default());
         cli::serve(app.handle(), &app.config().identifier);
         if let Some(paths) = setup_opens.lock().take() {
             windows::open_paths_at_launch(app.handle(), paths);
@@ -282,6 +284,7 @@ pub fn run() {
         windows::create_main_window(app.handle())?;
         windows::ready_for_cli(app.handle());
         jump_list::refresh(app.handle(), app.state::<AppState>().recent.list());
+        tray::refresh(app.handle());
         Ok(())
     })
     .on_window_event(|window, event| match event {
@@ -340,14 +343,32 @@ pub fn run() {
                 window_groups::destroyed(window.app_handle(), window.label());
                 windows::close_auxiliary_windows(window.app_handle(), window.label());
                 if let Some(state) = window.try_state::<AppState>() {
-                    #[cfg(target_os = "macos")]
                     if let Some(w) = window.try_state::<WindowsState>() {
                         let settings = ide_host::ops::project::settings_get(&state.host, window.label());
                         let keep_for_automations = state.host.automations.keeps_local_host_alive(&state.host);
-                        w.keep_alive.store(
-                            settings.general.close_without_welcome || keep_for_automations,
-                            std::sync::atomic::Ordering::SeqCst,
+                        let keep_for_mcp = state.host.mcp_background.has_loaded();
+                        let has_remaining_windows = windows::project_window_labels(window.app_handle())
+                            .into_iter()
+                            .any(|label| label != window.label());
+                        let will_stay_alive = if cfg!(target_os = "macos") {
+                            has_remaining_windows
+                                || settings.general.close_without_welcome
+                                || keep_for_automations
+                                || keep_for_mcp
+                        } else {
+                            has_remaining_windows || keep_for_automations || keep_for_mcp
+                        };
+                        if will_stay_alive && !w.quitting() {
+                            tray::sync_on_window_destroy(window.app_handle(), window.label());
+                        }
+                        let keep_alive = tray::should_keep_alive_on_close(
+                            menu::Os::current(),
+                            tray::is_visible(window.app_handle()),
+                            settings.general.close_without_welcome,
+                            keep_for_automations,
+                            keep_for_mcp,
                         );
+                        w.keep_alive.store(keep_alive, std::sync::atomic::Ordering::SeqCst);
                     }
                     let reason = match window.try_state::<WindowsState>() {
                         Some(w) if w.restart_requested() => ide_agent::AgentShutdownReason::Restart,
@@ -371,20 +392,19 @@ pub fn run() {
     .build(context)
     .expect("error while running OpenIDEA")
     .run(move |app, event| {
+        if let tauri::RunEvent::ExitRequested { code: None, api, .. } = &event
+            && tray::should_prevent_exit(
+                app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst),
+                app.state::<WindowsState>().quitting(),
+            )
+        {
+            api.prevent_exit();
+        }
         #[cfg(target_os = "macos")]
-        match &event {
-            tauri::RunEvent::ExitRequested { code: None, api, .. }
-                if app.state::<WindowsState>().keep_alive.load(std::sync::atomic::Ordering::SeqCst)
-                    && !app.state::<WindowsState>().quitting() =>
-            {
-                api.prevent_exit();
-            }
-            tauri::RunEvent::Reopen { has_visible_windows: false, .. }
-                if windows::project_window_labels(app).is_empty() =>
-            {
-                windows::spawn_window(app, None);
-            }
-            _ => {}
+        if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = &event
+            && windows::project_window_labels(app).is_empty()
+        {
+            windows::spawn_window(app, None);
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
@@ -398,6 +418,7 @@ pub fn run() {
         #[cfg(not(target_os = "macos"))]
         let _ = &early_opens;
         if let tauri::RunEvent::Exit = event {
+            tray::teardown(app);
             #[cfg(target_os = "macos")]
             windows::flush_auxiliary_geometry(app);
             let restart = app.try_state::<WindowsState>().is_some_and(|w| w.restart_requested());
@@ -445,6 +466,9 @@ fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
 /// Routes IDE menu items to the focused window's frontend (`executeAction`).
 fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref();
+    if id.starts_with(tray::PREFIX) {
+        return;
+    }
     menu::restore_check(app, &app.state::<menu::MenuState>(), id);
     // A keymap accelerator only draws the shortcut: its key reached the menu because the keymap declined it.
     #[cfg(target_os = "macos")]

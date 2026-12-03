@@ -156,6 +156,11 @@ impl McpService {
         }
     }
 
+    /// Whether the built-in MCP server is currently listening.
+    pub fn is_running(&self) -> bool {
+        self.server.lock().is_some()
+    }
+
     /// Stops the server on exit (its discovery file goes with it).
     pub fn stop(&self, host: &Host) {
         host.set_mcp_executable(None);

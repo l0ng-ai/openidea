@@ -53,6 +53,7 @@ const NEVER: &[&[&str]] = &[
     &["general", "lastRunVersion"],
     &["general", "powerSaveMode"],
     &["general", "projectName"],
+    &["general", "systemTray"],
     &["mcpServer"],
     &["remoteDevelopment"],
     &["proxy"],

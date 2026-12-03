@@ -78,6 +78,8 @@ const USER_ONLY: &[&[&str]] = &[
     &["agents", "confirmTerminateOnClose"],
     // OS notification centre: machine-local; projects must not enable/disable.
     &["notifications", "systemNotifications"],
+    // Menu bar / system tray icon: machine-local desktop shell setting.
+    &["general", "systemTray"],
     // MDX JSX execution policy: projects must never opt themselves into automatic execution.
     &["languages", "markdown", "mdxExecution"],
 ];
@@ -1839,6 +1841,23 @@ mod tests {
         std::fs::write(project.join(".openidea/settings.toml"), "[notifications]\nsystemNotifications = true\n")
             .unwrap();
         assert!(!settings.reload().notifications.system_notifications);
+    }
+
+    #[test]
+    fn system_tray_is_a_user_setting() {
+        use ide_core::settings::SystemTrayMode;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config");
+        let project = tmp.path().join("project");
+        std::fs::create_dir_all(project.join(".openidea")).unwrap();
+        std::fs::write(project.join(".openidea/settings.toml"), "[general]\nsystemTray = \"off\"\n").unwrap();
+        let settings = SettingsStore::load(&config, Some(&project));
+        assert_eq!(settings.effective().general.system_tray, SystemTrayMode::Auto);
+        assert!(settings.set(SettingsScope::Project, "general.systemTray", json!("off")).is_err());
+        let s = settings.set(SettingsScope::Global, "general.systemTray", json!("always")).unwrap();
+        assert_eq!(s.general.system_tray, SystemTrayMode::Always);
+        std::fs::write(project.join(".openidea/settings.toml"), "[general]\nsystemTray = \"off\"\n").unwrap();
+        assert_eq!(settings.reload().general.system_tray, SystemTrayMode::Always);
     }
 
     #[test]

@@ -96,6 +96,13 @@ describe("appearance & behavior settings", () => {
     });
   });
 
+  it("defaults menu bar / system tray icon to auto and validates modes", () => {
+    expect(validateSettings({}).general.systemTray).toBe("auto");
+    expect(validateSettings({ general: { systemTray: "always" } }).general.systemTray).toBe("always");
+    expect(validateSettings({ general: { systemTray: "off" } }).general.systemTray).toBe("off");
+    expect(validateSettings({ general: { systemTray: "invalid" } } as never).general.systemTray).toBe("auto");
+  });
+
   it("defaults Show tool window badges to on and honours the stored value", () => {
     expect(validateAppearanceExtras({}).showToolWindowBadges).toBe(true);
     expect(validateAppearanceExtras({ showToolWindowBadges: false }).showToolWindowBadges).toBe(false);

@@ -209,5 +209,5 @@ In a remote window ([SSH](/en/guide/remote/ssh), WSL or [Dev Containers](/en/gui
 
 ## Limits
 
-- The server serves projects open in a window and, with **Serve without a window** on, the background projects it loads. A project that is neither is not served, and closing a project's window makes its tools unavailable unless the setting serves it. Background projects exist only while OpenIDEA runs.
+- The server serves projects open in a window and, with **Serve without a window** on, the background projects it loads. A project that is neither is not served, and closing a project's window makes its tools unavailable unless the setting serves it. While background projects are loaded, OpenIDEA stays alive in the menu bar / system tray (where you can inspect, open or unload them) until you quit or unload them. Background projects exist only while OpenIDEA runs.
 - Responses are plain JSON; the server does not stream over SSE.

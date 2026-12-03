@@ -182,6 +182,15 @@ fn fan_out<T: serde::Serialize>(
 
 impl EventSink for TauriSink {
     fn emit(&self, event: IdeEvent) {
+        match &event {
+            IdeEvent::AutomationsChanged | IdeEvent::McpBackgroundProjectsChanged => {
+                crate::tray::refresh(&self.app);
+            }
+            IdeEvent::SettingsChanged { key } if crate::tray::settings_key_affects_tray(key) => {
+                crate::tray::refresh(&self.app);
+            }
+            _ => {}
+        }
         if matches!(
             &event,
             IdeEvent::Debug { event: ide_core::event::DebugEvent::Stopped { reason, .. }, .. }

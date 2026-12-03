@@ -1076,6 +1076,19 @@ pub struct CustomKeymap {
     pub overrides: BTreeMap<String, Vec<String>>,
 }
 
+/// When to show OpenIDEA's menu bar / system tray icon (`general.systemTray`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SystemTrayMode {
+    /// Show when local automations or MCP background projects are active, or while windowless.
+    #[default]
+    Auto,
+    /// Always show while OpenIDEA is running.
+    Always,
+    /// Never show the menu bar / system tray icon.
+    Off,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GeneralSettings {
@@ -1085,6 +1098,10 @@ pub struct GeneralSettings {
     pub close_without_welcome: bool,
     /// When on, closing a window drops its saved editor tabs, so they are not restored next time.
     pub close_tabs_with_window: bool,
+    /// When to display the OS menu bar / system tray icon.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = SystemTrayMode)]
+    pub system_tray: SystemTrayMode,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
@@ -1114,6 +1131,7 @@ impl Default for GeneralSettings {
             confirm_exit: true,
             close_without_welcome: false,
             close_tabs_with_window: false,
+            system_tray: SystemTrayMode::Auto,
             open_project_in: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
@@ -2554,10 +2572,17 @@ mod tests {
 
     #[test]
     fn window_close_settings_default_off_and_round_trip() {
-        for old in [r#"{}"#, r#"{"general":{"confirmExit":false}}"#] {
+        for old in [r#"{}"#, r#"{"general":{"confirmExit":false}}"#, r#"{"general":{"systemTray":"bogus"}}"#] {
             let settings: Settings = serde_json::from_str(old).unwrap();
             assert!(!settings.general.close_without_welcome);
             assert!(!settings.general.close_tabs_with_window);
+            assert_eq!(settings.general.system_tray, SystemTrayMode::Auto);
+        }
+        for mode in [SystemTrayMode::Auto, SystemTrayMode::Always, SystemTrayMode::Off] {
+            let mut settings = Settings::default();
+            settings.general.system_tray = mode;
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(serde_json::from_value::<Settings>(json).unwrap().general.system_tray, mode);
         }
         for close_window in [false, true] {
             for close_tabs in [false, true] {

@@ -374,6 +374,7 @@ async function consumePendingLaunch(): Promise<void> {
       );
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
+    if (launch.action) await executeAction(launch.action);
   } finally {
     await call(commands.windowCompleteLaunch());
   }

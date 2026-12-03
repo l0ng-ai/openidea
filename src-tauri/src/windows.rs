@@ -92,6 +92,9 @@ pub struct Launch {
     /// Get from VCS windows: the repository URL to fill in.
     #[serde(default)]
     pub clone_url: Option<String>,
+    /// IDE action to execute once the window has opened (e.g. from the system tray menu).
+    #[serde(default)]
+    pub action: Option<String>,
 }
 
 /// What a lightweight editor window shows: a file, with optional caret / selection (0-based), or
@@ -332,9 +335,9 @@ pub struct WindowsState {
     last_focused: Mutex<Option<String>>,
     /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
-    /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
-    /// or active local agent automations/runs when `keepAliveInBackground` is enabled).
-    #[cfg(target_os = "macos")]
+    /// Keep the desktop app alive without open windows when closing the last window
+    /// (macOS `closeWithoutWelcome`, active local automations, or loaded MCP background projects;
+    /// on Windows and Linux only while the system tray icon is visible).
     pub keep_alive: AtomicBool,
     /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
     /// and interactive prompts still run one at a time.
@@ -1144,6 +1147,7 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
             let _ = window.set_focus();
         }
     }
+    crate::tray::refresh(app);
     Ok(window)
 }
 
@@ -1282,6 +1286,13 @@ fn create_window_for(
 /// main-thread callback can deadlock on Windows).
 pub fn spawn_window(app: &AppHandle, project: Option<PathBuf>) {
     spawn_window_with(app, project, Vec::new());
+}
+
+/// Spawns a new project window and runs `action` once the frontend consumes its launch.
+pub fn spawn_window_with_action(app: &AppHandle, project: Option<PathBuf>, action: String) {
+    let title = project.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+    let launch = Launch { project: project.map(Into::into), action: Some(action), ..Default::default() };
+    let _ = open_launch_window(app, title, launch, false);
 }
 
 fn spawn_window_with(app: &AppHandle, project: Option<PathBuf>, files: Vec<PathBuf>) {
@@ -1816,7 +1827,7 @@ fn dispatch_cli(app: &AppHandle, args: Vec<String>, cwd: String) {
 }
 
 /// Focuses the window the user last looked at, else opens a new one.
-fn focus_any(app: &AppHandle) {
+pub fn focus_any(app: &AppHandle) {
     if let Some(w) = target_window(app) {
         focus(&w);
     } else {

@@ -400,6 +400,19 @@ impl BackgroundProjects {
         drop(self.gate.lock());
     }
 
+    /// Whether at least one background project is currently loaded.
+    pub fn has_loaded(&self) -> bool {
+        !self.state.lock().entries.is_empty()
+    }
+
+    /// Unloads every currently loaded background project.
+    pub fn detach_all(&self, host: &Host) {
+        let roots: Vec<PathBuf> = self.entries().into_iter().map(|(root, _)| root).collect();
+        for root in roots {
+            self.detach(host, &root, None);
+        }
+    }
+
     /// The loaded background projects at `now`, sorted by root.
     pub fn snapshot(&self, host: &Host, now: Instant) -> Vec<McpBackgroundProject> {
         let may_idle = idle_limit(host.global_settings.effective().mcp_server.background_idle_minutes);

@@ -115,9 +115,11 @@ export interface DateFormatValid {
 }
 
 export type UpdateSourceSetting = "auto" | "github" | "cnb";
+export type SystemTrayMode = "auto" | "always" | "off";
 
 export interface GeneralExtras {
   openProjectIn: OpenProjectIn;
+  systemTray: SystemTrayMode;
   updateSource: UpdateSourceSetting;
   autoCheckUpdates: boolean;
   /** System Settings › Updates: show the What's New page after the app starts a new version. */
@@ -203,6 +205,7 @@ const NAV_BAR_POSITIONS: readonly NavigationBarPosition[] = ["top", "statusBar",
 
 export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   openProjectIn: "ask",
+  systemTray: "auto",
   updateSource: "auto",
   autoCheckUpdates: true,
   showWhatsNewAfterUpdate: true,
@@ -317,6 +320,7 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
   const df = obj(g.dateFormat);
   return {
     openProjectIn: oneOf(g.openProjectIn, ["ask", "new", "same", "tab"] as const, d.openProjectIn),
+    systemTray: oneOf(g.systemTray, ["auto", "always", "off"] as const, d.systemTray),
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
     showWhatsNewAfterUpdate: bool(g.showWhatsNewAfterUpdate, d.showWhatsNewAfterUpdate),

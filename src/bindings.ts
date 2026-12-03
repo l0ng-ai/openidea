@@ -3079,6 +3079,8 @@ export const commands = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  IDE action to execute once the window has opened (e.g. from the system tray menu). */
+	action: string | null,
 } | null>("window_take_launch"),
 	/**
 	 *  Local bootstrap snapshot for a `settings-<parent>` window, avoiding a sequential
@@ -10078,13 +10080,17 @@ export type FunctionBreakpoint = {
 	enabled: boolean,
 };
 
-export type GeneralSettings = {
+export type GeneralSettings = GeneralSettings_Serialize | GeneralSettings_Deserialize;
+
+export type GeneralSettings_Deserialize = {
 	reopenLastProject?: boolean,
 	confirmExit?: boolean,
 	/**  When on, the last window closes instead of showing the Welcome screen. */
 	closeWithoutWelcome?: boolean,
 	/**  When on, closing a window drops its saved editor tabs, so they are not restored next time. */
 	closeTabsWithWindow?: boolean,
+	/**  When to display the OS menu bar / system tray icon. */
+	systemTray?: SystemTrayMode,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
@@ -10107,6 +10113,39 @@ export type GeneralSettings = {
 	showWhatsNewAfterUpdate?: boolean,
 	/**  The version the app last started with, so the first start after an update is recognisable. */
 	lastRunVersion?: string,
+};
+
+export type GeneralSettings_Serialize = {
+	reopenLastProject: boolean,
+	confirmExit: boolean,
+	/**  When on, the last window closes instead of showing the Welcome screen. */
+	closeWithoutWelcome: boolean,
+	/**  When on, closing a window drops its saved editor tabs, so they are not restored next time. */
+	closeTabsWithWindow: boolean,
+	/**  When to display the OS menu bar / system tray icon. */
+	systemTray: SystemTrayMode,
+	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
+	openProjectIn: string,
+	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
+	defaultProjectDirectory: string,
+	/**  Save all files after `idle_seconds` without input. */
+	saveOnIdle: boolean,
+	idleSeconds: number,
+	dateFormat: DateFormatSettings,
+	/**
+	 *  File › Power Save Mode: no automatic popups (completion, parameter info,
+	 *  quick documentation) or background highlighting (usages, code vision).
+	 */
+	powerSaveMode: boolean,
+	/**  File › Rename Project… (project layer): the name shown for the project; empty = its folder name. */
+	projectName: string,
+	/**  Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`. */
+	updateSource: string,
+	autoCheckUpdates: boolean,
+	/**  System Settings › Updates: open the What's New page after the app starts a new version. */
+	showWhatsNewAfterUpdate: boolean,
+	/**  The version the app last started with, so the first start after an update is recognisable. */
+	lastRunVersion: string,
 };
 
 /**  One entry of File › New Project. */
@@ -12423,6 +12462,8 @@ export type Launch_Deserialize = {
 	editor?: EditorLaunch_Deserialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl?: string | null,
+	/**  IDE action to execute once the window has opened (e.g. from the system tray menu). */
+	action?: string | null,
 };
 
 /**  What a freshly opened window should do once its frontend is up. */
@@ -12456,6 +12497,8 @@ export type Launch_Serialize = {
 	editor: EditorLaunch_Serialize | null,
 	/**  Get from VCS windows: the repository URL to fill in. */
 	cloneUrl: string | null,
+	/**  IDE action to execute once the window has opened (e.g. from the system tray menu). */
+	action: string | null,
 };
 
 export type LegacyPasswordAction = "check" | "retry" | "removePlaintext";
@@ -16787,7 +16830,7 @@ export type SettingsWindowInit_Serialize = {
 };
 
 export type Settings_Deserialize = {
-	general?: GeneralSettings,
+	general?: GeneralSettings_Deserialize,
 	appearance?: AppearanceSettings_Deserialize,
 	editor?: EditorSettings_Deserialize,
 	keymap?: string,
@@ -16870,7 +16913,7 @@ export type Settings_Deserialize = {
 };
 
 export type Settings_Serialize = {
-	general: GeneralSettings,
+	general: GeneralSettings_Serialize,
 	appearance: AppearanceSettings_Serialize,
 	editor: EditorSettings_Serialize,
 	keymap: string,
@@ -17890,6 +17933,15 @@ export type SyntaxNodeSnapshot = {
 	range: Range,
 	parent: number | null,
 };
+
+/**  When to show OpenIDEA's menu bar / system tray icon (`general.systemTray`). */
+export type SystemTrayMode = 
+/**  Show when local automations or MCP background projects are active, or while windowless. */
+"auto" | 
+/**  Always show while OpenIDEA is running. */
+"always" | 
+/**  Never show the menu bar / system tray icon. */
+"off";
 
 /**  A sortable table's order: the column and the direction. */
 export type TableSort = {
