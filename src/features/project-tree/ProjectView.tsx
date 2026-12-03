@@ -561,10 +561,9 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   if (!container) return null;
   const el = document.elementFromPoint(x, y);
   if (!el || !container.contains(el)) return null;
-  // Below the last row the point is on the tree itself: no folder (its first row is not the target).
   const row = el.closest("[data-row]");
   const content =
-    row?.querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
+    (row ?? el).querySelector<HTMLElement>("[data-project-path]") ?? el.closest<HTMLElement>("[data-project-path]");
   if (!content) return null;
   const path = content.dataset.projectPath!;
   if (content.dataset.dir) return { key: content.dataset.projectKey!, path };
@@ -574,10 +573,10 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   return key ? { key, path: model.byKey.get(key)?.path ?? parent } : null;
 }
 
-/** A point over `container` that no row's folder claims: dropped OS folders attach to the workspace there. */
+/** A point over `container` but on no row (below the last one): OS folders dropped there attach to the workspace. */
 function blankAt(container: HTMLElement | null, x: number, y: number): boolean {
   const el = container && document.elementFromPoint(x, y);
-  return !!el && container.contains(el) && !folderAt(container, x, y);
+  return !!el && container.contains(el) && !el.closest("[data-row]");
 }
 
 const ATTACH_DROPPED = "project.attachDroppedFolders";
@@ -1035,15 +1034,23 @@ export function ProjectView() {
           }
           const { x, y } = nativeDropPoint(p.position);
           const target = folderAt(containerRef.current, x, y);
+          const into = target && !isReadOnlyPath(target.path) ? target : null;
           const blank = canAttachDropped() && blankAt(containerRef.current, x, y);
           if (p.type === "drop") {
             setDropTarget(null);
             setBlankDrop(false);
-            if (target && !isReadOnlyPath(target.path) && p.paths.length) void importExternal(p.paths, target.path);
-            else if (blank && p.paths.length) void executeAction(ATTACH_DROPPED, p.paths);
+            if (!p.paths.length) return;
+            // Only folders attach; anything else keeps going where it went before (the first root).
+            if (blank)
+              void allFolders(p.paths).then((all) => {
+                if (all) void executeAction(ATTACH_DROPPED, p.paths);
+                else if (into) void importExternal(p.paths, into.path);
+              });
+            else if (into) void importExternal(p.paths, into.path);
           } else {
-            setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
-            setBlankDrop(blank && folders);
+            const attach = blank && folders;
+            setDropTarget(into && !attach ? into.key : null);
+            setBlankDrop(attach);
           }
         })
         .then((u) => {
