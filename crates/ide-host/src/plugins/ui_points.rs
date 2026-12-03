@@ -270,7 +270,7 @@ struct KeymapDecl {
 const ESCAPE: &str = "Escape";
 
 const MODIFIERS: [&str; 4] = ["Meta", "Ctrl", "Alt", "Shift"];
-const NAMED_KEYS: [&str; 22] = [
+const NAMED_KEYS: [&str; 24] = [
     "Enter",
     "Escape",
     "Tab",
@@ -293,6 +293,8 @@ const NAMED_KEYS: [&str; 22] = [
     "Slash",
     "Semicolon",
     "Quote",
+    "Backslash",
+    "Backquote",
 ];
 
 /// `Ctrl+Alt+C`, `Meta+K Meta+C` (a chord): at least one modifier per
@@ -340,6 +342,10 @@ pub(super) fn keymap(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     for binding in std::iter::once(&d.key).chain(&d.mac) {
         if binding != ESCAPE {
             validate_binding(binding).map_err(|e| format!("contributes.keymaps: {e}"))?;
+        }
+        let key_names = binding.split_whitespace().filter_map(|stroke| stroke.rsplit('+').next());
+        if key_names.into_iter().any(|key| key == "Backslash" || key == "Backquote") {
+            pkg.manifest.needs_api("contributes.keymaps key `Backslash` / `Backquote`", 21)?;
         }
     }
     Ok(UiDecl::new(d.command.clone(), d.key.clone(), json(&d)?))
@@ -2771,6 +2777,23 @@ title = \"Prepare\"\n"
         let decl = locales(&pkg, toml::Value::Table(Default::default())).unwrap();
         assert_eq!(decl.json["tags"], serde_json::json!(["fr", "zh-CN"]));
         assert_eq!(decl.assets.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["locale/fr", "locale/zh-CN"]);
+    }
+
+    #[test]
+    fn backslash_and_backquote_keys_need_api_1_21() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |engines: &str, key: &str| {
+            let source = format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"{engines}\"\n\n[[contributes.commands]]\nid = \"go\"\ntitle = \"Go\"\n\n[[contributes.keymaps]]\ncommand = \"go\"\nkey = \"{key}\"\n"
+            );
+            let manifest = ide_extension::Manifest::parse(&source)?;
+            let decl = manifest.declarations(KEYMAPS).into_iter().next().unwrap();
+            keymap(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+        assert!(check("^1.21", "Ctrl+Backslash").is_ok());
+        assert!(check("^1.21", "Meta+K Ctrl+Backquote").is_ok());
+        assert!(check("^1.20", "Ctrl+Backslash").unwrap_err().contains("1.21"));
+        assert!(check("^1.20", "Ctrl+Slash").is_ok());
     }
 
     #[test]

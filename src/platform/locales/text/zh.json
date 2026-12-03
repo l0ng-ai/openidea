@@ -12392,5 +12392,6 @@
   "MCP": "MCP",
   "Maven build scripts found": "找到 Maven 构建脚本",
   "Gradle build scripts found": "找到 Gradle 构建脚本",
-  "Load Gradle Project": "加载 Gradle 项目"
+  "Load Gradle Project": "加载 Gradle 项目",
+  "Nothing matches the filter": "没有匹配筛选条件的内容"
 }
