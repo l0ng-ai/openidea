@@ -79,7 +79,7 @@ Turn on **Modify options › Watch for changes** in a Jest or Vitest test config
 
 ### Rerun Automatically
 
-For every other test runner, turn on **Rerun Automatically** in the test tree toolbar: after you save a file of the project, the tab's tests run again once the delay passes (3 seconds by default; **More Actions › Set AutoTest Delay** offers 1 to 10). While a saved file has a syntax error nothing runs; the save that fixes it does. A test run in progress is not stopped: it runs again when it ends. Only saves made in the editor count, so files written by the tests, the build or other programs don't start a run. The toggle lasts as long as the tab.
+For every other test runner, turn on **Rerun Automatically** in the test tree toolbar: after a file of the project is saved (by you or by autosave), the tab's tests run again once the delay passes (3 seconds by default; **More Actions › Set AutoTest Delay** offers 1 to 10). While a saved file has a syntax error nothing runs; the save that fixes it does. A test run in progress is not stopped: it runs again when it ends. The same goes for a debug session or another run of a configuration that doesn't allow parallel runs. An automatic run saves no other file. Only saves made in the editor count, so files written by the tests, the build or other programs don't start a run. The toggle lasts as long as the tab.
 
 ## Navigate between code and tests
 

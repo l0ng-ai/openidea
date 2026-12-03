@@ -6,7 +6,17 @@ import { onEditorEvent } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { isSameOrInside } from "@/platform/paths";
 import { useProject } from "@/platform/project";
-import { baseConfigOf, isLive, rerunConfig, startRun, useRun, waitForExit, type RunSession } from "./store";
+import { useDebugRunSessions } from "@/workbench/contributions";
+import {
+  baseConfigOf,
+  isLive,
+  isTabLaunching,
+  liveDebugSessions,
+  rerunConfig,
+  startRun,
+  useRun,
+  type RunSession,
+} from "./store";
 
 /** IDEA's "Set AutoTest Delay": 1–10 seconds, 3 by default. */
 export const AUTO_TEST_DELAYS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -35,6 +45,33 @@ export function toggleAutoRerun(sessionId: string) {
   }));
 }
 
+const busy = (s: RunSession) => isLive(s) || isTabLaunching(s.id);
+
+/** The tab, or another instance of a configuration that doesn't allow parallel runs, is in the way. */
+function blocked(session: RunSession): boolean {
+  if (busy(session)) return true;
+  const config = rerunConfig(session);
+  if (config.allowParallel) return false;
+  return (
+    useRun.getState().sessions.some((s) => s.config.id === config.id && busy(s)) ||
+    liveDebugSessions(config.id).length > 0
+  );
+}
+
+/** Resolves once `done` holds, checked after every change of the runs and debug sessions. */
+function until(done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (!done()) return;
+      offRuns();
+      offDebug();
+      resolve();
+    };
+    const offRuns = useRun.subscribe(check);
+    const offDebug = useDebugRunSessions.subscribe(check);
+  });
+}
+
 export function watchSavesForAutoRerun(): () => void {
   /** Files saved since the last automatic rerun: path → document. */
   const saved = new Map<string, number>();
@@ -53,15 +90,39 @@ export function watchSavesForAutoRerun(): () => void {
   const stale = (id: string): RunSession | undefined =>
     useRun.getState().sessions.find((s) => s.id === id && s.autoRerun && s.startedAt < savedAt);
 
-  async function rerun(id: string, at: number) {
-    const live = stale(id);
-    if (!live) return;
-    // As in IDEA, a running test is not stopped: it runs again once it ends.
-    if (isLive(live)) await waitForExit([id], null);
-    const session = stale(id);
-    if (at !== stamp || !session || isLive(session)) return;
-    const base = session.baseConfig && baseConfigOf(session);
-    await startRun(rerunConfig(session), id, base, { show: false, keepActiveTab: true });
+  /** Tabs with a rerun under way: one worker each, so builds and launches never overlap. */
+  const working = new Set<string>();
+  /** The last save that passed the syntax check. */
+  let checked = 0;
+
+  async function rerun(id: string) {
+    if (working.has(id)) return;
+    working.add(id);
+    let tried = 0;
+    // A later checked save gets its own turn; one still counting down will call again.
+    while (checked === stamp && tried !== checked) {
+      const session = stale(id);
+      if (!session) break;
+      // As in IDEA, a running test is not stopped: it runs again once it ends.
+      if (blocked(session)) {
+        // oxlint-disable-next-line no-await-in-loop -- the run must end before the tab is looked at again
+        await until(() => {
+          const now = stale(id);
+          return !now || !blocked(now);
+        });
+        continue;
+      }
+      tried = checked;
+      const root = useProject.getState().project?.root;
+      const base = session.baseConfig && baseConfigOf(session);
+      // No await between `blocked` and this call: another tab's worker sees this one launching.
+      // oxlint-disable-next-line no-await-in-loop -- one launch at a time per tab
+      await startRun(rerunConfig(session), id, base, {
+        show: false,
+        unattended: () => useProject.getState().project?.root === root && !!stale(id),
+      });
+    }
+    working.delete(id);
   }
 
   async function fire() {
@@ -78,7 +139,8 @@ export function watchSavesForAutoRerun(): () => void {
     );
     if (at !== stamp || broken.includes(true)) return;
     saved.clear();
-    for (const s of useRun.getState().sessions) void rerun(s.id, at);
+    checked = at;
+    for (const s of useRun.getState().sessions) void rerun(s.id);
   }
 
   const off = onEditorEvent((e) => {

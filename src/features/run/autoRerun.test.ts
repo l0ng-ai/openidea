@@ -21,8 +21,11 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 import { _emitEditorEvent } from "@/editor/api";
 import { useProject } from "@/platform/project";
 import {
+  provideEditorService,
   provideNotificationService,
   provideToolWindowService,
+  useDebugRunSessions,
+  type EditorService,
   type ToolWindowService,
 } from "@/workbench/contributions";
 import { autoTestDelay, setAutoTestDelay, toggleAutoRerun, watchSavesForAutoRerun } from "./autoRerun";
@@ -162,6 +165,93 @@ describe("Rerun Automatically", () => {
     save();
     await wait();
     expect(runs()).toBe(2);
+  });
+
+  /** A before launch build that ends when the returned function is called. */
+  function slowBuild() {
+    const ends: Array<(ok: boolean) => void> = [];
+    const build = vi.fn(() => new Promise<boolean>((r) => ends.push(r)));
+    setBeforeLaunchRunner(build);
+    useRun.setState((s) => ({
+      sessions: s.sessions.map((x) => ({ ...x, config: { ...x.config, beforeLaunch: [{}] } as RunConfig })),
+    }));
+    return { build, end: () => ends.splice(0).forEach((r) => r(true)) };
+  }
+
+  it("builds once at a time when saving again before the launch", async () => {
+    const { build, end } = slowBuild();
+    save();
+    await wait();
+    save();
+    await wait();
+    expect(build).toHaveBeenCalledTimes(1);
+    end();
+    await wait(10);
+    // The save made during the build gets its own run, after this one ends.
+    expect(runs()).toBe(2);
+    expect(ipc.runStop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the tab is closed", () => closeSession(id)],
+    ["the toggle is turned off", () => toggleAutoRerun(id)],
+    ["the project changes", () => (resetRuns(false), useProject.setState({ project: { root: "/q" } as never }))],
+  ])("launches nothing when %s during the build", async (_name, act) => {
+    const { end } = slowBuild();
+    save();
+    await wait();
+    act();
+    end();
+    await wait(10);
+    expect(runs()).toBe(1);
+  });
+
+  it("waits for a debug session of the configuration, without asking or stopping it", async () => {
+    const stop = vi.fn();
+    const debug = { config: { id: "pytest:a" }, status: "running", stop };
+    useDebugRunSessions.setState({ serviceSessions: [debug] as never });
+    save();
+    await wait();
+    expect(runs()).toBe(1);
+    expect(stop).not.toHaveBeenCalled();
+    useDebugRunSessions.setState({ serviceSessions: [] });
+    await wait(10);
+    expect(runs()).toBe(2);
+  });
+
+  it("keeps a save made while the run is starting", async () => {
+    useRun.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x, status: "starting" as const, runId: null })) }));
+    save();
+    await wait();
+    expect(runs()).toBe(1);
+    finish();
+    await wait(10);
+    expect(runs()).toBe(2);
+  });
+
+  it("saves nothing itself", async () => {
+    const saveAll = vi.fn(async () => {});
+    provideEditorService({ saveAll } as unknown as EditorService);
+    save();
+    await wait();
+    expect(runs()).toBe(2);
+    expect(saveAll).not.toHaveBeenCalled();
+  });
+
+  it("runs two tabs of a configuration that doesn't allow parallel runs one after the other", async () => {
+    useRun.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x, pinned: true })) }));
+    const second = (await startRun(config(), undefined, undefined, { prepared: true }))!.id;
+    finish();
+    toggleAutoRerun(second);
+    ipc.runStart.mockClear();
+    await wait(10);
+    save();
+    await wait();
+    expect(runs()).toBe(1);
+    finish();
+    await wait(10);
+    expect(runs()).toBe(2);
+    expect(ipc.runStop).not.toHaveBeenCalled();
   });
 
   it("does not rerun a running test turned off meanwhile", async () => {
