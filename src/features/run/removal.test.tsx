@@ -17,6 +17,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => ({
 
 import type { RunConfig } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { registerRunConfigType } from "@/workbench/contributions";
 import { MessagesHost } from "@/workbench/messages";
 import { EditConfigsOverlay } from "./EditConfigsDialog";
 import { ConfigChooserOverlay } from "./ConfigChooser";
@@ -221,4 +222,54 @@ it("keeps unedited temporary configurations temporary and saves edited ones", as
   expect(ipc.runSaveConfigs).toHaveBeenCalledWith([expect.objectContaining({ id: other.id, name: "verify app" })], []);
   expect(useRun.getState().temporary).toEqual([goal.id]);
   expect(temporaryOf().map((c) => c.id)).toEqual([goal.id]);
+});
+
+it("names a Maven goal run with other options apart from the earlier one", () => {
+  const goal: RunConfig = { ...config("maven"), id: "maven:goal:pom.xml:clean install", name: "app [clean,install]" };
+  adoptTemporary({ ...goal, detected: false });
+  adoptTemporary({ ...goal, id: "maven:goal:pom.xml:clean install -U", detected: false });
+  expect(useRun.getState().configs.map((c) => c.name)).toEqual([
+    "Detected app",
+    "app [clean,install]",
+    "app [clean,install] (2)",
+  ]);
+});
+
+it("saves an edited configuration next to one that was already invalid", async () => {
+  // Saved before temporaries got distinct names: both are flagged, neither blocks the other.
+  const goal: RunConfig = { ...config("maven"), id: "maven:goal:pom.xml:test", name: "app [test]", detected: false };
+  const twin: RunConfig = { ...goal, id: "maven:goal:pom.xml:test -U" };
+  const user: RunConfig = { ...config("npm"), id: "user:app", name: "App", detected: false };
+  useRun.setState({ configs: [...backend, goal, twin, user], temporary: [goal.id, twin.id], editTarget: user.id });
+  render(<EditConfigsOverlay />);
+  expect(screen.getAllByLabelText("Invalid")).toHaveLength(2);
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "App 2" } });
+  expect(screen.queryByText("Fix the highlighted fields")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+  await waitFor(() =>
+    expect(ipc.runSaveConfigs).toHaveBeenCalledWith([expect.objectContaining({ id: user.id, name: "App 2" })], []),
+  );
+  // An edit that makes a configuration invalid still blocks saving.
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "app [test]" } });
+  expect(screen.getByText("Fix the highlighted fields")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+});
+
+it("blocks saving on a form's own errors only while that unedited configuration is shown", () => {
+  const unregister = registerRunConfigType({
+    id: "stub",
+    label: "Stub",
+    icon: "terminal",
+    fields: [],
+    commandLine: () => null,
+    customForm: ({ onFormErrors }) => <button onClick={() => onFormErrors?.({ port: "In use" })}>report</button>,
+  });
+  const server: RunConfig = { ...config("stub"), id: "user:server", name: "Server", detected: false };
+  useRun.setState({ configs: [...backend, server], editTarget: server.id });
+  render(<EditConfigsOverlay />);
+  fireEvent.click(screen.getByRole("button", { name: "report" }));
+  expect(screen.getByRole("button", { name: "OK" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("treeitem", { name: "Detected app" }));
+  expect(screen.getByRole("button", { name: "OK" })).toBeEnabled();
+  unregister();
 });

@@ -273,7 +273,8 @@ fn merge_saved_index(r: &Repo, snapshot: &str) -> IdeResult<Option<(String, Stri
     let index = cli::TempIndex::new(r);
     let env = index.env();
     cli::run_env(r.root(), &["read-tree", &before], None, &env)?;
-    cli::run_env(r.root(), &["apply", "--cached", "--3way", "--whitespace=nowarn", "-"], Some(patch.as_bytes()), &env)?;
+    let apply = [&crate::patch::APPLY[..], &["--cached", "--3way", "-"]].concat();
+    cli::run_env(r.root(), &apply, Some(patch.as_bytes()), &env)?;
     let merged = cli::run_env(r.root(), &["write-tree"], None, &env)?.stdout_str().trim().to_owned();
     Ok((before != merged).then_some((before, merged)))
 }
@@ -440,9 +441,9 @@ fn snapshot_tree(r: &Repo, base: &str, patch: &str, prefix: &str) -> IdeResult<S
     cli::run_env(r.root(), &["read-tree", base], None, &env)?;
     if !patch.is_empty() {
         let strip = crate::patch::strip_option(prefix);
-        let mut args = vec!["apply", "--cached", "--binary", "--whitespace=nowarn"];
+        let mut args = crate::patch::APPLY.to_vec();
         args.extend(strip.as_deref());
-        args.push("-");
+        args.extend(["--cached", "-"]);
         cli::run_env(r.root(), &args, Some(patch.as_bytes()), &env)?;
     }
     Ok(cli::run_env(r.root(), &["write-tree"], None, &env)?.stdout_str().trim().to_owned())

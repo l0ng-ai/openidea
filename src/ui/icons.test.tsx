@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { activateFeatures } from "@/features";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
   ICON_NAMES,
+  addPathIconProvider,
   SymbolBadge,
   fileIconName,
   hasIcon,
@@ -15,6 +16,7 @@ import {
   iconMarkupOrFallback,
   registerExternalIcons,
   setFileIconTheme,
+  themedFolderIconName,
 } from "./icons";
 
 describe("tool window icons", () => {
@@ -360,5 +362,51 @@ describe("image icons", () => {
       expect(container.querySelector("svg")).toBeTruthy();
       unmount();
     }
+  });
+});
+
+describe("themed folder icons", () => {
+  const removers: Array<() => void> = [];
+  afterEach(() => {
+    removers.splice(0).forEach((remove) => remove());
+    setFileIconTheme(null);
+  });
+
+  it("asks the theme for the role icon and returns its name match, or null to keep the role icon", () => {
+    const folder = vi.fn(
+      (name: string, _expanded: boolean, _open?: boolean, _path?: string | null, role?: string | null) =>
+        role === "package" && name === "api" ? "folder-github" : null,
+    );
+    setFileIconTheme({ file: () => null, folder });
+    expect(themedFolderIconName("api", true, true, "/p/api", "package")).toBe("folder-github");
+    expect(folder).toHaveBeenLastCalledWith("api", true, true, "/p/api", "package");
+    expect(themedFolderIconName("api", false, false, "/p/api", "folder-source")).toBeNull();
+    expect(themedFolderIconName("other", false, false, "/p/other", "package")).toBeNull();
+  });
+
+  it("returns null for a role without an icon theme", () => {
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+  });
+
+  it("does not ask plugin path icon providers about folders with a role, but still does for plain ones", () => {
+    const provide = vi.fn((path: string) => (path === "/p/api" ? "folder-resources" : null));
+    removers.push(addPathIconProvider(provide));
+    setFileIconTheme({
+      file: () => null,
+      folder: (_name, _expanded, _open, _path, role) => (role ? "folder-github" : null),
+    });
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
+    expect(provide).toHaveBeenCalledWith("/p/api");
+    provide.mockClear();
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBe("folder-github");
+    expect(provide).not.toHaveBeenCalled();
+  });
+
+  it("keeps the role icon for a folder with a role when only a path provider knows it", () => {
+    removers.push(addPathIconProvider(() => "folder-resources"));
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    setFileIconTheme({ file: () => null, folder: () => null });
+    expect(themedFolderIconName("api", false, false, "/p/api", "package")).toBeNull();
+    expect(themedFolderIconName("api", false, false, "/p/api")).toBe("folder-resources");
   });
 });

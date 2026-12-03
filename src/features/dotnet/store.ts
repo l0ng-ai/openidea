@@ -67,7 +67,7 @@ export const selectedProject = () =>
  * the project of the active editor's file, else the solution — or, in a workspace with
  * no solution, the project selected in the NuGet window.
  */
-async function contextTarget(arg?: unknown): Promise<string | null> {
+export async function contextTarget(arg?: unknown): Promise<string | null> {
   if (typeof arg === "string" && arg) return arg;
   const resolve = () => {
     return (

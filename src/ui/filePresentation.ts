@@ -122,11 +122,9 @@ export function presentationIcon(
 ): IconName {
   const name = basename(path);
   const role = root ? rootFor(roots, relativePath(root, path))?.kind : null;
-  if (
-    /^(application|bootstrap).*\.(yml|yaml|properties)$/.test(name) &&
-    (spring || role === "resources" || role === "testResources")
-  )
-    return "spring-config";
+  const config = /^(application|bootstrap).*\.(yml|yaml|properties)$/.exec(name);
+  if (config && (spring || role === "resources" || role === "testResources"))
+    return config[2] === "properties" ? "spring-config-properties" : "spring-config-yaml";
   if (!info?.kind) return fileIconName(name, path);
   if (info.springBoot) return "spring-boot";
   if (/(Tests?|[a-z\d]IT)\.(java|kt)$/.test(name) || role === "test") return "jvm-test";

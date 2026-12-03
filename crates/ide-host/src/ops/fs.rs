@@ -414,6 +414,12 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     .await
 }
 
+/// Whether both paths reach the same file, however they are spelled; fails when either is missing.
+#[command(trust = always)]
+pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool> {
+    host.blocking(move || ide_vfs::same_file(&a, &b)).await
+}
+
 #[command(trust = always)]
 pub async fn fs_rename(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> IdeResult<()> {
     let project = host.project(window).ok();
@@ -579,6 +585,7 @@ ide_command::domain!(
     fs_read_text,
     fs_read_texts,
     fs_rename,
+    fs_same_file,
     fs_scratches_dir,
     fs_set_writable,
     fs_synchronize_directories,

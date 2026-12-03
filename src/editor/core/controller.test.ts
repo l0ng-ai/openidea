@@ -187,6 +187,7 @@ describe("EditorController", () => {
     expect(backend.files.get("/p/copy.txt")).toBe("dirty\n");
     expect(ctrl.manager.get("/p/source.txt")?.getMeta()).toMatchObject({ path: "/p/source.txt", dirty: true });
     expect(ctrl.manager.get("/p/copy.txt")).toBeUndefined();
+    await expect(ctrl.copyAs("/p/source.txt", "/p/copy.txt")).rejects.toMatchObject({ kind: "alreadyExists" });
   });
 
   it("goes back to the line a stand-in view shows (Markdown Preview only), not the hidden caret", async () => {

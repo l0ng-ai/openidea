@@ -92,6 +92,100 @@ impl MavenProject {
     }
 }
 
+/// All projects belonging to the Maven reactor rooted at `top`, traversed through `<modules>`.
+pub(crate) fn reactor_projects<'a>(m: &'a MavenModel, top: &'a MavenProject) -> Vec<&'a MavenProject> {
+    let mut projects = Vec::new();
+    let mut pending = vec![top];
+    let mut seen = HashSet::new();
+    while let Some(p) = pending.pop() {
+        if !seen.insert(&p.pom) {
+            continue;
+        }
+        projects.push(p);
+        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
+    }
+    projects
+}
+
+fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProject {
+    if !target.aggregated {
+        return target;
+    }
+    let mut matches =
+        m.projects.iter().filter(|top| !top.aggregated && reactor_projects(m, top).iter().any(|p| p.pom == target.pom));
+    let first = matches.next();
+    let ancestor = first
+        .into_iter()
+        .chain(matches)
+        .filter(|top| top.dir.is_empty() || target.dir == top.dir || target.dir.starts_with(&format!("{}/", top.dir)))
+        .max_by_key(|top| top.dir.len());
+    ancestor.or(first).unwrap_or(target)
+}
+
+/// The linked reactor root owning the project at `pom` (project-relative).
+pub(crate) fn reactor_for_pom<'a>(m: &'a MavenModel, pom: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.pom == pom).map(|target| reactor_for(m, target))
+}
+
+/// The linked reactor root owning the project at `dir` (project-relative).
+pub(crate) fn reactor_for_dir<'a>(m: &'a MavenModel, dir: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.dir == dir).map(|target| reactor_for(m, target))
+}
+
+/// `/`-separated relative path from `from` to `to`, supporting sibling (`../app`) and parent (`..`)
+/// module layouts. Returns `None` when the paths do not share a root/drive.
+pub(crate) fn relative_module_path(from: &Path, to: &Path) -> Option<String> {
+    use std::path::Component;
+    let from = crate::gradle::normalize(from);
+    let to = crate::gradle::normalize(to);
+    let from_comps: Vec<_> = from.components().collect();
+    let to_comps: Vec<_> = to.components().collect();
+    let common = from_comps.iter().zip(&to_comps).take_while(|(a, b)| a == b).count();
+    let mut parts = Vec::new();
+    for comp in &from_comps[common..] {
+        match comp {
+            Component::Normal(_) => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    for comp in &to_comps[common..] {
+        match comp {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Maven `-pl` selector for `module` when invoked from reactor `top` (`None` when `module` is `top`).
+pub(crate) fn module_selector(root: &Path, top: &MavenProject, module: &MavenProject) -> Option<String> {
+    if top.pom == module.pom {
+        return None;
+    }
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolve_dir = |dir: &str| {
+        let raw = if dir.is_empty() { base.clone() } else { base.join(dir) };
+        dunce::canonicalize(&raw).unwrap_or(raw)
+    };
+    let from = resolve_dir(&top.dir);
+    let to = resolve_dir(&module.dir);
+    if let Some(rel) = relative_module_path(&from, &to)
+        && !rel.is_empty()
+    {
+        return Some(rel);
+    }
+    if !module.group_id.is_empty() && !module.artifact_id.is_empty() {
+        Some(format!("{}:{}", module.group_id, module.artifact_id))
+    } else if !module.artifact_id.is_empty() {
+        Some(format!(":{}", module.artifact_id))
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct MavenPlugin {

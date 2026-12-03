@@ -36,6 +36,26 @@ pub const POINT_ID: &str = "iconThemes";
 const MAX_ICONS: usize = 5000;
 pub(super) const MAX_SVG: usize = 64 << 10;
 const MAX_MAPPINGS: usize = 20_000;
+/// Role icons of folders a theme may also name (`roleFolderNames`): source roots, packages, modules, …
+const FOLDER_ROLES: &[&str] = &[
+    "folder-source",
+    "folder-test",
+    "folder-resources",
+    "folder-test-resources",
+    "folder-generated-source",
+    "folder-generated-test",
+    "folder-excluded",
+    "folder-compiled",
+    "folder-javadoc",
+    "folder-library",
+    "folder-github",
+    "package",
+    "module",
+    "gradle-project",
+    "gradle-module",
+    "maven-project",
+    "maven-module",
+];
 /// A plugin's own icon is inline in every plugin listing and index entry.
 pub const MAX_PLUGIN_ICON: usize = 16 << 10;
 
@@ -65,6 +85,8 @@ struct ThemeFile {
     file_names: BTreeMap<String, String>,
     #[serde(default)]
     folder_names: BTreeMap<String, String>,
+    #[serde(default)]
+    role_folder_names: Vec<String>,
     #[serde(default)]
     patterns: Vec<Pattern>,
     #[serde(default)]
@@ -130,8 +152,11 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
     if theme.icon_definitions.len() > MAX_ICONS {
         return Err(format!("{}: more than {MAX_ICONS} icons", d.path.display()));
     }
-    let mappings =
-        theme.file_extensions.len() + theme.file_names.len() + theme.folder_names.len() + extensions.mappings();
+    let mappings = theme.file_extensions.len()
+        + theme.file_names.len()
+        + theme.folder_names.len()
+        + theme.role_folder_names.len()
+        + extensions.mappings();
     if mappings > MAX_MAPPINGS {
         return Err(format!("{}: more than {MAX_MAPPINGS} mappings", d.path.display()));
     }
@@ -171,6 +196,15 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
     let file_extensions = lower(&theme.file_extensions, "fileExtensions")?;
     let file_names = lower(&theme.file_names, "fileNames")?;
     let folder_names = lower(&theme.folder_names, "folderNames")?;
+    let mut seen_roles = BTreeSet::new();
+    for role in &theme.role_folder_names {
+        if !FOLDER_ROLES.contains(&role.as_str()) {
+            return Err(format!("{}: unknown folder role {role:?}", at("roleFolderNames")));
+        }
+        if !seen_roles.insert(role.as_str()) {
+            return Err(format!("{}: duplicate folder role {role:?}", at("roleFolderNames")));
+        }
+    }
 
     let mut assets = Vec::with_capacity(theme.icon_definitions.len() + 1);
     let mut files = vec![d.path.clone()];
@@ -190,6 +224,7 @@ pub(super) fn icon_theme(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Str
         "fileExtensions": file_extensions,
         "fileNames": file_names,
         "folderNames": folder_names,
+        "roleFolderNames": theme.role_folder_names,
         "patterns": extensions.patterns,
         "overrides": extensions.overrides,
         "groups": extensions.groups,
@@ -763,6 +798,81 @@ mod tests {
         assert_eq!(map["groups"], serde_json::json!([]));
         assert_eq!(map["choices"], serde_json::json!([]));
         assert_eq!(map["accent"], false);
+        assert_eq!(map["roleFolderNames"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn role_folder_names_are_checked_and_reach_the_mapping() {
+        let map = map_of(&load(&with(r#","roleFolderNames":["package","folder-source","gradle-module"]"#)).unwrap());
+        assert_eq!(map["roleFolderNames"], serde_json::json!(["package", "folder-source", "gradle-module"]));
+        let err = load(&with(r#","roleFolderNames":["folder-sources"]"#)).unwrap_err();
+        assert!(err.contains("unknown folder role \"folder-sources\""), "{err}");
+    }
+
+    #[test]
+    fn role_folder_names_reject_duplicates() {
+        let err = load(&with(r#","roleFolderNames":["package","folder-source","package"]"#)).unwrap_err();
+        assert!(err.contains("duplicate folder role \"package\""), "{err}");
+    }
+
+    #[test]
+    fn role_folder_names_errors_name_the_file_and_key() {
+        let err = load(&with(r#","roleFolderNames":["nope"]"#)).unwrap_err();
+        assert!(err.contains("theme.json (roleFolderNames)"), "{err}");
+        let err = load(&with(r#","roleFolderNames":["package","package"]"#)).unwrap_err();
+        assert!(err.contains("theme.json (roleFolderNames)"), "{err}");
+        // Role names are exact: no trimming, no case folding.
+        for bad in ["", " package", "Package", "folder-source "] {
+            let err = load(&with(&format!(r#","roleFolderNames":[{bad:?}]"#))).unwrap_err();
+            assert!(err.contains("unknown folder role"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn role_folder_names_must_be_a_list_of_strings() {
+        for extra in [
+            r#","roleFolderNames":"package""#,
+            r#","roleFolderNames":{"package":true}"#,
+            r#","roleFolderNames":[1]"#,
+            r#","roleFolderNames":[null]"#,
+            r#","roleFolderNames":[["package"]]"#,
+            r#","roleFolderNames":null"#,
+            r#","roleFolderNames":true"#,
+        ] {
+            let err = load(&with(extra)).err().unwrap_or_else(|| panic!("accepted: {extra}"));
+            assert!(err.contains("theme.json"), "{extra}: {err}");
+            assert!(err.contains("invalid type"), "{extra}: {err}");
+        }
+        // The key is camelCase only.
+        let err = load(&with(r#","role_folder_names":["package"]"#)).unwrap_err();
+        assert!(err.contains("unknown field"), "{err}");
+    }
+
+    #[test]
+    fn every_folder_role_is_accepted() {
+        let all = serde_json::to_string(FOLDER_ROLES).unwrap();
+        let map = map_of(&load(&with(&format!(r#","roleFolderNames":{all}"#))).unwrap());
+        assert_eq!(map["roleFolderNames"], serde_json::json!(FOLDER_ROLES));
+        let unique: BTreeSet<_> = FOLDER_ROLES.iter().collect();
+        assert_eq!(unique.len(), FOLDER_ROLES.len(), "FOLDER_ROLES has duplicates");
+        assert!(load(&with(r#","roleFolderNames":[]"#)).is_ok());
+    }
+
+    #[test]
+    fn role_folder_names_count_toward_the_mapping_limit() {
+        let names: Vec<String> = (0..MAX_MAPPINGS).map(|i| format!("n{i}")).collect();
+        let folder_names: String = names.iter().map(|n| format!("{n:?}:\"folder\"")).collect::<Vec<_>>().join(",");
+        // Exactly at the limit with one role over it.
+        let theme = with(&format!(r#","folderNames":{{{folder_names}}},"roleFolderNames":["package"]"#));
+        let err = load(&theme).unwrap_err();
+        assert!(err.contains("more than 20000 mappings"), "{err}");
+        // One mapping fewer fits.
+        let fewer: String = names[1..].iter().map(|n| format!("{n:?}:\"folder\"")).collect::<Vec<_>>().join(",");
+        assert!(load(&with(&format!(r#","folderNames":{{{fewer}}},"roleFolderNames":["package"]"#))).is_ok());
+        // A huge list is rejected (by the limit or as duplicates) rather than accepted.
+        let big = vec!["package"; MAX_MAPPINGS + 1].join("\",\"");
+        let err = load(&with(&format!(r#","roleFolderNames":["{big}"]"#))).unwrap_err();
+        assert!(err.contains("more than 20000 mappings"), "{err}");
     }
 
     #[test]

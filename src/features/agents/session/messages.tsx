@@ -19,7 +19,7 @@ import { messageTokens, parseMention } from "../composerModel";
 import { prependImagePrompt } from "../composerImages";
 import { formatDuration, formatSentAt, userMessageText } from "../conversation";
 import { isSignInErrorMessage, useAgentErrorText } from "../loginHint";
-import { isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
+import { canForkAt, isBusy, recoveryDividerLabel, type ReplyTimes, type ReplyTurn } from "../model";
 import { useRevealedText } from "../reveal";
 import {
   composerDraft,
@@ -368,12 +368,10 @@ function UserMessage({
   const failed = (title: string) => (e: unknown) => notifications().notify({ level: "error", title, body: String(e) });
   const fail = failed("Couldn't send the message");
   const archived = task.status === "archived";
-  const idle = !archived && !isBusy(task.status) && turn !== null;
-  const { fork = false, rollback = false } = task.capabilities ?? {};
+  const { rollback = false } = task.capabilities ?? {};
   // Editing and running again from a message need an agent that can drop turns.
   const inPlace = !archived && rollback && turn !== null;
-  // A copy up to an earlier turn drops the later ones from the copied session.
-  const canFork = idle && fork && (rollback || turn === turnCount - 1);
+  const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);
   const images = entry.images ?? [];
   const startEditing = () => {
