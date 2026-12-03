@@ -40,6 +40,7 @@ import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from 
 import { tx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
 import { pageWindow } from "./resultView";
+import { discardingEdits } from "./unsubmittedEdits";
 
 const PAGE_SIZES = ["100", "500", "1000", "5000"];
 
@@ -258,15 +259,32 @@ export function TableEditor({ input }: { input: EditorInput }) {
     }
   };
 
-  const onSort = (column: string, add: boolean) =>
-    setSort((s) => {
-      const cur = s.find((k) => k.column === column);
-      // asc → desc → none.
-      const next = !cur ? { column, descending: false } : !cur.descending ? { column, descending: true } : null;
-      const rest = add ? s.filter((k) => k.column !== column) : [];
-      return next ? [...rest, next] : rest;
+  /** Shows the rows `next` describes, which drops the edits of these. */
+  const showRows = (next: Partial<Pick<TableViewState, "offset" | "limit" | "sort" | "filter">>) => {
+    const shown = { offset, limit, sort, filter };
+    const to = { ...shown, ...next };
+    if (JSON.stringify(to) === JSON.stringify(shown)) return;
+    discardingEdits(edits, () => {
+      setOffset(to.offset);
+      setLimit(to.limit);
+      setSort(to.sort);
+      setFilter(to.filter);
     });
+  };
+  const reloadPage = () => discardingEdits(edits, reload);
+  const previousPage = () => showRows({ offset: Math.max(0, offset - limit) });
+  const nextPage = () => showRows({ offset: offset + limit });
 
+  const onSort = (column: string, add: boolean) => {
+    const cur = sort.find((k) => k.column === column);
+    // asc → desc → none.
+    const next = !cur ? { column, descending: false } : !cur.descending ? { column, descending: true } : null;
+    const rest = add ? sort.filter((k) => k.column !== column) : [];
+    showRows({ sort: next ? [...rest, next] : rest });
+  };
+
+  // The rows being loaded drop the edits: none can be added meanwhile.
+  const rowsEditable = editable && !loading;
   const dirty = hasEdits(edits);
   // Submit / Revert actions (⌘↩ / ⌥⌘Z) reach the latest state through the handle.
   const viewRef = useRef<HTMLDivElement>(null);
@@ -308,11 +326,11 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const canPrevious = offset > 0 && !loading;
   const canNext = !!page?.result.hasMore && !loading;
   handle.commands = {
-    reload: { enabled: () => !loading, run: reload },
-    firstPage: { enabled: () => canPrevious, run: () => setOffset(0) },
-    previousPage: { enabled: () => canPrevious, run: () => setOffset(Math.max(0, offset - limit)) },
-    nextPage: { enabled: () => canNext, run: () => setOffset(offset + limit) },
-    addRow: { enabled: () => editable, run: addRow },
+    reload: { enabled: () => !loading, run: reloadPage },
+    firstPage: { enabled: () => canPrevious, run: () => showRows({ offset: 0 }) },
+    previousPage: { enabled: () => canPrevious, run: previousPage },
+    nextPage: { enabled: () => canNext, run: nextPage },
+    addRow: { enabled: () => rowsEditable, run: addRow },
     exportData: {
       enabled: () => !!page,
       run: () => {
@@ -320,7 +338,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
         if (r) showExport({ x: r.left, y: r.bottom });
       },
     },
-    deleteRows: { enabled: (rows) => editable && rows.length > 0, run: deleteRows },
+    deleteRows: { enabled: (rows) => rowsEditable && rows.length > 0, run: deleteRows },
     restoreRows: { enabled: (rows) => editable && rows.some((r) => edits.deletes.has(r)), run: restoreRows },
     revertRows: {
       enabled: (rows) => editable && rowsHaveEdits(edits, rows, loaded),
@@ -352,7 +370,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
           icon="refresh"
           title="Reload Page"
           shortcut={shortcutLabel("db.reloadPage")}
-          onClick={reload}
+          onClick={reloadPage}
           disabled={loading}
         />
         <IconButton
@@ -374,7 +392,13 @@ export function TableEditor({ input }: { input: EditorInput }) {
         {editable && (
           <>
             <span className={styles.toolbarSeparator} />
-            <IconButton icon="plus" title="Add Row" shortcut={shortcutLabel("db.addRow")} onClick={addRow} />
+            <IconButton
+              icon="plus"
+              title="Add Row"
+              shortcut={shortcutLabel("db.addRow")}
+              disabled={loading}
+              onClick={addRow}
+            />
             <IconButton
               icon="revert"
               title="Revert"
@@ -423,10 +447,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             value={filterText}
             onChange={setFilterText}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                setOffset(0);
-                setFilter(filterText.trim());
-              }
+              if (e.key === "Enter") showRows({ offset: 0, filter: filterText.trim() });
             }}
           />
         </label>
@@ -448,8 +469,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
               if (e.key !== "Enter" || orderDraft === null) return;
               const next = parseOrderBy(orderDraft, names);
               if (!next) return;
-              setOffset(0);
-              setSort(next);
+              showRows({ offset: 0, sort: next });
               setOrderDraft(null);
             }}
           />
@@ -492,7 +512,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
             firstRowNumber={offset + 1}
             rowState={(r) => (r >= loaded ? "inserted" : edits.deletes.has(r) ? "deleted" : null)}
             isModified={(r, c) => !!edits.updates.get(r)?.has(names[c]!)}
-            editable={editable}
+            editable={rowsEditable}
             onEdit={onEdit}
             onResetCell={onResetCell}
             driver={source?.driver}
@@ -510,7 +530,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
                       title="Previous Page"
                       shortcut={shortcutLabel("db.previousPage")}
                       disabled={!canPrevious}
-                      onClick={() => setOffset(Math.max(0, offset - limit))}
+                      onClick={previousPage}
                     />
                     <span className={styles.resultPagerRange}>
                       {loaded ? tx`${first}-${last} of ${total ?? `${last + 1}+`}` : tx`${loaded} rows`}
@@ -521,7 +541,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
                       title="Next Page"
                       shortcut={shortcutLabel("db.nextPage")}
                       disabled={!canNext}
-                      onClick={() => setOffset(offset + limit)}
+                      onClick={nextPage}
                     />
                   </>
                 )}
@@ -531,10 +551,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
                   value={String(limit)}
                   options={PAGE_SIZES.map((v) => ({ value: v, label: v }))}
                   renderValue={singlePage ? () => tx`${loaded} rows` : undefined}
-                  onChange={(v) => {
-                    setOffset(0);
-                    setLimit(Number(v));
-                  }}
+                  onChange={(v) => Number(v) !== limit && showRows({ offset: 0, limit: Number(v) })}
                 />
               </Toolbar>
             }
