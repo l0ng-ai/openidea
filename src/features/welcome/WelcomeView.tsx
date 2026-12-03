@@ -10,7 +10,6 @@ import { stageLabel, useConnectDialog } from "@/features/remote-dev/model";
 import { Icon, IconButton, Menu, ProgressBar, Spinner, type MenuItem, Button, T } from "@/ui";
 import { useSettingsPages } from "@/workbench/contributions";
 import { ErrorBoundary, Slot } from "@/workbench/ErrorBoundary";
-import logo from "../../../src-tauri/icons/128x128.png";
 import { CustomizePage } from "./CustomizePage";
 import { ProjectsPage } from "./ProjectsPage";
 import { loadRecent, useRecent } from "./recent";
@@ -168,7 +167,7 @@ export function WelcomeView() {
     <div className={styles.welcome}>
       <aside className={styles.sidebar}>
         <div className={styles.brand}>
-          <img className={styles.logo} src={logo} alt="" draggable={false} />
+          <img className={styles.logo} src="/openidea-dark.png" alt="" draggable={false} />
           <span className={styles.brandText}>
             <span className={styles.appName}>
               <T>OpenIDEA</T>

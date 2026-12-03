@@ -28,7 +28,6 @@ import { windowBackgroundHex } from "@/workbench/theme";
 import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
 import { openDialog } from "./dialogs";
 import { progressFraction } from "./model";
-import logo from "../../../src-tauri/icons/128x128.png";
 import styles from "./clone.module.css";
 
 const PARENT_KEY = "openidea.vcs.cloneParent";
@@ -219,7 +218,7 @@ function Frame({ standalone, onCancel, buttons, children, sidebar }: FrameProps)
       open
       title={
         <span className={styles.dialogTitle}>
-          <img src={logo} alt="" draggable={false} />
+          <img src="/openidea-dark.png" alt="" draggable={false} />
           <T>Clone Repository</T>
         </span>
       }

@@ -7,7 +7,6 @@ import { FOCUSABLE, dismissPopups, onWindowDeactivate, openLayer, trapTab, type 
 import { PopupAncestry } from "./Popup";
 import { tx, useGivenTx } from "@/platform/i18n";
 import { selectableText } from "./selectableText";
-import appIcon from "../../src-tauri/icons/128x128.png";
 import styles from "./Dialog.module.css";
 import { isImeKey } from "@/platform/ime";
 import { lockDragCursor, type DragCursor } from "./dragCursor";
@@ -574,7 +573,7 @@ function DialogInner({
         {icon ? (
           <div className={styles.message} data-dialog-body="" data-dialog-drag="">
             {icon === "app" ? (
-              <img className={styles.messageAppIcon} src={appIcon} alt="" draggable={false} />
+              <img className={styles.messageAppIcon} src="/openidea-dark.png" alt="" draggable={false} />
             ) : (
               <MessageIcon kind={icon} />
             )}
