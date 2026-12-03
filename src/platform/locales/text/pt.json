@@ -6029,5 +6029,11 @@
   "Sub-agents": "Subagentes",
   "Last turn": "Último turno",
   "Compact Conversation": "Compactar conversa",
-  "Premium requests": "Solicitações premium"
+  "Premium requests": "Solicitações premium",
+  "From file:": "Do arquivo:",
+  "To file:": "Para o arquivo:",
+  "Elements to Move": "Elementos a mover",
+  "Select the elements to move": "Selecione os elementos a mover",
+  "The destination must be a .py file": "O destino deve ser um arquivo .py",
+  "The destination is the file itself": "O destino é o próprio arquivo"
 }

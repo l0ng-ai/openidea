@@ -8865,5 +8865,11 @@
   "Sub-agents": "Alt aracılar",
   "Last turn": "Son tur",
   "Compact Conversation": "Konuşmayı Sıkıştır",
-  "Premium requests": "Premium istekler"
+  "Premium requests": "Premium istekler",
+  "From file:": "Kaynak dosya:",
+  "To file:": "Hedef dosya:",
+  "Elements to Move": "Taşınacak öğeler",
+  "Select the elements to move": "Taşınacak öğeleri seçin",
+  "The destination must be a .py file": "Hedef bir .py dosyası olmalıdır",
+  "The destination is the file itself": "Hedef, dosyanın kendisi"
 }

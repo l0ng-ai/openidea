@@ -10207,5 +10207,11 @@
   "Sub-agents": "Субагенты",
   "Last turn": "Последний ход",
   "Compact Conversation": "Сжать диалог",
-  "Premium requests": "Премиум-запросы"
+  "Premium requests": "Премиум-запросы",
+  "From file:": "Из файла:",
+  "To file:": "В файл:",
+  "Elements to Move": "Перемещаемые элементы",
+  "Select the elements to move": "Выберите элементы для перемещения",
+  "The destination must be a .py file": "Целью должен быть файл .py",
+  "The destination is the file itself": "Цель совпадает с исходным файлом"
 }

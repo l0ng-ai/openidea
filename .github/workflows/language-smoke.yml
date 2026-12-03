@@ -174,7 +174,7 @@ jobs:
       - run: |
           set -euo pipefail
           mkdir -p smoke-bin
-          cargo test --locked -p ide-host --test language_smoke --test project_smoke --test python_signature --test python_signature_ops --no-run --message-format=json \
+          cargo test --locked -p ide-host --test language_smoke --test project_smoke --test python_signature --test python_signature_ops --test python_move --no-run --message-format=json \
             | jq -r 'select(.reason == "compiler-artifact" and .executable != null and .target.kind == ["test"]) | "\(.target.name) \(.executable)"' \
             | while read -r name exe; do cp "$exe" "smoke-bin/$name"; done
           cargo build --locked -p ide-host --bin openidea-server
@@ -306,6 +306,7 @@ jobs:
         run: |
           ../../smoke-bin/python_signature --ignored
           PATH="$RUNNER_TEMP/rope/bin:$PATH" ../../smoke-bin/python_signature_ops --ignored
+          PATH="$RUNNER_TEMP/rope/bin:$PATH" ../../smoke-bin/python_move --ignored
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm smoke smoke/run.test.ts -t "^${{ matrix.language }}$"

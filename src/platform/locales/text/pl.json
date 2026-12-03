@@ -6014,5 +6014,11 @@
   "Sub-agents": "Podagenci",
   "Last turn": "Ostatnia tura",
   "Compact Conversation": "Skompresuj rozmowę",
-  "Premium requests": "Żądania premium"
+  "Premium requests": "Żądania premium",
+  "From file:": "Z pliku:",
+  "To file:": "Do pliku:",
+  "Elements to Move": "Elementy do przeniesienia",
+  "Select the elements to move": "Wybierz elementy do przeniesienia",
+  "The destination must be a .py file": "Celem musi być plik .py",
+  "The destination is the file itself": "Celem jest ten sam plik"
 }

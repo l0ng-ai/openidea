@@ -61,11 +61,11 @@ struct Changed {
     warnings: Vec<String>,
 }
 
-struct Context {
-    root: PathBuf,
-    file: PathBuf,
-    pos: Pos,
-    overlay: BTreeMap<PathBuf, String>,
+pub(crate) struct Context {
+    pub(crate) root: PathBuf,
+    pub(crate) file: PathBuf,
+    pub(crate) pos: Pos,
+    pub(crate) overlay: BTreeMap<PathBuf, String>,
 }
 
 fn context(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<(std::sync::Arc<crate::Project>, Context)> {
@@ -90,7 +90,13 @@ fn context(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<(std::s
 }
 
 /// Runs the helper with `request`; its answer is the `result`, a refusal is an invalid-input error.
-async fn run(host: &Host, mut request: Value, cx: &Context, cancel: &CancellationToken) -> IdeResult<Value> {
+pub(crate) async fn run(
+    host: &Host,
+    helper: &str,
+    mut request: Value,
+    cx: &Context,
+    cancel: &CancellationToken,
+) -> IdeResult<Value> {
     request["root"] = json!(cx.root);
     request["file"] = json!(cx.file);
     request["line"] = json!(cx.pos.line);
@@ -107,7 +113,7 @@ async fn run(host: &Host, mut request: Value, cx: &Context, cancel: &Cancellatio
     let mut child = command.spawn().map_err(|e| IdeError::unavailable(format!("cannot start Python: {e}")))?;
     let pid = child.id();
     let mut stdin = child.stdin.take().expect("piped");
-    let payload = format!("{}\n{HELPER}{request}", HELPER.len());
+    let payload = format!("{}\n{helper}{request}", helper.len());
     tokio::spawn(async move {
         let _ = stdin.write_all(payload.as_bytes()).await;
     });
@@ -149,7 +155,7 @@ pub async fn signature_info(
     cancel: CancellationToken,
 ) -> IdeResult<MethodSignature> {
     let (_, cx) = context(host, window, doc, pos)?;
-    let info: Info = serde_json::from_value(run(host, json!({ "op": "info" }), &cx, &cancel).await?)
+    let info: Info = serde_json::from_value(run(host, HELPER, json!({ "op": "info" }), &cx, &cancel).await?)
         .map_err(|e| IdeError::new(ErrorKind::Protocol, e.to_string()))?;
     Ok(MethodSignature {
         method_identifier: String::new(),
@@ -184,7 +190,7 @@ pub async fn change_signature(
     let (project, cx) = context(host, window, doc, pos)?;
     // Calls a type-aware server resolves and rope can't (`def f(o: Base): o.run()`). They are asked
     // for at the function's own name: the caret may be on something else in its header.
-    let info: Info = serde_json::from_value(run(host, json!({ "op": "info" }), &cx, &cancel).await?)
+    let info: Info = serde_json::from_value(run(host, HELPER, json!({ "op": "info" }), &cx, &cancel).await?)
         .map_err(|e| IdeError::new(ErrorKind::Protocol, e.to_string()))?;
     let at = if info.file == cx.file { Pos::new(info.line, info.col) } else { pos };
     let sites = match project.lsp.references_streaming(doc, at, false, true, false, cancel.clone(), None).await {
@@ -212,7 +218,7 @@ pub async fn change_signature(
         "sites": sites,
         "change": { "name": signature.method_name, "params": rows, "hierarchy": true },
     });
-    let changed: Changed = serde_json::from_value(run(host, request, &cx, &cancel).await?)
+    let changed: Changed = serde_json::from_value(run(host, HELPER, request, &cx, &cancel).await?)
         .map_err(|e| IdeError::new(ErrorKind::Protocol, e.to_string()))?;
     let problems: Vec<RefactoringProblem> = changed
         .warnings
@@ -227,7 +233,7 @@ pub async fn change_signature(
 }
 
 /// The text of `path` as the editor has it: an open document, else the file on disk.
-fn current_text(project: &crate::Project, path: &std::path::Path) -> IdeResult<String> {
+pub(crate) fn current_text(project: &crate::Project, path: &std::path::Path) -> IdeResult<String> {
     for id in project.documents.open_documents() {
         if let Ok(doc) = project.documents.snapshot(id)
             && doc.path.0 == path
@@ -264,7 +270,7 @@ fn line_edits(before: &str, after: &str) -> Vec<TextEdit> {
     edits
 }
 
-fn to_edit(
+pub(crate) fn to_edit(
     project: &crate::Project,
     files: BTreeMap<PathBuf, String>,
     computed_from: &BTreeMap<PathBuf, String>,

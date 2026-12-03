@@ -5851,5 +5851,11 @@
   "Sub-agents": "Sous-agents",
   "Last turn": "Dernier tour",
   "Compact Conversation": "Compacter la conversation",
-  "Premium requests": "Requêtes premium"
+  "Premium requests": "Requêtes premium",
+  "From file:": "Depuis le fichier :",
+  "To file:": "Vers le fichier :",
+  "Elements to Move": "Éléments à déplacer",
+  "Select the elements to move": "Sélectionnez les éléments à déplacer",
+  "The destination must be a .py file": "La destination doit être un fichier .py",
+  "The destination is the file itself": "La destination est le fichier lui-même"
 }

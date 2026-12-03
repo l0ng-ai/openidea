@@ -6315,5 +6315,11 @@
   "Sub-agents": "하위 에이전트",
   "Last turn": "마지막 턴",
   "Compact Conversation": "대화 압축",
-  "Premium requests": "프리미엄 요청"
+  "Premium requests": "프리미엄 요청",
+  "From file:": "원본 파일:",
+  "To file:": "대상 파일:",
+  "Elements to Move": "이동할 요소",
+  "Select the elements to move": "이동할 요소를 선택하세요",
+  "The destination must be a .py file": "대상은 .py 파일이어야 합니다",
+  "The destination is the file itself": "대상이 원본 파일과 같습니다"
 }
