@@ -146,7 +146,7 @@ describe("Commit changes tree file icons", () => {
     expect(iconOf("PricingRule.java")).toBe("icon-interface");
     expect(iconOf("OrderTest.java")).toBe("icon-jvm-test");
     expect(iconOf("Pricing.kt")).toBe("icon-kotlin-object");
-    expect(iconOf("application.yml")).toBe("icon-spring-config");
+    expect(iconOf("application.yml")).toBe("icon-spring-config-yaml");
     expect(iconOf("Removed.java")).toBe("icon-file-java");
     expect(mocks.presentations.mock.calls.flatMap(([paths]) => paths).sort()).toEqual([
       `${ROOT}/src/main/java/Order.java`,
@@ -384,6 +384,6 @@ describe("Commit changes tree file icons", () => {
     render(<ChangesTree mode="commit" />);
     expect(await screen.findByTestId("icon-jvm-test")).toBeInTheDocument();
     expect(iconOf("CustomSpec.java")).toBe("icon-jvm-test");
-    expect(iconOf("application.yml")).toBe("icon-spring-config");
+    expect(iconOf("application.yml")).toBe("icon-spring-config-yaml");
   });
 });

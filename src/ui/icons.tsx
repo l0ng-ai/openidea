@@ -99,6 +99,8 @@ const ICONS = {
   "symlink-mark": "nodes/symlink",
   "kotlin-object": "kotlin/objectKotlin",
   "spring-config": "openidea/runConfigurations/springBoot",
+  "spring-config-yaml": "openidea/runConfigurations/springBoot",
+  "spring-config-properties": "openidea/runConfigurations/springBoot",
   "gradle-project": "gradle/gradle",
   "gradle-module": "gradle/gradleSubproject",
   "spring-boot": "openidea/runConfigurations/springBoot",
@@ -730,8 +732,23 @@ export type IconName = BaseName | `symbol-${SymbolKind}`;
 
 export const ICON_NAMES = Object.keys(ICONS) as BaseName[];
 
-function iconPath(name: string): string | undefined {
+/**
+ * Specific icon names that fall back to a more general one: they look the same by default, and a
+ * theme that overrides only the general name still restyles both. Overriding the specific name wins.
+ */
+const ICON_FALLBACKS = {
+  "spring-config-yaml": "spring-config",
+  "spring-config-properties": "spring-config",
+} as const satisfies Partial<Record<BaseName, BaseName>>;
+
+function themedIcon(name: string): string | null | undefined {
   const themed = fileIconTheme?.icon?.(name);
+  if (themed || !Object.hasOwn(ICON_FALLBACKS, name)) return themed;
+  return fileIconTheme?.icon?.(ICON_FALLBACKS[name as keyof typeof ICON_FALLBACKS]);
+}
+
+function iconPath(name: string): string | undefined {
+  const themed = themedIcon(name);
   if (themed && EXTERNAL.has(themed)) return themed;
   if (name.startsWith(EXTERNAL_PREFIX)) return EXTERNAL.has(name) ? name : undefined;
   if (name.startsWith("symbol-")) {

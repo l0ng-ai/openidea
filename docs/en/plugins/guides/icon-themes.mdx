@@ -115,7 +115,9 @@ handlers, external references, `url()` or entities.
 - **`openIcon`** (folder patterns) and **`folderOpen`** (other folders) are used for folders
   that hold a file open in the editor, when the theme's hollow-folders option is on.
 - **`overrides`** replace built-in IDE icons by name (`chevron-right`, `folder-source`, …);
-  symbol icons (`symbol-<kind>`, `class`, `method`, …) are the code element icons.
+  symbol icons (`symbol-<kind>`, `class`, `method`, …) are the code element icons. Spring config
+  files (`application.yml`, `bootstrap.properties`, …) use `spring-config-yaml` and
+  `spring-config-properties`, which fall back to `spring-config` when the theme overrides only that.
 - **`groups`** are packs of patterns the user turns on or off; `enabled` is the default.
 - **`choices`** are variants the user picks one of; the chosen option's `overrides` win over
   the top-level `overrides`.

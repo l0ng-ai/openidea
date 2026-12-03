@@ -103,7 +103,8 @@ path = "icons/theme.json"
   同一名称有过多匹配方式）、环视、内联标志和命名分组都会被拒绝。
 - **`openIcon`**（文件夹模式）和 **`folderOpen`**（其他文件夹）用于包含已在编辑器中打开文件的文件夹，前提是开启了主题的空心文件夹选项。
 - **`overrides`** 按名称替换 IDE 的内置图标（`chevron-right`、`folder-source` 等）；符号图标（`symbol-<kind>`、`class`、`method` 等）
-  是代码元素图标。
+  是代码元素图标。Spring 配置文件（`application.yml`、`bootstrap.properties` 等）使用 `spring-config-yaml` 和
+  `spring-config-properties`；如果主题只覆盖了 `spring-config`，这两个图标会回退到它。
 - **`groups`** 是用户可以整组开关的模式集合；`enabled` 为默认状态。
 - **`choices`** 是用户从中选一个的变体；所选选项的 `overrides` 优先于顶层的 `overrides`。
 - **`accent: true`**：带 `data-tint="true"` 的元素使用用户选择的颜色。
