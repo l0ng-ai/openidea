@@ -5393,7 +5393,7 @@
   "{count} inputs": "{count} inputs",
   "Configure & Install…": "Configure & Install…",
   "Customize Install…": "Customize Install…",
-  "Load More": "Load More",
+  "Loading more servers…": "Loading more servers…",
   "Server name is required": "Server name is required",
   "Required field missing: {name}": "Required field missing: {name}",
   "Install MCP Server — {name}": "Install MCP Server — {name}",

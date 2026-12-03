@@ -383,6 +383,11 @@ test("manages multi-level MCP servers in Settings and per-session overrides via 
   await expect(settingsDialog.getByText("Imported 1 MCP servers into Global settings.")).toBeVisible();
 });
 
+const svgDataIcon = (bg: string, label: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="${bg}"/><text x="16" y="21" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif" font-size="14" font-weight="700">${label}</text></svg>`,
+  )}`;
+
 const registryPage: McpRegistryPage = {
   registryUrl: "https://api.mcp.github.com",
   total: 981,
@@ -395,6 +400,8 @@ const registryPage: McpRegistryPage = {
       description: "Automate web browsers using accessibility trees for testing and data extraction.",
       version: "0.0.1-seed",
       publisher: "microsoft",
+      iconUrl: svgDataIcon("#2EAD33", "PW"),
+      iconDarkUrl: null,
       repositoryUrl: "https://github.com/microsoft/playwright-mcp",
       websiteUrl: null,
       license: "Apache-2.0",
@@ -422,6 +429,8 @@ const registryPage: McpRegistryPage = {
       description: "Real-time infrastructure monitoring with metrics, logs, alerts, and ML-based anomaly detection.",
       version: "2.13.0",
       publisher: "netdata",
+      iconUrl: svgDataIcon("#00AB44", "ND"),
+      iconDarkUrl: null,
       repositoryUrl: "https://github.com/netdata/netdata",
       websiteUrl: "https://www.netdata.cloud",
       license: "GPL-3.0",
@@ -464,6 +473,8 @@ const registryPage: McpRegistryPage = {
       description: "Convert various file formats (PDF, Word, Excel, images, audio) to Markdown.",
       version: "1.0.0",
       publisher: "microsoft",
+      iconUrl: svgDataIcon("#0078D4", "MD"),
+      iconDarkUrl: null,
       repositoryUrl: "https://github.com/microsoft/markitdown",
       websiteUrl: null,
       license: "MIT License",
@@ -484,15 +495,83 @@ const registryPage: McpRegistryPage = {
         },
       ],
     },
+    ...Array.from({ length: 10 }, (_, idx) => ({
+      name: `io.example/demo-server-${idx + 1}`,
+      displayName: `Demo Server ${idx + 1}`,
+      suggestedName: `demo-server-${idx + 1}`,
+      description: `Sample MCP server ${idx + 1} for scrollable registry listing.`,
+      version: "1.0.0",
+      publisher: "example",
+      iconUrl: idx % 2 === 0 ? svgDataIcon("#5B6AE0", `S${idx + 1}`) : null,
+      iconDarkUrl: null,
+      repositoryUrl: null,
+      websiteUrl: null,
+      license: "MIT",
+      stars: 100 - idx,
+      installOptions: [
+        {
+          id: "remote:0",
+          label: "Streamable HTTP",
+          transport: "http" as const,
+          registryType: "streamable-http",
+          packageIdentifier: null,
+          command: null,
+          args: [],
+          url: `https://demo-${idx + 1}.example.com/mcp`,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: true,
+        },
+      ],
+    })),
   ],
 };
 
-test("browses the MCP Registry and performs one-click install and uninstall", async ({ workbench: page }) => {
+const registryPage2: McpRegistryPage = {
+  registryUrl: "https://api.mcp.github.com",
+  total: 981,
+  nextCursor: null,
+  servers: [
+    {
+      name: "upstash/context7",
+      displayName: "Context7 MCP",
+      suggestedName: "context7",
+      description: "Up-to-date documentation and code examples for any library.",
+      version: "1.0.12",
+      publisher: "upstash",
+      iconUrl: svgDataIcon("#00B87C", "C7"),
+      iconDarkUrl: null,
+      repositoryUrl: "https://github.com/upstash/context7",
+      websiteUrl: null,
+      license: "MIT",
+      stars: 35200,
+      installOptions: [
+        {
+          id: "pkg:0",
+          label: "npm (npx)",
+          transport: "stdio",
+          registryType: "npm",
+          packageIdentifier: "@upstash/context7-mcp",
+          command: "npx",
+          args: ["-y", "@upstash/context7-mcp"],
+          url: null,
+          headers: [],
+          inputs: [],
+          runtimeAvailable: true,
+        },
+      ],
+    },
+  ],
+};
+
+test("browses the MCP Registry with infinite scroll and performs one-click install and uninstall", async ({
+  workbench: page,
+}) => {
   await page.setViewportSize({ width: 1180, height: 800 });
   await stubDesktop(page);
 
   await page.evaluate(
-    async ({ initialServers, registryPage }) => {
+    async ({ initialServers, registryPage, registryPage2 }) => {
       let servers = structuredClone(initialServers);
       const handlers = window.__ipc.handlers;
       handlers.window_open_settings = () => {
@@ -500,7 +579,10 @@ test("browses the MCP Registry and performs one-click install and uninstall", as
       };
       handlers.agent_mcp_list = () => servers;
       handlers.agent_mcp_discover_sources = () => [];
-      handlers.agent_mcp_registry_search = ({ query }) => {
+      handlers.agent_mcp_registry_search = ({ query, cursor }) => {
+        if (cursor === "cursor-page-2") {
+          return registryPage2;
+        }
         const q = String(query ?? "")
           .trim()
           .toLowerCase();
@@ -511,6 +593,7 @@ test("browses the MCP Registry and performs one-click install and uninstall", as
                 (s) => s.displayName.toLowerCase().includes(q) || s.name.toLowerCase().includes(q),
               )
             : registryPage.servers,
+          nextCursor: q ? null : registryPage.nextCursor,
         };
       };
       handlers.agent_mcp_save = ({ input }) => {
@@ -545,7 +628,7 @@ test("browses the MCP Registry and performs one-click install and uninstall", as
       const { executeAction } = await import(/* @vite-ignore */ actionsModule);
       await executeAction("file.settings", "agents.mcpServers");
     },
-    { initialServers, registryPage },
+    { initialServers, registryPage, registryPage2 },
   );
 
   const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
@@ -554,6 +637,8 @@ test("browses the MCP Registry and performs one-click install and uninstall", as
   await expect(settingsDialog.getByText("Playwright MCP", { exact: true })).toBeVisible();
   await expect(settingsDialog.getByText("Netdata", { exact: true })).toBeVisible();
   await expect(settingsDialog.getByText("Needs uvx", { exact: true })).toBeVisible();
+  await expect(settingsDialog.getByRole("button", { name: "Load More" })).toHaveCount(0);
+  await expect(settingsDialog.getByText("Context7 MCP", { exact: true })).toHaveCount(0);
 
   const screenshotDir = process.env.CAPTURE_MCP_SCREENSHOTS;
   if (screenshotDir) {
@@ -595,4 +680,9 @@ test("browses the MCP Registry and performs one-click install and uninstall", as
   // One-click uninstall Playwright MCP.
   await pwRow.getByRole("button", { name: "Uninstall", exact: true }).click();
   await expect(pwRow.getByRole("button", { name: "Install", exact: true })).toBeVisible();
+
+  // Scroll to the bottom to trigger pageless infinite scroll automatically.
+  await settingsDialog.getByTestId("mcp-registry-sentinel").scrollIntoViewIfNeeded();
+  await expect(settingsDialog.getByText("Context7 MCP", { exact: true })).toBeVisible();
+  await expect(settingsDialog.getByTestId("mcp-registry-sentinel")).toHaveCount(0);
 });

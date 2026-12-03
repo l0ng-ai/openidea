@@ -12287,7 +12287,7 @@
   "{count} inputs": "{count} 个参数",
   "Configure & Install…": "配置并安装…",
   "Customize Install…": "自定义安装…",
-  "Load More": "加载更多",
+  "Loading more servers…": "正在加载更多服务器…",
   "Server name is required": "需要填写服务器名称",
   "Required field missing: {name}": "缺少必填项：{name}",
   "Install MCP Server — {name}": "安装 MCP 服务器 — {name}",

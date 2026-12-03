@@ -74,6 +74,8 @@ const SAMPLE_REGISTRY_PAGE_1: McpRegistryPage = {
       description: "Automate web browsers using accessibility trees.",
       version: "0.0.1-seed",
       publisher: "microsoft",
+      iconUrl: "https://avatars.githubusercontent.com/u/6154722?v=4",
+      iconDarkUrl: null,
       repositoryUrl: "https://github.com/microsoft/playwright-mcp",
       websiteUrl: null,
       license: "Apache-2.0",
@@ -101,6 +103,8 @@ const SAMPLE_REGISTRY_PAGE_1: McpRegistryPage = {
       description: "Real-time infrastructure monitoring.",
       version: "2.13.0",
       publisher: "netdata",
+      iconUrl: "https://cdn.example.com/netdata-light.png",
+      iconDarkUrl: "https://cdn.example.com/netdata-dark.png",
       repositoryUrl: "https://github.com/netdata/netdata",
       websiteUrl: "https://www.netdata.cloud",
       license: "GPL-3.0",
@@ -151,6 +155,8 @@ const SAMPLE_REGISTRY_PAGE_2: McpRegistryPage = {
       description: "Convert files and office documents to Markdown.",
       version: "1.0.0",
       publisher: "microsoft",
+      iconUrl: null,
+      iconDarkUrl: null,
       repositoryUrl: "https://github.com/microsoft/markitdown",
       websiteUrl: null,
       license: "MIT",
@@ -556,6 +562,15 @@ describe("McpServersPage", () => {
     expect(screen.getByText("npx -y @playwright/mcp")).toBeInTheDocument();
     expect(screen.getByText("40.4k")).toBeInTheDocument();
 
+    // Registry icon renders with `no-referrer` and falls back cleanly on load error.
+    const pwRow = screen.getByText("Playwright MCP").closest('[role="listitem"]') as HTMLElement;
+    const pwImg = pwRow.querySelector("img");
+    expect(pwImg).not.toBeNull();
+    expect(pwImg).toHaveAttribute("src", "https://avatars.githubusercontent.com/u/6154722?v=4");
+    expect(pwImg).toHaveAttribute("referrerpolicy", "no-referrer");
+    fireEvent.error(pwImg!);
+    expect(pwRow.querySelector("img")).toBeNull();
+
     // Zero-input server installs in one click.
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
 
@@ -612,25 +627,102 @@ describe("McpServersPage", () => {
     });
   });
 
-  it("paginates results with Load More and opens confirmation when local runtime is missing", async () => {
-    const backend = new FakeMcpBackend();
-    render(<McpServersPage backend={backend} />);
+  function stubIntersectionObserver() {
+    const observers: Array<{ callback: IntersectionObserverCallback; targets: Set<Element> }> = [];
+    class FakeIntersectionObserver {
+      readonly targets = new Set<Element>();
+      constructor(callback: IntersectionObserverCallback) {
+        observers.push({ callback, targets: this.targets });
+      }
+      observe(target: Element) {
+        this.targets.add(target);
+      }
+      unobserve(target: Element) {
+        this.targets.delete(target);
+      }
+      disconnect() {
+        this.targets.clear();
+      }
+    }
+    vi.stubGlobal("IntersectionObserver", FakeIntersectionObserver);
+    return {
+      trigger(target: Element, isIntersecting: boolean) {
+        for (const observer of observers) {
+          if (observer.targets.has(target)) {
+            observer.callback(
+              [{ target, isIntersecting } as unknown as IntersectionObserverEntry],
+              {} as IntersectionObserver,
+            );
+          }
+        }
+      },
+      isObserving(target: Element) {
+        return observers.some((o) => o.targets.has(target));
+      },
+    };
+  }
 
-    await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
+  it("loads more results automatically via infinite scroll and opens confirmation when local runtime is missing", async () => {
+    const io = stubIntersectionObserver();
+    try {
+      const backend = new FakeMcpBackend();
+      render(<McpServersPage backend={backend} />);
 
-    expect(await screen.findByText("Playwright MCP")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Load More" }));
+      await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
+      fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
 
-    expect(await screen.findByText("MarkItDown")).toBeInTheDocument();
-    expect(screen.getByText("Needs uvx")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument();
+      expect(await screen.findByText("Playwright MCP")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Load More" })).toBeNull();
+      const sentinel = screen.getByTestId("mcp-registry-sentinel");
+      await waitFor(() => expect(io.isObserving(sentinel)).toBe(true));
 
-    // Missing runtime opens the Install dialog showing the PATH warning instead of installing blindly.
-    const markitdownRow = screen.getByText("MarkItDown").closest('[role="listitem"]') as HTMLElement;
-    fireEvent.click(within(markitdownRow).getByRole("button", { name: "Install…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Install MCP Server — MarkItDown" });
-    expect(within(dialog).getByText(/`uvx` was not found on PATH/)).toBeInTheDocument();
+      io.trigger(sentinel, true);
+
+      expect(await screen.findByText("MarkItDown")).toBeInTheDocument();
+      expect(screen.getByText("Needs uvx")).toBeInTheDocument();
+      expect(screen.queryByTestId("mcp-registry-sentinel")).not.toBeInTheDocument();
+
+      // Missing runtime opens the Install dialog showing the PATH warning instead of installing blindly.
+      const markitdownRow = screen.getByText("MarkItDown").closest('[role="listitem"]') as HTMLElement;
+      fireEvent.click(within(markitdownRow).getByRole("button", { name: "Install…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Install MCP Server — MarkItDown" });
+      expect(within(dialog).getByText(/`uvx` was not found on PATH/)).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("pauses infinite scroll on append error and recovers via Retry", async () => {
+    const io = stubIntersectionObserver();
+    try {
+      const backend = new FakeMcpBackend();
+      const baseSearch = backend.searchRegistry;
+      let failOnce = true;
+      backend.searchRegistry = vi.fn(async (params: McpRegistrySearchParams) => {
+        if (params.cursor === "cursor-2" && failOnce) {
+          failOnce = false;
+          throw new Error("Registry temporarily unavailable");
+        }
+        return baseSearch(params);
+      });
+
+      render(<McpServersPage backend={backend} />);
+      await waitFor(() => expect(screen.getByText("slack-official")).toBeInTheDocument());
+      fireEvent.click(screen.getByRole("tab", { name: "Browse" }));
+      expect(await screen.findByText("Playwright MCP")).toBeInTheDocument();
+
+      const sentinel = screen.getByTestId("mcp-registry-sentinel");
+      await waitFor(() => expect(io.isObserving(sentinel)).toBe(true));
+      io.trigger(sentinel, true);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent("Registry temporarily unavailable");
+      // Existing page 1 items remain visible while retry is offered inline.
+      expect(screen.getByText("Playwright MCP")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("MarkItDown")).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("switches to a custom MCP registry only when validated by the backend", async () => {

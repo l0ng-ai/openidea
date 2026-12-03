@@ -13022,6 +13022,8 @@ export type McpRegistryServer = {
 	description: string,
 	version: string,
 	publisher: string | null,
+	iconUrl: string | null,
+	iconDarkUrl: string | null,
 	repositoryUrl: string | null,
 	websiteUrl: string | null,
 	license: string | null,

@@ -101,6 +101,8 @@ pub struct McpRegistryServer {
     pub description: String,
     pub version: String,
     pub publisher: Option<String>,
+    pub icon_url: Option<String>,
+    pub icon_dark_url: Option<String>,
     pub repository_url: Option<String>,
     pub website_url: Option<String>,
     pub license: Option<String>,
@@ -335,6 +337,7 @@ where
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| publisher_from_name(&name));
+    let (icon_url, icon_dark_url) = extract_icons(server, entry, gh_meta, repository_url.as_deref(), &name);
 
     let mut install_options = Vec::new();
     if let Some(packages) = obj.get("packages").and_then(Value::as_array) {
@@ -361,6 +364,8 @@ where
         description,
         version,
         publisher,
+        icon_url,
+        icon_dark_url,
         repository_url,
         website_url,
         license,
@@ -374,6 +379,105 @@ fn extract_github_meta(node: &Value) -> Option<&serde_json::Map<String, Value>> 
         .and_then(|m| m.get("io.modelcontextprotocol.registry/publisher-provided"))
         .and_then(|p| p.get("github"))
         .and_then(Value::as_object)
+}
+
+fn extract_icons(
+    server: &Value,
+    entry: &Value,
+    gh_meta: Option<&serde_json::Map<String, Value>>,
+    repository_url: Option<&str>,
+    canonical_name: &str,
+) -> (Option<String>, Option<String>) {
+    // 1. Standard MCP Registry v0.1 `icons` array (supports separate light/dark variants).
+    if let Some(icons) = server.get("icons").and_then(Value::as_array) {
+        let mut light: Option<String> = None;
+        let mut dark: Option<String> = None;
+        let mut unthemed: Option<String> = None;
+        let mut first: Option<String> = None;
+        for item in icons {
+            let Some(obj) = item.as_object() else { continue };
+            let Some(src) = obj.get("src").and_then(Value::as_str).and_then(safe_icon_url) else {
+                continue;
+            };
+            if first.is_none() {
+                first = Some(src.clone());
+            }
+            match obj.get("theme").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("light") if light.is_none() => light = Some(src),
+                Some("dark") if dark.is_none() => dark = Some(src),
+                None | Some("") if unthemed.is_none() => unthemed = Some(src),
+                _ => {}
+            }
+        }
+        let resolved_light = light.or_else(|| unthemed.clone()).or(first);
+        if let Some(l) = resolved_light {
+            let resolved_dark = dark.or(unthemed).filter(|d| d != &l);
+            return (Some(l), resolved_dark);
+        }
+    }
+
+    // 2. GitHub MCP Registry publisher metadata (`preferredImage` / `ownerAvatarUrl`).
+    if let Some(meta) = gh_meta {
+        for key in ["preferredImage", "preferred_image", "ownerAvatarUrl", "owner_avatar_url"] {
+            if let Some(url) = meta.get(key).and_then(Value::as_str).and_then(safe_icon_url) {
+                return (Some(url), None);
+            }
+        }
+    }
+
+    // 3. Enterprise Azure API Center `x-ms-icon` metadata.
+    for node in [server, entry] {
+        if let Some(pp) = node.get("_meta").and_then(|m| m.get("io.modelcontextprotocol.registry/publisher-provided")) {
+            let apic = pp.get("apic").or(Some(pp));
+            if let Some(url) = apic.and_then(|a| a.get("x-ms-icon")).and_then(Value::as_str).and_then(safe_icon_url) {
+                return (Some(url), None);
+            }
+        }
+    }
+
+    // 4. GitHub repository owner avatar fallback (or `io.github.<owner>/...` namespace).
+    if let Some(owner) = github_owner_from_repo(repository_url).or_else(|| github_owner_from_name(canonical_name)) {
+        return (Some(format!("https://github.com/{owner}.png?size=64")), None);
+    }
+
+    (None, None)
+}
+
+fn safe_icon_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("https://")?;
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn is_valid_github_owner(owner: &str) -> bool {
+    !owner.is_empty()
+        && owner.len() <= 39
+        && owner.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+}
+
+fn github_owner_from_repo(repo_url: Option<&str>) -> Option<&str> {
+    let url = repo_url?.trim();
+    let rest = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("http://github.com/"))
+        .or_else(|| url.strip_prefix("https://www.github.com/"))?;
+    let owner = rest.split('/').next()?;
+    is_valid_github_owner(owner).then_some(owner)
+}
+
+fn github_owner_from_name(canonical_name: &str) -> Option<&str> {
+    let (prefix, _) = canonical_name.split_once('/')?;
+    let owner = prefix.strip_prefix("io.github.")?;
+    is_valid_github_owner(owner).then_some(owner)
 }
 
 fn safe_http_url(raw: &str) -> Option<String> {
@@ -1152,5 +1256,63 @@ mod tests {
         assert_eq!(requested.len(), 2);
         assert!(requested[0].contains("/v0.1/servers"));
         assert!(requested[1].contains("/v0/servers"));
+    }
+
+    #[test]
+    fn extracts_themed_registry_icons_github_avatars_and_rejects_unsafe_urls() {
+        let body = r#"{
+          "servers": [
+            {
+              "server": {
+                "name": "com.example/themed",
+                "version": "1.0.0",
+                "description": "Themed icons",
+                "icons": [
+                  { "src": "javascript:alert(1)", "theme": "light" },
+                  { "src": "https://cdn.example.com/light.png", "theme": "light" },
+                  { "src": "https://cdn.example.com/dark.png", "theme": "dark" }
+                ]
+              }
+            },
+            {
+              "server": {
+                "name": "microsoft/markitdown",
+                "version": "1.0.0",
+                "description": "GitHub meta avatar",
+                "_meta": {
+                  "io.modelcontextprotocol.registry/publisher-provided": {
+                    "github": {
+                      "preferredImage": "https://avatars.githubusercontent.com/u/6154722?v=4",
+                      "ownerAvatarUrl": "https://avatars.githubusercontent.com/u/6154722?v=4"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "server": {
+                "name": "io.github.upstash/context7",
+                "version": "1.0.0",
+                "description": "Namespace GitHub fallback"
+              }
+            },
+            {
+              "server": {
+                "name": "ac.plain/no-icon",
+                "version": "1.0.0",
+                "description": "No icon at all",
+                "icons": [{ "src": "http://insecure.example.com/icon.png" }]
+              }
+            }
+          ]
+        }"#;
+
+        let page = parse_registry_page(DEFAULT_MCP_REGISTRY_URL, body, |_| true).unwrap();
+        assert_eq!(page.servers[0].icon_url.as_deref(), Some("https://cdn.example.com/light.png"));
+        assert_eq!(page.servers[0].icon_dark_url.as_deref(), Some("https://cdn.example.com/dark.png"));
+        assert_eq!(page.servers[1].icon_url.as_deref(), Some("https://avatars.githubusercontent.com/u/6154722?v=4"));
+        assert_eq!(page.servers[1].icon_dark_url, None);
+        assert_eq!(page.servers[2].icon_url.as_deref(), Some("https://github.com/upstash.png?size=64"));
+        assert_eq!(page.servers[3].icon_url, None);
     }
 }

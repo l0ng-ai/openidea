@@ -35,6 +35,19 @@ import styles from "./McpServers.module.css";
 
 const CUSTOM_REGISTRY_ID = "__custom__";
 const SEARCH_DEBOUNCE_MS = 250;
+const INFINITE_SCROLL_ROOT_MARGIN = "320px 0px";
+
+function findScrollParent(el: HTMLElement): HTMLElement | null {
+  let cur = el.parentElement;
+  while (cur) {
+    const { overflowY } = window.getComputedStyle(cur);
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
 
 interface Props {
   backend: McpBackend;
@@ -72,6 +85,7 @@ export function McpRegistryBrowse({
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [configuring, setConfiguring] = useState<{
@@ -82,6 +96,8 @@ export function McpRegistryBrowse({
 
   const activeReqRef = useRef<number | null>(null);
   const generationRef = useRef(0);
+  const loadMoreInFlightRef = useRef(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const cancelInFlight = useCallback(() => {
     if (activeReqRef.current !== null) {
@@ -101,10 +117,12 @@ export function McpRegistryBrowse({
 
       if (append) {
         setLoadingMore(true);
+        setLoadMoreError(null);
       } else {
         setLoading(true);
+        setError(null);
+        setLoadMoreError(null);
       }
-      setError(null);
 
       try {
         const res = await backend.searchRegistry({
@@ -116,7 +134,9 @@ export function McpRegistryBrowse({
         });
         if (generationRef.current !== gen) return null;
         setResolvedUrl(res.registryUrl);
-        setNextCursor(res.nextCursor ?? null);
+        const returnedCursor = res.nextCursor ?? null;
+        // Stop auto-paging if a registry repeats the same cursor.
+        setNextCursor(append && returnedCursor === cursor ? null : returnedCursor);
         setTotal(res.total ?? null);
         setItems((prev) => {
           if (!append) return res.servers;
@@ -126,7 +146,12 @@ export function McpRegistryBrowse({
         return res.registryUrl;
       } catch (e: unknown) {
         if (generationRef.current !== gen) return null;
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        if (append) {
+          setLoadMoreError(message);
+        } else {
+          setError(message);
+        }
         return null;
       } finally {
         if (generationRef.current === gen) {
@@ -160,6 +185,28 @@ export function McpRegistryBrowse({
   }, [activeRegistryUrl, query, fetchPage]);
 
   useEffect(() => cancelInFlight, [cancelInFlight]);
+
+  // Pageless infinite scroll: prefetch the next page when the bottom sentinel nears view.
+  useEffect(() => {
+    if (!nextCursor || loading || loadingMore || loadMoreError) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const el = sentinelRef.current;
+    if (!el) return;
+    const root = findScrollParent(el);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (loadMoreInFlightRef.current) return;
+        loadMoreInFlightRef.current = true;
+        void fetchPage(activeRegistryUrl, query, nextCursor, true).finally(() => {
+          loadMoreInFlightRef.current = false;
+        });
+      },
+      { root, rootMargin: INFINITE_SCROLL_ROOT_MARGIN },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [activeRegistryUrl, query, nextCursor, loading, loadingMore, loadMoreError, fetchPage]);
 
   const selectRegistrySource = (val: string) => {
     setSelectedSource(val);
@@ -343,6 +390,7 @@ export function McpRegistryBrowse({
                     onClick={() => setExpanded((prev) => ({ ...prev, [entry.name]: !prev[entry.name] }))}
                   >
                     <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
+                    <McpRegistryIcon iconUrl={entry.iconUrl} iconDarkUrl={entry.iconDarkUrl} />
                     <div className={page.cardMain}>
                       <div className={page.cardTitleRow}>
                         <span className={styles.serverName}>{entry.displayName}</span>
@@ -511,20 +559,24 @@ export function McpRegistryBrowse({
       )}
 
       {nextCursor && (
-        <div className={styles.loadMoreRow}>
-          <Button
-            size="small"
-            disabled={loadingMore}
-            onClick={() => void fetchPage(activeRegistryUrl, query, nextCursor, true)}
-          >
-            {loadingMore ? (
-              <>
-                <Spinner size={12} /> <T>Loading…</T>
-              </>
-            ) : (
-              <T>Load More</T>
-            )}
-          </Button>
+        <div ref={sentinelRef} className={styles.scrollSentinel} data-testid="mcp-registry-sentinel">
+          {loadingMore && (
+            <div className={styles.loadingMoreRow} role="status">
+              <Spinner size={12} />
+              <span>
+                <T>Loading more servers…</T>
+              </span>
+            </div>
+          )}
+          {loadMoreError && !loadingMore && (
+            <div className={clsx(page.error, styles.loadMoreError)} role="alert">
+              <Icon name="error" size={14} />
+              <span className={styles.loadMoreErrorText}>{loadMoreError}</span>
+              <Button size="small" onClick={() => void fetchPage(activeRegistryUrl, query, nextCursor, true)}>
+                <T>Retry</T>
+              </Button>
+            </div>
+          )}
         </div>
       )}
 
@@ -545,6 +597,72 @@ export function McpRegistryBrowse({
         />
       )}
     </div>
+  );
+}
+
+function McpRegistryIcon({ iconUrl, iconDarkUrl }: { iconUrl?: string | null; iconDarkUrl?: string | null }) {
+  const [failedLightUrl, setFailedLightUrl] = useState<string | null>(null);
+  const [failedDarkUrl, setFailedDarkUrl] = useState<string | null>(null);
+
+  const light = iconUrl && failedLightUrl !== iconUrl ? iconUrl : null;
+  const dark = iconDarkUrl && failedDarkUrl !== iconDarkUrl ? iconDarkUrl : null;
+  const effLight = light ?? dark;
+  const effDark = dark ?? light;
+
+  if (!effLight) {
+    return (
+      <span className={styles.registryIconBox} aria-hidden="true">
+        <Icon name="plugin" size={16} className={styles.registryIconFallback} />
+      </span>
+    );
+  }
+
+  if (effDark && effDark !== effLight) {
+    return (
+      <span className={styles.registryIconBox} aria-hidden="true">
+        <img
+          src={effLight}
+          alt=""
+          width={28}
+          height={28}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={clsx(styles.registryIconImg, styles.registryIconLight)}
+          onError={() => setFailedLightUrl(effLight)}
+        />
+        <img
+          src={effDark}
+          alt=""
+          width={28}
+          height={28}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={clsx(styles.registryIconImg, styles.registryIconDark)}
+          onError={() => setFailedDarkUrl(effDark)}
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span className={styles.registryIconBox} aria-hidden="true">
+      <img
+        src={effLight}
+        alt=""
+        width={28}
+        height={28}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        className={styles.registryIconImg}
+        onError={() => {
+          if (effLight === iconUrl) setFailedLightUrl(effLight);
+          else setFailedDarkUrl(effLight);
+        }}
+      />
+    </span>
   );
 }
 
