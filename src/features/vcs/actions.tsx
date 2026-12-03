@@ -63,6 +63,7 @@ import { canRevertResolved, gotoConflict, resolveAtCaret, revertResolved, showCo
 import { focusedDiffNavigator } from "./diffNavigator";
 import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { showDiffWindow } from "./DiffWindow";
+import { closeOpenDiffDialog } from "./diffDialog";
 import {
   changeNodeDiff,
   changeNodeDiffData,
@@ -324,14 +325,19 @@ async function showSourceDiff(source: DiffSource) {
   else notifySelectChangedFile();
 }
 
-/** Show Diff in New Window in the focused view; a view without a plain diff shows its own. */
+/** Show Diff in New Window in the focused view; a view without a plain diff shows its own.
+ * A diff dialog still open in front (the modal commit interface) closes: the diff moved. */
 async function showSourceDiffInNewWindow(source: DiffSource) {
   const data = await source.diff?.();
-  if (data) showDiffWindow(data, () => void openDiff(data, { preview: true }));
+  if (data) await movedToDiffWindow(data);
   else if (source.show) await source.show();
   else notifySelectChangedFile();
 }
 
+/** Opens `data`'s diff window and dismisses the front diff dialog it replaces. */
+async function movedToDiffWindow(data: DiffData) {
+  if (await showDiffWindow(data, () => void openDiff(data, { preview: true }))) closeOpenDiffDialog();
+}
 /**
  * Like {@link selectedPaths}, but the Project view's selection counts only while the tree has
  * focus or owns the context: over the editor the active file wins.
@@ -954,7 +960,7 @@ export function registerVcsActions(): () => void {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
         }
-        showDiffWindow(data, () => void openDiff(data, { preview: true }));
+        return movedToDiffWindow(data);
       },
     },
     {

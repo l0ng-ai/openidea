@@ -1297,7 +1297,8 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     }
   });
 
-  it.each(["clickhouse", "jdbc"] as const)("keeps %s results in their editor session", async (driver) => {
+  const sessionDrivers = ["clickhouse", "jdbc", "mysql", "sqlite", "sqlServer", "oracle"] as const;
+  it.each(sessionDrivers)("keeps %s results in their editor session", async (driver) => {
     const first = "/project/console.sql";
     const second = "/project/console_1.sql";
     useDatabase.setState({
