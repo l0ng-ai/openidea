@@ -7388,6 +7388,7 @@
   "Session parameters set after connecting (ALTER SESSION SET name = value). connect_timeout is in seconds.": "連線後設定的工作階段參數（ALTER SESSION SET name = value）。connect_timeout 以秒為單位。",
   "Choose Mapping Target": "選擇對映目標",
   "Plugin navigation indexing incomplete": "外掛導覽索引未完成",
+  "Plugin navigation indexing truncated": "外掛導覽索引已截斷",
   "Choose Declaration": "選擇宣告",
   "Go to mapping: {target}": "跳轉到對映：{target}",
   "Untracked files prevent checkout": "未跟蹤的檔案阻止了簽出",
