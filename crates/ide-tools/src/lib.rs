@@ -634,6 +634,20 @@ impl Tools {
         cmd
     }
 
+    /// The Python of the pylsp-rope environment (the managed one, or the one beside a `pylsp`
+    /// on `PATH`), started to run a script that imports rope.
+    pub fn rope_command(&self) -> IdeResult<Command> {
+        let managed = registry::find("pylsp")
+            .and_then(|spec| managed_bin_dir(&self.root, spec, self.platform))
+            .and_then(|dir| self.exe_in(&dir, "python"));
+        let beside = || {
+            let pylsp = std::fs::canonicalize(self.which("pylsp")?).ok()?;
+            self.exe_in(pylsp.parent()?, "python")
+        };
+        let python = managed.or_else(beside).ok_or_else(|| IdeError::missing_tool("pylsp"))?;
+        Ok(self.python_command(python))
+    }
+
     /// The interpreter that installs and probes Python tools. Windows installs `python.exe`
     /// and the `py` launcher, not `python3.exe`; its `WindowsApps` entries are App Execution
     /// Aliases that only open the Store unless the Store's Python is installed, so they count

@@ -457,7 +457,7 @@ fn lines_of_development_properties_locks_and_changelists() {
     std::fs::write(other.root().join("a.txt"), "from other\n").unwrap();
     commit(&other, &[], "other");
     let lines = std::sync::Mutex::new(Vec::new());
-    Backend::update(&wc, &cancel, &|line| lines.lock().unwrap().push(line)).unwrap();
+    Backend::update(&wc, &[], &cancel, &|line| lines.lock().unwrap().push(line)).unwrap();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "from other\n");
     assert_eq!(lines.into_inner().unwrap(), ["Updated to revision 5."]);
 

@@ -712,6 +712,7 @@ where
         keepalive_interval: Some(Duration::from_secs(30)),
         keepalive_max: 3,
         nodelay: true,
+        preferred: hop.algorithms.preferred(),
         ..Default::default()
     });
     let issue = Arc::new(Mutex::new(None));
@@ -742,8 +743,33 @@ where
                 hop.host, hop.port
             ),
         )),
-        None => ConnectError::Other(io(format!("cannot connect to SSH host {}:{}: {e}", hop.host, hop.port))),
+        None => ConnectError::Other(io(match e {
+            russh::Error::NoCommonAlgo { kind, theirs, .. } => no_common_algorithm(hop, kind, &theirs),
+            e => format!("cannot connect to SSH host {}:{}: {e}", hop.host, hop.port),
+        })),
     })
+}
+
+/// A server that only offers algorithms this client leaves out by default: which ones it
+/// offers, and the `~/.ssh/config` line that allows them.
+fn no_common_algorithm(hop: &Hop, kind: russh::AlgorithmKind, theirs: &[String]) -> String {
+    let (what, option) = match kind {
+        russh::AlgorithmKind::Kex => ("key exchange", Some("KexAlgorithms")),
+        russh::AlgorithmKind::Key => ("host key", Some("HostKeyAlgorithms")),
+        russh::AlgorithmKind::Cipher => ("cipher", Some("Ciphers")),
+        russh::AlgorithmKind::Mac => ("MAC", Some("MACs")),
+        russh::AlgorithmKind::Compression => ("compression", None),
+    };
+    let mut message = format!(
+        "cannot connect to SSH host {}:{}: no matching {what} algorithm; the server offers {}",
+        hop.host,
+        hop.port,
+        theirs.join(", ")
+    );
+    if let (Some(option), Some(first)) = (option, theirs.first()) {
+        message.push_str(&format!(". To allow it, add `{option} +{first}` to this host's entry in ~/.ssh/config"));
+    }
+    message
 }
 
 // --- authentication ------------------------------------------------------------

@@ -22,6 +22,7 @@ import { foreground } from "@/editor/lsp/foreground";
 import { caretAnchor, openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import { applyCodeAction } from "@/editor/lsp/intentions";
 import { planLocalRename } from "@/editor/lsp/syntaxFallback";
+import { startPythonMove } from "./pythonMove";
 import {
   HIERARCHY_REFACTORINGS,
   REFACTORINGS,
@@ -197,6 +198,10 @@ export async function runRefactoring(view: EditorView, id: RefactoringId): Promi
   }
   if (id === "changeSignature" && SIGNATURE_LANGUAGES.has(ctx.language)) {
     await startChangeSignature(view);
+    return;
+  }
+  if (id === "move" && ctx.language === "python") {
+    await startPythonMove(view);
     return;
   }
   if (id === "extractInterface" && EXTRACT_INTERFACE_LANGUAGES.has(ctx.language)) {

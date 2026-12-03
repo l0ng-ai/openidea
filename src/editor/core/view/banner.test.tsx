@@ -30,6 +30,13 @@ describe("editor banners", () => {
     expect(screen.getByTitle("Example.Library")).toBeTruthy();
   });
 
+  it("shows no notice above a library source with nothing to act on", () => {
+    render(
+      <VirtualBanner path="jdt://contents/rt.jar/java.util/HashMap.java" decompiled={false} description="rt.jar" />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("shows the document notice through the banner extension point, before contributed ones", () => {
     const off = [
       registerEditorBanner(documentBanner),

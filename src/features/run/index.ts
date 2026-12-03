@@ -8,6 +8,7 @@ import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
 import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
+import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { isSameOrInside } from "@/platform/paths";
 import { agentRunSettings, onWorkflowSettingsChange } from "@/platform/workflowSettings";
@@ -433,7 +434,9 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary } = arg as { config: RunConfig; temporary?: boolean };
+    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
+    // `saved`: a rerun launches the configuration as saved now, edited since it started.
+    if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
     return temporary ? adoptTemporary(config) : config;
   }
   return arg as RunConfig;
@@ -1203,6 +1206,8 @@ export function activate(): () => void {
   });
   disposers.push(() => provideRunConfigurationLookup(undefined));
   if (hasProject()) void loadConfigs();
+
+  disposers.push(watchSavesForAutoRerun());
 
   // Reload when run.toml or build files change on disk (cheap; detection is fast).
   disposers.push(

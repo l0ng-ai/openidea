@@ -595,6 +595,31 @@ fn run_configs_use_selected_interpreter_and_package_manager() {
 }
 
 #[test]
+fn package_manager_override_updates_detected_npm_config_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Settings::default();
+    s.languages.node.package_manager = "npm".into();
+
+    let mut install = run("npm", "bun", &["install"]);
+    install.name = "bun install".into();
+    let mut dev = run("npm", "bun", &["run", "dev"]);
+    dev.name = "bun run dev".into();
+    let mut workspace = run("npm", "bun", &["run", "build"]);
+    workspace.name = "packages/web: bun run build".into();
+    let mut user = run("npm", "bun", &["run", "custom"]);
+    user.name = "bun run custom".into();
+    user.detected = false;
+
+    let mut configs = vec![install, dev, workspace, user];
+    apply_to_run_configs(&mut configs, tmp.path(), &s);
+
+    assert_eq!((configs[0].command.as_str(), configs[0].name.as_str()), ("npm", "npm install"));
+    assert_eq!((configs[1].command.as_str(), configs[1].name.as_str()), ("npm", "npm run dev"));
+    assert_eq!((configs[2].command.as_str(), configs[2].name.as_str()), ("npm", "packages/web: npm run build"));
+    assert_eq!((configs[3].command.as_str(), configs[3].name.as_str()), ("bun", "bun run custom"));
+}
+
+#[test]
 fn saved_python_configs_keep_their_explicit_interpreter() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

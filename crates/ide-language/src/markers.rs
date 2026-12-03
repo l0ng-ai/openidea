@@ -59,8 +59,17 @@ pub fn arduino_sketch_root(project: &Path, path: &Path) -> Option<PathBuf> {
 /// `dir` contains `marker`: a relative path, a file name pattern with one
 /// `*` (`*.csproj`), or a TOML or JSON file name (no pattern) and a dotted table
 /// or JSON key it must contain (`pyproject.toml#tool.ruff`, `package.json#eslintConfig`,
-/// `package.json#devDependencies.tailwindcss`).
-fn has_marker(dir: &Path, marker: &str) -> bool {
+/// `package.json#devDependencies.tailwindcss`), or a Python dependency file (a name or
+/// pattern) and the packages of which it must declare one (`requirements*.txt::flask,jinja2`).
+pub(crate) fn has_marker(dir: &Path, marker: &str) -> bool {
+    if let Some((file, packages)) = marker.split_once("::") {
+        return marker_files(dir, file).any(|file| {
+            let Ok(bytes) = std::fs::read(&file) else { return false };
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let text = decode(&bytes);
+            packages.split(',').any(|p| declares(name, &text, p))
+        });
+    }
     if let Some((file, table)) = marker.split_once('#') {
         return if file.ends_with(".json") {
             has_json_key(&dir.join(file), table)
@@ -68,12 +77,90 @@ fn has_marker(dir: &Path, marker: &str) -> bool {
             has_toml_table(&dir.join(file), table)
         };
     }
+    marker_files(dir, marker).next().is_some()
+}
+
+/// The paths in `dir` that `marker` (a relative path or a pattern with one `*`) names.
+fn marker_files<'a>(dir: &Path, marker: &'a str) -> Box<dyn Iterator<Item = PathBuf> + 'a> {
     let Some((prefix, suffix)) = marker.split_once('*') else {
-        return dir.join(marker).exists();
+        return Box::new(Some(dir.join(marker)).filter(|p| p.exists()).into_iter());
     };
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|e| matches_pattern(&e.file_name().to_string_lossy(), prefix, suffix))
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    Box::new(
+        entries.filter(move |e| matches_pattern(&e.file_name().to_string_lossy(), prefix, suffix)).map(|e| e.path()),
+    )
+}
+
+/// A dependency file's text: UTF-16 by its byte order mark (PowerShell's `pip freeze >`),
+/// otherwise UTF-8, where bytes of another encoding (a comment in one) only spoil themselves.
+fn decode(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| unit(*c)).collect::<Vec<_>>())
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// The dependency file `name` declares `package` (lower case, no separators).
+/// `pyproject.toml` and `Pipfile` are read as TOML, from their dependency tables only;
+/// `requirements*.txt`, `setup.cfg` and `setup.py` line by line.
+fn declares(name: &str, text: &str, package: &str) -> bool {
+    match name {
+        "pyproject.toml" | "Pipfile" => toml::from_str::<toml::Value>(text).is_ok_and(|v| toml_declares(&v, package)),
+        _ => text.lines().any(|line| line_declares(line, package)),
+    }
+}
+
+/// `requirement` (`Flask[async]>=3`) is for `package`, not for `flask-cors`.
+fn is_requirement(requirement: &str, package: &str) -> bool {
+    let requirement = requirement.trim().to_ascii_lowercase();
+    requirement.strip_prefix(package).is_some_and(|rest| {
+        let spaced = rest.starts_with(char::is_whitespace);
+        let rest = rest.trim_start();
+        rest.is_empty()
+            || rest.starts_with(['[', '<', '>', '=', '!', '~', ';', '@', '(', ',', '\\'])
+            || (spaced && rest.starts_with("--"))
     })
+}
+
+fn toml_declares(value: &toml::Value, package: &str) -> bool {
+    let get = |path: &str| path.split('.').try_fold(value, |v, key| v.get(key));
+    // PEP 621 / 735 arrays of requirements, alone or grouped.
+    let listed = |v: Option<&toml::Value>| {
+        v.and_then(toml::Value::as_array)
+            .is_some_and(|a| a.iter().any(|r| r.as_str().is_some_and(|r| is_requirement(r, package))))
+    };
+    let grouped =
+        |path: &str| get(path).and_then(toml::Value::as_table).is_some_and(|t| t.values().any(|v| listed(Some(v))));
+    // Poetry's and Pipenv's tables keyed by package name.
+    let keyed = |v: Option<&toml::Value>| {
+        v.and_then(toml::Value::as_table).is_some_and(|t| t.keys().any(|k| k.eq_ignore_ascii_case(package)))
+    };
+    listed(get("project.dependencies"))
+        || listed(get("tool.uv.dev-dependencies"))
+        || ["project.optional-dependencies", "dependency-groups", "tool.pdm.dev-dependencies"].into_iter().any(grouped)
+        || ["tool.poetry.dependencies", "tool.poetry.dev-dependencies", "packages", "dev-packages"]
+            .into_iter()
+            .any(|path| keyed(get(path)))
+        || get("tool.poetry.group")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|groups| groups.values().any(|g| keyed(g.get("dependencies"))))
+}
+
+/// A line of a requirements file or `setup.cfg`, or a quoted requirement in `setup.py`.
+// ponytail: no parser for setup.py / setup.cfg; a quoted bare name anywhere but `name` / `keywords` counts.
+fn line_declares(line: &str, package: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with('#') || line.starts_with("name") || line.starts_with("keywords") {
+        return false;
+    }
+    let line = line.split(" #").next().unwrap_or_default().split("\t#").next().unwrap_or_default();
+    let line = line.strip_prefix("install_requires").and_then(|l| l.trim_start().strip_prefix('=')).unwrap_or(line);
+    is_requirement(line, package) || line.split(['"', '\'']).skip(1).step_by(2).any(|q| is_requirement(q, package))
 }
 
 /// `file` parses as TOML and has the dotted `table` (`tool.ruff`).
@@ -130,7 +217,7 @@ fn json_key(file: &Path, key: &str, depth: usize) -> Option<serde_json::Value> {
 /// `path` is (or, after its creation or removal, was) a root marker of the
 /// directory above it.
 pub(crate) fn is_marker_path(path: &Path, marker: &str) -> bool {
-    let marker = marker.split_once('#').map_or(marker, |(file, _)| file);
+    let marker = marker.split_once("::").or_else(|| marker.split_once('#')).map_or(marker, |(file, _)| file);
     match marker.split_once('*') {
         None => path.ends_with(marker),
         Some((prefix, suffix)) => {
@@ -243,6 +330,72 @@ mod tests {
         assert!(!has_marker(&dir.join("app"), cmk));
         std::fs::write(dir.join("app/tsconfig.json"), r#"{ "extends": "./tsconfig.json" }"#).unwrap();
         assert!(!has_marker(&dir.join("app"), cmk), "a cycle ends");
+    }
+
+    #[test]
+    fn dependency_markers_need_a_declared_package() {
+        let declared = [
+            ("requirements.txt", "flask"),
+            ("requirements.txt", "Flask==3.1.0"),
+            ("requirements.txt", "  flask>=3  # web"),
+            ("requirements.txt", "flask[async] ; python_version >= '3.10'"),
+            ("requirements.txt", "flask @ https://example.com/flask.whl"),
+            ("requirements.txt", "flask==3.1.0 \\\n    --hash=sha256:0"),
+            ("requirements.txt", "flask --hash=sha256:0"),
+            ("requirements.txt", "a\r\nflask\r\n"),
+            ("setup.py", "    'flask',"),
+            ("setup.py", "setup(install_requires=['requests', 'Flask>=3'])"),
+            ("setup.cfg", "[options]\ninstall_requires =\n    flask\n"),
+            ("setup.cfg", "install_requires = flask"),
+            ("pyproject.toml", "[project]\ndependencies = [\"requests\", \"Flask>=3\"]"),
+            ("pyproject.toml", "[project.optional-dependencies]\nweb = [\"flask\"]"),
+            ("pyproject.toml", "[dependency-groups]\ndev = [\"flask\"]"),
+            ("pyproject.toml", "[tool.poetry.dependencies]\nFlask = \"^3\""),
+            ("pyproject.toml", "[tool.poetry.dependencies.flask]\nversion = \"^3\""),
+            ("pyproject.toml", "[tool.poetry.group.web.dependencies]\nflask = \"^3\""),
+            ("Pipfile", "[packages]\nflask = \"*\""),
+        ];
+        for (file, text) in declared {
+            assert!(declares(file, text, "flask"), "{file} {text:?}");
+        }
+        let other = [
+            ("requirements.txt", ""),
+            ("requirements.txt", "flask-cors==5"),
+            ("requirements.txt", "flask_login"),
+            ("requirements.txt", "flask.ext"),
+            ("requirements.txt", "flaskr"),
+            ("requirements.txt", "pytest-flask"),
+            ("requirements.txt", "# flask"),
+            ("requirements.txt", "-r flask.txt"),
+            ("requirements.txt", "requests  # \"flask\""),
+            ("setup.py", "    # \"flask\","),
+            ("setup.py", "name = \"flask\","),
+            ("setup.py", "keywords=['flask'],"),
+            ("setup.py", "description='A flask app',"),
+            ("pyproject.toml", "[project]\nname = \"flask\"\nkeywords = [\"flask\"]"),
+            ("pyproject.toml", "[[tool.mypy.overrides]]\nmodule = [\"flask\"]"),
+            ("pyproject.toml", "[project]\ndependencies = [\"requests\"] # \"flask\""),
+            ("pyproject.toml", "[project\nflask"),
+        ];
+        for (file, text) in other {
+            assert!(!declares(file, text, "flask"), "{file} {text:?}");
+        }
+        let utf16: Vec<u8> =
+            [0xFF, 0xFE].into_iter().chain("flask\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [&utf16[..], b"\xEF\xBB\xBFflask", b"# \xd6\xd0\nflask\n"] {
+            assert!(declares("requirements.txt", &decode(bytes), "flask"), "{bytes:?}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let marker = "requirements*.txt::flask,jinja2";
+        assert!(!has_marker(dir, marker));
+        std::fs::write(dir.join("requirements.txt"), "requests\n").unwrap();
+        assert!(!has_marker(dir, marker));
+        std::fs::write(dir.join("requirements-dev.txt"), "Jinja2\n").unwrap();
+        assert!(has_marker(dir, marker));
+        assert!(is_marker_path(&dir.join("requirements-dev.txt"), marker));
+        assert!(is_marker_path(&dir.join("Pipfile"), "Pipfile::flask"));
+        assert!(!is_marker_path(&dir.join("setup.py"), marker));
     }
 
     #[test]

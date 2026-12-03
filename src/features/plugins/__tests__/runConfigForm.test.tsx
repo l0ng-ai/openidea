@@ -243,6 +243,8 @@ describe("plugin runConfigTypes integration", () => {
     callFrame(2, "runConfig.setHeight", { height: 520 });
     await waitFor(() => expect(frame.parentElement?.style.height).toBe("520px"));
 
+    // Errors block saving once the form changed the configuration (#7708).
+    callFrame(30, "runConfig.patch", { patch: { params: { httpPort: "8081" } } });
     callFrame(3, "runConfig.setErrors", { errors: { httpPort: "Port already in use" } });
     await waitFor(() => {
       expect(screen.getByText("Fix the highlighted fields")).toBeInTheDocument();
