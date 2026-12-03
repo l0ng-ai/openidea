@@ -1550,6 +1550,9 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, root: &Path, server_root
     if name == "phoxite" {
         crate::php::configure_phoxite(cfg, root, s);
     }
+    if name == "phpantom" {
+        crate::php::configure_phpantom(cfg, s);
+    }
 
     // Node-based servers (`#!/usr/bin/env node`) run on the selected Node.js.
     if let Some(dir) = node_dir(root, s) {
