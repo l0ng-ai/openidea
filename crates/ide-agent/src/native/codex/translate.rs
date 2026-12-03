@@ -881,6 +881,20 @@ pub(super) fn decisions(params: &Value, command: bool) -> Vec<Choice> {
     out
 }
 
+/// One page of `thread/backgroundTerminals/list`: the running terminals as
+/// `(processId, description)`.
+pub(super) fn background_terminals(page: &Value) -> Vec<(String, String)> {
+    let data = page.get("data").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    data.iter()
+        .filter_map(|t| {
+            let process = t.get("processId").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+            let command = t.get("command").and_then(Value::as_str).unwrap_or_default();
+            let description = crate::shell_script(command).unwrap_or_else(|| command.to_owned());
+            Some((process.to_owned(), description))
+        })
+        .collect()
+}
+
 /// A command prefix as typed: the script of a `<shell> -lc <script>` wrapper, else the words.
 fn shell_unwrapped(argv: &[&str]) -> String {
     match argv {

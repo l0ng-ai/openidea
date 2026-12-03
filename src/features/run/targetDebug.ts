@@ -7,12 +7,14 @@
  * the project folder mapped. Output stays in the Run tab; stopping the debugger stops the program.
  */
 import { executeAction } from "@/platform/actions";
-import type { RunConfig } from "@/platform/ipc";
+import { call, commands, type RunConfig, type RunId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { inContainer } from "@/platform/remoteSettings";
 import { targetOf } from "./remote";
 import { isLive, startRun, stopSession, useRun } from "./store";
+import { withRunTarget } from "@/platform/runTargetSelection";
+import { useDebugRunSessions } from "@/workbench/contributions";
 
 /** The bootstrap's first line, once the program has started. */
 const STARTING = "debugpy is starting";
@@ -54,9 +56,74 @@ export function targetDebugLaunch(config: RunConfig): RunConfig {
   return { ...config, params: { ...config.params, targetDebug: "true" } };
 }
 
+/**
+ * Debugs the PHP configuration `config` in a container of its Docker or Compose run target. Xdebug
+ * is the side that connects, and gives up at once when nobody listens: the debugger listens first,
+ * on a free port, with the container's mounts mapped onto their folders here; then the run starts
+ * with that port for Xdebug. The debugger keeps listening for the PHP processes the program
+ * starts, so it is stopped when the run ends.
+ */
+async function debugPhpInContainer(config: RunConfig, target: string): Promise<void> {
+  let info;
+  try {
+    info = await call(commands.runContainerXdebug(target));
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx("Cannot start container debugging"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  const startProcess = async (): Promise<RunId | null> => {
+    const launch = targetDebugLaunch(config);
+    const session = await startRun(config, undefined, undefined, {
+      launch: { ...launch, params: { ...launch.params, targetDebugPort: String(info.port) } },
+      debuggerWaiting: true,
+    });
+    if (!session) return null;
+    const current = () => useRun.getState().sessions.find((s) => s.id === session.id);
+    // The run's id comes with its start; a run that failed to start never gets one.
+    const runId = await new Promise<RunId | null>((resolve) => {
+      const check = () => {
+        const s = current();
+        if (s?.runId != null) resolve(s.runId);
+        else if (!s || !isLive(s)) resolve(null);
+        else return false;
+        return true;
+      };
+      if (check()) return;
+      const unsubscribe = useRun.subscribe(() => check() && unsubscribe());
+    });
+    if (runId === null) return null;
+    const stopDebugger = () => {
+      for (const d of useDebugRunSessions.getState().serviceSessions)
+        if (d.processId === runId && d.status !== "terminated") void d.stop({ stopProcess: false });
+    };
+    const unsubscribe = useRun.subscribe(() => {
+      const s = current();
+      if (s && isLive(s)) return;
+      unsubscribe();
+      stopDebugger();
+    });
+    return runId;
+  };
+  await executeAction("debug.attach", {
+    name: config.name,
+    adapter: "php-debug",
+    port: info.port,
+    mounts: info.mounts,
+    runConfig: config,
+    startProcess,
+  });
+}
+
 /** Runs `config` on its run target under debugpy (Node.js: with its inspector) and attaches the debugger. */
 export async function debugOnTarget(config: RunConfig): Promise<void> {
+  config = withRunTarget(config);
   const target = targetOf(config);
+  if (config.debugAdapter === "php-debug" && target) return debugPhpInContainer(config, target.id);
   const container = !target || inContainer(target);
   const node = config.debugAdapter === "js-debug";
   let sessionId: string | null = null;
