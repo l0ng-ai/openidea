@@ -36,6 +36,7 @@ import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow }
 import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary } from "./workspaceEdit";
+import { searchInComments, setSearchInComments } from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
@@ -479,6 +480,7 @@ function RenamePopup({ popup }: { popup: Extract<LspPopup, { kind: "rename" }> }
 
 function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbolRename" }> }) {
   const [value, setValue] = useState(popup.initial);
+  const [comments, setComments] = useState(searchInComments);
   const field = useId();
   const name = value.trim();
   return (
@@ -496,6 +498,7 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
           disabled: !name,
           onClick: () => {
             closePopup();
+            if (popup.commentsOption) setSearchInComments(comments);
             popup.onSubmit(name);
           },
         },
@@ -518,6 +521,11 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
             onChange={(e) => setValue(e.target.value)}
             invalid={!name}
           />
+          {popup.commentsOption && (
+            <div className={styles.symbolRenameOption}>
+              <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
+            </div>
+          )}
           {popup.note && <div className={styles.symbolRenameNote}>{popup.note}</div>}
         </div>
       </div>

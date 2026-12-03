@@ -340,6 +340,7 @@
   font-size: var(--fs-ui);
 }
 .renameContext,
+.symbolRenameOption,
 .symbolRenameNote {
   grid-column: 1 / -1;
   min-width: 0;

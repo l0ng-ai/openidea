@@ -44,6 +44,7 @@ import {
 import { tx } from "@/platform/i18n";
 import { synchronizeDocumentIndexes } from "@/workbench/contributions";
 import { contributedRename, type ContributedRename } from "@/editor/refactorProviders";
+import { searchInComments, searchInCommentsAvailable } from "./renameOptions";
 
 async function applyEdit(view: EditorView, edit: WorkspaceEdit) {
   try {
@@ -147,6 +148,7 @@ export async function startRename(view: EditorView) {
       title: tx`Rename '${oldName}'`,
       initial,
       themeClasses: view.themeClasses,
+      commentsOption: searchInCommentsAvailable(doc.path),
       onSubmit: (newName) => void finishRename(view, doc, pos, oldName, newName),
     });
   if (from === to) {
@@ -283,12 +285,24 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   const request = nextRequestId();
   renameRequest = request;
   let renamed;
+  let edit;
+  let preview;
   const before = view.state.doc;
   try {
     await synchronizeDocumentIndexes(doc.path, "refactor");
     if (renameRequest !== request || view.state.doc !== before) return;
     renamed = await lspRequest(() => commands.lspRename(request, doc.doc, pos, newName));
     if (renameRequest !== request) return;
+    ({ edit } = renamed);
+    preview = !!renamed.preview;
+    if (searchInCommentsAvailable(doc.path) && searchInComments() && edit.files.length) {
+      const found = summarizeWorkspaceEdit(edit).occurrences;
+      const server = edit;
+      edit = await lspRequest(() => commands.refactorPythonMentionEdits(request, oldName, newName, server));
+      if (renameRequest !== request || view.state.doc !== before) return;
+      // Text matches are guesses: never applied unseen.
+      preview ||= summarizeWorkspaceEdit(edit).occurrences > found;
+    }
   } catch (e) {
     if (renameRequest !== request) return;
     reportLspError(view, e, true);
@@ -296,9 +310,9 @@ async function finishRename(view: EditorView, doc: EditorDocContext, pos: Pos, o
   } finally {
     if (renameRequest === request) renameRequest = null;
   }
-  const { edit, incomplete } = renamed;
+  const { incomplete } = renamed;
   const note = incomplete && incompleteNote(incomplete, oldName);
-  await presentRename(view, edit, oldName, newName, note || null, !!renamed.preview, async () => {
+  await presentRename(view, edit, oldName, newName, note || null, preview, async () => {
     if (!(await hasSyntaxErrors(doc.doc))) return false;
     const plan = await syntaxPlan(view, doc, pos);
     if (!plan || plan.symbol.name !== oldName) return false;

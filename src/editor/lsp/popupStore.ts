@@ -155,6 +155,8 @@ export type LspPopup =
       title: string;
       initial: string;
       note?: string;
+      /** Offers "Search in comments and strings" (Python). */
+      commentsOption?: boolean;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }
