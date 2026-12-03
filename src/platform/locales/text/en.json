@@ -3642,6 +3642,8 @@
   "Add as Maven Project": "Add as Maven Project",
   "This Maven project is not loaded": "This Maven project is not loaded",
   "Load Maven Project": "Load Maven Project",
+  "Maven project needs to be reloaded": "Maven project needs to be reloaded",
+  "Reload Maven Project": "Reload Maven Project",
   "Skip": "Skip",
   "Resize Markdown preview": "Resize Markdown preview",
   "Preview layout": "Preview layout",

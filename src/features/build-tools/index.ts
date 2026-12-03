@@ -26,6 +26,7 @@ import { pomCompletionExtension } from "./pomCompletion";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
+import { registerMavenReload } from "./reloadBanner";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import {
   expandableKeys,
@@ -220,6 +221,7 @@ export function activate(): () => void {
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
+    registerMavenReload(),
     registerEditorKind({
       kind: ANALYZER_KIND,
       component: lazyComponent(() => import("./DependencyAnalyzer").then((m) => m.DependencyAnalyzer)),
