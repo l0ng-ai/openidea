@@ -12260,5 +12260,8 @@
   "Select Service Item": "选择服务项",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat 未确认 {name} 的部署变更。",
   "Next line / next suggestion": "下一行 / 下一个建议",
-  "Previous line / previous suggestion": "上一行 / 上一个建议"
+  "Previous line / previous suggestion": "上一行 / 上一个建议",
+  "Set AutoTest Delay": "设置自动测试延迟",
+  "1 second": "1 秒",
+  "{seconds} seconds": "{seconds} 秒"
 }

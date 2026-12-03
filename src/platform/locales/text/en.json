@@ -5366,5 +5366,8 @@
   "Select Service Item": "Select Service Item",
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
   "Next line / next suggestion": "Next line / next suggestion",
-  "Previous line / previous suggestion": "Previous line / previous suggestion"
+  "Previous line / previous suggestion": "Previous line / previous suggestion",
+  "Set AutoTest Delay": "Set AutoTest Delay",
+  "1 second": "1 second",
+  "{seconds} seconds": "{seconds} seconds"
 }

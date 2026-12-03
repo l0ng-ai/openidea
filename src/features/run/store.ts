@@ -127,6 +127,8 @@ export interface RunSession {
   backgroundCheck?: boolean;
   /** Jest / Vitest watch mode: the process reruns the tests after each edit. */
   watching?: boolean;
+  /** "Rerun Automatically": the tests run again after saves (`autoRerun.ts`). */
+  autoRerun?: boolean;
 }
 
 interface SessionRuntime {
@@ -953,6 +955,8 @@ interface StartRunOptions {
   onSystemLine?: (text: string) => void;
   /** The process exited. */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
+  /** A reused tab runs without becoming the active one. */
+  keepActiveTab?: boolean;
   /** Before launch tasks already ran (or must not run). */
   prepared?: boolean;
   /** Type-level `prepareLaunch` already ran before fallback to `startRun`. */
@@ -1090,11 +1094,13 @@ async function startRunIn(
       httpPath: undefined,
       backgroundCheck: undefined,
       watching: undefined,
+      // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
+      autoRerun: (session.baseConfig ?? session.config).id === (baseConfig ?? config).id && session.autoRerun,
     };
     const updated = session;
     useRun.setState((s) => ({
       sessions: s.sessions.map((x) => (x.id === updated.id ? updated : x)),
-      activeSession: updated.id,
+      activeSession: options.keepActiveTab ? s.activeSession : updated.id,
     }));
   } else {
     session = {
