@@ -50,6 +50,20 @@ describe("tool window icons", () => {
     for (const icon of icons) expect(hasIcon(icon), icon).toBe(true);
     expect(new Set(icons).size).toBe(icons.length);
   });
+
+  it("renders every tool window icon monochrome at menu (16px) and stripe (20px) sizes", () => {
+    const names = new Set<string>([
+      ...[...useContributions.getState().toolWindows.values()].map((w) => w.icon),
+      ...ICON_NAMES.filter((n) => n.startsWith("toolwindow-")),
+    ]);
+    for (const name of names) {
+      for (const size of [16, 20]) {
+        const html = iconMarkup(name, size) ?? "";
+        expect(html, `${name}@${size}`).toContain("currentColor");
+        expect(html, `${name}@${size}`).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+      }
+    }
+  });
 });
 
 describe("Icon", () => {
