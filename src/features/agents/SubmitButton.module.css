@@ -20,5 +20,5 @@
 }
 
 .submit.stop:not(:disabled):active {
-  background: var(--bg-toolbar-pressed, color-mix(in srgb, var(--fg-strong) 12%, transparent));
+  background: var(--bg-toolbar-pressed);
 }
