@@ -48,6 +48,20 @@ OpenIDEA 自带 SSH 客户端，自行读取 `~/.ssh/config`，支持 `Host`、`
 `IdentityFile`、`IdentityAgent`、`ProxyJump`、`ProxyCommand`、`StrictHostKeyChecking` 和 `UserKnownHostsFile`。跳板机通过代理和身份文件认证，
 配置里的密码或密码短语只用于目标主机。
 
+#### 较旧的服务器
+
+客户端默认提供的算法与 OpenSSH 客户端相同。只支持旧算法（例如 `diffie-hellman-group14-sha1`、`diffie-hellman-group1-sha1`
+或 CBC 加密）的服务器会连接失败，错误信息会列出服务器提供的算法。在该主机下用 `KexAlgorithms`、`HostKeyAlgorithms`、
+`Ciphers` 和 `MACs` 允许它们，写法与 OpenSSH 相同：`+` 追加到默认列表，`-` 移除，`^` 放到最前，不带前缀的列表直接替换。
+无论 SSH 配置用哪种方式登录，这些设置都会生效：
+
+```text
+Host legacy.example.com
+  KexAlgorithms +diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  Ciphers +aes128-cbc
+```
+
 SSH 代理使用 `IdentityAgent` 指定的那个，未指定时使用登录 shell 设置的 `SSH_AUTH_SOCK`，所以在 `~/.zshrc` 里导出的代理 socket
 （例如密码管理器的 SSH 代理）在从程序坞启动 OpenIDEA 时也能用。
 

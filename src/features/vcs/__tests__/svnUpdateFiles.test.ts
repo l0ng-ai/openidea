@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteOp } from "@/bindings";
 
 const updates: Array<{ repo: string | null; op: RemoteOp }> = [];
+/** Files `svn update` reports changing, per working copy. */
+const changed: Record<string, number> = {};
+const notified: string[] = [];
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
@@ -22,7 +25,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       vcsRemote: async (repo: string | null, _request: unknown, op: RemoteOp) => {
         updates.push({ repo, op });
-        return { status: "ok", data: null };
+        return { status: "ok", data: repo === null ? null : { updatedFiles: changed[repo] ?? 0 } };
       },
       vcsMergeBase: async () => ({ status: "error", error: { kind: "invalid", message: "no upstream" } }),
       vcsBranchInfo: async () => ({ status: "error", error: { kind: "invalid", message: "not Git" } }),
@@ -41,12 +44,14 @@ import { svnUpdateFiles } from "../svn";
 const [boot, antd, git] = ["/w/boot", "/w/antd", "/w/git"];
 
 beforeEach(() => {
-  provideNotificationService({ notify: () => {}, expire: () => {} });
+  provideNotificationService({ notify: (n) => void notified.push(n.title), expire: () => {} });
   useVcs.setState({ roots: [boot, antd, git], root: "/w", kinds: { [boot]: "subversion", [antd]: "subversion" } });
 });
 
 afterEach(() => {
   updates.length = 0;
+  notified.length = 0;
+  for (const repo of Object.keys(changed)) delete changed[repo];
   useVcs.setState({ remoteBusy: null, roots: [], root: null, status: [], kinds: {} });
   useNotifications.setState({ items: [] });
 });
@@ -81,5 +86,16 @@ describe("Subversion › Update File / Update Directory", () => {
     updates.length = 0;
     await svnUpdateFiles([`${git}/x.txt`]);
     expect(updates).toEqual([]);
+  });
+
+  it("reports the files the updates changed, across working copies", async () => {
+    Object.assign(changed, { [boot]: 2, [antd]: 1 });
+    await svnUpdateFiles([`${boot}/a.txt`, `${boot}/src`, `${antd}/b.txt`]);
+    expect(notified.at(-1)).toBe("3 files updated");
+  });
+
+  it("says the files are up to date when an update changed none", async () => {
+    await svnUpdateFiles([`${boot}/a.txt`]);
+    expect(notified.at(-1)).toBe("All files are up-to-date");
   });
 });

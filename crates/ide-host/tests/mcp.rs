@@ -2525,6 +2525,54 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn indexed_project_discovers_deeply_nested_skills_and_skips_gitignored_and_fixture_files() {
+    let h = Harness::new();
+    h.trust().await;
+
+    let write_file = |rel: &str, body: &str| {
+        let p = h.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+    };
+    // Initialize a minimal `.git` directory so `.gitignore` rules apply during indexing.
+    std::fs::create_dir_all(h.root.join(".git")).unwrap();
+    write_file(".gitignore", "ignored-tree/\n");
+    write_file(
+        "mango/tools/mai-grafana-dashboards/.github/skills/edit-grafana-dashboards/SKILL.md",
+        "---\nname: edit-grafana-dashboards\ndescription: Edit Grafana dashboards\n---\n",
+    );
+    write_file(
+        "crates/ide-plugin/tests/fixtures/agent-skills/skills/fixture-only/SKILL.md",
+        "---\nname: fixture-only\ndescription: Unrelated fixture\n---\n",
+    );
+    write_file(
+        "ignored-tree/a/b/c/.github/skills/ignored-skill/SKILL.md",
+        "---\nname: ignored-skill\ndescription: Gitignored deep skill\n---\n",
+    );
+
+    h.host.close_project("main");
+    let project = h.host.open_project("main", &h.root).unwrap();
+    assert!(project.index.wait_idle(std::time::Duration::from_secs(10)));
+
+    let skills = ide_host::ops::agent::agent_skills_list(&h.host, "main").await.unwrap();
+    assert!(
+        skills.iter().any(|s| {
+            s.skill.name == "edit-grafana-dashboards" && s.skill.source == ide_agent::AgentSkillSource::GithubWorkspace
+        }),
+        "deeply nested skill discovered via ProjectIndex: {skills:?}"
+    );
+    assert!(!skills.iter().any(|s| s.skill.name == "fixture-only"), "unrelated fixture ignored");
+    assert!(!skills.iter().any(|s| s.skill.name == "ignored-skill"), "gitignored deep skill ignored");
+
+    // AgentManager::commands uses the project's skills_policy_hook and also surfaces the deep skill.
+    let commands = project.agents.commands("copilot", None).await.unwrap();
+    assert!(
+        commands.iter().any(|c| c.name == "edit-grafana-dashboards"),
+        "deeply nested skill surfaced in session slash commands: {commands:?}"
+    );
+}
+
 const DEV_CONTAINER_TOOLS: [&str; 5] =
     ["devcontainer_status", "devcontainer_logs", "devcontainer_up", "devcontainer_exec", "devcontainer_stop"];
 

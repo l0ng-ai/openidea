@@ -188,6 +188,25 @@ impl Depth {
     }
 }
 
+/// The items an `svn update` changed: its lines of four status columns (contents,
+/// properties, lock, tree conflict) and a path, as `U    a.txt`, ` U   dir`, `   C b.txt`.
+/// A broken lock alone (`  B  a.txt`) changes nothing in the working copy.
+pub(crate) fn updated_items(output: &str) -> usize {
+    output
+        .lines()
+        .filter(|line| match line.as_bytes() {
+            [text, props, lock, tree, b' ', _, ..] => {
+                b"ADUCGER ".contains(text)
+                    && b"UCG ".contains(props)
+                    && b" B".contains(lock)
+                    && b" C".contains(tree)
+                    && (*text != b' ' || *props != b' ' || *tree != b' ')
+            }
+            _ => false,
+        })
+        .count()
+}
+
 /// The revision `svn update` / `switch` / `checkout` reports reaching: `At
 /// revision 7.`, `Updated to revision 7.`, `Checked out revision 7.`, and per
 /// target `Updated 'a' to r7.`
@@ -272,11 +291,23 @@ impl WorkingCopy {
     /// (`None` = the newest); returns the revision reached. Conflicts are left
     /// for [`resolve`](Self::resolve).
     pub fn update(&self, paths: &[PathBuf], revision: Option<&str>, cancel: &CancellationToken) -> IdeResult<u64> {
+        self.update_counted(paths, revision, cancel).map(|(revision, _)| revision)
+    }
+
+    /// [`update`](Self::update), also returning how many files and folders it changed.
+    pub fn update_counted(
+        &self,
+        paths: &[PathBuf],
+        revision: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<(u64, usize)> {
         let mut argv = args(["update", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
         argv.extend(targets(&self.paths_or_root(paths)?));
         let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
         let _ = self.refresh();
-        reached_revision(&out).ok_or_else(|| IdeError::internal(format!("unexpected `svn update` output: {out}")))
+        let reached = reached_revision(&out)
+            .ok_or_else(|| IdeError::internal(format!("unexpected `svn update` output: {out}")))?;
+        Ok((reached, updated_items(&out)))
     }
 
     /// `svn cleanup`: finishes or rolls back an interrupted operation and releases its lock.
@@ -972,6 +1003,14 @@ mod tests {
         assert_eq!((windows[0].mine.as_deref(), windows[0].theirs.as_deref()), (Some("mine"), Some("theirs")));
         let deleted = "Trying to delete property 'x'\nbut the local property value is different.\n";
         assert_eq!(property_conflicts(deleted)[0].mine, None);
+    }
+
+    #[test]
+    fn counts_updated_items() {
+        let out = "Updating '.':\nU    a.txt\nA    src\nA    src/c.txt\n U   b.txt\n   C d.txt\n  B  e.txt\nD    old\nUpdated to revision 7.\nSummary of conflicts:\n  Tree conflicts: 1\n";
+        assert_eq!(updated_items(out), 6);
+        assert_eq!(updated_items("Updating '.':\nAt revision 6.\n"), 0);
+        assert_eq!(updated_items("Updating 'a.txt':\nRestored 'a.txt'\nAt revision 6.\n"), 0);
     }
 
     #[test]
