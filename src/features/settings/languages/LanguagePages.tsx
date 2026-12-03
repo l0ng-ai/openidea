@@ -278,7 +278,7 @@ export function PhpPage() {
           <>
             <Row
               label="Version"
-              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer and artisan. The interpreter above still runs PHPStan, PHP-CS-Fixer and the PHP-based language servers."
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers."
             >
               <span className={styles.alignedField}>
                 {container.info

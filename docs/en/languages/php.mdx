@@ -77,6 +77,7 @@ In a Composer project without `vendor/`, or whose installed packages differ from
 ## Static analysis and formatting
 
 - **PHPStan**: when the project has `vendor/bin/phpstan`, saved files are checked with it and its findings appear as diagnostics. The **PHPStan › Configuration file** setting picks the config; empty uses `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` in the project root.
+- **In a Docker or Compose run target**: when **Run in target** is such a target, PHPStan and PHP-CS-Fixer run with the target's PHP, each in a new container that is removed when it ends, and PHPStan's findings open the files here. The container gets no published ports, skips the image's entrypoint and does not start the service's dependencies. `vendor` and the configuration files must be in a folder the container mounts. PHPStan keeps its result cache in the container's temporary folder by default, which is gone with the container: set `tmpDir` in `phpstan.neon` to a folder of the project to keep it between checks.
 - **PHP-CS-Fixer**: when a folder above the file has `.php-cs-fixer.php` or `.php-cs-fixer.dist.php` and the project has `vendor/bin/php-cs-fixer`, **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) uses PHP-CS-Fixer instead of the language server.
 - **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** has PhpStorm's **Align key-value pairs** (`=>` in multi-line arrays) and **Align consecutive assignments** (`=` in assignment statements on consecutive lines), both off by default. They apply after the language server or PHP-CS-Fixer formats, on save too; for a selection, only to its lines. A blank line, a comment line, another statement or a value spanning several lines starts a new group, and nested arrays align on their own.
 
@@ -99,6 +100,7 @@ The PHPUnit run configuration type has **Target**, **Configuration file**, **Tes
 Debugging uses PHP Debug (vscode-php-debug) with Xdebug. The selected PHP must load the Xdebug extension; the PHP settings page shows whether it does.
 
 - **Debug** works on PHP files, PHPUnit/Pest, `artisan serve` and the Symfony server. The IDE turns on Xdebug for the session with `-d` options and a free port, so you don't need to edit `php.ini`, and another IDE listening on 9003 doesn't conflict.
+- **In a Docker or Docker Compose run target** (**Run in target**), Debug works on the same configurations. The debugger listens on a free port first, then the run starts in a new container with `XDEBUG_MODE=debug`, `XDEBUG_SESSION=1` and `XDEBUG_CONFIG` pointing Xdebug at `host.docker.internal` and that port; the folders the container mounts are mapped onto their folders here. The image's PHP must load Xdebug 3 (the PHP settings page shows whether it does). Docker Desktop resolves `host.docker.internal`; on Linux a Docker target gets it with `--add-host`, and a Compose service needs `extra_hosts: ["host.docker.internal:host-gateway"]`. PHP on an SSH run target is not debugged this way: use PHP Remote Debug.
 - **PHP Remote Debug (Xdebug)** is a run configuration type that listens for incoming Xdebug connections (default port 9003), for requests served elsewhere such as php-fpm or a container. Its **Start the remote side with** field shows the matching `php -dxdebug.mode=debug …` command; for web requests use the `XDEBUG_SESSION` cookie or query parameter. Set **Local root** and **Remote root** to map paths.
 
 See [Debugging](/en/guide/debugging).
@@ -134,3 +136,4 @@ With Phoxite, in PHP: completion, navigation and Find Usages for the framework's
 - With Intelephense, PHPantom, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with Phoxite they do.
 - Run with Coverage is not available for PHPUnit.
 - Debugging needs the Xdebug extension in your PHP; the IDE does not install it.
+- With **Run in target** set to a Docker or Compose target, the language servers still run on this machine and read the mounted files; Phpactor still needs a local `php`.

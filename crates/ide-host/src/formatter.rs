@@ -374,10 +374,53 @@ fn php_cs_fixer_edits(
     let copy = dir.path().join(name);
     std::fs::write(&copy, unsaved)?;
     formatter::run_php_cs_fixer(tools.php_cs_fixer_command(php, fixer, &copy)?, &Default::default())?;
-    let formatted = std::fs::read_to_string(&copy)?;
+    fixed_edits(unsaved, &std::fs::read_to_string(&copy)?)
+}
+
+/// Where a container finds the copy PHP-CS-Fixer fixes.
+const PHP_CS_FIXER_COPY: &str = "/openidea-php-cs-fixer";
+
+/// [`php_cs_fixer_edits`] with the PHP of `target`, the container run target PHP runs in: the
+/// folder of the copy is mounted for this run, the configuration and `vendor` are in the project.
+fn php_cs_fixer_container_edits(
+    data_dir: &Path,
+    root: &Path,
+    target: &ide_core::remote_settings::RunTarget,
+    fixer: &formatter::PhpCsFixer,
+    path: &Path,
+    unsaved: &str,
+) -> IdeResult<Vec<TextEdit>> {
+    let name = path.file_name().ok_or_else(|| IdeError::invalid("PHP-CS-Fixer: file has no name"))?;
+    let dir = tempfile::tempdir()?;
+    let copy = dir.path().join(name);
+    std::fs::write(&copy, unsaved)?;
+    let php = crate::ops::run::container::PhpContainer::open(data_dir, root, target)?;
+    let args = [
+        php.path(&fixer.bin)?,
+        "fix".into(),
+        "--config".into(),
+        php.path(&fixer.config)?,
+        "--using-cache=no".into(),
+        "--no-interaction".into(),
+        "--show-progress=none".into(),
+        format!("{PHP_CS_FIXER_COPY}/{}", name.to_string_lossy()),
+    ];
+    let cwd = php.path(fixer.config.parent().unwrap_or(root))?;
+    let volumes = [(dir.path().to_path_buf(), PHP_CS_FIXER_COPY.to_owned())];
+    let (command, container) = php.command(&cwd, &volumes, &args)?;
+    if let Err(error) = formatter::run_php_cs_fixer(command, &Default::default()) {
+        // A run that timed out left its container behind.
+        php.remove(&container);
+        return Err(error);
+    }
+    fixed_edits(unsaved, &std::fs::read_to_string(&copy)?)
+}
+
+/// The edits that turn `unsaved` into `formatted`.
+fn fixed_edits(unsaved: &str, formatted: &str) -> IdeResult<Vec<TextEdit>> {
     let text = ide_text::Document::new(unsaved);
     Ok(text
-        .diff(&formatted)
+        .diff(formatted)
         .changes
         .into_iter()
         .map(|c| TextEdit {
@@ -756,8 +799,11 @@ async fn provider_edits(
         }
         let php = ide_sdk::apply::setting_path(&project.root, &settings.languages.php.interpreter);
         let tools = Tools::new(&host.local_data_dir);
-        let edits = tokio::task::spawn_blocking(move || {
-            php_cs_fixer_edits(&tools, php.as_deref(), &fixer, &snap.path, &snap.text)
+        let container = crate::ops::run::container::php_target(&settings);
+        let (data_dir, root) = (host.data_dir.clone(), project.root.clone());
+        let edits = tokio::task::spawn_blocking(move || match container {
+            Some(target) => php_cs_fixer_container_edits(&data_dir, &root, &target, &fixer, &snap.path, &snap.text),
+            None => php_cs_fixer_edits(&tools, php.as_deref(), &fixer, &snap.path, &snap.text),
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
@@ -1553,6 +1599,51 @@ mod tests {
         assert_eq!(formatter::php_cs_fixer(&file).unwrap().config, root.join(".php-cs-fixer.php"));
         std::fs::write(root.join("src/.php-cs-fixer.dist.php"), "<?php").unwrap();
         assert_eq!(formatter::php_cs_fixer(&file).unwrap().config, root.join("src/.php-cs-fixer.dist.php"));
+    }
+
+    /// With a real Docker daemon:
+    /// `cargo test -p ide-host --lib formatter::tests::php_cs_fixer_fixes_the_copy_in -- --ignored`.
+    #[test]
+    #[ignore = "requires a Docker daemon and the php:8.3-cli image"]
+    fn php_cs_fixer_fixes_the_copy_in_a_container_run_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("vendor/bin")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join(".php-cs-fixer.dist.php"), "<?php").unwrap();
+        // Stands in for PHP-CS-Fixer: it needs the configuration, runs beside it, and indents
+        // the file it is given.
+        let stand_in = r#"<?php
+$file = end($argv);
+if ($argv[1] !== 'fix' || !is_file($argv[3]) || getcwd() !== dirname($argv[3]) || getenv('XDEBUG_MODE') !== 'off') {
+    fwrite(STDERR, 'unexpected run: ' . getcwd() . ' ' . implode(' ', $argv));
+    exit(16);
+}
+file_put_contents($file, str_replace('  echo', '    echo', file_get_contents($file)));
+"#;
+        std::fs::write(root.join("vendor/bin/php-cs-fixer"), stand_in).unwrap();
+        let file = root.join("src").join("Kernel.php");
+        let fixer = formatter::php_cs_fixer(&file).unwrap();
+        let target = ide_core::remote_settings::RunTarget {
+            kind: ide_core::remote_settings::RunTargetKind::Docker,
+            id: "php".into(),
+            name: "PHP".into(),
+            image: "php:8.3-cli".into(),
+            ..Default::default()
+        };
+        let data = root.join("data");
+        let edits = php_cs_fixer_container_edits(&data, &root, &target, &fixer, &file, "<?php\n  echo 1;\n").unwrap();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].new_text, "  ");
+        assert!(!file.exists(), "the file on disk is left alone");
+
+        std::fs::write(
+            root.join("vendor/bin/php-cs-fixer"),
+            "<?php fwrite(STDERR, 'Configuration file is invalid'); exit(16);",
+        )
+        .unwrap();
+        let err = php_cs_fixer_container_edits(&data, &root, &target, &fixer, &file, "<?php\n").unwrap_err();
+        assert!(err.message.contains("Configuration file is invalid"), "{}", err.message);
     }
 
     #[cfg(unix)]

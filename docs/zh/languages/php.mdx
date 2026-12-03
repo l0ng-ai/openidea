@@ -77,6 +77,7 @@ Composer 项目没有 `vendor/`，或已安装的包与 `composer.lock` 不一�
 ## 静态分析与格式化
 
 - **PHPStan**：项目中有 `vendor/bin/phpstan` 时，保存的文件会交给它检查，结果显示为诊断。**PHPStan › 配置文件** 用于指定配置；留空则使用项目根目录下的 `phpstan.neon`、`phpstan.neon.dist` 或 `phpstan.dist.neon`。
+- **在 Docker 或 Compose 运行目标中**：当 **在目标中运行** 选的是这类目标时，PHPStan 和 PHP-CS-Fixer 使用目标的 PHP 运行，每次都在一个新容器中，结束后删除；PHPStan 的结果会打开本机上的文件。容器不发布端口，跳过镜像的 entrypoint，也不启动服务的依赖。`vendor` 和配置文件必须位于容器挂载的文件夹中。PHPStan 默认把结果缓存放在容器的临时目录里，会随容器一起消失：在 `phpstan.neon` 中把 `tmpDir` 设为项目内的文件夹，可以在多次检查之间保留缓存。
 - **PHP-CS-Fixer**：当文件上层目录中有 `.php-cs-fixer.php` 或 `.php-cs-fixer.dist.php`，且项目有 `vendor/bin/php-cs-fixer` 时，**重新格式化代码**（`⌥⌘L` / `Ctrl+Alt+L`）改用 PHP-CS-Fixer，而不是语言服务器。
 - **对齐**：**设置 › 编辑器 › 代码样式 › PHP › 对齐** 提供与 PhpStorm 相同的 **对齐键值对**（多行数组中的 `=>`）和 **对齐连续赋值**（相邻行赋值语句中的 `=`），默认都关闭。它们在语言服务器或 PHP-CS-Fixer 格式化之后生效，保存时格式化也一样；格式化选区时只作用于选中的行。空行、注释行、其他语句或跨多行的值会开始新的一组，嵌套数组单独对齐。
 
@@ -99,7 +100,8 @@ PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤�
 调试使用 PHP Debug（vscode-php-debug）配合 Xdebug。所选 PHP 必须已加载 Xdebug 扩展，PHP 设置页会显示是否已加载。
 
 - **调试** 适用于 PHP 文件、PHPUnit/Pest、`artisan serve` 和 Symfony server。IDE 通过 `-d` 选项为本次会话开启 Xdebug 并使用空闲端口，不需要改 `php.ini`，也不会与另一个监听 9003 端口的 IDE 冲突。
-- **PHP 远程调试 (Xdebug)** 是一种运行配置类型，用于监听外部的 Xdebug 连接（默认端口 9003），适合调试 php-fpm、容器等其他地方处理的请求。其 **远程端启动命令** 字段给出对应的 `php -dxdebug.mode=debug …` 命令；Web 请求可使用 `XDEBUG_SESSION` cookie 或查询参数。用 **本地根目录** 和 **远程根目录** 做路径映射。
+- **在 Docker 或 Docker Compose 运行目标中**（**在目标中运行**），同样的配置也可以调试。调试器先在一个空闲端口上监听，然后在新容器中启动运行，并设置 `XDEBUG_MODE=debug`、`XDEBUG_SESSION=1`，以及让 Xdebug 连接 `host.docker.internal` 和该端口的 `XDEBUG_CONFIG`；容器挂载的文件夹会映射到本机对应的文件夹。镜像中的 PHP 必须加载 Xdebug 3（PHP 设置页会显示是否已加载）。Docker Desktop 能解析 `host.docker.internal`；在 Linux 上，Docker 目标通过 `--add-host` 获得它，Compose 服务则需要 `extra_hosts: ["host.docker.internal:host-gateway"]`。SSH 运行目标上的 PHP 不能这样调试，请使用 PHP Remote Debug。
+- **PHP Remote Debug (Xdebug)** 是一种运行配置类型，用于监听外部的 Xdebug 连接（默认端口 9003），适合调试 php-fpm、容器等其他地方处理的请求。其 **远程端启动命令** 字段给出对应的 `php -dxdebug.mode=debug …` 命令；Web 请求可使用 `XDEBUG_SESSION` cookie 或查询参数。用 **本地根目录** 和 **远程根目录** 做路径映射。
 
 详见[调试](/zh/guide/debugging)。
 
@@ -134,3 +136,4 @@ PHPUnit 运行配置类型包含 **目标**、**配置文件**、**测试过滤�
 - 使用 Intelephense、PHPantom、Phpactor 或 DEVSENSE 时，Blade 视图和 Twig 模板只有语法高亮，没有针对模板的代码智能（Blade 视图被当作 PHP 读取）；使用 Phoxite 时则有。
 - PHPUnit 不支持使用覆盖率运行。
 - 调试需要 PHP 已安装 Xdebug 扩展，IDE 不负责安装。
+- **在目标中运行** 设为 Docker 或 Compose 目标时，语言服务器仍在本机运行并读取挂载的文件；Phpactor 仍需要本机的 `php`。

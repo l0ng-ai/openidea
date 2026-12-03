@@ -1488,8 +1488,8 @@
   "The container exited before the Node.js inspector was ready. Check the Run console for errors.": "The container exited before the Node.js inspector was ready. Check the Run console for errors.",
   "The program exited before the Node.js inspector was ready. Check the Run console for errors.": "The program exited before the Node.js inspector was ready. Check the Run console for errors.",
   "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.": "debugpy did not become ready within 120 seconds. Check the Run console and the container's Python interpreter.",
-  "Only Python and Node.js can be debugged in containers": "Only Python and Node.js can be debugged in containers",
-  "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine.": "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python and Node.js configurations can be debugged there; coverage and profiling stay on this machine.",
+  "Only Python, Node.js and PHP can be debugged in containers": "Only Python, Node.js and PHP can be debugged in containers",
+  "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python, Node.js and PHP configurations can be debugged there; coverage and profiling stay on this machine.": "Docker connections come from the Services tool window. Each run gets a new container, removed when it ends. Python, Node.js and PHP configurations can be debugged there; coverage and profiling stay on this machine.",
   "Use Project JDK": "Use Project JDK",
   "JDK used for Maven sync, builds, goals and tests. An explicit JAVA_HOME in a run configuration takes precedence.": "JDK used for Maven sync, builds, goals and tests. An explicit JAVA_HOME in a run configuration takes precedence.",
   "Application server": "Application server",
@@ -5368,7 +5368,7 @@
   "Tomcat did not confirm the deployment change for {name}.": "Tomcat did not confirm the deployment change for {name}.",
   "Next line / next suggestion": "Next line / next suggestion",
   "Previous line / previous suggestion": "Previous line / previous suggestion",
-  "The PHP of the run target, which runs PHP scripts, PHPUnit, Composer and artisan. The interpreter above still runs PHPStan, PHP-CS-Fixer and the PHP-based language servers.": "The PHP of the run target, which runs PHP scripts, PHPUnit, Composer and artisan. The interpreter above still runs PHPStan, PHP-CS-Fixer and the PHP-based language servers.",
+  "The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers.": "The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers.",
   "{version}, run target {name}": "{version}, run target {name}",
   "Starting the PHP of {name}…": "Starting the PHP of {name}…",
   "Read the run target's PHP again": "Read the run target's PHP again",
@@ -5431,5 +5431,8 @@
   "global.json is not valid JSON, so dotnet ignores it: {error}": "global.json is not valid JSON, so dotnet ignores it: {error}",
   "global.json asks for {pinned}, which is not installed.": "global.json asks for {pinned}, which is not installed.",
   "dotnet rolls forward to {effective}.": "dotnet rolls forward to {effective}.",
-  "global.json file": "global.json file"
+  "global.json file": "global.json file",
+  "Set AutoTest Delay": "Set AutoTest Delay",
+  "1 second": "1 second",
+  "{seconds} seconds": "{seconds} seconds"
 }
