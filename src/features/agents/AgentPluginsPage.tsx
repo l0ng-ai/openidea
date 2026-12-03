@@ -25,6 +25,7 @@ import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, Toggle, T } from "@/ui";
 import { editorService } from "@/workbench/contributions";
+import { AgentRemoteIcon } from "./AgentRemoteIcon";
 import { MCP_PAGE, MEMORY_PAGE, SKILLS_PAGE, providerIcon } from "./model";
 import {
   EMPTY_PLUGIN_CATALOG,
@@ -34,6 +35,7 @@ import {
   pluginFormatLabel,
   pluginGroupPath,
   pluginGroupTitle,
+  unregisteredSuggestedMarketplaces,
   usePluginsCatalog,
   type PluginsBackend,
 } from "./pluginsModel";
@@ -150,6 +152,11 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
     });
   }, [catalog.plugins, query, tab]);
 
+  const suggestedMarketplaces = useMemo(
+    () => unregisteredSuggestedMarketplaces(catalog.marketplaces),
+    [catalog.marketplaces],
+  );
+
   const grouped = useMemo(() => {
     const order = Object.keys(PLUGIN_SOURCE_GROUPS) as AgentPluginSource[];
     const out: Array<{ source: AgentPluginSource; scope: McpScope; items: AgentPluginState[]; key: string }> = [];
@@ -246,7 +253,7 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
           </button>
         </div>
 
-        {catalog.marketplaces.length > 0 && (
+        {(catalog.marketplaces.length > 0 || (suggestedMarketplaces.length > 0 && backend.browseMarketplace)) && (
           <div className={styles.marketplaceRow}>
             <div className={styles.marketplaceChips}>
               {catalog.marketplaces.map((m) => (
@@ -260,6 +267,35 @@ export function AgentPluginsPage({ backend = defaultPluginsBackend }: { backend?
                   )}
                 </span>
               ))}
+              {backend.browseMarketplace &&
+                suggestedMarketplaces.map((preset) => (
+                  <span key={preset.id} className={styles.marketplaceChip} title={tx(preset.description)}>
+                    <span className={page.statusDot} />
+                    <span>{preset.name}</span>
+                    <button type="button" className={page.link} onClick={() => setInstallSourceInit(preset.source)}>
+                      <T>Browse</T>
+                    </button>
+                    {backend.addMarketplace && (
+                      <>
+                        <span className={styles.chipSep} aria-hidden="true">
+                          ·
+                        </span>
+                        <button
+                          type="button"
+                          className={page.link}
+                          disabled={busyKey === `add-mkt:${preset.source}`}
+                          onClick={() =>
+                            void runMutation(`add-mkt:${preset.source}`, () =>
+                              backend.addMarketplace!("user", preset.source),
+                            )
+                          }
+                        >
+                          <T>Add</T>
+                        </button>
+                      </>
+                    )}
+                  </span>
+                ))}
             </div>
           </div>
         )}
@@ -755,20 +791,24 @@ function MarketplacesDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const add = async () => {
-    if (!backend.addMarketplace || !source.trim()) return;
+  const suggested = useMemo(() => unregisteredSuggestedMarketplaces(catalog.marketplaces), [catalog.marketplaces]);
+
+  const addSource = async (targetSource: string) => {
+    if (!backend.addMarketplace || !targetSource.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await backend.addMarketplace(scope, source.trim());
+      const next = await backend.addMarketplace(scope, targetSource.trim());
       onUpdated(next);
-      setSource("");
+      if (targetSource === source) setSource("");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
   };
+
+  const add = () => addSource(source);
 
   const remove = async (mScope: McpScope, mSource: string) => {
     if (!backend.removeMarketplace) return;
@@ -844,6 +884,37 @@ function MarketplacesDialog({
           )}
         </div>
 
+        {suggested.length > 0 && (
+          <div className={styles.field}>
+            <span className={styles.fieldLabel}>
+              <T>Suggested Marketplaces</T>
+            </span>
+            <div className={styles.candidateList}>
+              {suggested.map((preset) => (
+                <div key={preset.id} className={styles.candidateRow}>
+                  <div className={styles.candidateMain}>
+                    <span className={styles.entryTitle}>{preset.name}</span>
+                    <span className={styles.codeLine}>{preset.source}</span>
+                  </div>
+                  <div className={styles.controls}>
+                    <Button size="small" onClick={() => onBrowse(preset.source)}>
+                      <T>Browse</T>
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void addSource(preset.source)}
+                    >
+                      <T>Add</T>
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {error && (
           <div className={page.error} role="alert">
             <Icon name="error" size={14} />
@@ -875,6 +946,10 @@ function InstallPluginDialog({
   const [browsing, setBrowsing] = useState(() => Boolean(initialSource.trim() && backend.browseMarketplace));
   const [browseResult, setBrowseResult] = useState<AgentMarketplaceBrowseResult | null>(null);
   const [preview, setPreview] = useState<AgentPluginPreview | null>(null);
+  const [previewFallbackIcon, setPreviewFallbackIcon] = useState<{
+    iconUrl?: string | null;
+    iconDarkUrl?: string | null;
+  } | null>(null);
   const [scope, setScope] = useState<McpScope>(hasTrustedProject ? "workspace" : "user");
   const [harness, setHarness] = useState("claude");
   const [approveCaps, setApproveCaps] = useState(false);
@@ -929,6 +1004,7 @@ function InstallPluginDialog({
     try {
       const p = await backend.preview(candidate.sourceSpec, candidate.subpath || null, candidate.marketplace ?? null);
       setPreview(p);
+      setPreviewFallbackIcon({ iconUrl: candidate.iconUrl, iconDarkUrl: candidate.iconDarkUrl });
       setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
       setApproveCaps(!p.capabilities.requiresConsent);
       setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
@@ -966,6 +1042,7 @@ function InstallPluginDialog({
       try {
         const p = await backend.preview(clean, null, null);
         setPreview(p);
+        setPreviewFallbackIcon(null);
         setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
         setApproveCaps(!p.capabilities.requiresConsent);
         setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
@@ -1083,6 +1160,7 @@ function InstallPluginDialog({
               <div className={styles.candidateList}>
                 {browseResult.candidates.map((c) => (
                   <div key={`${c.name}:${c.subpath}`} className={styles.candidateRow}>
+                    <AgentRemoteIcon iconUrl={c.iconUrl} iconDarkUrl={c.iconDarkUrl} className={styles.candidateIcon} />
                     <div className={styles.candidateMain}>
                       <span className={styles.entryTitle}>
                         {c.displayName} {c.version ? `v${c.version}` : ""}
@@ -1100,6 +1178,11 @@ function InstallPluginDialog({
         ) : (
           <>
             <div className={styles.fieldRow}>
+              <AgentRemoteIcon
+                iconUrl={preview.iconUrl ?? previewFallbackIcon?.iconUrl}
+                iconDarkUrl={preview.iconUrl ? preview.iconDarkUrl : previewFallbackIcon?.iconDarkUrl}
+                className={styles.candidateIcon}
+              />
               <div className={styles.candidateMain}>
                 <span className={styles.entryTitle}>
                   {preview.displayName} {preview.version ? `v${preview.version}` : ""}

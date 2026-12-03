@@ -16,11 +16,15 @@ export interface IconThemeGroup {
   id: string;
   name: string;
   enabled: boolean;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
 }
 
 export interface IconThemeChoiceOption {
   id: string;
   name: string;
+  /** An icon of the theme (`iconDefinitions` id) shown on its settings page. */
+  icon?: string;
   overrides: Record<string, string>;
 }
 
@@ -39,6 +43,8 @@ export interface IconThemeMap {
   fileExtensions: Record<string, string>;
   fileNames: Record<string, string>;
   folderNames?: Record<string, string>;
+  /** Folder role icons (`package`, `folder-source`, …) whose folders also match by name and folder pattern. */
+  roleFolderNames?: string[];
   patterns?: IconThemePattern[];
   overrides?: Record<string, string>;
   groups?: IconThemeGroup[];
@@ -124,6 +130,7 @@ export function iconResolver(
   const folders = compile(map, "folder", options);
   const chosen = chosenOverrides(map, options);
   const overrides = map.overrides ?? {};
+  const roles = new Set(map.roleFolderNames ?? []);
   const replaced = (name: string) => {
     if (isSymbolIcon(name) ? options.hidePsiIcons : options.hideUiIcons) return null;
     if (Object.hasOwn(chosen, name)) return chosen[name];
@@ -151,7 +158,8 @@ export function iconResolver(
       if (options.hideFiles && hidden) return hidden;
       return fileIcon(fileName, normalizePath(path));
     },
-    folder(folderName, expanded, holdsOpenFile = false, path = null) {
+    folder(folderName, expanded, holdsOpenFile = false, path = null, role = null) {
+      if (role && !roles.has(role)) return null;
       if (options.hideFolders && hidden) return hidden;
       const open = !!options.hollowFolders && holdsOpenFile;
       const hit = folders.find(folderName, normalizePath(path));
@@ -159,6 +167,9 @@ export function iconResolver(
       if (matched) return matched;
       const named = pick(map.folderNames?.[folderName.toLowerCase()]);
       if (named) return named;
+      // Unmatched, a folder with a role shows the theme's icon for the role if it has one (the
+      // caller draws it), and the theme's folder otherwise.
+      if (role && (Object.hasOwn(chosen, role) || Object.hasOwn(overrides, role))) return null;
       if (open && pick(map.folderOpen)) return pick(map.folderOpen);
       return (expanded && pick(map.folderExpanded)) || pick(map.folder);
     },

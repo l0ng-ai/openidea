@@ -26,7 +26,7 @@ import { featureBackoff, onServerSettled } from "@/editor/lsp/availability";
 import { inForeground, onForeground } from "@/editor/lsp/foreground";
 import { readManyFileLines, withDocument } from "@/editor/lsp/files";
 import { locationItems, navigateTo, pinToFind } from "@/editor/lsp/navigation";
-import { openPopup } from "@/editor/lsp/popupStore";
+import { openPopup, type ListPopupItem } from "@/editor/lsp/popupStore";
 import type { DeclarationTarget } from "@/editor/lsp/syntaxFallback";
 import {
   commands,
@@ -691,17 +691,28 @@ export async function openMarkerTargets(
       return true;
     });
   }
+  await openTargets(
+    targets,
+    anchor,
+    merged ? tx`Choose Inheritance Target (${targets.length} found)` : first.chooserTitle,
+    [...new Set(markers.map((m) => m.name))].join(", "),
+  );
+}
+
+/** A gutter marker's click: one target navigates, several open the chooser titled `title`. */
+export async function openTargets(
+  targets: readonly DeclarationTarget[],
+  anchor: { x: number; y: number },
+  title: string,
+  symbol: string,
+  items: (targets: readonly DeclarationTarget[]) => Promise<ListPopupItem[]> = locationItems,
+  note?: string,
+) {
   if (targets.length === 1) {
     await navigateTo(targets[0]!);
     return;
   }
-  openPopup({
-    kind: "list",
-    anchor,
-    title: merged ? tx`Choose Inheritance Target (${targets.length} found)` : first.chooserTitle,
-    items: await locationItems(targets),
-    pin: pinToFind([...new Set(markers.map((m) => m.name))].join(", "), targets),
-  });
+  openPopup({ kind: "list", anchor, title, items: await items(targets), pin: pinToFind(symbol, targets, note) });
 }
 
 // ---------------------------------------------------------------------------

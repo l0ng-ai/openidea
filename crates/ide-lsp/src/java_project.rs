@@ -1,6 +1,7 @@
 //! Java project queries and class-file navigation for servers other than jdtls.
 
 use crate::jdtls::{JavaClasspath, SERVER as JDTLS};
+use crate::server::Server;
 use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
 use serde_json::{Value, json};
@@ -33,7 +34,7 @@ impl LspManager {
     /// named in settings: its `dap` subcommand debugs modules jdtls doesn't serve.
     pub fn java_analyzer_binary(&self, path: &Path) -> Option<PathBuf> {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find_map(|s| {
-            let binary = s.resolved_binary.read().clone().unwrap_or_else(|| s.effective_config().command.into());
+            let binary = binary(&s);
             is_java_analyzer(&binary).then_some(binary)
         })
     }
@@ -166,6 +167,16 @@ fn parse(v: &Value) -> Option<ServerClasspath> {
     })
 }
 
+fn binary(server: &Server) -> PathBuf {
+    server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
+}
+
+/// Whether the server tells when it imported the project. java-analyzer, which a user may
+/// configure under jdtls' name, does not.
+pub(crate) fn reports_import(server: &Server) -> bool {
+    server.name == JDTLS && !is_java_analyzer(&binary(server))
+}
+
 /// `java-analyzer` or `java-analyzer.exe`, wherever it is installed.
 fn is_java_analyzer(binary: &Path) -> bool {
     binary.file_stem().is_some_and(|stem| stem == "java-analyzer")
@@ -203,6 +214,18 @@ mod tests {
         assert!(is_java_analyzer(Path::new("/tools/java-analyzer.exe")));
         assert!(!is_java_analyzer(Path::new("/opt/jdtls/bin/jdtls")));
         assert!(!is_java_analyzer(Path::new("/opt/java-analyzer/bin/start.sh")));
+    }
+
+    /// Nothing waits for the import of a server that never reports it.
+    #[test]
+    fn java_analyzer_under_jdtls_name_is_not_waited_for() {
+        let server = |name: &str, command: &str| {
+            let config = toml::from_str(&format!("name = \"{name}\"\ncommand = \"{command}\"")).unwrap();
+            Server::new(config, PathBuf::from("/p"), LanguageId::new("java"))
+        };
+        assert!(reports_import(&server("jdtls", "jdtls")));
+        assert!(!reports_import(&server("jdtls", "/tools/java-analyzer")));
+        assert!(!reports_import(&server("java-analyzer", "java-analyzer")));
     }
 
     #[test]

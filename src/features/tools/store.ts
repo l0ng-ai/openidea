@@ -121,6 +121,29 @@ export function publishToolUpdates(): () => void {
   });
 }
 
+/** Written after an install or uninstall, so the other windows read the tools again. */
+const CHANGED_KEY = "openidea.tools.changed.v1";
+
+function announceToolsChanged() {
+  try {
+    localStorage.setItem(CHANGED_KEY, String(Date.now()));
+  } catch {
+    // Storage unavailable: other windows catch up on their next refresh.
+  }
+}
+
+/** Takes in what another window installed, uninstalled or found: its tools and updates. */
+export function syncToolsAcrossWindows(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === CHANGED_KEY) void refreshTools();
+    if (e.key !== UPDATES_KEY) return;
+    const updates = Object.fromEntries((cachedUpdates()?.updates ?? []).map((u) => [u.name, u]));
+    if (JSON.stringify(updates) !== JSON.stringify(useTools.getState().updates)) useTools.setState({ updates });
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 /** Looks for newer versions of the tools the IDE installed; offline, none are shown. */
 export function checkToolUpdates(): Promise<void> {
   checkingUpdates ??= (async () => {
@@ -221,6 +244,7 @@ export function installTool(name: string, opts: { notificationKey?: string } = {
       });
       // Shared packages (e.g. vscode-langservers-extracted) change sibling rows too.
       void refreshTools();
+      announceToolsChanged();
       return info;
     } catch (e) {
       if (isCancelled(e)) {
@@ -259,6 +283,7 @@ export async function uninstallTool(name: string): Promise<boolean> {
   try {
     upsertTool(await toolsBackend().uninstall(name));
     void refreshTools();
+    announceToolsChanged();
     return true;
   } catch (e) {
     notifications().notify({

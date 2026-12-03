@@ -41,8 +41,10 @@ vi.mock("../find/windowStore", async (orig) => ({
     nextRequestId: () => 1,
   }),
 }));
+const validateReplacement = vi.hoisted(() => vi.fn(async (_query: SearchQuery, _replacement: string) => {}));
 vi.mock("../find/replaceFlow", async (orig) => ({
   ...(await orig<typeof import("../find/replaceFlow")>()),
+  validateReplacement,
   startReplace: (r: ReplaceRequest) => {
     replaced.push(r);
     const replacements = r.targets.reduce((n, t) => n + (t.only?.length ?? 0), 0);
@@ -97,6 +99,8 @@ beforeEach(() => {
   validation = null;
   search = null;
   confirmation = null;
+  validateReplacement.mockReset();
+  validateReplacement.mockResolvedValue(undefined);
   useFindPopup.setState({
     pattern: "",
     caseSensitive: false,
@@ -470,6 +474,40 @@ describe("outdated popup results", () => {
     else fireEvent.keyDown(field(), { key: "Enter" });
     expect(useFindPopup.getState().open).toBe(false);
     expect(replaced).toHaveLength(0);
+  });
+
+  it("reports an invalid regex replacement at the field and replaces nothing until it is fixed", async () => {
+    const message = "Invalid replacement: the pattern has no group 2";
+    validateReplacement.mockImplementation(async (_query, replacement) => {
+      if (replacement === "$2") throw new Error(message);
+    });
+    render(<FindInFilesOverlay />);
+    act(() => showFindPopup(true, { query: "(order)" }));
+    act(() => useFindPopup.setState({ replacement: "$2" }));
+    await settle();
+    await settle();
+    expect(validateReplacement).not.toHaveBeenCalled();
+
+    act(() => useFindPopup.setState({ isRegex: true }));
+    await settle();
+    await settle();
+    const replace = screen.getByLabelText("Replace with");
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(replace).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", { name: "Replace All" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Replace" })).toBeDisabled();
+    fireEvent.keyDown(field(), { key: "Enter" });
+    fireEvent.keyDown(field(), { key: "a", code: "KeyA", altKey: true });
+    await settle();
+    expect([replaced, confirms]).toEqual([[], []]);
+
+    fireEvent.change(replace, { target: { value: "$1_new" } });
+    await settle();
+    expect(screen.queryByText(message)).not.toBeInTheDocument();
+    expect(replace).not.toHaveAttribute("aria-invalid");
+    fireEvent.click(screen.getByRole("button", { name: "Replace All" }));
+    await settle();
+    expect(replaced).toHaveLength(1);
   });
 
   it("rejects Replace All if the query changes while confirmation is open", async () => {

@@ -72,7 +72,7 @@ export interface TreeOccurrence {
 
 export interface TreeHandle {
   focus(): void;
-  /** Selects `key` (must be visible, i.e. ancestors expanded) and scrolls to it; false when no row has `key`. */
+  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view; false when no row has `key`. */
   reveal(key: string): boolean;
   /** Scrolls the row with `key` into view without changing the selection. */
   scrollIntoView(key: string): void;
@@ -560,6 +560,17 @@ export function Tree<T>(props: TreeProps<T>) {
         if (i === undefined) return false;
         setAnchor(key);
         commitSelection(new Set([key]), key);
+        // Centering a row in view would move the rows under the pointer between the clicks of a double-click.
+        const viewport = scrollRef.current;
+        const row = virtualizer.getVirtualItems().find((item) => item.index === i);
+        // At a fractional display scale the row can stick out by less than a pixel after it was scrolled into view.
+        if (
+          viewport &&
+          row &&
+          row.start >= viewport.scrollTop - 1 &&
+          row.end <= viewport.scrollTop + viewport.clientHeight + 1
+        )
+          return true;
         virtualizer.scrollToIndex(i, { align: "center" });
         return true;
       },

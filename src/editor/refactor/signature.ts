@@ -14,13 +14,14 @@ import { offsetToPos } from "@/editor/lsp/positions";
 import { showHint } from "@/editor/lsp/hint";
 import { openPopup } from "@/editor/lsp/popupStore";
 import { summarizeWorkspaceEdit } from "@/editor/lsp/workspaceEdit";
+import { executeAction } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { IpcError, commands, isCancelled, nextRequestId, unavailableText } from "@/platform/ipc";
 import { ask } from "@/workbench/messages";
 import { cannotPerform } from "./catalog";
 
-/** Languages whose server changes signatures through the dialog. */
-export const SIGNATURE_LANGUAGES = new Set(["java"]);
+/** Languages that change signatures through the dialog: Java through jdtls, Python through rope. */
+export const SIGNATURE_LANGUAGES = new Set(["java", "python"]);
 
 /** IDEA's visibility choices; jdtls spells package-private as the empty string. */
 export const VISIBILITIES = ["public", "protected", "", "private"] as const;
@@ -31,13 +32,39 @@ export interface ParameterRow extends SignatureParameter {
 }
 
 let rowKeys = 0;
-export const parameterRow = (p: SignatureParameter): ParameterRow => ({ ...p, key: ++rowKeys });
+export const parameterRow = (p: SignatureParameter): ParameterRow => ({
+  ...p,
+  key: ++rowKeys,
+});
 /** IDEA's new parameter: an empty type and name, `null` passed at existing calls. */
 export const newParameter = (): ParameterRow =>
   parameterRow({ type: "", name: "", defaultValue: "", originalIndex: -1 });
 
 /** Formats the declaration for the dialog's preview. */
-export function signatureText(sig: {
+export function signatureText(
+  sig: {
+    modifier: string;
+    returnType: string;
+    methodName: string;
+    parameters: readonly SignatureParameter[];
+    exceptions?: readonly { type: string }[];
+  },
+  language = "java",
+): string {
+  if (language === "python") {
+    // As written: annotations stay, and an annotated default gets spaces around `=`.
+    const params = sig.parameters.map((p) => {
+      const value = p.defaultValue.trim();
+      const name = p.type ? `${p.name}: ${p.type}` : p.name;
+      return value ? `${name}${p.type ? " = " : "="}${value}` : name;
+    });
+    const args = params.length > 2 ? `\n    ${params.join(",\n    ")}\n` : params.join(", ");
+    return `def ${sig.methodName}(${args})${sig.returnType ? ` -> ${sig.returnType}` : ""}`;
+  }
+  return javaSignatureText(sig);
+}
+
+function javaSignatureText(sig: {
   modifier: string;
   returnType: string;
   methodName: string;
@@ -54,8 +81,35 @@ export function signatureText(sig: {
 /** A Java identifier: letters of any script, `$` and `_`, then digits and combining marks too. */
 export const JAVA_NAME = /^[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}]*$/u;
 
+/** A Python name: letters, digits and `_`, not starting with a digit, and not a keyword. */
+const PYTHON_NAME = /^[\p{L}\p{Nl}_][\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*$/u;
+const PYTHON_KEYWORDS = new Set(
+  "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(
+    " ",
+  ),
+);
+const pythonName = (name: string) => PYTHON_NAME.test(name) && !PYTHON_KEYWORDS.has(name);
+
+/** Python's own checks; rope refuses the rest (a parameter order Python rejects, for one). */
+function pythonSignatureProblem(sig: MethodSignature): string | null {
+  if (!pythonName(sig.methodName)) return "Function name is not a valid identifier";
+  const seen = new Set<string>();
+  for (const p of sig.parameters) {
+    if (p.name === "*" || p.name === "/") continue;
+    const bare = p.name.replace(/^\*{1,2}/, "");
+    if (!pythonName(bare)) return "Parameter name is not a valid identifier";
+    if (seen.has(bare)) return "Duplicate parameter name";
+    seen.add(bare);
+    const star = p.name.startsWith("*");
+    if (p.originalIndex < 0 && !star && !p.defaultValue.trim())
+      return "Default value is not specified for a new parameter";
+  }
+  return null;
+}
+
 /** Why the edited signature can't be submitted yet, or null. */
-export function signatureProblem(sig: MethodSignature): string | null {
+export function signatureProblem(sig: MethodSignature, language = "java"): string | null {
+  if (language === "python") return pythonSignatureProblem(sig);
   if (!JAVA_NAME.test(sig.methodName)) return "Method name is not a valid identifier";
   if (!sig.returnType.trim()) return "Return type is not specified";
   const seen = new Set<string>();
@@ -72,7 +126,7 @@ export function signatureProblem(sig: MethodSignature): string | null {
 /** Whether `sig` differs from the method's current signature. */
 export function signatureChanged(original: MethodSignature, sig: MethodSignature): boolean {
   const same = (a: SignatureParameter, b: SignatureParameter) =>
-    a.type === b.type && a.name === b.name && a.originalIndex === b.originalIndex;
+    a.type === b.type && a.name === b.name && a.originalIndex === b.originalIndex && a.defaultValue === b.defaultValue;
   return (
     original.modifier !== sig.modifier ||
     original.returnType !== sig.returnType ||
@@ -84,6 +138,7 @@ export function signatureChanged(original: MethodSignature, sig: MethodSignature
 
 export interface SignatureRequest {
   seq: number;
+  language: string;
   view: EditorView;
   doc: number;
   pos: Pos;
@@ -120,9 +175,23 @@ export async function startChangeSignature(view: EditorView): Promise<void> {
   try {
     const info = await lspRequest(() => commands.lspSignatureInfo(request, ctx.doc, pos));
     if (run.signal.aborted || view.state.doc !== state.doc) return;
-    useSignatureDialog.setState({ request: { seq: ++seq, view, doc: ctx.doc, pos, text: state.doc, info } });
+    useSignatureDialog.setState({
+      request: {
+        seq: ++seq,
+        language: ctx.language,
+        view,
+        doc: ctx.doc,
+        pos,
+        text: state.doc,
+        info,
+      },
+    });
   } catch (e) {
     if (isCancelled(e) || run.signal.aborted) return;
+    // Python needs rope, which the pylsp-rope environment has: offer to install it.
+    if (e instanceof IpcError && e.data?.type === "tool" && e.data.missing) {
+      void executeAction("tools.promptInstall", { name: e.data.tool, refactoring: "Change Signature" });
+    }
     showHint(view, cannotPerform(errorText(e)));
   } finally {
     run.signal.removeEventListener("abort", abort);

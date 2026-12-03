@@ -616,6 +616,82 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
     assert!(!imported.enabled, "imported .automation.md must default to disabled");
     assert_eq!(imported.max_runs, Some(50));
 
+    // Add a sooner OneShot schedule and verify `list()` orders by soonest `next_run_ms` first,
+    // followed by enabled idle/manual schedules, then paused automations at the bottom.
+    let sooner_ms = cron_auto.next_run_ms.unwrap() - 60_000.0;
+    let sooner_auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Sooner OneShot".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "soon".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: sooner_ms },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let enabled_manual = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Enabled Manual".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "manual".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let ordered_ids: Vec<String> = host.automations.list(Some(&root)).into_iter().map(|a| a.id).collect();
+    assert_eq!(
+        ordered_ids[..3],
+        [sooner_auto.id.clone(), cron_auto.id.clone(), enabled_manual.id.clone()],
+        "active schedules must sort soonest next_run_ms first, then enabled idle, then paused: {ordered_ids:?}"
+    );
+    assert!(
+        ordered_ids[3..].contains(&imported.id) && ordered_ids[3..].contains(&manual.id),
+        "paused automations must appear after active/enabled schedules: {ordered_ids:?}"
+    );
+
     // Turning off autoStartService in settings unregisters the OS boot service immediately
     host.global_settings
         .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(false))
@@ -634,6 +710,8 @@ async fn crud_boot_service_lifecycle_and_markdown_roundtrip() {
     assert!(paused >= 1);
     assert!(!service_file.exists());
 
+    agent_automation_delete(&host, "main", sooner_auto.id).await.unwrap();
+    agent_automation_delete(&host, "main", enabled_manual.id).await.unwrap();
     agent_automation_delete(&host, "main", manual.id).await.unwrap();
     agent_automation_delete(&host, "main", cron_auto.id).await.unwrap();
     agent_automation_delete(&host, "main", imported.id).await.unwrap();

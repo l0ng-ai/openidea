@@ -33,7 +33,7 @@ import {
   type Cell,
   type PendingEdits,
 } from "./model";
-import { openDialog, openDdl, sourceById, withConnection } from "./store";
+import { openDialog, openDdl, prefetchDdl, sourceById, withConnection } from "./store";
 import type { TableRef } from "./tableInput";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
@@ -122,6 +122,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   useEffect(() => {
     const id: RequestId = nextRequestId();
     let done = false;
+    prefetchDdl(ref.id, ref.schema, ref.table, ref.catalog);
     void (async () => {
       try {
         const p = await withConnection(ref.id, () =>
