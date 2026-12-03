@@ -1292,6 +1292,8 @@
   "Select Ruff Configuration Directory": "Select Ruff Configuration Directory",
   "Empty uses the nearest project pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. A configured directory must contain one of them.": "Empty uses the nearest project pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. A configured directory must contain one of them.",
   "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].": "Ruff reads the nearest pyproject.toml ([tool.ruff]), ruff.toml, or .ruff.toml. When selected, Ruff formats Python before the language server, even below a pyproject.toml with [tool.black].",
+  "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.": "Ruff is selected here and Black is selected on its page too. When both are selected, Black formats Python; switch this page's formatting provider back to Automatic to format with Ruff.",
+  "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.": "Black is selected here and Ruff is selected on its page too. When both are selected, Black formats Python.",
   "Run Ruff formatting on save for enabled languages when it is the selected formatting provider.": "Run Ruff formatting on save for enabled languages when it is the selected formatting provider.",
   "Format on save": "Format on save",
   "Fix safe lint issues on save": "Fix safe lint issues on save",
