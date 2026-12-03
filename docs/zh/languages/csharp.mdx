@@ -18,6 +18,8 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
 
+使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。
+
 跳转到类库类型的定义时，语言服务器返回反编译后的源码，以只读文档打开；源生成器生成的代码同样以只读方式打开。
 
 `ProjectSettings/ProjectVersion.txt` 这个标记是为 Unity 项目准备的。把 OpenIDEA 设为 Unity 外部编辑器的方法见 [Unity](/zh/languages/unity)。
@@ -43,6 +45,17 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 **设置 › 语言和框架 › .NET** 显示 `dotnet` 在项目目录中使用的 SDK（即 `dotnet --version`，`global.json` 及其 `rollForward` 都会生效）、已安装的 SDK，以及它读取的 `global.json`（包括上级目录中的）。选择 **SDK 版本** 会把 `sdk.version` 写入项目目录的 `global.json`，文件不存在时创建，其他内容保持不变。固定的版本未安装，或 `global.json` 不是有效 JSON（`dotnet` 会不作提示地忽略它）时，页面会指出。
 
+## 格式化
+
+**Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
+
+- 清单里有它时，用 `dotnet csharpier` 运行项目指定的版本。克隆后需要运行 `dotnet tool restore`，在此之前格式化会报这个错误。
+- 清单里没有时，运行已安装的全局工具：在 **Settings › Languages & Frameworks › Language Servers** 安装，或执行 `dotnet tool install --global csharpier`。没有安装时仍由语言服务器格式化。
+- `.csharpierignore` 中的文件和生成的文件保持不变。CSharpier 只能格式化整个文件，格式化选区时使用语言服务器。有语法错误的文件不会被修改。
+- Restricted Mode 下不运行 CSharpier。
+
+要对整个解决方案或 C# / VB 项目运行 `dotnet format` 或只做检查，在项目视图中右键选择 **运行 dotnet format** 或 **校验 dotnet format（不改动）**，也可以在 Find Action 中执行。输出和问题位置显示在 **Build** 窗口。
+
 ## 解决方案和项目
 
 **项目**工具窗口会列出找到的 .NET 解决方案和项目，无需手动重新加载。每个解决方案是一个 `Solution '<名称>'` 节点，其下是它的项目；不属于任何解决方案的项目单独成一个节点，位于项目文件夹之上。只有直接位于内容根目录的解决方案和项目文件会这样显示，子文件夹中的 .NET 代码仍留在各自的文件夹里。工作区正在扫描或扫描失败时，项目文件夹之上的 **.NET** 节点会用灰色文字显示状态。
@@ -62,10 +75,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 运行
 
-对找到的每个 `.csproj`（包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
+对找到的每个 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
 
 - **&lt;项目&gt; (.NET Project)**：`dotnet run --project <路径> --no-launch-profile`。
-- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json` 中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
+- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json`（Visual Basic 为 `My Project/launchSettings.json`，与 `dotnet run` 读取的位置一致）中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
@@ -92,7 +105,7 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 已知限制
 
-- 只有 C# 项目（`.csproj`）会自动生成运行配置。F# 和 VB 项目可以在项目视图中构建，并通过项目文件的右键菜单运行或调试，但保存的运行配置需要自己创建。
+- Visual Basic 没有语言支持：VB 项目有运行、调试和测试配置，但在 `.vb` 文件里打行断点需要开启 **Allow placing breakpoints in any file**。单个测试的行号栏图标只支持 C#。
 - 构建始终使用 `Debug` 配置，项目视图中无法选择构建 `Release`。
 - 测试配置不带调试器运行，.NET 测试没有调试入口。
 - 没有 Visual Basic 语言服务器。
