@@ -751,6 +751,7 @@ export function ProjectView() {
       const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
       return [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
+        if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
@@ -800,7 +801,7 @@ export function ProjectView() {
     }
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
-    const menuPath = target.length === 1 ? target[0]!.menuPath : undefined;
+    const menuPath = target.length === 1 && target[0]!.group ? target[0]!.menuPath : undefined;
     if (menuPath) {
       // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
       const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });

@@ -1573,6 +1573,79 @@ it("sorts workspace member roots by the folder names shown in the tree", async (
   );
 });
 
+it("expands a .NET solution project node to show Dependencies and files (without bin/obj) and opens files from it", async () => {
+  act(() => setViewOption("showMembers", false));
+  fs = new MemoryFs(
+    {
+      "/w/acme/App.sln": "",
+      "/w/acme/App/App.csproj": "<Project />",
+      "/w/acme/App/Program.cs": "class Program {}",
+      "/w/acme/App/Models/Order.cs": "class Order {}",
+      "/w/acme/App/bin/Debug/App.dll": "",
+      "/w/acme/App/obj/project.assets.json": "",
+    },
+    ROOT,
+  );
+  setProjectFsForTests(fs, ROOT);
+  initProjectTree(ROOT, "acme");
+  const disposeRoot = registerProjectViewRoot({
+    id: "dotnetSolution:/w/acme/App.sln",
+    label: "Solution 'App'",
+    icon: "project-dotnet",
+    menuPath: "/w/acme/App.sln",
+    beforeProject: true,
+    children: [
+      {
+        id: "dotnetProject:/w/acme/App/App.csproj",
+        label: "App",
+        icon: "project-dotnet",
+        path: "/w/acme/App",
+        menuPath: "/w/acme/App/App.csproj",
+        excludeNames: ["bin", "obj"],
+        children: [
+          {
+            id: "dependencies",
+            label: "Dependencies",
+            icon: "library",
+            children: [
+              {
+                id: "packages",
+                label: "Packages",
+                icon: "package",
+                children: [{ label: "Serilog", detail: "4.0.0", icon: "package", leaf: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  try {
+    const { row, rows } = setup();
+    await waitFor(() => expect(rows()).toContain("Solution 'App'"));
+    fireEvent.doubleClick(row("Solution 'App'"));
+    await waitFor(() => expect(rows()).toContain("App"));
+    // Clicking/double-clicking the project node expands it rather than opening App.csproj.
+    fireEvent.doubleClick(row("App"));
+    await waitFor(() => expect(rows()).toContain("Program.cs"));
+    expect(openFile).not.toHaveBeenCalled();
+    const visible = rows();
+    const depsIdx = visible.indexOf("Dependencies");
+    const modelsIdx = visible.indexOf("Models");
+    const programIdx = visible.indexOf("Program.cs");
+    expect(depsIdx).toBeGreaterThan(-1);
+    expect(modelsIdx).toBeGreaterThan(depsIdx);
+    expect(programIdx).toBeGreaterThan(modelsIdx);
+    expect(visible).not.toContain("bin");
+    expect(visible).not.toContain("obj");
+
+    fireEvent.doubleClick(row("Program.cs"));
+    expect(openFile).toHaveBeenCalledWith("/w/acme/App/Program.cs", expect.objectContaining({ focus: true }));
+  } finally {
+    disposeRoot();
+  }
+});
+
 it("hides the path beside workspace roots when Show Root Paths is off, keeping it on hover", async () => {
   fs = new MemoryFs({
     "/a/service/one.txt": "",
