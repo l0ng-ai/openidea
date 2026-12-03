@@ -109,6 +109,68 @@ API 1.3 增加了多页设置（`[[contributes.settings.pages]]`）、分组、�
 
 密钥不属于设置，用 `[[contributes.secrets]]` 声明（见 [权限与能力](/zh/plugins/capabilities)）。
 
+### 控件、选项标签和显示条件（API 1.20）
+
+声明 `engines.openidea = "^1.20"` 后，设置可以选择用哪种控件编辑、给 `enum` 的各个值配上标签，还可以只在另一项设置取某些值时才显示：
+
+```json
+{
+  "properties": {
+    "density": {
+      "type": "string",
+      "title": "Density",
+      "presentation": "segmented",
+      "enum": ["compact", "custom"],
+      "default": "compact",
+      "enumOptions": [
+        {
+          "value": "compact",
+          "label": "Compact",
+          "description": "Smaller rows",
+          "icon": "icons/compact.svg",
+          "iconDark": "icons/compact_dark.svg"
+        },
+        { "value": "custom", "label": "Custom" }
+      ]
+    },
+    "rowHeight": {
+      "type": "integer",
+      "title": "Row height",
+      "presentation": "slider",
+      "minimum": 16,
+      "maximum": 40,
+      "step": 2,
+      "default": 24,
+      "when": { "key": "density", "equals": "custom" }
+    },
+    "accent": { "type": "string", "title": "Accent", "presentation": "color", "default": "#3574f0" },
+    "packs": {
+      "type": "array",
+      "title": "Icon packs",
+      "presentation": "checkbox-list",
+      "items": { "type": "string", "enum": ["react", "rust"] },
+      "default": ["rust"]
+    }
+  }
+}
+```
+
+| `presentation`  | 适用的设置                                        | 控件                               |
+| --------------- | ------------------------------------------------- | ---------------------------------- |
+| `select`        | 带 `enum` 的 `string`                             | 下拉框（默认）                     |
+| `radio`         | 带 `enum` 的 `string`                             | 每个值一个单选按钮，说明显示在下方 |
+| `segmented`     | 带 `enum` 的 `string`                             | 一组相连的按钮，说明显示为工具提示 |
+| `slider`        | `minimum` 小于 `maximum` 的 `number` 或 `integer` | 滑块，按 `step`（可选）移动        |
+| `color`         | 不带 `enum` 和 `multiline` 的 `string`            | 色块加 `#rrggbb` 输入框            |
+| `checkbox-list` | `items` 是带 `enum` 的字符串的 `array`            | 每个值一个复选框                   |
+
+- `enumOptions` 为 `enum` 的每个值各写一项：`label` 代替原始值显示，`description` 可选，`icon` 是包内的 SVG（可选，`iconDark` 用于深色主题），会像其他插件图标一样经过净化。标签和说明可以被搜索到，并由插件的 `locales/` 翻译；保存的仍然是 `enum` 中的值。写在列表的 `items` 上时，它们标注的是各个复选框；表格列可以有标签，但不能有图标。
+- `minimum`、`maximum` 和 `step` 限定 `number` 或 `integer` 设置（或表格列）的取值范围；超出范围的已存值会回退到默认值。
+- `when` 让设置在条件不成立时隐藏（而不只是禁用）：同一页中 `key` 指定的设置要等于 `equals` 的值，或是 `in` 列出的值之一。它指向的必须是布尔、字符串或数字设置；一项设置因自身条件被隐藏时，依赖它的设置也一并隐藏。
+- 安装和 `openidea-plugin check` 会拒绝与设置类型不符的 `presentation`、与 `enum` 对不上的 `enumOptions`、指向本页之外的设置或形成循环的 `when`，以及在仍兼容旧 API 的清单中使用这些字段。旧清单会像以前的 IDE 一样继续忽略 `minimum`、`maximum` 和 `step`。
+
+[`settings-controls` fixture](https://github.com/l0ng-ai/openidea/tree/main/crates/ide-plugin/tests/fixtures/settings-controls) 用到了所有控件。
+
 ## 重新加载、更新与回滚
 
 - **开发时重新加载：** 在 **设置 › 插件** 中选中插件并点击 **从磁盘重新加载**，或运行 **重新加载插件** 操作。链接的插件从其文件夹读取，所以重新构建后再加载就能用上新的代码和清单。

@@ -469,53 +469,176 @@ pub struct SettingSchema {
     pub items: Option<Box<SettingSchema>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<SettingSchema>,
+    /// API 1.20: how the value is edited (`radio`, `segmented`, `slider`, `color`, `checkbox-list`;
+    /// `select` is the default for an `enum`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<String>,
+    /// API 1.20: a label, hint and icon for each `enum` value, in `enum` order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enum_options: Vec<SettingOption>,
+    /// API 1.20: bounds of a number or integer setting (`step`: the slider's increment).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f64>,
+    /// API 1.20: shown only while another setting of the page has one of some values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<SettingWhen>,
+}
+
+/// The plugin API minor that adds `presentation`, `enumOptions`, `when` and number bounds.
+const SETTING_CONTROLS_API: u64 = 20;
+const RADIO: &str = "radio";
+const SEGMENTED: &str = "segmented";
+const SLIDER: &str = "slider";
+const COLOR: &str = "color";
+const CHECKBOX_LIST: &str = "checkbox-list";
+const PRESENTATIONS: [&str; 6] = ["select", RADIO, SEGMENTED, SLIDER, COLOR, CHECKBOX_LIST];
+/// Option icons across a plugin's settings, each a light and maybe a dark SVG.
+const MAX_SETTING_ICONS: usize = 256;
+
+/// One value of an `enum` setting as the page shows it (API 1.20).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingOption {
+    pub value: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A package SVG beside the label; `iconDark` is its dark-theme variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_dark: Option<PathBuf>,
+}
+
+/// `{"key": "mode", "equals": "custom"}` or `{"key": "mode", "in": ["a", "b"]}` (API 1.20).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingWhen {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<Value>,
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub one_of: Option<Vec<Value>>,
+}
+
+impl SettingWhen {
+    fn values(&self) -> impl Iterator<Item = &Value> {
+        self.equals.iter().chain(self.one_of.iter().flatten())
+    }
+}
+
+/// Asset id of the SVG of option `index` of a setting's `enumOptions` (`dark`: its dark variant).
+pub fn setting_icon_asset(key: &str, index: usize, dark: bool) -> String {
+    format!("settingIcon/{key}/{index}/{}", if dark { "dark" } else { "light" })
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 impl SettingSchema {
     /// Whether `v` is a valid value of this setting.
     pub fn accepts(&self, v: &Value) -> bool {
+        let presented = |p: &str| self.presentation.as_deref() == Some(p);
         match self.kind.as_str() {
             "boolean" => v.is_boolean(),
-            "integer" => v.is_i64() || v.is_u64(),
-            "number" => v.is_number(),
+            "integer" | "number" => {
+                let whole = v.is_i64() || v.is_u64();
+                (whole || (self.kind == "number" && v.is_number()))
+                    && v.as_f64().is_some_and(|n| {
+                        self.minimum.is_none_or(|min| n >= min) && self.maximum.is_none_or(|max| n <= max)
+                    })
+            }
             "array" => v.as_array().is_some_and(|a| {
-                a.len() <= 1000 && self.items.as_ref().is_some_and(|item| a.iter().all(|v| item.accepts(v)))
+                a.len() <= 1000
+                    && self.items.as_ref().is_some_and(|item| a.iter().all(|v| item.accepts(v)))
+                    && (!presented(CHECKBOX_LIST)
+                        || a.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>().len() == a.len())
             }),
             "object" => v.as_object().is_some_and(|o| {
                 o.len() == self.properties.len()
                     && self.properties.iter().all(|p| o.get(&p.key).is_some_and(|v| p.accepts(v)))
             }),
-            _ => v
-                .as_str()
-                .is_some_and(|s| s.len() <= 64 << 10 && self.options.as_ref().is_none_or(|o| o.iter().any(|x| x == s))),
+            _ => v.as_str().is_some_and(|s| {
+                s.len() <= 64 << 10
+                    && self.options.as_ref().is_none_or(|o| o.iter().any(|x| x == s))
+                    && (!presented(COLOR) || is_hex_color(s))
+            }),
         }
     }
 }
 
-fn setting(key: &str, raw: &serde_json::value::RawValue) -> Result<SettingSchema, String> {
-    setting_at(key, raw, 0)
+/// Refuses a schema field the manifest's API doesn't have yet (`what`, API minor).
+type NeedsApi<'a> = &'a dyn Fn(&str, u64) -> Result<(), String>;
+
+fn setting(key: &str, raw: &serde_json::value::RawValue, needs: NeedsApi) -> Result<SettingSchema, String> {
+    setting_at(key, raw, 0, needs)
 }
 
-fn setting_at(key: &str, raw: &serde_json::value::RawValue, depth: u8) -> Result<SettingSchema, String> {
+fn setting_at(
+    key: &str,
+    raw: &serde_json::value::RawValue,
+    depth: u8,
+    needs: NeedsApi,
+) -> Result<SettingSchema, String> {
     if key.is_empty() || key.len() > 64 || !key.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
         return Err(format!("setting {key:?}: keys are 1–64 of [A-Za-z0-9._-]"));
     }
     let value: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
     let o = value.as_object().ok_or_else(|| format!("setting {key:?}: expected an object"))?;
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
+    let options = match o.get("enum") {
+        None => None,
+        Some(Value::Array(a)) if kind == "string" && !a.is_empty() && a.len() <= 100 => Some(
+            a.iter()
+                .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("setting {key:?}: `enum` lists strings")))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Some(_) => return Err(format!("setting {key:?}: `enum` is 1–100 strings of a string setting")),
+    };
+    // Plain JSON Schema words that older IDEs ignored: still ignored for those manifests.
+    let bounds = needs("", SETTING_CONTROLS_API).is_ok();
+    let bound = |name: &str| -> Result<Option<f64>, String> {
+        let Some(v) = o.get(name).filter(|_| bounds) else { return Ok(None) };
+        if kind != "number" && kind != "integer" {
+            return Err(format!("setting {key:?}: `{name}` is for a number or integer setting"));
+        }
+        match v.as_f64() {
+            Some(n) if kind == "number" || n.fract() == 0.0 => Ok(Some(n)),
+            _ => Err(format!("setting {key:?}: `{name}` is a number (an integer for an integer setting)")),
+        }
+    };
+    let (minimum, maximum, step) = (bound("minimum")?, bound("maximum")?, bound("step")?);
+    if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
+        return Err(format!("setting {key:?}: `minimum` is above `maximum`"));
+    }
+    if step.is_some_and(|s| s <= 0.0) {
+        return Err(format!("setting {key:?}: `step` is above 0"));
+    }
     let mut items = None;
     let mut properties = Vec::new();
     let default = match kind {
         "boolean" => o.get("default").cloned().unwrap_or(Value::Bool(false)),
-        "string" => o.get("default").cloned().unwrap_or(Value::String(String::new())),
-        "number" | "integer" => o.get("default").cloned().unwrap_or(Value::from(0)),
+        "string" => o
+            .get("default")
+            .cloned()
+            .unwrap_or_else(|| Value::String(options.as_ref().and_then(|o| o.first()).cloned().unwrap_or_default())),
+        // Without a default, 0 brought within the bounds.
+        "number" | "integer" => o.get("default").cloned().unwrap_or_else(|| {
+            let n = maximum.map_or(0.0, |max| max.min(0.0)).max(minimum.unwrap_or(f64::MIN));
+            if n.fract() == 0.0 { Value::from(n as i64) } else { Value::from(n) }
+        }),
         "array" if depth == 0 => {
             #[derive(Deserialize)]
             struct ArraySchema {
                 items: Box<serde_json::value::RawValue>,
             }
             let array: ArraySchema = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
-            let item = setting_at("item", &array.items, 1)?;
+            let item = setting_at("item", &array.items, 1, needs)?;
             if item.kind != "string" && item.kind != "object" {
                 return Err(format!("setting {key:?}: items must be strings or objects"));
             }
@@ -527,21 +650,12 @@ fn setting_at(key: &str, raw: &serde_json::value::RawValue, depth: u8) -> Result
             if fields.is_empty() || fields.len() > MAX_SETTINGS {
                 return Err(format!("setting {key:?}: table needs 1–{MAX_SETTINGS} columns"));
             }
-            properties = fields.iter().map(|(k, v)| setting_at(k, v, 2)).collect::<Result<_, _>>()?;
+            properties = fields.iter().map(|(k, v)| setting_at(k, v, 2, needs)).collect::<Result<_, _>>()?;
             o.get("default").cloned().unwrap_or_else(|| {
                 Value::Object(properties.iter().map(|p| (p.key.clone(), p.default.clone())).collect())
             })
         }
         _ => return Err(format!("setting {key:?}: unsupported setting type {kind:?}")),
-    };
-    let options = match o.get("enum") {
-        None => None,
-        Some(Value::Array(a)) if kind == "string" && !a.is_empty() && a.len() <= 100 => Some(
-            a.iter()
-                .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("setting {key:?}: `enum` lists strings")))
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        Some(_) => return Err(format!("setting {key:?}: `enum` is 1–100 strings of a string setting")),
     };
     let text = |name: &str, max: usize| -> Result<Option<String>, String> {
         match o.get(name) {
@@ -564,6 +678,40 @@ fn setting_at(key: &str, raw: &serde_json::value::RawValue, depth: u8) -> Result
             Some(e)
         }
     };
+    let gated = |field: &str| needs(&format!("setting {key:?}: `{field}`"), SETTING_CONTROLS_API);
+    let presentation = match o.get("presentation") {
+        None => None,
+        Some(Value::String(p)) => {
+            gated("presentation")?;
+            Some(p.clone())
+        }
+        Some(_) => return Err(format!("setting {key:?}: `presentation` is one of {}", PRESENTATIONS.join(", "))),
+    };
+    let enum_options = match o.get("enumOptions") {
+        None => Vec::new(),
+        Some(v) => {
+            gated("enumOptions")?;
+            enum_options(key, v, options.as_deref(), depth)?
+        }
+    };
+    let when = match o.get("when") {
+        None => None,
+        Some(v) => {
+            gated("when")?;
+            if depth != 0 {
+                return Err(format!("setting {key:?}: `when` is for a setting of the page, not a list item or column"));
+            }
+            let w: SettingWhen = serde_json::from_value(v.clone()).map_err(|e| {
+                format!("setting {key:?}: `when` is {{\"key\", \"equals\"}} or {{\"key\", \"in\"}}: {e}")
+            })?;
+            match (&w.equals, &w.one_of) {
+                (Some(_), None) => {}
+                (None, Some(values)) if (1..=100).contains(&values.len()) => {}
+                _ => return Err(format!("setting {key:?}: `when` takes `equals` or `in` (1–100 values), not both")),
+            }
+            Some(w)
+        }
+    };
     let s = SettingSchema {
         key: key.to_owned(),
         kind: kind.to_owned(),
@@ -576,20 +724,152 @@ fn setting_at(key: &str, raw: &serde_json::value::RawValue, depth: u8) -> Result
         example,
         items,
         properties,
+        presentation,
+        enum_options,
+        minimum,
+        maximum,
+        step,
+        when,
     };
+    if let Some(p) = &s.presentation {
+        check_presentation(&s, p, depth)?;
+    }
     if !s.accepts(&s.default) {
         return Err(format!("setting {key:?}: the default does not match its type"));
     }
     Ok(s)
 }
 
+/// `enumOptions`: exactly one entry per `enum` value, returned in `enum` order.
+fn enum_options(key: &str, v: &Value, values: Option<&[String]>, depth: u8) -> Result<Vec<SettingOption>, String> {
+    let values = values.ok_or_else(|| format!("setting {key:?}: `enumOptions` describes the values of `enum`"))?;
+    let list: Vec<SettingOption> = serde_json::from_value(v.clone()).map_err(|e| {
+        format!("setting {key:?}: `enumOptions` lists {{\"value\", \"label\", \"description\", \"icon\", \"iconDark\"}}: {e}")
+    })?;
+    let mut by_value = BTreeMap::new();
+    for option in list {
+        let at = format!("setting {key:?}: `enumOptions` {:?}", option.value);
+        if option.label.trim().is_empty() || option.label.len() > MAX_TITLE {
+            return Err(format!("{at}: `label` is 1–{MAX_TITLE} bytes"));
+        }
+        if option.description.as_ref().is_some_and(|d| d.trim().is_empty() || d.len() > 1024) {
+            return Err(format!("{at}: `description` is 1–1024 bytes"));
+        }
+        for icon in option.icon.iter().chain(&option.icon_dark) {
+            if icon.extension().is_none_or(|e| e != "svg") || icon.as_os_str().len() > 256 {
+                return Err(format!("{at}: icons are package .svg files (paths up to 256 bytes)"));
+            }
+        }
+        if option.icon_dark.is_some() && option.icon.is_none() {
+            return Err(format!("{at}: `iconDark` needs `icon`"));
+        }
+        if option.icon.is_some() && depth > 1 {
+            return Err(format!("{at}: option icons are for settings of the page and lists, not table columns"));
+        }
+        if !values.contains(&option.value) {
+            return Err(format!("{at}: not a value of `enum`"));
+        }
+        let value = option.value.clone();
+        if by_value.insert(value.clone(), option).is_some() {
+            return Err(format!("setting {key:?}: `enumOptions` describes {value:?} twice"));
+        }
+    }
+    values
+        .iter()
+        .map(|v| by_value.remove(v).ok_or_else(|| format!("setting {key:?}: `enumOptions` has no entry for {v:?}")))
+        .collect()
+}
+
+/// Refuses a `presentation` that can't edit the setting.
+fn check_presentation(s: &SettingSchema, p: &str, depth: u8) -> Result<(), String> {
+    let key = &s.key;
+    let needs = match p {
+        "select" => (s.options.is_none()).then_some("a string setting with `enum`"),
+        RADIO | SEGMENTED => (s.options.is_none() || depth != 0).then_some("a string setting of the page with `enum`"),
+        SLIDER => (depth != 0 || !s.minimum.zip(s.maximum).is_some_and(|(min, max)| min < max))
+            .then_some("a number or integer setting of the page with `minimum` below `maximum`"),
+        COLOR => (s.kind != "string" || depth != 0 || s.options.is_some() || s.multiline)
+            .then_some("a string setting of the page without `enum` or `multiline`; its value is #rrggbb"),
+        CHECKBOX_LIST => (s.kind != "array" || s.items.as_ref().is_none_or(|i| i.options.is_none()))
+            .then_some("an array whose `items` are strings with `enum`"),
+        _ => {
+            return Err(format!("setting {key:?}: unknown presentation {p:?} (one of {})", PRESENTATIONS.join(", ")));
+        }
+    };
+    match needs {
+        Some(needs) => Err(format!("setting {key:?}: presentation {p:?} is for {needs}")),
+        None => Ok(()),
+    }
+}
+
+/// Each `when` names another boolean, string or number setting of the page and values it can
+/// take, without a cycle.
+fn check_conditions(settings: &[SettingSchema]) -> Result<(), String> {
+    let find = |key: &str| settings.iter().find(|s| s.key == key);
+    for s in settings {
+        let Some(w) = &s.when else { continue };
+        let at = format!("setting {:?}: `when`", s.key);
+        let target = find(&w.key).ok_or_else(|| format!("{at} names {:?}, not a setting of this page", w.key))?;
+        if target.key == s.key {
+            return Err(format!("{at} names the setting itself"));
+        }
+        if !["boolean", "string", "number", "integer"].contains(&target.kind.as_str()) {
+            return Err(format!("{at} names {:?}; name a boolean, string or number setting", w.key));
+        }
+        if let Some(v) = w.values().find(|v| !target.accepts(v)) {
+            return Err(format!("{at}: {v} is not a value of {:?}", w.key));
+        }
+    }
+    for s in settings {
+        let mut seen = BTreeSet::new();
+        let mut at = s;
+        while let Some(w) = &at.when {
+            if !seen.insert(at.key.as_str()) {
+                return Err(format!("setting {:?}: `when` conditions form a cycle", s.key));
+            }
+            at = find(&w.key).unwrap_or(at);
+        }
+    }
+    Ok(())
+}
+
 /// The validated settings of a `[contributes.settings]` schema file.
 pub fn parse_settings_schema(text: &str) -> Result<Vec<SettingSchema>, String> {
+    parse_page(text, &|_, _| Ok(()))
+}
+
+fn parse_page(text: &str, needs: NeedsApi) -> Result<Vec<SettingSchema>, String> {
     let file: SchemaFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if file.properties.len() > MAX_SETTINGS {
         return Err(format!("more than {MAX_SETTINGS} settings"));
     }
-    file.properties.iter().map(|(k, v)| setting(k, v)).collect()
+    let settings = file.properties.iter().map(|(k, v)| setting(k, v, needs)).collect::<Result<Vec<_>, _>>()?;
+    check_conditions(&settings)?;
+    Ok(settings)
+}
+
+/// Reads and sanitises the option icons of the page's settings (and of their list items).
+fn setting_icons(pkg: &Package, settings: &[SettingSchema], out: &mut UiDecl) -> Result<(), String> {
+    for s in settings {
+        let options = if s.enum_options.is_empty() {
+            s.items.as_ref().map_or(&[][..], |i| &i.enum_options[..])
+        } else {
+            &s.enum_options[..]
+        };
+        for (index, option) in options.iter().enumerate() {
+            for (path, dark) in [(option.icon.as_ref(), false), (option.icon_dark.as_ref(), true)] {
+                let Some(path) = path else { continue };
+                if out.assets.len() >= MAX_SETTING_ICONS {
+                    return Err(format!("settings: more than {MAX_SETTING_ICONS} option icons"));
+                }
+                let svg = super::icons::read_icon(pkg, path, super::icons::MAX_SVG)
+                    .map_err(|e| format!("setting {:?}: {e}", s.key))?;
+                out.assets.push((setting_icon_asset(&s.key, index, dark), svg));
+                out.files.push(path.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
@@ -604,9 +884,9 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
     title_ok(&title)?;
     let mut files = Vec::new();
     let mut keys = BTreeSet::new();
+    let needs = |what: &str, minor: u64| pkg.manifest.needs_api(what, minor);
     let mut load = |path: &Path| -> Result<Vec<SettingSchema>, String> {
-        let properties =
-            parse_settings_schema(&pkg.read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+        let properties = parse_page(&pkg.read_text(path)?, &needs).map_err(|e| format!("{}: {e}", path.display()))?;
         for p in &properties {
             if !keys.insert(p.key.clone()) {
                 return Err(format!("settings: duplicate key {:?} across pages", p.key));
@@ -656,6 +936,12 @@ pub(super) fn settings(pkg: &Package, decl: toml::Value) -> Result<UiDecl, Strin
         }),
     );
     decl.files = files;
+    setting_icons(pkg, &properties, &mut decl)?;
+    if !decl.assets.is_empty() {
+        // A changed SVG must reproject even when its declared path stays the same.
+        let bytes = serde_json::to_vec(&decl.assets).map_err(|e| e.to_string())?;
+        decl.json["iconRevision"] = Value::String(blake3::hash(&bytes).to_hex().to_string());
+    }
     Ok(decl)
 }
 
@@ -1758,6 +2044,291 @@ mod tests {
                 assert_eq!(settings(&Package::new(manifest, dir.path().to_path_buf()), decl).is_ok(), valid);
             }
         }
+    }
+
+    fn one(field: &str) -> Result<SettingSchema, String> {
+        parse_settings_schema(&format!(r#"{{"properties":{{"x":{field}}}}}"#)).map(|mut s| s.remove(0))
+    }
+
+    #[test]
+    fn older_schemas_project_as_before() {
+        let schema = r#"{"properties":{
+            "n":{"type":"number"},"i":{"type":"integer","default":3},"s":{"type":"string","enum":["a","b"],"default":"b"},
+            "l":{"type":"array","items":{"type":"string"}}}}"#;
+        let json = serde_json::to_value(parse_settings_schema(schema).unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!([
+                {"key":"n","type":"number","title":"n","default":0,"multiline":false},
+                {"key":"i","type":"integer","title":"i","default":3,"multiline":false},
+                {"key":"s","type":"string","title":"s","default":"b","options":["a","b"],"multiline":false},
+                {"key":"l","type":"array","title":"l","default":[],"multiline":false,
+                 "items":{"key":"item","type":"string","title":"item","default":"","multiline":false}}
+            ])
+        );
+    }
+
+    #[test]
+    fn presentations_fit_their_setting() {
+        let enumerated = |p: &str| format!(r#"{{"type":"string","enum":["a","b"],"presentation":"{p}"}}"#);
+        for p in ["select", RADIO, SEGMENTED] {
+            let s = one(&enumerated(p)).unwrap();
+            assert_eq!((s.presentation.as_deref(), s.default.clone()), (Some(p), Value::from("a")), "{p}");
+        }
+        let slider = one(r#"{"type":"integer","presentation":"slider","minimum":1,"maximum":9,"step":2}"#).unwrap();
+        assert_eq!(
+            (slider.minimum, slider.maximum, slider.step, slider.default.clone()),
+            (Some(1.0), Some(9.0), Some(2.0), Value::from(1))
+        );
+        let color = one(r##"{"type":"string","presentation":"color","default":"#A0b1c2"}"##).unwrap();
+        assert!(color.accepts(&Value::from("#000000")));
+        for bad in ["red", "#fff", "#00000g", "#0000000", ""] {
+            assert!(!color.accepts(&Value::from(bad)), "{bad}");
+        }
+        let list = one(r#"{"type":"array","presentation":"checkbox-list","items":{"type":"string","enum":["a","b"]},"default":["b"]}"#).unwrap();
+        assert!(list.accepts(&serde_json::json!(["a", "b"])));
+        assert!(!list.accepts(&serde_json::json!(["a", "a"])), "a value is checked once");
+        assert!(!list.accepts(&serde_json::json!(["c"])));
+
+        for (field, error) in [
+            (r#"{"type":"string","presentation":"radio"}"#, "a string setting of the page with `enum`"),
+            (r#"{"type":"boolean","presentation":"segmented"}"#, "with `enum`"),
+            (r#"{"type":"string","presentation":"select"}"#, "with `enum`"),
+            (r#"{"type":"string","enum":["a"],"presentation":"dial"}"#, "unknown presentation \"dial\""),
+            (r#"{"type":"string","enum":["a"],"presentation":3}"#, "`presentation` is one of"),
+            (r#"{"type":"number","presentation":"slider"}"#, "`minimum` below `maximum`"),
+            (r#"{"type":"number","presentation":"slider","minimum":0}"#, "`minimum` below `maximum`"),
+            (
+                r#"{"type":"number","presentation":"slider","minimum":1,"maximum":1,"default":1}"#,
+                "`minimum` below `maximum`",
+            ),
+            (r#"{"type":"string","presentation":"slider","minimum":0,"maximum":1}"#, "`minimum` is for a number"),
+            (r#"{"type":"string","presentation":"color"}"#, "default does not match"),
+            (r##"{"type":"string","presentation":"color","default":"#abc"}"##, "default does not match"),
+            (r##"{"type":"string","presentation":"color","enum":["#000000"]}"##, "without `enum`"),
+            (r##"{"type":"string","presentation":"color","multiline":true,"default":"#000000"}"##, "`multiline`"),
+            (r##"{"type":"integer","presentation":"color"}"##, "a string setting"),
+            (
+                r#"{"type":"array","presentation":"checkbox-list","items":{"type":"string"}}"#,
+                "`items` are strings with `enum`",
+            ),
+            (r#"{"type":"string","enum":["a"],"presentation":"checkbox-list"}"#, "an array"),
+            (r#"{"type":"array","items":{"type":"string","enum":["a"],"presentation":"radio"}}"#, "of the page"),
+            (
+                r#"{"type":"array","items":{"type":"object","properties":{"c":{"type":"number","presentation":"slider","minimum":0,"maximum":1}}}}"#,
+                "of the page",
+            ),
+            (
+                r#"{"type":"array","presentation":"checkbox-list","items":{"type":"string","enum":["a"]},"default":["a","a"]}"#,
+                "default",
+            ),
+        ] {
+            let err = one(field).unwrap_err();
+            assert!(err.contains(error), "{field}\n→ {err}");
+        }
+    }
+
+    #[test]
+    fn number_bounds_limit_values_and_defaults() {
+        let s = one(r#"{"type":"number","minimum":-1.5,"maximum":2.5}"#).unwrap();
+        assert_eq!(s.default, Value::from(0));
+        for (v, ok) in [(-1.5, true), (2.5, true), (0.25, true), (-1.6, false), (2.6, false)] {
+            assert_eq!(s.accepts(&Value::from(v)), ok, "{v}");
+        }
+        assert_eq!(one(r#"{"type":"integer","minimum":5}"#).unwrap().default, Value::from(5));
+        assert_eq!(one(r#"{"type":"number","maximum":-0.5}"#).unwrap().default, Value::from(-0.5));
+        for (field, error) in [
+            (r#"{"type":"integer","minimum":0.5}"#, "an integer for an integer setting"),
+            (r#"{"type":"number","minimum":"1"}"#, "is a number"),
+            (r#"{"type":"number","minimum":2,"maximum":1}"#, "above `maximum`"),
+            (r#"{"type":"number","step":0}"#, "`step` is above 0"),
+            (r#"{"type":"boolean","maximum":1}"#, "for a number or integer"),
+            (r#"{"type":"integer","minimum":0,"maximum":10,"default":11}"#, "default does not match"),
+        ] {
+            let err = one(field).unwrap_err();
+            assert!(err.contains(error), "{field}\n→ {err}");
+        }
+        // A table column takes bounds too.
+        let table = one(r#"{"type":"array","items":{"type":"object","properties":{"t":{"type":"number","minimum":0,"maximum":2}}}}"#).unwrap();
+        assert!(table.accepts(&serde_json::json!([{"t": 1}])));
+        assert!(!table.accepts(&serde_json::json!([{"t": 3}])));
+    }
+
+    #[test]
+    fn enum_options_describe_each_enum_value_once() {
+        let s = one(r#"{"type":"string","enum":["b","a"],"enumOptions":[
+                {"value":"a","label":"Alpha","icon":"icons/a.svg","iconDark":"icons/a_dark.svg"},
+                {"value":"b","label":"Beta","description":"The second letter"}]}"#)
+        .unwrap();
+        // In `enum` order, whatever the order of `enumOptions`.
+        assert_eq!(s.enum_options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Beta", "Alpha"]);
+        assert_eq!(s.enum_options[0].description.as_deref(), Some("The second letter"));
+        assert_eq!(s.enum_options[1].icon_dark.as_deref(), Some(Path::new("icons/a_dark.svg")));
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            json["enumOptions"][1],
+            serde_json::json!({"value":"a","label":"Alpha","icon":"icons/a.svg","iconDark":"icons/a_dark.svg"})
+        );
+        assert_eq!(json["options"], serde_json::json!(["b", "a"]));
+        // The projected schema reads back (the host reads values through it).
+        assert_eq!(serde_json::from_value::<SettingSchema>(json).unwrap(), s);
+
+        let with = |options: &str| one(&format!(r#"{{"type":"string","enum":["a","b"],"enumOptions":{options}}}"#));
+        for (options, error) in [
+            (r#"[{"value":"a","label":"A"}]"#, "no entry for \"b\""),
+            (
+                r#"[{"value":"a","label":"A"},{"value":"b","label":"B"},{"value":"c","label":"C"}]"#,
+                "\"c\": not a value of `enum`",
+            ),
+            (
+                r#"[{"value":"a","label":"A"},{"value":"a","label":"A2"},{"value":"b","label":"B"}]"#,
+                "describes \"a\" twice",
+            ),
+            (r#"[{"value":"a","label":" "},{"value":"b","label":"B"}]"#, "`label` is 1–"),
+            (r#"[{"value":"a"},{"value":"b","label":"B"}]"#, "missing field `label`"),
+            (r#"[{"value":"a","label":"A","tooltip":"x"},{"value":"b","label":"B"}]"#, "unknown field `tooltip`"),
+            (r#"[{"value":"a","label":"A","description":""},{"value":"b","label":"B"}]"#, "`description` is 1–1024"),
+            (r#"[{"value":"a","label":"A","icon":"icons/a.png"},{"value":"b","label":"B"}]"#, ".svg"),
+            (
+                r#"[{"value":"a","label":"A","iconDark":"icons/a.svg"},{"value":"b","label":"B"}]"#,
+                "`iconDark` needs `icon`",
+            ),
+            (r#"{"a":"A"}"#, "`enumOptions` lists"),
+        ] {
+            let err = with(options).unwrap_err();
+            assert!(err.contains(error), "{options}\n→ {err}");
+        }
+        assert!(
+            one(r#"{"type":"string","enumOptions":[{"value":"a","label":"A"}]}"#)
+                .unwrap_err()
+                .contains("values of `enum`")
+        );
+        // List items and table cells take labels; icons stop at list items.
+        let list = one(
+            r#"{"type":"array","items":{"type":"string","enum":["a"],"enumOptions":[{"value":"a","label":"A","icon":"i.svg"}]}}"#,
+        );
+        assert_eq!(list.unwrap().items.unwrap().enum_options[0].label, "A");
+        let column = |icon: &str| {
+            one(&format!(
+                r#"{{"type":"array","items":{{"type":"object","properties":{{"c":{{"type":"string","enum":["a"],"enumOptions":[{{"value":"a","label":"A"{icon}}}]}}}}}}}}"#
+            ))
+        };
+        assert!(column("").is_ok());
+        assert!(column(r#","icon":"i.svg""#).unwrap_err().contains("not table columns"));
+    }
+
+    #[test]
+    fn when_names_another_setting_of_the_page() {
+        let page = |when: &str| {
+            parse_settings_schema(&format!(
+                r#"{{"properties":{{
+                    "mode":{{"type":"string","enum":["a","b"]}},"on":{{"type":"boolean"}},"n":{{"type":"integer"}},
+                    "list":{{"type":"array","items":{{"type":"string"}}}},
+                    "x":{{"type":"string","when":{when}}}}}}}"#
+            ))
+        };
+        for when in [
+            r#"{"key":"mode","equals":"b"}"#,
+            r#"{"key":"mode","in":["a","b"]}"#,
+            r#"{"key":"on","equals":true}"#,
+            r#"{"key":"n","in":[1,2]}"#,
+        ] {
+            let x = page(when).unwrap().pop().unwrap();
+            assert_eq!(serde_json::to_value(x.when).unwrap(), serde_json::from_str::<Value>(when).unwrap());
+        }
+        for (when, error) in [
+            (r#"{"key":"missing","equals":"a"}"#, "names \"missing\", not a setting of this page"),
+            (r#"{"key":"x","equals":"a"}"#, "names the setting itself"),
+            (r#"{"key":"list","equals":[]}"#, "name a boolean, string or number setting"),
+            (r#"{"key":"mode","equals":"c"}"#, "\"c\" is not a value of \"mode\""),
+            (r#"{"key":"on","in":[true,"yes"]}"#, "\"yes\" is not a value of \"on\""),
+            (r#"{"key":"mode","in":[]}"#, "`equals` or `in`"),
+            (r#"{"key":"mode"}"#, "`equals` or `in`"),
+            (r#"{"key":"mode","equals":"a","in":["b"]}"#, "not both"),
+            (r#"{"key":"mode","is":"a"}"#, "unknown field `is`"),
+            (r#""mode == a""#, "`when` is"),
+        ] {
+            let err = page(when).unwrap_err();
+            assert!(err.contains(error), "{when}\n→ {err}");
+        }
+        let cycle = r#"{"properties":{
+            "a":{"type":"boolean","when":{"key":"b","equals":true}},
+            "b":{"type":"boolean","when":{"key":"a","equals":true}}}}"#;
+        assert!(parse_settings_schema(cycle).unwrap_err().contains("cycle"));
+        let chain = r#"{"properties":{
+            "a":{"type":"boolean"},
+            "b":{"type":"boolean","when":{"key":"a","equals":true}},
+            "c":{"type":"boolean","when":{"key":"b","equals":true}}}}"#;
+        assert!(parse_settings_schema(chain).is_ok());
+        let nested = r#"{"type":"array","items":{"type":"string","when":{"key":"a","equals":true}}}"#;
+        assert!(one(nested).unwrap_err().contains("not a list item"));
+    }
+
+    #[test]
+    fn settings_controls_need_api_1_20_and_register_option_icons() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ide-plugin/tests/fixtures/settings-controls");
+        let source = std::fs::read_to_string(root.join("plugin.toml")).unwrap().replace("\r\n", "\n");
+        let check = |source: &str, dir: &Path| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(SETTINGS).into_iter().next().unwrap();
+            settings(&Package::new(manifest, dir.to_path_buf()), decl)
+        };
+        let d = check(&source, &root).unwrap();
+        let keys: Vec<_> = d.assets.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "settingIcon/density/0/light",
+                "settingIcon/density/0/dark",
+                "settingIcon/density/1/light",
+                "settingIcon/packs/0/light"
+            ]
+        );
+        assert!(d.assets.iter().all(|(_, svg)| svg.starts_with("<svg")));
+        assert!(d.files.contains(&PathBuf::from("icons/compact_dark.svg")));
+        assert_eq!(d.json["iconRevision"].as_str().map(str::len), Some(64));
+        let props = &d.json["properties"];
+        assert_eq!(props[1]["when"], serde_json::json!({"key": "density", "equals": "custom"}));
+        assert_eq!(props[4]["presentation"], "checkbox-list");
+        assert_eq!(props[4]["items"]["enumOptions"][2]["description"], "Cargo and rustfmt files");
+        assert_eq!(props[6]["default"], "chevron");
+
+        let older = source.replace("^1.20", "^1.19");
+        let err = check(&older, &root).unwrap_err();
+        assert!(err.contains("`presentation` is new in plugin API 1.20"), "{err}");
+
+        // Below 1.20, a schema's JSON Schema bounds stay ignored, as older IDEs ignored them.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("settings.schema.json"),
+            r#"{"properties":{"n":{"type":"integer","minimum":5,"maximum":1,"default":0}}}"#,
+        )
+        .unwrap();
+        let legacy = check(&older.replace("^1.19", "^1.0"), dir.path()).unwrap();
+        assert_eq!(
+            legacy.json["properties"][0],
+            serde_json::json!({"key":"n","type":"integer","title":"n","default":0,"multiline":false})
+        );
+        assert!(legacy.assets.is_empty() && legacy.json.get("iconRevision").is_none());
+        assert!(check(&source, dir.path()).unwrap_err().contains("above `maximum`"));
+
+        // Option icons are package SVGs, sanitised like every plugin icon.
+        let copy = tempfile::tempdir().unwrap();
+        std::fs::create_dir(copy.path().join("icons")).unwrap();
+        for f in ["plugin.toml", "settings.schema.json"] {
+            std::fs::copy(root.join(f), copy.path().join(f)).unwrap();
+        }
+        for f in ["compact.svg", "compact_dark.svg", "comfortable.svg"] {
+            std::fs::copy(root.join("icons").join(f), copy.path().join("icons").join(f)).unwrap();
+        }
+        assert!(check(&source, copy.path()).unwrap_err().contains("icons/react.svg"));
+        std::fs::write(copy.path().join("icons/react.svg"), "<svg><script>alert(1)</script></svg>").unwrap();
+        let err = check(&source, copy.path()).unwrap_err();
+        assert!(err.contains("setting \"packs\"") && err.contains("not allowed"), "{err}");
+        let schema = std::fs::read_to_string(root.join("settings.schema.json")).unwrap();
+        std::fs::write(copy.path().join("settings.schema.json"), schema.replace("icons/react.svg", "../react.svg"))
+            .unwrap();
+        assert!(check(&source, copy.path()).is_err());
     }
 
     #[test]

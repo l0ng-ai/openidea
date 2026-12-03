@@ -1,0 +1,9 @@
+id = "settings-controls"
+name = "Settings Controls"
+version = "0.1.0"
+description = "Test fixture for the settings controls of API 1.20: radio, segmented, slider, colour and checkbox-list settings, labelled enum options with icons, and settings shown only for some values of another, no code."
+engines.openidea = "^1.20"
+
+[contributes.settings]
+title = "Settings Controls"
+schema = "settings.schema.json"
