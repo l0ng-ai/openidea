@@ -18,6 +18,7 @@ vi.mock("@/platform/ipc", async (orig) => {
 const {
   signatureExtension,
   acceptsParameter,
+  parameterAt,
   argumentSpans,
   argumentStop,
   parameterInfoOrLeave,
@@ -220,6 +221,63 @@ describe("parameter info replies", () => {
     left.resolve(named("f"));
     await vi.waitFor(() => expect(shown(a)).toBe("f(arg)"));
     expect(shown(b)).toBe("g(arg)");
+  });
+});
+
+describe("C# parameter info", () => {
+  // What Roslyn answers: parameters by name, `activeParameter` counting past a `params` array.
+  const log = {
+    label: "void Demo.Log(string format, params object[] args)",
+    documentation: null,
+    parameters: [[21, 27] as [number, number], [45, 49] as [number, number]],
+  };
+  const reply = (activeParameter: number) => ({
+    status: "ok" as const,
+    data: { signatures: [log], activeSignature: 0, activeParameter },
+  });
+
+  it("re-asks on `,`, keeps the params array bold for the arguments after it, and closes on `)`", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Log(",
+        selection: { anchor: 4 },
+        extensions: [
+          closeBrackets(),
+          lspDoc.of({ doc: 1, path: "/a.cs", language: "csharp", uiMode: null, readOnly: false }),
+          signatureExtension(),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    const bold = () => view.dom.querySelector(".cm-lsp-signature b")?.textContent ?? null;
+    lspSignatureHelp.mockResolvedValueOnce(reply(0) as never);
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(bold()).toBe("format"));
+    const comma = async (active: number) => {
+      lspSignatureHelp.mockResolvedValueOnce(reply(active) as never);
+      typeChar(view, ",");
+      await vi.waitFor(() => expect(lspSignatureHelp).toHaveBeenCalledTimes(active + 1));
+      await vi.waitFor(() => expect(bold()).toBe("args"));
+    };
+    await comma(1);
+    await comma(2);
+    lspSignatureHelp.mockResolvedValueOnce({ status: "ok", data: null } as never);
+    typeChar(view, ")");
+    expect(view.state.doc.toString()).toBe("Log(,,)");
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).toBeNull());
+  });
+
+  it("takes any number of arguments in a `params` array, but not in an ordinary last parameter", () => {
+    expect(parameterAt(log, 5)).toBe(1);
+    expect(acceptsParameter(log, 5)).toBe(true);
+    // A parameter named `params` isn't the keyword.
+    const named = {
+      label: "f(a, params: object)",
+      parameters: [[2, 3] as [number, number], [5, 19] as [number, number]],
+    };
+    expect(parameterAt(named, 2)).toBe(2);
+    expect(acceptsParameter(named, 2)).toBe(false);
   });
 });
 

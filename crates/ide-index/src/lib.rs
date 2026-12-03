@@ -53,6 +53,8 @@ pub struct SymbolMatch {
     pub path: ide_core::IpcPath,
     pub rel_path: String,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    pub definition: bool,
     pub score: u32,
     /// Matched char indices within `name`.
     pub indices: MatchIndices,
@@ -229,6 +231,7 @@ impl ProjectIndex {
                     kind: s.kind,
                     container: s.container.map(ToString::to_string),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -595,6 +598,7 @@ pub mod bench_support {
                         kind: if k % 3 == 0 { SymbolKind::Class } else { SymbolKind::Method },
                         container: (k % 3 != 0).then(|| format!("{w}{s}")),
                         range: Range::default(),
+                        definition: true,
                         bases: Vec::new(),
                     })
                     .collect();

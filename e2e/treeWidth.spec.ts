@@ -310,3 +310,33 @@ test("reveals the Project-style horizontal scrollbar for sideways scrolling and 
   await page.getByRole("button", { name: "Resize panel" }).click();
   await expect(bar).toHaveCSS("display", "none");
 });
+
+test("reveals the Project-style horizontal scrollbar at the tree's bottom edge without a sideways wheel", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.goto("/e2e/treeWidth.html?overlay");
+  const tree = page.getByRole("tree", { name: "Width fixture" });
+  const bar = page.locator("[data-horizontal-scrollbar]");
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toBeVisible();
+  await tree.hover();
+  await page.mouse.wheel(0, 10000);
+  await expect(tree.getByRole("treeitem", { name: /^z_long/ })).toBeVisible();
+  await page.clock.fastForward(1200);
+  await expect(bar).toHaveCSS("opacity", "0");
+
+  const box = (await tree.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(bar).toHaveCSS("opacity", "0");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 4);
+  await expect(bar).toHaveCSS("opacity", "1");
+  const thumb = (await bar.locator("div").boundingBox())!;
+  await page.mouse.move(thumb.x + thumb.width / 2, thumb.y + thumb.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(thumb.x + thumb.width / 2 + 40, thumb.y + thumb.height / 2);
+  await page.mouse.up();
+  expect((await metrics(tree)).left).toBeGreaterThan(0);
+  await page.mouse.move(0, 0);
+  await page.clock.fastForward(1200);
+  await expect(bar).toHaveCSS("opacity", "0");
+});

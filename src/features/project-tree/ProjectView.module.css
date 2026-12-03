@@ -193,3 +193,13 @@
   bottom: 0;
   pointer-events: none;
 }
+
+/* OS folders over the blank area: they attach to the workspace, so the whole view is the target. */
+.viewDropTarget::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  z-index: 1;
+}
