@@ -702,6 +702,30 @@ test("running composer replaces Send with Stop and keeps the Agents header focus
   await expect(page.getByRole("menuitem", { name: "Stop", exact: true })).toBeVisible();
 });
 
+test("opens persistent automation scheduling directly from a new agent task", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await installAutomationDesktopHarness(page);
+
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/agents/store.ts";
+    const store = await import(/* @vite-ignore */ storeModule);
+    store.openHome();
+  });
+
+  const composer = page.getByRole("textbox", { name: "Message", exact: true });
+  await composer.fill("Review the weekly changelog");
+  const clock = page.getByRole("button", { name: "New Agent Automation…" });
+  await expect(clock).toBeVisible();
+  await clock.click();
+  const dialog = page.getByRole("dialog", { name: "New Automation" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("Prompt Instructions")).toHaveValue("Review the weekly changelog");
+  await expect(dialog.getByRole("button", { name: "Agent", exact: true })).toContainText("Claude Code");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(composer).toHaveText("Review the weekly changelog");
+});
+
 test("schedules in-session Send Later, /loop recurring prompts, and /automate from SessionComposer", async ({
   workbench: page,
 }) => {
