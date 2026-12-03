@@ -12,13 +12,16 @@ import {
 import type { Decoration as PluginDecoration, DecorationSet, Range } from "@/bindings";
 import { registerEditorContribution, useEditorRegistry, type EditorDocContext } from "@/editor/api";
 import { resizableDecorationHover } from "./decorationHover";
+import { prepareConversationHandoff } from "./gitAiConversationHandoff";
 import { highlightInto, loadMarkdown, markupToHtml, renderMarkup } from "@/editor/lsp/markdown";
 import { foldChipWidth } from "@/editor/core/cm/folding";
 import { commands, isTauri } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { logError } from "@/platform/errorLog";
+import { useRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
 import { addPathIconProvider, bumpFileIconRevision } from "@/ui";
-import { setFileDecorations, type FileDecoration } from "@/workbench/contributions";
+import { notifications, setFileDecorations, type FileDecoration } from "@/workbench/contributions";
 import styles from "./decorations.module.css";
 
 const snapshots = new Map<string, DecorationSet[]>();
@@ -26,6 +29,7 @@ const pluginIcons = new Map<string, Map<string, string>>();
 let removePathIcons: (() => void) | null = null;
 const refresh = StateEffect.define<null>();
 const versions = new Map<string, number>();
+let revision = 0;
 
 function resolvePluginPathIcon(path: string): string | null {
   for (const map of pluginIcons.values()) {
@@ -245,6 +249,9 @@ class AfterText extends WidgetType {
  * glued to that line (see the field's update below).
  */
 interface PlacedHover {
+  doc: Text;
+  version: number;
+  root: string;
   plugin: string;
   path: string;
   range: Range;
@@ -259,6 +266,8 @@ interface PlacedHover {
 /** One placed snapshot item: the mapped range plus everything needed to re-place its drawing. */
 interface Piece {
   plugin: string;
+  /** The document its snapshot was published against; a later edit invalidates the card action. */
+  doc: Text;
   /** The range as the plugin published it, for matching a later snapshot (refreshedMarkdown). */
   range: Range;
   from: number;
@@ -271,6 +280,8 @@ interface Piece {
   markdown: string;
   css: string | null;
   markCss: string | null;
+  version: number;
+  root: string;
 }
 
 /** The end of a line by number, clamped to the document (edits may have removed lines). */
@@ -280,13 +291,14 @@ function lineEnd(doc: Text, line: number): number {
 
 /** A hover card that is open now; refreshed when its plugin pushes new data. */
 interface OpenHover {
+  invalidate: () => void;
   plugin: string;
   path: string;
   range: Range;
   after: string | null;
   close: () => void;
   dom: HTMLElement;
-  uiMode: EditorDocContext["uiMode"];
+  render: (markdown: string) => HTMLElement;
 }
 
 const openHovers = new Set<OpenHover>();
@@ -352,8 +364,9 @@ function renderPluginMarkdown(value: string, language: string | null): HTMLEleme
 function refreshOpenHovers(plugin: string) {
   for (const card of openHovers) {
     if (card.plugin !== plugin) continue;
+    card.invalidate();
     const markdown = refreshedMarkdown(card);
-    if (markdown) card.dom.replaceChildren(renderPluginMarkdown(markdown, card.uiMode));
+    if (markdown) card.dom.replaceChildren(card.render(markdown));
     else card.close();
   }
 }
@@ -401,6 +414,9 @@ export function decorationExtension(ctx: EditorDocContext) {
       const label = lineEnd(doc, piece.line);
       if (piece.markdown) {
         hovers.push({
+          doc: piece.doc,
+          version: piece.version,
+          root: piece.root,
           plugin: piece.plugin,
           path: ctx.path,
           range: piece.range,
@@ -451,6 +467,7 @@ export function decorationExtension(ctx: EditorDocContext) {
             if (from == null || to == null || from > to) continue;
             pieces.push({
               plugin,
+              doc,
               range: item.range,
               from,
               to,
@@ -461,6 +478,8 @@ export function decorationExtension(ctx: EditorDocContext) {
               markdown: item.markdownHover || "",
               css: colorStyle(item, false),
               markCss: colorStyle(item, true),
+              version: versions.get(plugin) ?? 0,
+              root: set.root,
             });
           }
         }
@@ -533,8 +552,20 @@ function markdownHover(
       end: placed.to,
       above: true,
       create: () => {
-        const hover = resizableDecorationHover(view, renderPluginMarkdown(placed.markdown, ctx.uiMode), {
+        const sourceEditor = { path: placed.path, language: ctx.language, selections: [placed.range] };
+        const handoff = prepareConversationHandoff(
+          placed.plugin,
+          sourceEditor,
+          view.state.doc.sliceString(placed.from, Math.min(placed.to, placed.from + 256)),
+          () =>
+            view.state.doc === placed.doc &&
+            versions.get(placed.plugin) === placed.version &&
+            useProject.getState().project?.root === placed.root,
+        );
+        const render = (markdown: string) => renderPluginMarkdown(markdown, ctx.uiMode);
+        const hover = resizableDecorationHover(view, render(placed.markdown), {
           anchor,
+          interacting: handoff?.busy,
           position: fromLabel ? placed.label : placed.from,
           close: () => close(view),
           containsSource: (event) => {
@@ -543,14 +574,18 @@ function markdownHover(
             return at != null && ((placed.from <= at && at <= placed.to) || at === placed.label);
           },
         });
+        if (handoff) hover.dom.prepend(handoff.button);
         const card: OpenHover = {
+          invalidate: () => {
+            handoff?.dispose();
+          },
           plugin: placed.plugin,
           path: placed.path,
           range: placed.range,
           after: placed.after,
           close: () => close(view),
           dom: hover.content,
-          uiMode: ctx.uiMode,
+          render,
         };
         openHovers.add(card);
         let live = true;
@@ -566,6 +601,7 @@ function markdownHover(
           destroy: () => {
             live = false;
             mounted = false;
+            handoff?.dispose();
             hover.destroy?.();
             openHovers.delete(card);
             if (active.get(view)?.tooltip === tooltip) active.delete(view);
@@ -578,38 +614,78 @@ function markdownHover(
   };
 }
 
+/** Native events are invalidations: only the current host's snapshot supplies metadata. */
+export function refreshPluginDecorations() {
+  const at = ++revision;
+  const before = new Map(versions);
+  const project = useProject.getState().project;
+  const root = project?.root;
+  const remote = useRemote.getState().session;
+  const remoteIdentity = JSON.stringify(remote);
+  if (
+    !isTauri() ||
+    !project ||
+    useProject.getState().opening ||
+    (remote && (remote.root !== root || !remote.commands.includes("plugin_decoration_sets")))
+  )
+    return;
+  const current = () =>
+    at === revision &&
+    useProject.getState().project === project &&
+    project.root === root &&
+    !useProject.getState().opening &&
+    useRemote.getState().session === remote &&
+    JSON.stringify(remote) === remoteIdentity;
+  // Session subscribers run before enableRemote installs its invoke route.
+  void Promise.resolve()
+    .then(() => (current() ? commands.pluginDecorationSets() : null))
+    .then((all) => {
+      if (!all || !current()) return;
+      for (const plugin of snapshots.keys())
+        if (!all[plugin] && versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, []);
+      for (const [plugin, sets] of Object.entries(all))
+        if (
+          versions.get(plugin) === before.get(plugin) &&
+          JSON.stringify(snapshots.get(plugin)) !== JSON.stringify(sets)
+        )
+          setPluginDecorations(plugin, sets);
+    })
+    .catch((error: unknown) => {
+      if (!current()) return;
+      for (const plugin of snapshots.keys()) setPluginDecorations(plugin, []);
+      logError("cannot refresh plugin annotations", error);
+      notifications().notify({
+        group: "plugins",
+        key: "plugins.decorations",
+        level: "warning",
+        title: tx("Cannot refresh plugin annotations"),
+        body: error instanceof Error ? error.message : String(error),
+      });
+    });
+}
+
 /** Catch up editors and project trees opened after publication. */
 export function startPluginDecorations(): () => void {
-  let disposed = false;
-  let revision = 0;
-  const load = () => {
-    const at = ++revision;
-    const before = new Map(versions);
-    if (isTauri())
-      void Promise.resolve(commands.pluginDecorationSets())
-        .then((all) => {
-          if (disposed || at !== revision) return;
-          for (const plugin of snapshots.keys())
-            if (!all[plugin] && versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, []);
-          for (const [plugin, sets] of Object.entries(all))
-            if (versions.get(plugin) === before.get(plugin)) setPluginDecorations(plugin, sets);
-        })
-        .catch(() => {});
+  const reset = () => {
+    ++revision;
+    for (const plugin of snapshots.keys()) setPluginDecorations(plugin, []);
+    if (!useProject.getState().opening) refreshPluginDecorations();
   };
   const offProject = useProject.subscribe((s, prev) => {
-    if (s.project?.root === prev.project?.root) return;
-    for (const [plugin, sets] of snapshots) updateTree(plugin, sets);
-    for (const editor of useEditorRegistry.getState().editors) editor.view.dispatch({ effects: refresh.of(null) });
-    load();
+    if (s.project !== prev.project || s.opening !== prev.opening) reset();
+  });
+  const offRemote = useRemote.subscribe((s, prev) => {
+    if (s.session !== prev.session) reset();
   });
   const off = registerEditorContribution({
     id: "plugins.decorations",
     extensions: decorationExtension,
   });
-  load();
+  refreshPluginDecorations();
   return () => {
-    disposed = true;
+    ++revision;
     offProject();
+    offRemote();
     off();
     for (const plugin of snapshots.keys()) setPluginDecorations(plugin, []);
     snapshots.clear();

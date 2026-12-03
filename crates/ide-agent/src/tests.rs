@@ -3453,6 +3453,140 @@ async fn forks_rollbacks_and_steering() {
 const NATIVE_SOURCE: &str = "11111111-1111-4111-8111-111111111111";
 const NATIVE_TARGET: &str = "22222222-2222-4222-8222-222222222222";
 
+fn claude_native_fork() -> NativeFork {
+    NativeFork {
+        agent: "claude".into(),
+        args: vec![
+            "--resume".into(),
+            NATIVE_SOURCE.into(),
+            "--fork-session".into(),
+            "--session-id".into(),
+            NATIVE_TARGET.into(),
+        ],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_fork_starts_the_task_as_the_recorded_session_s_fork() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            native_fork: Some(claude_native_fork()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    let forks = agent.forks.lock().clone();
+    assert_eq!(forks.len(), 1, "one fork start");
+    assert_eq!(forks[0]["sessionId"], NATIVE_SOURCE);
+    assert_eq!(forks[0]["_meta"]["openidea"]["forkSessionId"], NATIVE_TARGET);
+    assert!(
+        !agent.calls.lock().iter().any(|call| call == "session/new" || call == "session/load"),
+        "the task continues the recorded session instead of starting or loading another"
+    );
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().session_id.as_deref(), Some(NATIVE_TARGET));
+    // One-shot: a restart resumes the fork, not another fork of the recorded session.
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(tmp.path().join("store").join(format!("{}.json", task.id))).unwrap())
+            .unwrap();
+    assert!(saved.get("pendingNativeFork").is_none(), "{saved}");
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_fork_uses_the_id_codex_assigns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "codex".into(),
+            isolation: Isolation::Local,
+            native_fork: Some(NativeFork { agent: "codex".into(), args: vec!["fork".into(), NATIVE_SOURCE.into()] }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let forks = agent.forks.lock().clone();
+    assert_eq!(forks.len(), 1);
+    assert_eq!(forks[0]["sessionId"], NATIVE_SOURCE);
+    assert!(forks[0].pointer("/_meta/openidea/forkSessionId").is_none());
+    assert_eq!(mgr.task(&task.id).unwrap().state.lock().session_id.as_deref(), Some("s2"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_fork_rejects_another_agents_or_malformed_invocation_before_starting() {
+    let cases = [
+        ("claude", NativeFork { agent: "codex".into(), args: vec!["fork".into(), NATIVE_SOURCE.into()] }),
+        (
+            "claude",
+            NativeFork {
+                agent: "claude".into(),
+                args: vec!["--resume".into(), NATIVE_SOURCE.into(), "--session-id".into(), NATIVE_TARGET.into()],
+            },
+        ),
+        (
+            "claude",
+            NativeFork {
+                agent: "claude".into(),
+                args: vec![
+                    "--resume".into(),
+                    "a b".into(),
+                    "--fork-session".into(),
+                    "--session-id".into(),
+                    NATIVE_TARGET.into(),
+                ],
+            },
+        ),
+        (
+            "claude",
+            NativeFork {
+                agent: "claude".into(),
+                args: vec![
+                    "--resume".into(),
+                    "not-a-uuid".into(),
+                    "--fork-session".into(),
+                    "--session-id".into(),
+                    NATIVE_TARGET.into(),
+                ],
+            },
+        ),
+        ("codex", NativeFork { agent: "codex".into(), args: vec!["fork".into()] }),
+        (
+            "codex",
+            NativeFork { agent: "codex".into(), args: vec!["fork".into(), NATIVE_SOURCE.into(), NATIVE_TARGET.into()] },
+        ),
+    ];
+    for (index, (provider, fork)) in cases.into_iter().enumerate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent::default());
+        let mgr = manager(tmp.path(), agent.clone());
+        let error = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: provider.into(),
+                isolation: Isolation::Local,
+                native_fork: Some(fork),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ide_core::error::ErrorKind::InvalidInput, "case {index}: {error}");
+        assert!(agent.calls.lock().is_empty(), "case {index}: no process may start");
+        mgr.shutdown();
+    }
+}
+
 /// Plants a recorded claude transcript for `session_id` under the project's escaped folder.
 fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
     let config = root.join("claude-config");
@@ -6399,6 +6533,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::from([("slack".into(), false)]),
+            native_fork: None,
             idle: false,
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
@@ -6459,6 +6594,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::new(),
+            native_fork: None,
             skill_overrides: BTreeMap::new(),
             memory_overrides: Some(AgentMemoryOverrides {
                 auto_memory: Some(AutoMemoryMode::ReadOnly),
@@ -6528,6 +6664,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
                 isolation: Isolation::Local,
                 base: None,
                 mcp_overrides: BTreeMap::new(),
+                native_fork: None,
                 skill_overrides: BTreeMap::new(),
                 memory_overrides: Some(AgentMemoryOverrides {
                     auto_memory: Some(AutoMemoryMode::ReadOnly),
@@ -6581,6 +6718,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::new(),
+            native_fork: None,
             idle: false,
             skill_overrides: BTreeMap::from([
                 ("tdd".into(), AgentSkillMode::Auto),
@@ -6730,6 +6868,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::new(),
+            native_fork: None,
             idle: false,
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,
@@ -6758,6 +6897,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             isolation: Isolation::Local,
             base: None,
             mcp_overrides: BTreeMap::new(),
+            native_fork: None,
             idle: false,
             skill_overrides: BTreeMap::new(),
             memory_overrides: None,

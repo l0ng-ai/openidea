@@ -13483,6 +13483,20 @@ export type NamedScope = {
 };
 
 /**
+ *  A native session to continue, as the recorded agent names it: `git-ai export-session
+ *  --native-fork` returns the agent's own fork invocation.
+ */
+export type NativeFork = {
+	/**  The agent that recorded the session: `claude` or `codex`. */
+	agent: string,
+	/**
+	 *  Its own fork arguments: `--resume <id> --fork-session --session-id <uuid>`, or
+	 *  `fork <id>`.
+	 */
+	args: string[],
+};
+
+/**
  *  Where the Navigation Bar (the file path breadcrumbs) is shown. Mirrors
  *  IDEA's `View | Appearance | Navigation Bar` (Top / Status Bar / Don't show).
  */
@@ -13531,6 +13545,11 @@ export type NewAgentTask_Deserialize = {
 	base: string | null,
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`). */
 	mcpOverrides?: { [key in string]: boolean },
+	/**
+	 *  Continue the recorded agent's native session in the project checkout instead of
+	 *  sending the reference history: the agent's own fork invocation.
+	 */
+	nativeFork?: NativeFork | null,
 	/**  Per-session skill modes (`skill name` -> mode). */
 	skillOverrides?: { [key in string]: AgentSkillMode },
 	/**  Per-session memory overrides (auto-memory mode and per-entry modes). */
@@ -13559,6 +13578,11 @@ export type NewAgentTask_Serialize = {
 	base: string | null,
 	/**  Per-session MCP server enable/disable overrides (`server_name` -> `enabled`). */
 	mcpOverrides: { [key in string]: boolean },
+	/**
+	 *  Continue the recorded agent's native session in the project checkout instead of
+	 *  sending the reference history: the agent's own fork invocation.
+	 */
+	nativeFork: NativeFork | null,
 	/**  Per-session skill modes (`skill name` -> mode). */
 	skillOverrides: { [key in string]: AgentSkillMode },
 	/**  Per-session memory overrides (auto-memory mode and per-entry modes). */

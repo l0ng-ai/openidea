@@ -186,3 +186,59 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
+
+.card:global(.cm-lsp-hover) .handoff {
+  box-sizing: border-box;
+  align-self: flex-end;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--space-2) / 2);
+  min-height: calc(var(--space-4) * 2);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: calc(var(--space-2) / 2) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border-strong));
+  border-radius: var(--radius-toolbar-button);
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.card:global(.cm-lsp-hover) .handoffArrow {
+  opacity: 0.7;
+}
+
+.card:global(.cm-lsp-hover) .handoff:enabled:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-elev));
+}
+
+.card:global(.cm-lsp-hover) .handoff:enabled:active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--fg-on-accent);
+}
+
+.card:global(.cm-lsp-hover) .handoff:disabled {
+  border-color: var(--border-strong);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  opacity: 0.55;
+  cursor: default;
+}
+
+.card:global(.cm-lsp-hover) .handoff:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card:global(.cm-lsp-hover) .handoff {
+    transition: none;
+  }
+}

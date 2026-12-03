@@ -2116,6 +2116,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             idle: false,
             ephemeral: false,
             mcp_overrides: Default::default(),
+            native_fork: None,
             skill_overrides: Default::default(),
             memory_overrides: None,
         })

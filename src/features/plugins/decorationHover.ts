@@ -13,6 +13,7 @@ export function resizableDecorationHover(
   markdown: HTMLElement,
   options: {
     anchor?: () => HTMLElement | null;
+    interacting?: () => boolean;
     position: number;
     close: () => void;
     containsSource: (event: MouseEvent) => boolean;
@@ -185,14 +186,17 @@ export function resizableDecorationHover(
   };
   // The provider is explicitly activated; observe its lifetime without intercepting other providers.
   const moveOver = (event: MouseEvent) => {
-    if (!keepOpen(event)) options.close();
+    if (!options.interacting?.() && !keepOpen(event)) options.close();
   };
   const clickOutside = (event: PointerEvent) => {
-    if (!(event.target instanceof Node) || (!dom.contains(event.target) && !options.anchor?.()?.contains(event.target)))
+    if (
+      !options.interacting?.() &&
+      (!(event.target instanceof Node) || (!dom.contains(event.target) && !options.anchor?.()?.contains(event.target)))
+    )
       options.close();
   };
   const closeOnEscape = (event: KeyboardEvent) => {
-    if (event.key === "Escape") options.close();
+    if (event.key === "Escape" && !options.interacting?.()) options.close();
   };
   win.addEventListener("mousemove", moveOver, true);
   win.addEventListener("pointerdown", clickOutside, true);

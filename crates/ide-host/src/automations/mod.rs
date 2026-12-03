@@ -1988,6 +1988,7 @@ impl AutomationService {
                     isolation,
                     base,
                     mcp_overrides: auto.mcp_overrides.clone(),
+                    native_fork: None,
                     skill_overrides: auto.skill_overrides.clone(),
                     memory_overrides: auto.memory_overrides.clone(),
                     idle: false,

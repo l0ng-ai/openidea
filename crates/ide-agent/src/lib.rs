@@ -715,14 +715,52 @@ fn read_body(path: &Path) -> Result<History, String> {
     Ok(History::new(entries, body.subagents, body.turn, body.turns))
 }
 
-/// A session to start as a fork of the recorded one: its source, and the id the host
-/// chooses for the fork (claude); codex assigns its own.
+/// A session to start as a fork of the recorded one: its source, and the id the recorded
+/// agent's CLI must fork it under (`git-ai` registers its collection boundary on that id).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ForkStart {
     source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     target: Option<String>,
+}
+
+impl ForkStart {
+    /// The recorded agent's own invocation, accepted only for that agent and in its shape:
+    /// `--resume <id> --fork-session --session-id <uuid>` (Claude) or `fork <id>` (Codex).
+    fn parse(fork: &NativeFork, provider: &str) -> IdeResult<Self> {
+        if fork.agent != provider {
+            return Err(IdeError::invalid("the recorded session belongs to another agent"));
+        }
+        if !(1..=8).contains(&fork.args.len()) || !fork.args.iter().all(|arg| fork_token(arg)) {
+            return Err(IdeError::invalid("the recorded session's fork arguments are malformed"));
+        }
+        match fork.args.as_slice() {
+            [resume, source, fork_session, session_id, target]
+                if provider == "claude"
+                    && resume == "--resume"
+                    && fork_session == "--fork-session"
+                    && session_id == "--session-id" =>
+            {
+                if !canonical_uuid(source) || !canonical_uuid(target) {
+                    return Err(IdeError::invalid("the recorded session has no canonical id"));
+                }
+                Ok(Self { source: source.clone(), target: Some(target.clone()) })
+            }
+            [fork, source] if provider == "codex" && fork == "fork" => {
+                if !canonical_uuid(source) {
+                    return Err(IdeError::invalid("the recorded session has no canonical id"));
+                }
+                Ok(Self { source: source.clone(), target: None })
+            }
+            _ => Err(IdeError::invalid("unsupported native fork arguments")),
+        }
+    }
+}
+
+/// One of the CLI's inert tokens: no shell syntax, paths or options beyond `-`.
+fn fork_token(value: &str) -> bool {
+    (1..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// A canonical lowercase UUID, the only session id shape either native agent writes.
@@ -1806,6 +1844,10 @@ impl AgentManager {
             .shared
             .spec(&req.provider)
             .ok_or_else(|| IdeError::invalid(format!("unknown agent {}", req.provider)))?;
+        let native_fork = req.native_fork.as_ref().map(|fork| ForkStart::parse(fork, &req.provider)).transpose()?;
+        if native_fork.is_some() && req.isolation != Isolation::Local {
+            return Err(IdeError::invalid("a recorded session continues in the project checkout, not a worktree"));
+        }
         let prompt = clean(req.prompt).ok_or_else(|| IdeError::invalid("describe the task first"))?;
         let custom_title = explicit_title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let title_renamed = custom_title.is_some();
@@ -1943,7 +1985,7 @@ impl AgentManager {
         });
         let file = TaskFile {
             task: task.clone(),
-            session_id: None,
+            session_id: native_fork.as_ref().and_then(|fork| fork.target.clone()),
             entries: Vec::new(),
             wanted,
             pending_model: None,
@@ -1957,7 +1999,7 @@ impl AgentManager {
             pending_rollback: 0,
             title_renamed,
             ephemeral: req.ephemeral,
-            pending_native_fork: None,
+            pending_native_fork: native_fork,
         };
         let handle = Task::restore(file, self.shared.clone());
         {

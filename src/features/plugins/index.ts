@@ -29,6 +29,7 @@ import { syncPluginExecutors } from "./executors";
 import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
 import { startWorkspaceContains } from "./workspaceContains";
 import { startPluginDecorations } from "./decorations";
+import { importGeneratedConversationAction } from "./gitAiConversationHandoff";
 import { startPluginSyntaxDecorations } from "./syntaxDecorations";
 import { startPluginConsoleRules } from "./consoleRules";
 import { startOneDarkNotice } from "./oneDarkNotice";
@@ -53,6 +54,7 @@ export function activate(): () => void {
     provideConsentDialog(),
     providePluginThemePreviews(),
     registerActions([
+      importGeneratedConversationAction,
       {
         id: "plugins.settings",
         title: "Plugins…",

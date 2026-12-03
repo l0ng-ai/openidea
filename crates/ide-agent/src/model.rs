@@ -851,6 +851,18 @@ pub struct AgentProbe {
     pub error: Option<String>,
 }
 
+/// A native session to continue, as the recorded agent names it: `git-ai export-session
+/// --native-fork` returns the agent's own fork invocation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeFork {
+    /// The agent that recorded the session: `claude` or `codex`.
+    pub agent: String,
+    /// Its own fork arguments: `--resume <id> --fork-session --session-id <uuid>`, or
+    /// `fork <id>`.
+    pub args: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAgentTask {
@@ -867,6 +879,10 @@ pub struct NewAgentTask {
     /// Per-session MCP server enable/disable overrides (`server_name` -> `enabled`).
     #[serde(default)]
     pub mcp_overrides: BTreeMap<String, bool>,
+    /// Continue the recorded agent's native session in the project checkout instead of
+    /// sending the reference history: the agent's own fork invocation.
+    #[serde(default)]
+    pub native_fork: Option<NativeFork>,
     /// Per-session skill modes (`skill name` -> mode).
     #[serde(default)]
     pub skill_overrides: BTreeMap<String, AgentSkillMode>,
