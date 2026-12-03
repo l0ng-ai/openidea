@@ -858,6 +858,30 @@ it("listens for Xdebug before starting a PHP run in a container, then follows th
   expect(ipc.debugStop).toHaveBeenCalledWith(43);
 });
 
+it("starts the PHP run after installing php-debug from the missing-adapter notification", async () => {
+  useProject.setState({ project: { root: "/p" } as never });
+  ipc.debugStart.mockClear();
+  const notify = vi.fn();
+  provideNotificationService({ notify });
+  const install = vi.fn(async () => {});
+  const unregister = registerActions([{ id: "tools.install", title: "Install", run: () => install() }]);
+  ipc.debugStart.mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "unavailable", message: "debug adapter `php-debug` not found", data: null },
+  } as never);
+  ipc.debugStart.mockResolvedValueOnce({ status: "ok", data: 44 } as never);
+  const startProcess = vi.fn(async () => 32);
+  await executeAction("debug.attach", { name: "app", adapter: "php-debug", port: 41778, mounts: [], startProcess });
+  expect(startProcess, "nothing listens yet").not.toHaveBeenCalled();
+  const n = notify.mock.calls.find((c) => c[0].key === "debug.start")![0];
+  n.actions[0].run();
+  await vi.waitFor(() => expect(startProcess).toHaveBeenCalledOnce());
+  expect(install).toHaveBeenCalledOnce();
+  expect(ipc.debugStart).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(useDebug.getState().sessions[44]?.process).toBe(32));
+  unregister();
+});
+
 it("passes an attachable's extra arguments, such as Xcode's source map, to the adapter", async () => {
   useProject.setState({ project: { root: "/private/tmp/app" } as never });
   ipc.debugStart.mockClear();

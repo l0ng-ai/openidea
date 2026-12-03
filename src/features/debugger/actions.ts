@@ -765,14 +765,19 @@ export function registerDebugActions(): () => void {
             if (!root) return;
             if (isXdebugListen(arg)) {
               // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
-              const listening = await startSession(xdebugListenConfig(arg, root), {
-                runConfig: arg.runConfig,
-                rerunnable: false,
-              });
-              if (listening == null) return;
-              const started = await arg.startProcess().catch(() => null);
-              if (started == null) await stopSession(listening, { stopProcess: false });
-              else linkProcess(listening, started);
+              const listen = async (): Promise<void> => {
+                const listening = await startSession(xdebugListenConfig(arg, root), {
+                  runConfig: arg.runConfig,
+                  rerunnable: false,
+                  // Installing php-debug first: then listen and start the program, not listen alone.
+                  retry: () => void listen(),
+                });
+                if (listening == null) return;
+                const started = await arg.startProcess().catch(() => null);
+                if (started == null) await stopSession(listening, { stopProcess: false });
+                else linkProcess(listening, started);
+              };
+              await listen();
               return;
             }
             let launch: LaunchConfig;
