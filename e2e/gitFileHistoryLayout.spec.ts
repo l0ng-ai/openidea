@@ -1,6 +1,6 @@
 import { expect, stubDesktop, test } from "./fixtures";
 
-test("file history puts commit details to the right of the revisions and keeps directory history in the log layout", async ({
+test("file history puts commit details below the revisions, the file's diff to the right, and keeps directory history in the log layout", async ({
   workbench: page,
 }) => {
   await page.setViewportSize({ width: 1100, height: 760 });
@@ -54,11 +54,16 @@ test("file history puts commit details to the right of the revisions and keeps d
   const historyTab = git.getByRole("tab", { name: /History: build.gradle.kts/ });
   const revisions = page.getByRole("listbox", { name: "Commits" });
   const separator = page.getByRole("separator", { name: "Details", exact: true });
-  const details = page.locator('[data-panel][id="details"]');
+  const details = page.getByRole("region", { name: "Commit message" });
   await expect(historyTab).toHaveAttribute("aria-selected", "true");
   const newest = revisions.getByRole("option", { name: /Update the reviewed totals/ });
   await expect(newest).toBeVisible();
-  await expect(separator).toHaveAttribute("aria-orientation", "vertical");
+  await expect(separator).toHaveAttribute("aria-orientation", "horizontal");
+  // IDEA's file history: the file's diff to the right of the revisions and their details.
+  const diffSeparator = page.getByRole("separator", { name: "Diff", exact: true });
+  await expect(diffSeparator).toHaveAttribute("aria-orientation", "vertical");
+  const diffEdge = (await diffSeparator.boundingBox())!.x;
+  expect((await revisions.boundingBox())!.x + (await revisions.boundingBox())!.width).toBeLessThanOrEqual(diffEdge + 1);
   await expect(page.getByRole("toolbar", { name: "Branches", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Show Branches", exact: true })).toHaveCount(0);
 
@@ -70,17 +75,15 @@ test("file history puts commit details to the right of the revisions and keeps d
   await expect(details).toContainText("Add the weekly total");
   await expect(details).toContainText("Revision notes for the release review.");
   const listBox = (await revisions.boundingBox())!;
-  expect((await details.boundingBox())!.x).toBeGreaterThanOrEqual(listBox.x + listBox.width - 1);
-  const changedFiles = page.getByRole("tree", { name: "Changed files" });
-  await expect(changedFiles.getByRole("treeitem", { name: "build.gradle.kts" })).toBeVisible();
-  // Like the repository log: the changed files above the commit message.
-  const message = details.getByText("Revision notes for the release review.");
-  expect((await changedFiles.boundingBox())!.y).toBeLessThan((await message.boundingBox())!.y);
+  expect((await details.boundingBox())!.y).toBeGreaterThanOrEqual(listBox.y + listBox.height - 1);
+  await expect(
+    page.getByRole("tree", { name: "Changed files" }).getByRole("treeitem", { name: "build.gradle.kts" }),
+  ).toBeVisible();
 
-  await separator.press("ArrowLeft");
-  await expect.poll(async () => (await revisions.boundingBox())!.width).toBeLessThan(listBox.width);
+  await separator.press("ArrowUp");
+  await expect.poll(async () => (await revisions.boundingBox())!.height).toBeLessThan(listBox.height);
   await expect(earlier).toHaveAttribute("aria-selected", "true");
-  const resized = (await revisions.boundingBox())!.width;
+  const resized = (await revisions.boundingBox())!.height;
   await page.evaluate(async () => {
     const actionsModule = "/src/platform/actions.ts";
     const { executeAction } = await import(/* @vite-ignore */ actionsModule);
@@ -89,10 +92,11 @@ test("file history puts commit details to the right of the revisions and keeps d
   await expect(git.getByRole("tab", { name: /History: src/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("toolbar", { name: "Branches", exact: true })).toBeVisible();
   await expect(separator).toHaveCount(0);
+  await expect(diffSeparator).toHaveCount(0);
 
   await historyTab.click();
   await expect(earlier).toHaveAttribute("aria-selected", "true");
-  await expect.poll(async () => (await revisions.boundingBox())!.width).toBeCloseTo(resized, 0);
+  await expect.poll(async () => (await revisions.boundingBox())!.height).toBeCloseTo(resized, 0);
   await expect(details).toContainText("Add the weekly total");
 
   await page.evaluate(async () => {

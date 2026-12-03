@@ -3,17 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   kind: "file" as "file" | "dir",
-  commit: {
-    id: "tip",
-    shortId: "tip",
+  files: [{ path: "main.go", kind: "modified", oldPath: null }] as Array<{
+    path: string;
+    kind: string;
+    oldPath: string | null;
+  }>,
+  commit: (id: string) => ({
+    id,
+    shortId: id,
     parents: [] as string[],
     refs: [] as string[],
     author: "Author",
     email: "a@example.com",
-    summary: "tip",
-    message: "tip",
+    summary: id,
+    message: id,
     timeMs: 0,
-  },
+  }),
 }));
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
@@ -23,37 +28,45 @@ vi.mock("@/platform/ipc", async (original) => {
     commands: {
       ...real.commands,
       fsEntryKind: () => ok(api.kind),
-      vcsLog: () => ok([api.commit]),
+      vcsLog: () => ok([api.commit("tip"), api.commit("base")]),
       vcsLogRefs: () => ok({}),
       vcsBranches: () => ok([]),
       vcsTags: () => ok([]),
       vcsBranchInfo: () => ok({ upstream: null }),
       vcsConfigGet: () => ok(null),
-      vcsCommitFiles: () => ok([{ path: "main.go", kind: "modified", oldPath: null }]),
+      vcsCommitFiles: () => ok(api.files),
       vcsLogDetails: () => ok({ message: "tip", containingBranches: ["main"] }),
       vcsDiffNumstat: () => ok([]),
     },
   };
 });
+// The diff itself is the DiffEditor's business: show which file it was given.
+vi.mock("../DiffEditor", () => ({
+  DiffEditor: ({ input }: { input: { path: string } }) => <div data-testid="file-diff">{input.path}</div>,
+}));
 
 import { LogView } from "../GitLog";
 import { LogScope } from "../LogScope";
-import { DEFAULT_LOG_OPTIONS, type LogOptions, useLogOptions } from "../logOptions";
+import { historyFileChanges } from "../logChanges";
+import { DEFAULT_LOG_OPTIONS, type DiffLocation, parseLogOptions, useLogOptions } from "../logOptions";
 import { emptyFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
 
 const TAB = "history:/repo/main.go";
 
-async function openHistory(target: string) {
+async function openHistory(target: string, selection = ["/repo\0tip"]) {
   useGitLog.setState({
     shownLog: TAB,
     tab: TAB,
     logTabs: [{ id: TAB, kind: "history", target, repo: "/repo" }],
-    commits: [{ ...api.commit, repo: "/repo" }],
+    commits: [
+      { ...api.commit("tip"), repo: "/repo" },
+      { ...api.commit("base"), repo: "/repo" },
+    ],
     done: true,
     filters: { ...emptyFilters(), path: target },
-    selection: ["/repo\0tip"],
-    selected: "/repo\0tip",
+    selection,
+    selected: selection[0] ?? null,
     loading: false,
     generation: useGitLog.getState().generation + 1,
   });
@@ -63,19 +76,27 @@ async function openHistory(target: string) {
     </LogScope>,
   );
   const list = await screen.findByRole("listbox", { name: "Commits" });
-  await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(1));
+  await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(2));
 }
 
-/** The group a panel sits in and that group's orientation (`aria-orientation` of its separators). */
-function splitAround(panelId: string) {
-  const panel = document.querySelector(`[data-panel][id="${panelId}"]`);
-  const group = panel?.parentElement;
-  const handle = [...(group?.children ?? [])].find((el) => el.getAttribute("role") === "separator");
-  return { group, panel, orientation: handle?.getAttribute("aria-orientation") };
+const panel = (id: string) => document.querySelector<HTMLElement>(`[data-panel][id="${id}"]`);
+
+/** The panels of the group `id` sits in, and its orientation (`aria-orientation` of its separator). */
+function splitAround(id: string) {
+  const group = panel(id)?.parentElement;
+  const children = [...(group?.children ?? [])];
+  return {
+    panels: children.filter((el) => el.hasAttribute("data-panel")).map((el) => el.id),
+    orientation: children.find((el) => el.getAttribute("role") === "separator")?.getAttribute("aria-orientation"),
+  };
 }
+
+const withPreview = (historyDiffLocation: DiffLocation, diffPreview = true) =>
+  useLogOptions.setState({ historyDiffLocation, diffPreview });
 
 beforeEach(() => {
   api.kind = "file";
+  api.files = [{ path: "main.go", kind: "modified", oldPath: null }];
   localStorage.clear();
   useVcs.setState({
     root: "/repo",
@@ -94,63 +115,101 @@ afterEach(() => {
 });
 
 describe("file history layout", () => {
-  it("puts the commit details to the right of the revisions, like the repository log", async () => {
+  it("keeps the commit details below the revisions", async () => {
     await openHistory("/repo/main.go");
-    await waitFor(() => expect(splitAround("revisions").panel).toBeTruthy());
-    const outer = splitAround("revisions");
-    // A vertical separator divides side-by-side panels.
-    expect(outer.orientation).toBe("vertical");
-    const children = [...outer.group!.children].filter((el) => el.hasAttribute("data-panel"));
-    expect(children.map((el) => el.id)).toEqual(["revisions", "details"]);
+    await waitFor(() => expect(panel("details")).toBeTruthy());
+    // A horizontal separator divides stacked panels.
+    expect(splitAround("revisions")).toEqual({ panels: ["revisions", "details"], orientation: "horizontal" });
   });
 
-  it("stacks the changed files above the commit message inside the details", async () => {
+  it("shows the selected revision's diff of the file to the right", async () => {
+    withPreview("right");
     await openHistory("/repo/main.go");
-    await waitFor(() => expect(splitAround("files").panel).toBeTruthy());
-    const inner = splitAround("files");
-    expect(inner.orientation).toBe("horizontal");
-    const panels = [...inner.group!.children].filter((el) => el.hasAttribute("data-panel")).map((el) => el.id);
-    expect(panels).toEqual(["files", "message"]);
+    expect(splitAround("history")).toEqual({ panels: ["history", "diff"], orientation: "vertical" });
+    expect(await within(panel("diff")!).findByTestId("file-diff")).toHaveTextContent("main.go");
+    // The revisions and their details stay together on the left.
+    expect(panel("history")!.contains(panel("details"))).toBe(true);
+    // No second preview inside the details.
+    expect(panel("preview")).toBeNull();
+  });
+
+  it("puts the diff below the history with the Bottom location", async () => {
+    withPreview("bottom");
+    await openHistory("/repo/main.go");
+    expect(splitAround("history")).toEqual({ panels: ["history", "diff"], orientation: "horizontal" });
+    expect(await within(panel("diff")!).findByTestId("file-diff")).toHaveTextContent("main.go");
+  });
+
+  it("shows the diff to the right by default, whatever the repository log's preview location", async () => {
+    useLogOptions.setState({ diffLocation: "editor" });
+    await openHistory("/repo/main.go");
+    expect(splitAround("history")).toEqual({ panels: ["history", "diff"], orientation: "vertical" });
+    expect(await within(panel("diff")!).findByTestId("file-diff")).toHaveTextContent("main.go");
+  });
+
+  it.each<[string, DiffLocation, boolean]>([
+    ["the Editor location", "editor", true],
+    ["the diff preview off", "right", false],
+  ])("leaves the diff out of the history with %s", async (_, location, on) => {
+    withPreview(location, on);
+    await openHistory("/repo/main.go");
+    expect(panel("diff")).toBeNull();
+    expect(splitAround("revisions").panels).toEqual(["revisions", "details"]);
+  });
+
+  it("says the revision did not change the file", async () => {
+    withPreview("right");
+    api.files = [{ path: "README.md", kind: "modified", oldPath: null }];
+    await openHistory("/repo/main.go");
+    expect(await within(panel("diff")!).findByText("No changes")).toBeTruthy();
+  });
+
+  it("asks for a single revision when several are selected", async () => {
+    withPreview("right");
+    await openHistory("/repo/main.go", ["/repo\0tip", "/repo\0base"]);
+    expect(within(panel("diff")!).getByText("Select a commit to view changes")).toBeTruthy();
+  });
+
+  it("restores the sizes saved for the diff split", async () => {
+    withPreview("right");
+    localStorage.setItem("openidea.vcs.fileHistoryDiffSplit.right", JSON.stringify({ history: 45, diff: 55 }));
+    await openHistory("/repo/main.go");
+    await waitFor(() => expect(panel("diff")!.style.flexGrow).toBe("55"));
   });
 
   it("keeps directory history on the repository log layout", async () => {
+    withPreview("right");
     api.kind = "dir";
     await openHistory("/repo/src");
-    await waitFor(() => expect(splitAround("commits").panel).toBeTruthy());
-    expect(document.querySelector('[data-panel][id="revisions"]')).toBeNull();
-    expect(splitAround("commits").orientation).toBe("vertical");
+    await waitFor(() => expect(panel("commits")).toBeTruthy());
+    expect(panel("revisions")).toBeNull();
+    expect(panel("diff")).toBeNull();
   });
+});
 
-  it("leaves only the revisions when details are hidden", async () => {
-    useLogOptions.setState({ showDetails: false });
-    await openHistory("/repo/main.go");
-    await waitFor(() => expect(splitAround("revisions").panel).toBeTruthy());
-    expect(document.querySelector('[data-panel][id="details"]')).toBeNull();
+describe("historyFileChanges", () => {
+  const changes = [
+    { path: "src/new.go", oldPath: "src/old.go" },
+    { path: "README.md", oldPath: null },
+  ];
+  it("finds the file by its current name or the name it had at that revision", () => {
+    const commit = { ...api.commit("tip"), repo: "/repo" };
+    expect(historyFileChanges(commit, "/repo/src/new.go", changes)).toEqual([changes[0]]);
+    expect(historyFileChanges({ ...commit, historyPath: "src/old.go" }, "/repo/src/renamed.go", changes)).toEqual([
+      changes[0],
+    ]);
+    expect(historyFileChanges(commit, "/repo/main.go", changes)).toEqual([]);
   });
+});
 
-  it("restores the sizes the user saved for the file history split", async () => {
-    localStorage.setItem("openidea.vcs.fileHistorySplit.details", JSON.stringify({ revisions: 40, details: 60 }));
-    await openHistory("/repo/main.go");
-    await waitFor(() => expect(splitAround("details").panel).toBeTruthy());
-    const details = document.querySelector('[data-panel][id="details"]') as HTMLElement;
-    await waitFor(() => expect(details.style.flexGrow).toBe("60"));
-  });
-
-  it.each<[LogOptions["diffLocation"], string | null]>([
-    ["bottom", "horizontal"],
-    ["right", "vertical"],
-    ["editor", null],
-  ])("keeps the diff preview %s inside the details", async (location, orientation) => {
-    useLogOptions.setState({ diffLocation: location, diffPreview: true });
-    await openHistory("/repo/main.go");
-    await waitFor(() => expect(splitAround("files").panel).toBeTruthy());
-    const preview = document.querySelector('[data-panel][id="preview"]');
-    if (orientation === null) expect(preview).toBeNull();
-    else {
-      expect(preview).toBeTruthy();
-      expect(splitAround("preview").orientation).toBe(orientation);
-      // The preview stays inside the details pane on the right.
-      expect(document.querySelector('[data-panel][id="details"]')!.contains(preview)).toBe(true);
-    }
+describe("file history diff location option", () => {
+  it("defaults to Right and keeps a saved location apart from the repository log's", () => {
+    expect(parseLogOptions({}).historyDiffLocation).toBe("right");
+    expect(parseLogOptions({ diffLocation: "bottom" }).historyDiffLocation).toBe("right");
+    expect(parseLogOptions({ historyDiffLocation: "editor" })).toMatchObject({
+      historyDiffLocation: "editor",
+      diffLocation: "editor",
+    });
+    expect(parseLogOptions({ historyDiffLocation: "left" }).historyDiffLocation).toBe("right");
   });
 });
