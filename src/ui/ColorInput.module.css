@@ -1,0 +1,38 @@
+.color {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* A field-high swatch framed like the inputs beside it. */
+.swatch {
+  flex: none;
+  display: inline-flex;
+  width: var(--h-field);
+  height: var(--h-field);
+  padding: 3px;
+  border-radius: var(--radius-control);
+  background: var(--bg-input);
+  box-shadow: inset 0 0 0 1px var(--border-button);
+}
+.swatch:disabled {
+  opacity: 0.5;
+}
+.swatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.fill {
+  flex: 1;
+  border-radius: var(--radius-small);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.hex {
+  width: 10ch;
+}
+
+@media (forced-colors: active) {
+  .swatch {
+    border: 1px solid ButtonText;
+  }
+}
