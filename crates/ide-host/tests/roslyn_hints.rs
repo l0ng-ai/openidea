@@ -1,6 +1,6 @@
 //! C# inlay hints and parameter info (#7678) with the bundled settings, against the real `dotnet`,
-//! csharp-ls and the Roslyn language server, installed as Settings does. Skipped without a .NET
-//! SDK; with `CI` set that is a failure.
+//! csharp-ls and the Roslyn language server, installed as Settings does (network). Ignored by
+//! default: `cargo test -p ide-host --test roslyn_hints -- --ignored`; skipped without a .NET SDK.
 
 mod common;
 
@@ -140,10 +140,7 @@ public class Calls
 "#;
 
 fn has_dotnet() -> bool {
-    let found = Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success());
-    let ci = std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false");
-    assert!(found || !ci, "the .NET SDK is required in CI");
-    found
+    Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 /// Installs a server as Settings does and puts it on `PATH` as the app does at startup. This
@@ -242,6 +239,7 @@ async fn parameter_info(host: &Host, doc: DocId, marked: &str) -> Option<(usize,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "installs csharp-ls and roslyn-language-server and needs the .NET SDK"]
 async fn csharp_inlay_hints_and_parameter_info() {
     if !has_dotnet() {
         return;
