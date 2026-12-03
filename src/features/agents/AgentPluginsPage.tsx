@@ -25,6 +25,7 @@ import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Icon, IconButton, Input, SearchField, Select, Tabs, Toggle, T } from "@/ui";
 import { editorService } from "@/workbench/contributions";
+import { AgentRemoteIcon } from "./AgentRemoteIcon";
 import { MCP_PAGE, MEMORY_PAGE, SKILLS_PAGE, providerIcon } from "./model";
 import {
   EMPTY_PLUGIN_CATALOG,
@@ -945,6 +946,10 @@ function InstallPluginDialog({
   const [browsing, setBrowsing] = useState(() => Boolean(initialSource.trim() && backend.browseMarketplace));
   const [browseResult, setBrowseResult] = useState<AgentMarketplaceBrowseResult | null>(null);
   const [preview, setPreview] = useState<AgentPluginPreview | null>(null);
+  const [previewFallbackIcon, setPreviewFallbackIcon] = useState<{
+    iconUrl?: string | null;
+    iconDarkUrl?: string | null;
+  } | null>(null);
   const [scope, setScope] = useState<McpScope>(hasTrustedProject ? "workspace" : "user");
   const [harness, setHarness] = useState("claude");
   const [approveCaps, setApproveCaps] = useState(false);
@@ -999,6 +1004,7 @@ function InstallPluginDialog({
     try {
       const p = await backend.preview(candidate.sourceSpec, candidate.subpath || null, candidate.marketplace ?? null);
       setPreview(p);
+      setPreviewFallbackIcon({ iconUrl: candidate.iconUrl, iconDarkUrl: candidate.iconDarkUrl });
       setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
       setApproveCaps(!p.capabilities.requiresConsent);
       setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
@@ -1036,6 +1042,7 @@ function InstallPluginDialog({
       try {
         const p = await backend.preview(clean, null, null);
         setPreview(p);
+        setPreviewFallbackIcon(null);
         setHarness(PLUGIN_HARNESSES.find((h) => supportsPluginHarness(p, h.id))?.id ?? "claude");
         setApproveCaps(!p.capabilities.requiresConsent);
         setConfirmWarnings((p.scanWarnings?.length ?? 0) === 0);
@@ -1153,6 +1160,7 @@ function InstallPluginDialog({
               <div className={styles.candidateList}>
                 {browseResult.candidates.map((c) => (
                   <div key={`${c.name}:${c.subpath}`} className={styles.candidateRow}>
+                    <AgentRemoteIcon iconUrl={c.iconUrl} iconDarkUrl={c.iconDarkUrl} className={styles.candidateIcon} />
                     <div className={styles.candidateMain}>
                       <span className={styles.entryTitle}>
                         {c.displayName} {c.version ? `v${c.version}` : ""}
@@ -1170,6 +1178,11 @@ function InstallPluginDialog({
         ) : (
           <>
             <div className={styles.fieldRow}>
+              <AgentRemoteIcon
+                iconUrl={preview.iconUrl ?? previewFallbackIcon?.iconUrl}
+                iconDarkUrl={preview.iconUrl ? preview.iconDarkUrl : previewFallbackIcon?.iconDarkUrl}
+                className={styles.candidateIcon}
+              />
               <div className={styles.candidateMain}>
                 <span className={styles.entryTitle}>
                   {preview.displayName} {preview.version ? `v${preview.version}` : ""}

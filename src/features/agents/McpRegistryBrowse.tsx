@@ -17,6 +17,7 @@ import { nextRequestId } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import { Button, Dialog, Icon, IconButton, Input, Select, Spinner, T } from "@/ui";
+import { AgentRemoteIcon } from "./AgentRemoteIcon";
 import {
   MCP_REGISTRY_PRESETS,
   canOneClickInstall,
@@ -390,7 +391,7 @@ export function McpRegistryBrowse({
                     onClick={() => setExpanded((prev) => ({ ...prev, [entry.name]: !prev[entry.name] }))}
                   >
                     <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-                    <McpRegistryIcon iconUrl={entry.iconUrl} iconDarkUrl={entry.iconDarkUrl} />
+                    <AgentRemoteIcon iconUrl={entry.iconUrl} iconDarkUrl={entry.iconDarkUrl} />
                     <div className={page.cardMain}>
                       <div className={page.cardTitleRow}>
                         <span className={styles.serverName}>{entry.displayName}</span>
@@ -603,72 +604,6 @@ export function McpRegistryBrowse({
         />
       )}
     </div>
-  );
-}
-
-function McpRegistryIcon({ iconUrl, iconDarkUrl }: { iconUrl?: string | null; iconDarkUrl?: string | null }) {
-  const [failedLightUrl, setFailedLightUrl] = useState<string | null>(null);
-  const [failedDarkUrl, setFailedDarkUrl] = useState<string | null>(null);
-
-  const light = iconUrl && failedLightUrl !== iconUrl ? iconUrl : null;
-  const dark = iconDarkUrl && failedDarkUrl !== iconDarkUrl ? iconDarkUrl : null;
-  const effLight = light ?? dark;
-  const effDark = dark ?? light;
-
-  if (!effLight) {
-    return (
-      <span className={styles.registryIconBox} aria-hidden="true">
-        <Icon name="plugin" size={16} className={styles.registryIconFallback} />
-      </span>
-    );
-  }
-
-  if (effDark && effDark !== effLight) {
-    return (
-      <span className={styles.registryIconBox} aria-hidden="true">
-        <img
-          src={effLight}
-          alt=""
-          width={28}
-          height={28}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={clsx(styles.registryIconImg, styles.registryIconLight)}
-          onError={() => setFailedLightUrl(effLight)}
-        />
-        <img
-          src={effDark}
-          alt=""
-          width={28}
-          height={28}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={clsx(styles.registryIconImg, styles.registryIconDark)}
-          onError={() => setFailedDarkUrl(effDark)}
-        />
-      </span>
-    );
-  }
-
-  return (
-    <span className={styles.registryIconBox} aria-hidden="true">
-      <img
-        src={effLight}
-        alt=""
-        width={28}
-        height={28}
-        loading="lazy"
-        decoding="async"
-        referrerPolicy="no-referrer"
-        className={styles.registryIconImg}
-        onError={() => {
-          if (effLight === iconUrl) setFailedLightUrl(effLight);
-          else setFailedDarkUrl(effLight);
-        }}
-      />
-    </span>
   );
 }
 
