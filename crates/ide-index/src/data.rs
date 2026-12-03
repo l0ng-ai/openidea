@@ -106,6 +106,9 @@ pub(crate) struct StoredSymbol {
     pub kind: SymbolKind,
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (not a C/C++ prototype).
+    #[serde(default)]
+    pub definition: bool,
     /// Base names of a class definition; empty for every other symbol.
     #[serde(default)]
     pub bases: Vec<String>,
@@ -117,6 +120,7 @@ pub(crate) struct SymRef<'a> {
     pub kind: SymbolKind,
     pub container: Option<&'a str>,
     pub range: Range,
+    pub definition: bool,
     /// Base names joined with `'\0'`; empty when the symbol has none.
     pub bases: &'a str,
 }
@@ -407,6 +411,7 @@ pub(crate) struct SymTable {
     container: Vec<Span>,
     kind: Vec<SymbolKind>,
     range: Vec<Range>,
+    definition: Vec<bool>,
     /// Base names joined with `'\0'`, one interned span per symbol (`NONE` for none).
     bases: Vec<Span>,
     text: String,
@@ -459,6 +464,11 @@ impl SymTable {
         self.range[i as usize]
     }
 
+    #[inline]
+    pub(crate) fn definition(&self, i: u32) -> bool {
+        self.definition[i as usize]
+    }
+
     fn intern(&mut self, s: &str) -> Span {
         let span = Span::of(&self.text, s);
         self.text.push_str(s);
@@ -483,6 +493,7 @@ impl SymTable {
             self.container.push(container);
             self.kind.push(s.kind);
             self.range.push(s.range);
+            self.definition.push(s.definition);
             self.bases.push(bases);
         }
         (start, agg_mask)
@@ -497,6 +508,7 @@ impl SymTable {
                     && self.container(i) == s.container.as_deref()
                     && self.kind(i) == s.kind
                     && self.range(i) == s.range
+                    && self.definition(i) == s.definition
                     && self.base_list(i) == s.bases.iter().map(String::as_str).collect::<Vec<_>>()
             })
     }
@@ -514,6 +526,7 @@ impl SymTable {
         let mut container = Vec::with_capacity(head.capacity());
         let mut kind = Vec::with_capacity(head.capacity());
         let mut range = Vec::with_capacity(head.capacity());
+        let mut definition = Vec::with_capacity(head.capacity());
         let mut bases = Vec::with_capacity(head.capacity());
         let mut live = 0u32;
         for (slot, row) in rows.iter_mut().enumerate() {
@@ -541,6 +554,7 @@ impl SymTable {
                 }
                 kind.push(self.kind[i as usize]);
                 range.push(self.range[i as usize]);
+                definition.push(self.definition[i as usize]);
                 let bases_span = self.bases[i as usize];
                 if bases_span.start == u32::MAX {
                     bases.push(Span::NONE);
@@ -556,6 +570,7 @@ impl SymTable {
         self.container = container;
         self.kind = kind;
         self.range = range;
+        self.definition = definition;
         self.bases = bases;
         self.text = text;
         self.dead_rows = 0;
@@ -566,6 +581,7 @@ impl SymTable {
         self.container.shrink_to_fit();
         self.kind.shrink_to_fit();
         self.range.shrink_to_fit();
+        self.definition.shrink_to_fit();
         self.bases.shrink_to_fit();
         self.text.shrink_to_fit();
     }
@@ -613,6 +629,7 @@ impl IndexData {
         self.syms.container.reserve(symbols);
         self.syms.kind.reserve(symbols);
         self.syms.range.reserve(symbols);
+        self.syms.definition.reserve(symbols);
         self.syms.bases.reserve(symbols);
     }
 
@@ -677,6 +694,7 @@ impl IndexData {
                     kind: s.kind,
                     container: s.container.map(str::to_owned),
                     range: s.range,
+                    definition: s.definition,
                     bases: s.bases.split('\0').filter(|b| !b.is_empty()).map(str::to_owned).collect(),
                 })
                 .collect(),
@@ -704,6 +722,7 @@ impl IndexData {
             kind: syms.kind(i),
             container: syms.container(i),
             range: syms.range(i),
+            definition: syms.definition(i),
             bases: syms.bases(i),
         })
     }
@@ -868,6 +887,7 @@ mod tests {
                     kind: SymbolKind::Function,
                     container: None,
                     range: Range::default(),
+                    definition: true,
                     bases: Vec::new(),
                 })
                 .collect(),
@@ -1026,6 +1046,7 @@ mod tests {
             kind: SymbolKind::Function,
             container: None,
             range: Range::default(),
+            definition: true,
             bases: Vec::new(),
         }
     }

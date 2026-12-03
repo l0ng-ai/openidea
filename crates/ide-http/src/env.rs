@@ -76,7 +76,7 @@ fn parse_env(text: &str) -> IdeResult<EnvMap> {
             let s = match raw.as_bytes().first() {
                 Some(b'"') => serde_json::from_str::<String>(raw).map_err(invalid)?,
                 // Keep numeric tokens: Value::Number would round decimals and large integers.
-                Some(b'-' | b'0'..=b'9' | b't' | b'f') => raw.to_owned(),
+                _ if is_variable(raw) => raw.to_owned(),
                 // Objects configure SSL / auth in IDEA; not variables.
                 _ => continue,
             };
@@ -85,6 +85,11 @@ fn parse_env(text: &str) -> IdeResult<EnvMap> {
         out.insert(env, map);
     }
     Ok(out)
+}
+
+/// Whether `value`, JSON text, is a string, a number or a boolean.
+fn is_variable(value: &str) -> bool {
+    matches!(value.as_bytes().first(), Some(b'"' | b'-' | b'0'..=b'9' | b't' | b'f'))
 }
 
 /// The nearest `name` in `dirs`, decoded like the editor opens it (a BOM, UTF-16, or a
@@ -118,63 +123,76 @@ pub fn environment_file(file: &Path, root: Option<&Path>, private: bool) -> IdeR
 
 /// Where `{{name}}` is defined in the environment files that apply to `file`: the key `name`
 /// in each environment (and `$shared`) of the nearest private file, then of the nearest public
-/// file — the lookup order. Positions are 0-based lines and UTF-16 columns of the key, quotes
-/// included.
-pub fn variable_definitions(file: &Path, root: Option<&Path>, name: &str) -> Vec<ide_core::Location> {
+/// file — the lookup order. With `env`, only the key a request run in that environment reads.
+/// Positions are 0-based lines and UTF-16 columns of the key, quotes included.
+pub fn variable_definitions(
+    file: &Path,
+    root: Option<&Path>,
+    name: &str,
+    env: Option<&str>,
+) -> Vec<ide_core::Location> {
     let dirs = search_dirs(Some(file), root);
-    let mut out = Vec::new();
+    let mut keys = Vec::new();
     for file_name in [PRIVATE_FILE, PUBLIC_FILE] {
         let Some(path) = dirs.iter().map(|d| d.join(file_name)).find(|p| p.is_file()) else { continue };
         let Ok(text) = ide_vfs::load_text(&path) else { continue };
-        for range in environment_keys(&text.text, name) {
-            out.push(ide_core::Location { path: path.clone().into(), range, uri: None });
+        let mut found = environment_keys(&text.text, name);
+        if env.is_some() {
+            // Of a key written twice, a run reads the last one.
+            found.reverse();
+        }
+        for (key_env, range) in found {
+            keys.push((key_env, ide_core::Location { path: path.clone().into(), range, uri: None }));
         }
     }
-    out
+    if let Some(env) = env {
+        let used = [env, SHARED].into_iter().find_map(|wanted| keys.iter().position(|(e, _)| e == wanted));
+        keys = used.map(|i| keys.swap_remove(i)).into_iter().collect();
+    }
+    keys.into_iter().map(|(_, location)| location).collect()
 }
 
-/// The ranges of keys equal to `name` one level inside the top-level object (an
-/// environment's variables), found by scanning the JSON text without building a value.
-fn environment_keys(text: &str, name: &str) -> Vec<ide_core::Range> {
+/// The environment and range of keys equal to `name` one level inside the top-level object (an
+/// environment's variables), found by scanning the JSON text without building a value. Keys whose
+/// value is not a variable (an object, an array or null) are left out.
+fn environment_keys(text: &str, name: &str) -> Vec<(String, ide_core::Range)> {
     use ide_core::{Pos, Range};
     let mut found = Vec::new();
+    let mut env = String::new();
     let (mut line, mut col) = (0u32, 0u32);
     let mut depth = 0usize;
-    let mut chars = text.char_indices().peekable();
-    // Whether the last string closed at depth 2 may be a key: set after `{` or `,`.
+    let mut chars = text.char_indices();
+    // Whether a string may be a key: set after `{` or `,`.
     let mut expect_key = false;
-    while let Some((_, c)) = chars.next() {
+    while let Some((from, c)) = chars.next() {
         match c {
             '"' => {
                 let start = Pos::new(line, col);
                 col += 1;
-                let mut value = String::new();
+                let mut closing = None;
                 let mut escaped = false;
-                for (_, c) in chars.by_ref() {
+                for (at, c) in chars.by_ref() {
                     col += c.len_utf16() as u32;
                     if escaped {
-                        value.push(match c {
-                            'n' => '\n',
-                            't' => '\t',
-                            other => other,
-                        });
                         escaped = false;
                     } else if c == '\\' {
                         escaped = true;
                     } else if c == '"' {
+                        closing = Some(at);
                         break;
-                    } else {
-                        value.push(c);
                     }
                 }
                 let end = Pos::new(line, col);
-                if depth == 2 && expect_key && value == name {
-                    let mut rest = chars.clone();
-                    while rest.peek().is_some_and(|(_, c)| c.is_whitespace()) {
-                        rest.next();
-                    }
-                    if rest.peek().is_some_and(|(_, c)| *c == ':') {
-                        found.push(Range { start, end });
+                if expect_key
+                    && (depth == 1 || depth == 2)
+                    && let Some(to) = closing
+                    && let Some(value) = text[to + 1..].trim_start().strip_prefix(':')
+                    && let Ok(key) = serde_json::from_str::<String>(&text[from..=to])
+                {
+                    if depth == 1 {
+                        env = key;
+                    } else if key == name && is_variable(value.trim_start()) {
+                        found.push((env.clone(), Range { start, end }));
                     }
                 }
                 expect_key = false;
@@ -409,7 +427,7 @@ mod tests {
         std::fs::write(root.join("api").join(PRIVATE_FILE), "{ \"dev\": { \"😀\": 1, \"host\": \"secret\" } }")
             .unwrap();
         let file = root.join("api").join("requests.http");
-        let found = variable_definitions(&file, Some(root), "host");
+        let found = variable_definitions(&file, Some(root), "host", None);
         let at: Vec<_> = found
             .iter()
             .map(|l| {
@@ -431,7 +449,55 @@ mod tests {
             ],
             "values and nested objects are not definitions"
         );
-        assert!(variable_definitions(&file, Some(root), "missing").is_empty());
+        assert!(variable_definitions(&file, Some(root), "missing", None).is_empty());
+    }
+
+    #[test]
+    fn finds_the_variable_key_the_selected_environment_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let private = r#"{
+            "$shared": { "host": 1, "key": 1 },
+            "stage": { "token": 1 },
+            "dev": { "token": 1, "ssl": { "x": 1 }, "empty": null }
+        }"#;
+        let public = r#"{
+            "$shared": { "key": 1, "name": 1 },
+            "dev": { "host": 1, "token": 1, "ssl": "x", "empty": true },
+            "stage": { "token": 1 },
+            "prod": { "host": 1, "only": 1 },
+            "\u6d4b\u8bd5": {
+                "na\u006de": 1
+            },
+            "twice": {
+                "host": 1,
+                "host": 2
+            }
+        }"#;
+        std::fs::write(root.join(PRIVATE_FILE), private).unwrap();
+        std::fs::write(root.join(PUBLIC_FILE), public).unwrap();
+        let file = root.join("requests.http");
+        let at = |name: &str, env: &str| {
+            let found = variable_definitions(&file, Some(root), name, Some(env));
+            found
+                .iter()
+                .map(|l| (l.path.0.file_name().unwrap().to_string_lossy().into_owned(), l.range.start.line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(at("host", "prod"), [(PUBLIC_FILE.to_owned(), 4)]);
+        assert_eq!(at("host", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "the environment comes before private $shared");
+        assert_eq!(at("host", "stage"), [(PRIVATE_FILE.to_owned(), 1)]);
+        assert_eq!(at("token", "dev"), [(PRIVATE_FILE.to_owned(), 3)], "private comes before public");
+        assert_eq!(at("key", "prod"), [(PRIVATE_FILE.to_owned(), 1)]);
+        assert_eq!(at("only", "dev"), []);
+        assert_eq!(at("ssl", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "an object is not a variable");
+        assert_eq!(at("empty", "dev"), [(PUBLIC_FILE.to_owned(), 2)], "null is not a variable");
+        assert_eq!(at("name", "测试"), [(PUBLIC_FILE.to_owned(), 6)], "keys may be escaped");
+        assert_eq!(at("host", "twice"), [(PUBLIC_FILE.to_owned(), 10)], "the last duplicate wins");
+
+        // Half-typed files.
+        std::fs::write(root.join(PUBLIC_FILE), r#"{ "prod": { "host": 1 }, "dev": { "测"#).unwrap();
+        assert_eq!(at("host", "prod"), [(PUBLIC_FILE.to_owned(), 0)]);
     }
 
     #[test]

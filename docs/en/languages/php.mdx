@@ -57,7 +57,7 @@ When a `.php` file opens and Intelephense is missing, a notification offers **In
 
 - **PHP interpreter**: the `php` that runs scripts, PHPUnit, Composer, `artisan` and PHP-based servers such as phpactor. **Default** uses `php` on `PATH`. Its folder is put first on `PATH`, so `vendor/bin/phpunit` and other `#!/usr/bin/env php` scripts use the same PHP. The list includes PHP found on `PATH` (also versioned binaries like `php8.3`), Homebrew, phpbrew, phpenv, Laravel Herd, and on Windows XAMPP and Laragon.
 - **Run in target**: run PHP and Composer commands locally or in a run target from **Settings › Build, Execution, Deployment › Run Targets**. A target runs the `php` on its own `PATH`; set the target's **PHP interpreter** to run another one, such as `/usr/local/bin/php8.3`.
-- The page shows the selected PHP's version and the loaded Xdebug version (or **Not installed**).
+- The page shows the selected PHP's version and the loaded Xdebug version (or **Not installed**). When PHP runs in a Docker or Docker Compose run target, it shows the version and Xdebug of the PHP in the container instead: the IDE starts that PHP once in a new container, removed when it exits, and keeps the answer. Click the refresh button after the image changes.
 
 ### Language level
 
@@ -77,6 +77,7 @@ In a Composer project without `vendor/`, or whose installed packages differ from
 ## Static analysis and formatting
 
 - **PHPStan**: when the project has `vendor/bin/phpstan`, saved files are checked with it and its findings appear as diagnostics. The **PHPStan › Configuration file** setting picks the config; empty uses `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` in the project root.
+- **In a Docker or Compose run target**: when **Run in target** is such a target, PHPStan and PHP-CS-Fixer run with the target's PHP, each in a new container that is removed when it ends, and PHPStan's findings open the files here. The container gets no published ports, skips the image's entrypoint and does not start the service's dependencies. `vendor` and the configuration files must be in a folder the container mounts. PHPStan keeps its result cache in the container's temporary folder by default, which is gone with the container: set `tmpDir` in `phpstan.neon` to a folder of the project to keep it between checks.
 - **PHP-CS-Fixer**: when a folder above the file has `.php-cs-fixer.php` or `.php-cs-fixer.dist.php` and the project has `vendor/bin/php-cs-fixer`, **Reformat Code** (`⌥⌘L` / `Ctrl+Alt+L`) uses PHP-CS-Fixer instead of the language server.
 - **Alignment**: **Settings › Editor › Code Style › PHP › Alignment** has PhpStorm's **Align key-value pairs** (`=>` in multi-line arrays) and **Align consecutive assignments** (`=` in assignment statements on consecutive lines), both off by default. They apply after the language server or PHP-CS-Fixer formats, on save too; for a selection, only to its lines. A blank line, a comment line, another statement or a value spanning several lines starts a new group, and nested arrays align on their own.
 
@@ -134,3 +135,4 @@ With Phoxite, in PHP: completion, navigation and Find Usages for the framework's
 - With Intelephense, PHPantom, Phpactor or DEVSENSE, Blade views and Twig templates are highlighted but get no code insight of their own (a Blade view is read as PHP); with Phoxite they do.
 - Run with Coverage is not available for PHPUnit.
 - Debugging needs the Xdebug extension in your PHP; the IDE does not install it.
+- With **Run in target** set to a Docker or Compose target, the language servers still run on this machine and read the mounted files; Phpactor still needs a local `php`.

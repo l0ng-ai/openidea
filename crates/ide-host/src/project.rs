@@ -498,6 +498,7 @@ impl Host {
         let phpstan = crate::phpstan::Phpstan::new(
             root.clone(),
             self.config_dir.clone(),
+            self.data_dir.clone(),
             settings.clone(),
             sink.clone(),
             trusted.clone(),

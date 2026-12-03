@@ -43,6 +43,7 @@ agent_mcp_discover_sources                   always             project_host bin
 agent_mcp_import                             always             project_host bindings sync
 agent_mcp_import_selected                    always             project_host bindings async
 agent_mcp_list                               always             project_host bindings sync
+agent_mcp_registry_search                    always             project_host bindings async
 agent_mcp_remove                             always             project_host bindings sync
 agent_mcp_save                               always             project_host bindings sync
 agent_mcp_save_json                          always             project_host bindings sync
@@ -732,6 +733,7 @@ scaffold_options                             always             project_host bin
 scaffold_requirements                        always             project_host bindings async
 scaffold_target_taken                        always             project_host bindings async
 scope_files                                  always             project_host bindings async
+sdk_container_php                            trusted            project_host bindings async
 sdk_container_python                         trusted            project_host bindings async
 sdk_container_python_refresh                 trusted            project_host bindings async
 sdk_detect                                   outside_restricted project_host bindings async
