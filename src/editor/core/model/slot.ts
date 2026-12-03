@@ -34,7 +34,7 @@ import {
 import { showContextMenu } from "@/ui";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
 import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
-import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/highlightingLevel";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
 import { openideaHighlightStyle } from "../cm/highlight";
 import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
@@ -365,7 +365,6 @@ export class EditorSlot {
     else view.update(trs);
     let selection = false;
     let reindented = false;
-    let highlighted = false;
     let navigatedFrom: { line: number; col: number } | undefined;
     for (const tr of trs) {
       if (!navigatedFrom && tr.selection && isNavigation(tr)) {
@@ -386,11 +385,9 @@ export class EditorSlot {
       }
       if (rewritesIndents(tr)) reindented = true;
       if (tr.selection || tr.docChanged) selection = true;
-      if (tr.effects.some((e) => e.is(setHighlightingLevel))) highlighted = true;
     }
     if (reindented) this.model.redetectIndent();
     if (selection) this.host.onSelection(this, navigatedFrom);
-    else if (highlighted) this.host.onSelection(this);
   }
 
   /** Applies a transaction as if the user made it (synced, undoable). */

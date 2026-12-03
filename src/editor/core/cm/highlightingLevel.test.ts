@@ -4,10 +4,9 @@ import { EditorView } from "@codemirror/view";
 import {
   HIGHLIGHTING_LEVEL_ITEMS,
   highlightingLevelField,
-  highlightingLevelLabel,
   highlightingLevelOf,
   setHighlightingLevel,
-} from "./highlightingLevel";
+} from "./localAppearance";
 
 const views: EditorView[] = [];
 afterEach(() => views.splice(0).forEach((view) => view.destroy()));
@@ -24,9 +23,6 @@ describe("highlightingLevelField", () => {
 
   it("labels the three levels in IDEA's order and wording", () => {
     expect(HIGHLIGHTING_LEVEL_ITEMS.map((item) => item.label)).toEqual(["None", "Syntax", "All Problems"]);
-    expect(highlightingLevelLabel("none")).toBe("None");
-    expect(highlightingLevelLabel("syntax")).toBe("Syntax");
-    expect(highlightingLevelLabel("inspections")).toBe("All Problems");
   });
 
   it("reports All Problems for a state without the field", () => {

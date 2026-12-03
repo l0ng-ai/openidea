@@ -3,6 +3,7 @@
  * `<Action>()`, and imported IDEA keymaps.
  */
 export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
+  PopupHector: "editor.highlightingLevel",
   GotoDeclaration: "navigate.declaration",
   GotoImplementation: "navigate.implementation",
   GotoTypeDeclaration: "navigate.typeDeclaration",

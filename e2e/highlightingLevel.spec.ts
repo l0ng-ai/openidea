@@ -2,7 +2,9 @@ import { expect, openFromTree, stubDesktop, test } from "./fixtures";
 
 const FILE = "/dev/acme-api/build.gradle.kts";
 
-test("highlighting level: the widget shows the level and the levels gate the editor", async ({ workbench: page }) => {
+test("highlighting level: Configure Current File Analysis switches what the editor highlights", async ({
+  workbench: page,
+}) => {
   const editor = await openFromTree(page, "build.gradle.kts");
   await stubDesktop(page);
   await editor.locator(".cm-line", { hasText: "val order: Order" }).click();
@@ -26,29 +28,41 @@ test("highlighting level: the widget shows the level and the levels gate the edi
   const squiggle = editor.locator(".cm-lintRange-error");
   await expect(squiggle).toHaveText("Order", { timeout: 15000 });
 
-  // The default widget label is IDEA's All Problems.
-  const widget = page.locator('[data-status-item="editor.highlightingLevel"]').getByRole("button");
-  await expect(widget).toHaveText("All Problems");
+  const menu = page.getByRole("menu", { name: /^Highlighting Level$/ });
+  const choose = async (level: string) => {
+    await page.evaluate(async () => {
+      const path = "/src/platform/actions.ts";
+      const { executeAction } = await import(/* @vite-ignore */ path);
+      await executeAction("editor.highlightingLevel");
+    });
+    await menu.getByRole("menuitemcheckbox", { name: level, exact: true }).click();
+  };
+
+  // The chooser starts at IDEA's All Problems.
+  await page.evaluate(async () => {
+    const path = "/src/platform/actions.ts";
+    const { executeAction } = await import(/* @vite-ignore */ path);
+    await executeAction("editor.highlightingLevel");
+  });
+  await expect(menu.getByRole("menuitemcheckbox", { name: "All Problems", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await page.keyboard.press("Escape");
 
   // Syntax keeps the colouring and takes the diagnostics out of the editor.
-  const menu = page.getByRole("menu", { name: /^Highlighting Level$/ });
-  await widget.click();
-  await menu.getByRole("menuitem", { name: "Syntax", exact: true }).click();
-  await expect(widget).toHaveText("Syntax");
+  await choose("Syntax");
   await expect(squiggle).toHaveCount(0);
 
   // None also reconfigures the lezer highlighter out: a line without the caret keeps no spans.
-  await widget.click();
-  await menu.getByRole("menuitem", { name: "None", exact: true }).click();
-  await expect(widget).toHaveText("None");
+  await choose("None");
+  await editor.locator(".cm-content").focus();
   await page.keyboard.press("ArrowUp");
   const plainLine = editor.locator(".cm-content .cm-line").filter({ hasText: "// Paged order lookup" }).first();
   await expect(plainLine).toBeVisible();
-  expect(await plainLine.locator("span").count()).toBe(0);
+  await expect(plainLine.locator("span")).toHaveCount(0);
 
   // Back to All Problems: the squiggle returns without a new diagnostics event.
-  await widget.click();
-  await menu.getByRole("menuitem", { name: "All Problems", exact: true }).click();
-  await expect(widget).toHaveText("All Problems");
+  await choose("All Problems");
   await expect(squiggle).toHaveText("Order");
 });

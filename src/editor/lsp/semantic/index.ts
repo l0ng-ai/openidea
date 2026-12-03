@@ -23,7 +23,7 @@ import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh } from "../availability";
 import { languageSemantics, type SemanticRange } from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
-import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/highlightingLevel";
+import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
 // Language folders register their semantics by importing this module; lookups
 // elsewhere go through the re-exported `languageSemantics`.

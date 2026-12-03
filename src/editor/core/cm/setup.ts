@@ -37,7 +37,7 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import { highlightingLevelField } from "./highlightingLevel";
+import { highlightingLevelField } from "./localAppearance";
 import { indentGuides, rainbowIndentGuides } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
 import { scopeContext } from "./scopeContext";

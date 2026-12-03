@@ -16,7 +16,7 @@ import { intentionsChanged, isLibraryPath, scrollbarMarks, shownAgain, type Scro
 import { inlineBackground } from "@/editor/core/cm/inlineBg";
 import { rangeToOffsets } from "./positions";
 import { lspDoc } from "./lsp";
-import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/highlightingLevel";
+import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 import { showHint } from "./hint";
 import { editorPrefs } from "@/platform/editorSettings";
 import {

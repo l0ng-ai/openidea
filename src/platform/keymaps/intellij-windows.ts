@@ -344,6 +344,7 @@ export const intellijWindows: Record<string, string[]> = {
   "editor.toggleLocalGutterIcons": [],
   "editor.toggleLocalIndentGuides": [],
   "editor.toggleBreadcrumbs": [],
+  "editor.highlightingLevel": ["Ctrl+Alt+Shift+H"],
 
   // Build
   "build.buildProject": ["Ctrl+F9"],

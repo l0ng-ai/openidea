@@ -30,7 +30,6 @@ import { installClipboardTracking } from "./clipboardHistory";
 import {
   CaretStatus,
   EncodingStatus,
-  HighlightingLevelStatus,
   IndentStatus,
   LineEndingStatus,
   ReadOnlyStatus,
@@ -145,13 +144,6 @@ export function activate(): void | (() => void) {
       component: ReadOnlyStatus,
       title: "Read-only Attribute",
       lightEdit: true,
-    }),
-    registerStatusItem({
-      id: "editor.highlightingLevel",
-      align: "right",
-      priority: 56,
-      component: HighlightingLevelStatus,
-      title: "Highlighting Level",
     }),
   ];
   return () => {
