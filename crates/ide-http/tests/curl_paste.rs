@@ -46,7 +46,13 @@ async fn receive(listener: &TcpListener) -> Received {
             .iter()
             .map(|h| {
                 let (name, value) = h.split_once(':').unwrap();
-                format!("{}: {}", name.to_ascii_lowercase(), unify(value.trim())).trim_end().to_owned()
+                let name = name.to_ascii_lowercase();
+                let mut value = unify(value.trim());
+                // curl releases join several -b with `;` or `; `.
+                if name == "cookie" {
+                    value = value.split(';').map(str::trim).collect::<Vec<_>>().join("; ");
+                }
+                format!("{name}: {value}").trim_end().to_owned()
             })
             // What each client sends on its own.
             .filter(|h| {
