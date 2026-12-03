@@ -72,13 +72,12 @@ struct FileApiState {
     confirm_lock: tokio::sync::Mutex<()>,
 }
 
-/// The primary built-in listener bound on the configured port (falling back to consecutive ports).
-/// Serves `/api/file/...` immediately and hosts the first browser-preview [`Root`] without
-/// starting a second listener.
+/// The listener bound on the configured port (falling back to consecutive ports) serving
+/// `/api/file/...`. Browser previews keep their own ports: a fixed one would hand the browser
+/// storage of whichever root took it on one run to whichever takes it on the next.
 struct PrimaryServer {
     requested_port: u16,
     port: u16,
-    root: Arc<RwLock<Option<Arc<Root>>>>,
     file_api: Arc<FileApiState>,
     shutdown: watch::Sender<bool>,
 }
@@ -89,12 +88,12 @@ impl Drop for PrimaryServer {
     }
 }
 
-/// The built-in web server: binds the configured loopback port for `/api/file` and browser
-/// previews, starting additional isolated-origin listeners only when multiple roots are served.
+/// The built-in web server: `/api/file` on the configured port, and a root starts being
+/// served on its own port on the first [`WebServer::url_for`] in it.
 pub struct WebServer {
     /// URL key → what is served under it.
     roots: tokio::sync::Mutex<HashMap<String, Arc<Root>>>,
-    /// Primary configured-port listener serving `/api/file` and the first preview root.
+    /// The configured-port listener serving `/api/file`.
     primary: tokio::sync::Mutex<Option<PrimaryServer>>,
     /// The home folder, resolved.
     home: Option<PathBuf>,
@@ -120,7 +119,6 @@ impl WebServer {
     /// Returns the port actually bound.
     pub async fn start_file_api(&self, preferred_port: u16, handler: Arc<dyn FileApiHandler>) -> IdeResult<u16> {
         let requested_port = normalize_port(preferred_port);
-        let mut roots = self.roots.lock().await;
         let mut primary = self.primary.lock().await;
         if let Some(existing) = primary.as_ref()
             && existing.requested_port == requested_port
@@ -134,34 +132,23 @@ impl WebServer {
             |e: std::io::Error| IdeError::unavailable(format!("cannot start the built-in web server: {e}"));
         let port = listener.local_addr().map_err(unavailable)?.port();
 
-        if let Some(old) = primary.take() {
-            let old_port = old.port;
-            let _ = old.shutdown.send(true);
-            roots.retain(|_, r| r.port != old_port);
-        }
+        drop(primary.take());
 
         let (shutdown, shutdown_rx) = watch::channel(false);
-        let root_slot: Arc<RwLock<Option<Arc<Root>>>> = Arc::new(RwLock::new(None));
         let file_api = Arc::new(FileApiState {
             handler: RwLock::new(handler),
             trusted_origins: tokio::sync::Mutex::new(HashSet::new()),
             confirm_lock: tokio::sync::Mutex::new(()),
         });
-        tokio::spawn(accept_primary(listener, root_slot.clone(), file_api.clone(), shutdown_rx));
+        tokio::spawn(accept_primary(listener, file_api.clone(), shutdown_rx));
         tracing::info!(port, "built-in web server listening on 127.0.0.1");
-        *primary = Some(PrimaryServer { requested_port, port, root: root_slot, file_api, shutdown });
+        *primary = Some(PrimaryServer { requested_port, port, file_api, shutdown });
         Ok(port)
     }
 
     /// Stops the primary `/api/file` listener if running.
     pub async fn stop_file_api(&self) {
-        let mut roots = self.roots.lock().await;
-        let mut primary = self.primary.lock().await;
-        if let Some(old) = primary.take() {
-            let old_port = old.port;
-            let _ = old.shutdown.send(true);
-            roots.retain(|_, r| r.port != old_port);
-        }
+        drop(self.primary.lock().await.take());
     }
 
     /// The port currently bound by the primary built-in server, if started.
@@ -242,39 +229,11 @@ impl WebServer {
             .find(|k| !roots.contains_key(k))
             .expect("unbounded");
 
-        // Attach the first root directly to the primary built-in server when available so
-        // browser previews and `/api/file` share one listener and configured port.
-        let primary_guard = self.primary.lock().await;
-        if let Some(primary) = primary_guard.as_ref() {
-            let mut slot = primary.root.write().await;
-            if slot.is_none() {
-                let root = Arc::new(Root {
-                    key: key.clone(),
-                    token: uuid::Uuid::new_v4().simple().to_string(),
-                    dir: dir.to_path_buf(),
-                    port: primary.port,
-                    serves,
-                    pages: Mutex::default(),
-                });
-                *slot = Some(root.clone());
-                tracing::info!("built-in web server on 127.0.0.1:{} serving {}", root.port, dir.display());
-                roots.insert(key, root.clone());
-                return Ok(root);
-            }
-        }
-        let next_start = primary_guard.as_ref().and_then(|p| p.port.checked_add(1));
-        drop(primary_guard);
-
-        // Additional roots get their own port for browser origin isolation.
+        // No fixed port: it would hand the browser storage of whichever root took it on one
+        // run to whichever takes it on the next.
         let unavailable =
             |e: std::io::Error| IdeError::unavailable(format!("cannot start the built-in web server: {e}"));
-        let listener = match next_start {
-            Some(start) => match bind_loopback(start).await {
-                Ok(listener) => listener,
-                Err(_) => TcpListener::bind(("127.0.0.1", 0)).await.map_err(unavailable)?,
-            },
-            None => TcpListener::bind(("127.0.0.1", 0)).await.map_err(unavailable)?,
-        };
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(unavailable)?;
         let port = listener.local_addr().map_err(unavailable)?.port();
         let root = Arc::new(Root {
             key: key.clone(),
@@ -304,12 +263,7 @@ async fn bind_loopback(start_port: u16) -> IdeResult<TcpListener> {
     Err(IdeError::unavailable(format!("built-in server failed to bind near port {start_port}: {detail}")))
 }
 
-async fn accept_primary(
-    listener: TcpListener,
-    root_slot: Arc<RwLock<Option<Arc<Root>>>>,
-    file_api: Arc<FileApiState>,
-    mut shutdown_rx: watch::Receiver<bool>,
-) {
+async fn accept_primary(listener: TcpListener, file_api: Arc<FileApiState>, mut shutdown_rx: watch::Receiver<bool>) {
     loop {
         tokio::select! {
             biased;
@@ -324,11 +278,9 @@ async fn accept_primary(
                         if !peer.ip().is_loopback() {
                             continue;
                         }
-                        let root_slot = root_slot.clone();
                         let file_api = file_api.clone();
                         tokio::spawn(async move {
-                            let root = root_slot.read().await.clone();
-                            if let Err(e) = serve(sock, root, Some(&file_api)).await {
+                            if let Err(e) = serve(sock, None, Some(&file_api)).await {
                                 tracing::debug!("web server: {e}");
                             }
                         });
@@ -1111,7 +1063,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn built_in_server_serves_file_api_and_preview_on_the_same_port() {
+    async fn file_api_listens_on_the_configured_port_and_previews_keep_their_own() {
         let dir = tempfile::tempdir().unwrap();
         let proj = dir.path().join("demo");
         let file = proj.join("module-a/src/main/java/com/example/UserService.java");
@@ -1130,10 +1082,17 @@ mod tests {
         let server = server();
         let port = server.start_file_api(59342, handler.clone()).await.unwrap();
 
-        // Preview URL for the first project root shares the primary listener's port.
+        // A preview keeps an origin of its own, and its listener has no `/api/file`.
         let preview_url = server.url_for(Some(&proj), &html).await.unwrap();
-        assert!(preview_url.starts_with(&format!("http://127.0.0.1:{port}/")), "{preview_url}");
+        assert!(!preview_url.starts_with(&format!("http://127.0.0.1:{port}/")), "{preview_url}");
         assert!(get(&preview_url, None).await.ends_with("<h1>preview</h1>"));
+        let preview_port: u16 = preview_url[17..].split('/').next().unwrap().parse().unwrap();
+        let r0 = send_raw(
+            preview_port,
+            &format!("GET /api/file/com/example/UserService.java:1 HTTP/1.1\r\nHost: localhost:{preview_port}\r\n\r\n"),
+        )
+        .await;
+        assert!(r0.starts_with("HTTP/1.1 404"), "{r0}");
 
         // Direct loopback `/api/file` request opens immediately using the filename index.
         let r1 = send_raw(
