@@ -632,6 +632,16 @@ export function WebView({
     };
   }, [pluginId, view, document, doc, eventEditor, editor, overlay, pluginDialog, runConfig, hasCode, post, page]);
 
+  // A dialog's page is all its content: the frame takes the focus the dialog gave its buttons while
+  // the page loaded, so typing reaches the page (and the field it focuses) without a click.
+  const framed = page !== null && "url" in page;
+  useEffect(() => {
+    const f = frame.current;
+    if (!pluginDialog || !framed || !f) return;
+    const body = f.closest<HTMLElement>("[data-dialog-body]");
+    if (body && !body.contains(f.ownerDocument.activeElement)) f.focus({ preventScroll: true });
+  }, [pluginDialog, framed]);
+
   // An overlay floats over the workbench: no spinner or error card in its place.
   if (overlay && (!page || "error" in page)) return null;
   if (!page)
@@ -665,6 +675,8 @@ export function WebView({
       sandbox="allow-scripts"
       allow={clipboard ? "clipboard-read; clipboard-write" : undefined}
       tabIndex={overlay ? -1 : undefined}
+      // A tool window or dialog page is that surface's content: activating it focuses the page.
+      data-autofocus={pluginDialog || !(document || editor || overlay || runConfig || binaryPath) ? "" : undefined}
       src={frameQuery ? `${page.url}${page.url.includes("?") ? "&" : "?"}${frameQuery}` : page.url}
       onLoad={() => {
         postTheme();
