@@ -5,7 +5,7 @@
 
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, FileOperation, InlineSuggestion, LineMarker, Location,
-    PluginHover, PluginInlayHint, PrepareRenameResult, ProviderDocument, SemanticToken,
+    PluginHover, PluginInlayHint, PrepareRenameResult, ProviderDocument, SemanticToken, SymbolInfo,
 };
 use crate::types::{
     EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
@@ -177,6 +177,72 @@ pub trait HostApi: Send + Sync {
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<String, HostError>;
+    /// Read-only semantic definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic type-definition query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_type_definition(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only semantic implementations query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_implementations(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only bounded references query via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_references(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _limit: usize,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<Location>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only hover/type signature Markdown via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_hover_info(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _at: ide_core::Pos,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Option<String>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
+    /// Read-only document outline symbols via running LSPs (`code.semantics`, API 1.21).
+    fn lsp_document_symbols(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<SymbolInfo>, HostError> {
+        Err(HostError::Invalid("Language server semantic queries are unavailable on this host".into()))
+    }
     /// The flat dependency graph of the Maven / Gradle builds of the project at `root`
     /// (of the module `module` only, when given), as the IDE last resolved it; never runs
     /// a build tool.

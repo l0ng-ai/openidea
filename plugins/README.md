@@ -382,6 +382,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -459,6 +460,11 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   `[[contributes.providers]]` and implement `RenameProvider`
   (`register_plugin!(MyPlugin, rename)`) to participate in `prepare-rename` and
   cross-file `rename` edits (confined to writable project roots).
+- **Read-only code semantics (`code.semantics`).** In trusted projects,
+  `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
+  `lsp_references` (capped by `limit`), `lsp_hover_info` and
+  `lsp_document_symbols` ask the running language servers, also for read-only
+  `jdt://` documents. Results outside the project's roots are dropped.
 
 ### API 1.19
 
