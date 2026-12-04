@@ -12676,5 +12676,7 @@
   "Show Details": "显示详情",
   "Submit Request": "提交请求",
   "{n} endpoint": "{n} 个端点",
-  "{n} endpoints": "{n} 个端点"
+  "{n} endpoints": "{n} 个端点",
+  "Clone with HTTPS": "通过 HTTPS 克隆",
+  "The SSH key may belong to another account. HTTPS uses the credentials of your Git credential helper, such as GitHub CLI.": "SSH 密钥可能属于另一个账号。HTTPS 会使用 Git 凭据助手（如 GitHub CLI）中的凭据。"
 }
