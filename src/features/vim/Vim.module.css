@@ -12,7 +12,9 @@
 .status[data-mode="replace"] {
   color: var(--warning);
 }
+/* Off, it reads "Vim" like any other text widget: no room kept for the mode names. */
 .off {
+  min-width: 0;
   color: var(--fg-subtle);
   font-weight: normal;
 }

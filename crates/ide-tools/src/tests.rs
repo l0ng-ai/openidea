@@ -1170,6 +1170,28 @@ fn rust_analyzer_prefers_rustup_and_installs_component() {
 
 #[cfg(unix)]
 #[test]
+fn rustup_checks_and_installs_the_component_for_the_projects_toolchain() {
+    let _guard = RUST_ANALYZER_INSTALL.lock();
+    let env = Env::new();
+    let project = env.sys.parent().unwrap().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
+    // Both act on the toolchain `rust-toolchain.toml` selects, so they must run in the project.
+    env.script(
+        &env.sys,
+        "rustup",
+        "test -f rust-toolchain.toml && test \"$*\" = 'component add rust-analyzer' && : > added",
+    );
+    env.script(&env.sys, "rust-analyzer", "test -f added && echo 'rust-analyzer 1.100.1'");
+    let tools = env.tools().with_work_dir(Some(project.clone()));
+    assert_eq!(tools.info("rust-analyzer", &langs()).unwrap().status, ToolStatus::Missing);
+    tools.install("rust-analyzer", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("rust-analyzer", &langs()).unwrap();
+    assert_eq!((info.status, info.version.as_deref()), (ToolStatus::Installed, Some("1.100.1")));
+}
+
+#[cfg(unix)]
+#[test]
 fn rust_analyzer_managed_copy_survives_rustup_becoming_available() {
     let _guard = RUST_ANALYZER_INSTALL.lock();
     let env = Env::new();
@@ -1574,4 +1596,69 @@ fn an_npm_tsserver_plugin_is_installed_at_its_pinned_version_only() {
     fs::write(pkg.join("package.json"), r#"{"version":"0.0.1"}"#).unwrap();
     assert_eq!(status().status, ToolStatus::Missing);
     assert_eq!(managed_npm_plugin(app_data, "css-modules-kit"), None);
+}
+
+#[test]
+fn netcoredbg_is_installable_only_where_samsung_publishes_a_build() {
+    for (os, arch, no_build) in [
+        (Os::Mac, platform::Arch::Arm64, None),
+        (Os::Mac, platform::Arch::X64, Some("for Intel Macs")),
+        (Os::Linux, platform::Arch::X64, None),
+        (Os::Linux, platform::Arch::Arm64, None),
+        (Os::Windows, platform::Arch::X64, None),
+        (Os::Windows, platform::Arch::Arm64, Some("for Windows on ARM64")),
+    ] {
+        let env = Env::new();
+        // curl exists, so a platform with a build is installable.
+        let curl = env.sys.join(if os == Os::Windows { "curl.exe" } else { "curl" });
+        fs::write(&curl, "").unwrap();
+        #[cfg(unix)]
+        archive::make_executable(&curl).unwrap();
+        let path = std::env::join_paths([&env.sys]).unwrap();
+        let tools = Tools::with_paths(env.root.clone(), path, Platform { os, arch });
+        let info = tools.info("netcoredbg", &langs()).unwrap();
+        let reason = info.unavailable_reason.unwrap_or_default();
+        match no_build {
+            Some(platform) => {
+                assert!(!info.can_install, "{os:?} {arch:?}");
+                assert!(reason.contains(platform) && reason.contains("Build it from source"), "{reason}");
+                // Refused before anything is downloaded, so offline says the same.
+                let error = tools.install("netcoredbg", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+                assert_eq!(error.message, reason);
+            }
+            None => assert!(!reason.contains("netcoredbg"), "{os:?} {arch:?}: {reason}"),
+        }
+    }
+}
+
+#[test]
+fn an_intel_mac_cannot_install_an_arm64_only_release() {
+    let method = registry::find("netcoredbg").unwrap().method;
+    for (arch, buildable) in [(platform::Arch::X64, false), (platform::Arch::Arm64, true)] {
+        let env = Env::new();
+        // No curl on the fake PATH: a platform with a build asks for it, one without says so.
+        let tools = Tools::with_paths(env.root.clone(), OsString::new(), Platform { os: Os::Mac, arch });
+        let reason = tools.method_missing(method).unwrap();
+        assert_eq!(reason.contains("curl"), buildable, "{reason}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn netcoredbg_on_path_or_in_settings_is_used_without_a_prebuilt_release() {
+    let env = Env::new();
+    env.script(&env.sys, "netcoredbg", "echo");
+    let chosen = env.sys.join("netcoredbg");
+    let intel = Platform { os: Os::Mac, arch: platform::Arch::X64 };
+    let path = std::env::join_paths([&env.sys]).unwrap();
+    let info = Tools::with_paths(env.root.clone(), path, intel).info("netcoredbg", &langs()).unwrap();
+    assert_eq!(info.status, ToolStatus::OnPath);
+    assert_eq!(info.path, Some(chosen.clone().into()));
+
+    let info = Tools::with_paths(env.root.clone(), OsString::new(), intel)
+        .with_custom_paths([("netcoredbg".to_owned(), chosen.clone())].into())
+        .info("netcoredbg", &langs())
+        .unwrap();
+    assert_eq!(info.status, ToolStatus::Custom);
+    assert_eq!(info.path, Some(chosen.into()));
 }

@@ -34,6 +34,9 @@ import {
 import { showContextMenu } from "@/ui";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
 import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
@@ -196,6 +199,19 @@ export class EditorSlot {
   /** The visible or kept view: the one holding the tab's state. */
   get live(): EditorView | null {
     return this.view ?? this.kept;
+  }
+
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
   }
 
   get state(): EditorState {

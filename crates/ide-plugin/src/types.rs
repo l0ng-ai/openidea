@@ -20,6 +20,8 @@ pub struct EditorContext {
     pub language: String,
     /// Selections when the command was invoked (cursors are empty ranges).
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen when the command was invoked.
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 /// Where a command or event batch comes from: the window and its project.
@@ -156,6 +158,7 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    RunStarted,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -177,12 +180,13 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
+        Self::RunStarted,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
@@ -207,6 +211,7 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::RunStarted => "run-started",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -235,6 +240,7 @@ impl EventKind {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::Scheduled
+            | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
             | Self::ContentTabAction
@@ -364,6 +370,7 @@ pub struct WebSocketBatch {
 pub enum WorkbenchEvent {
     DocumentChanged(DocumentChanged),
     WebsocketReady(WebsocketReady),
+    RunStarted(crate::RunStarted),
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
@@ -394,6 +401,7 @@ impl WorkbenchEvent {
         match self {
             Self::DocumentChanged(_) => EventKind::DocumentChanged,
             Self::WebsocketReady(_) => EventKind::WebsocketReady,
+            Self::RunStarted(_) => EventKind::RunStarted,
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,
@@ -817,6 +825,54 @@ pub struct PluginInlayHint {
     pub padding_right: bool,
 }
 
+/// One node of an editor syntax snapshot (`syntax-decorations-provider`).
+/// `parent` indexes this same list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxNodeSnapshot {
+    pub name: String,
+    pub range: ide_core::Range,
+    pub parent: Option<u32>,
+}
+
+/// A theme-token mark returned by one plugin. `plugin` is assigned by the host.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecoration {
+    pub plugin: String,
+    pub range: ide_core::Range,
+    pub token: String,
+    /// Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`.
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// A mark's own foreground for dark and for light themes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxForeground {
+    pub dark: String,
+    pub light: String,
+}
+
+/// A mark before the host has attached the plugin that produced it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSyntaxMark {
+    pub range: ide_core::Range,
+    pub token: String,
+    pub foreground: Option<SyntaxForeground>,
+}
+
+/// Answer of `plugin_syntax_decorations`. `stale` means the document changed
+/// while the plugins were running; `marks` is then empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxDecorationBatch {
+    pub version: u64,
+    pub epoch: u64,
+    pub stale: bool,
+    pub marks: Vec<SyntaxDecoration>,
+}
+
 // ---- declarative views (wit/views.wit) ---------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1122,6 +1178,47 @@ pub struct DependencyNode {
     pub status: DependencyStatus,
     pub requested_version: Option<String>,
     pub parent: Option<u32>,
+}
+
+/// One installed interpreter, JDK, or toolchain returned by `build.sdks` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkInfo {
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub version: Option<String>,
+    pub source: String,
+    pub home: Option<String>,
+    pub active: bool,
+}
+
+/// Origin of an artifact returned by `build.artifacts` (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactOrigin {
+    BuildModel,
+    ProjectStructure,
+}
+
+/// Packaging kind of an artifact (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactKind {
+    Jar,
+    War,
+    WarExploded,
+}
+
+/// One deployable WAR module or Project Structure › Artifacts definition returned by `build.artifacts` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    pub id: String,
+    pub origin: ArtifactOrigin,
+    pub tool: String,
+    pub name: String,
+    pub kind: ArtifactKind,
+    pub module: String,
+    pub output_directory: String,
+    pub main_class: String,
+    pub include_libraries: Vec<String>,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

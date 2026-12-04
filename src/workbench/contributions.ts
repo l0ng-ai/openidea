@@ -29,6 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
+import { tx } from "@/platform/i18n";
 import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
@@ -318,6 +319,7 @@ export interface ServiceItemAction {
   id: string;
   title: string;
   icon: string;
+  tone?: "default" | "danger";
   disabled?: boolean;
   run(): void;
 }
@@ -337,6 +339,8 @@ export interface ServiceProviderContribution {
   watch?(): () => void;
   /** Toolbar buttons for a selected node of this provider. */
   actions?(item: ServiceTreeItem): ServiceItemAction[];
+  /** Inline quick-action buttons shown directly on a tree row. */
+  rowActions?(item: ServiceTreeItem): ServiceItemAction[];
   menu?(item: ServiceTreeItem): MenuItem[];
   /** The service a node stands for, as other contributors see it (plugins' Services menus); null for groups. */
   context?(item: ServiceTreeItem): ServiceContext | null;
@@ -850,6 +854,8 @@ export interface OpenEditorTab {
   icon: string;
   /** Activation order this session (higher is more recent); 0 if never active. */
   lastActive: number;
+  /** Pinned in some pane. */
+  pinned?: boolean;
 }
 
 /** MIME of a dragged editor tab: the payload is `{ paneId, tabId }` as JSON. */
@@ -958,6 +964,8 @@ export interface NotificationService {
     actions?: Array<{ label: string; run: () => void }>;
     /** Keep the balloon until dismissed (errors are sticky by default). */
     sticky?: boolean;
+    /** Set to false when the notification provides its own dismissal preference. */
+    suppressGroupAction?: boolean;
     /** Replaces an earlier notification with the same key. */
     key?: string;
     /** Title, body and action labels come from outside the IDE (a plugin) and are shown as written. */
@@ -1530,19 +1538,21 @@ export interface ProjectViewRootEntry {
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
+  /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
-  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
   file?: boolean;
-  /** Child nodes of a group node (one per SDK, then its library folders). */
+  /** Child nodes of a group node (one per SDK, then its library folders), or leading virtual nodes of a folder entry (a project's Dependencies). */
   children?: readonly ProjectViewRootEntry[];
+  /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
+  excludeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
-  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
@@ -1734,8 +1744,19 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
   const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
+  const leadPath = paths[0] ?? "";
+  const leadName = leadPath.split(/[\\/]/).filter(Boolean).pop() ?? leadPath;
+  const leadDot = leadName.lastIndexOf(".");
+  const leadExt = leadDot > 0 && leadDot < leadName.length - 1 ? `*${leadName.slice(leadDot)}` : null;
   const ignoreSubmenu = ignore
-    ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
+    ? svn
+      ? leadPath
+        ? nonNull([
+            act("svn.ignoreName", tx`Ignore ${leadName}`),
+            ...(leadExt ? [act("svn.ignoreExtension", tx`Ignore ${leadExt}`)] : []),
+          ])
+        : []
+      : nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
     : [];
   const github = nonNull([
     action("github.pullRequests"),
@@ -1750,7 +1771,14 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
   const items: (MenuItem | null)[] = [
     single && !dirs?.[0] ? act("vcs.commit", "Commit File…") : act("vcs.commit", "Commit…"),
     act("vcs.addToVcs", "Add"),
-    ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
+    // Subversion's Update File / Update Directory, named for the selection as in IDEA.
+    act(
+      "svn.updateFiles",
+      single ? (dirs?.[0] ? "Update Directory" : "Update File") : dirs?.[0] ? "Update Directories" : "Update Files",
+    ),
+    ...(ignoreSubmenu.length
+      ? [{ label: svn ? "Ignore in Subversion (svn:ignore)" : "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem]
+      : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
@@ -1779,11 +1807,20 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     // What only Subversion has.
     ...(svn
       ? [
+          action("svn.merge", "Merge From…"),
+          action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          action("svn.switchUrl", "Switch to URL…"),
+          action("svn.compareWithBranch", "Compare with Branch…"),
+          action("svn.configureBranches", "Configure Branches…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
           act("svn.cleanup", "Cleanup"),
           act("svn.relocate", "Relocate…"),
+          act("svn.copyUrl", "Copy URL"),
           { kind: "separator" } as MenuItem,
         ]
       : []),
@@ -1978,6 +2015,15 @@ export interface RunConfigTypeField {
   browse?: "file" | "directory" | ((params: Readonly<Record<string, string>>) => "file" | "directory");
 }
 
+export interface RunConfigFormProps {
+  config: RunConfig;
+  all: readonly RunConfig[];
+  errors: Partial<Record<string, string>>;
+  template?: boolean;
+  onChange: (next: RunConfig) => void;
+  onFormErrors?: (errors: Record<string, string>) => void;
+}
+
 export interface RunConfigTypeContribution {
   /** Stored as `RunConfig.kind`. */
   id: string;
@@ -1989,6 +2035,10 @@ export interface RunConfigTypeContribution {
   /** Params of a new configuration (before templates apply). */
   defaults?: Readonly<Record<string, string>>;
   fields: readonly RunConfigTypeField[];
+  /** Custom form component replacing the declarative `fields` (or the entire form when `customFormLayout === "full"`). */
+  customForm?: ComponentType<RunConfigFormProps>;
+  /** `"embedded"` keeps the Run on / Modify options / common fields; `"full"` replaces everything below Name. */
+  customFormLayout?: "embedded" | "full";
   /**
    * What is launched for `params`; null when the type runs no process itself (Compound).
    * `stop`: a shell command line run on Stop before the process is signalled (`docker stop …`).
@@ -2005,10 +2055,21 @@ export interface RunConfigTypeContribution {
   paramsFrom?(config: RunConfig): Record<string, string> | null;
   /** The type's fields set the working directory (no separate field). */
   ownsWorkingDirectory?: boolean;
+  /** The type's fields set environment variables (no separate field). */
+  ownsEnvironment?: boolean;
+  /** The type's form replaces the built-in Before launch tasks editor (API 1.21). */
+  ownsBeforeLaunch?: boolean;
+  /** Custom form may defer computing `command` until launch (`prepareLaunch`). */
+  commandOptional?: boolean;
+  /** Matches dynamic `kind: "plugin"` configurations owned by this type. */
+  matches?(config: RunConfig): boolean;
   /** "Emulate terminal in output console" applies (default true). */
   terminal?: boolean;
   /** Adjusts what is launched right before it starts (e.g. the environment selecting a Docker daemon). */
-  prepareLaunch?(config: RunConfig): Promise<RunConfig>;
+  prepareLaunch?(
+    config: RunConfig,
+    options?: { mode?: "run" | "debug"; report?: (text: string, kind?: "system" | "stderr") => void },
+  ): Promise<RunConfig>;
   /**
    * Called once the run's process ended with `code`. Docker uses it for what outlives the
    * command line: a detached container keeps running, so its log is shown in the Services
@@ -2028,6 +2089,102 @@ export interface RunConfigTypeContribution {
   debugOnly?: boolean;
   /** `RunConfig.debugAdapter` of a new configuration. */
   debugAdapter?: string;
+}
+
+export const PLUGIN_JAVA_DEBUG_PARAM = "__pluginJavaDebug";
+export const PLUGIN_LOG_FILES_PARAM = "__pluginLogFiles";
+export const PLUGIN_DEBUG_PARAM = "__pluginDebug";
+
+export interface PluginJavaDebug {
+  host: string;
+  port?: number;
+  timeoutMs?: number;
+}
+
+export interface PluginLogFile {
+  id: string;
+  title: string;
+  path: string;
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase();
+  return normalized === "127.0.0.1" || normalized === "localhost" || normalized === "::1";
+}
+
+export function parsePluginJavaDebug(config: Pick<RunConfig, "params">): PluginJavaDebug | null {
+  const raw = config.params?.[PLUGIN_JAVA_DEBUG_PARAM];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<PluginJavaDebug>;
+    const host = typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : "127.0.0.1";
+    if (!isLoopbackHost(host)) return null;
+    const port =
+      typeof parsed.port === "number" && Number.isInteger(parsed.port) && parsed.port >= 1 && parsed.port <= 65535
+        ? parsed.port
+        : undefined;
+    const timeoutMs =
+      typeof parsed.timeoutMs === "number" &&
+      Number.isInteger(parsed.timeoutMs) &&
+      parsed.timeoutMs >= 1000 &&
+      parsed.timeoutMs <= 60000
+        ? parsed.timeoutMs
+        : undefined;
+    return { host, port, timeoutMs };
+  } catch {
+    return null;
+  }
+}
+
+export function parsePluginLogFiles(config: Pick<RunConfig, "params">): PluginLogFile[] {
+  const raw = config.params?.[PLUGIN_LOG_FILES_PARAM];
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: PluginLogFile[] = [];
+    for (let i = 0; i < Math.min(parsed.length, 8); i++) {
+      const item = parsed[i] as Partial<PluginLogFile> | null;
+      if (!item || typeof item.title !== "string" || typeof item.path !== "string") continue;
+      if (!item.title.trim() || !item.path.trim()) continue;
+      out.push({
+        id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : `log-${i}`,
+        title: item.title,
+        path: item.path,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function stripTransientPluginParams(config: RunConfig): RunConfig {
+  const p = config.params;
+  if (!p || !(PLUGIN_JAVA_DEBUG_PARAM in p || PLUGIN_LOG_FILES_PARAM in p || PLUGIN_DEBUG_PARAM in p)) {
+    return config;
+  }
+  const rest = { ...p };
+  delete rest[PLUGIN_JAVA_DEBUG_PARAM];
+  delete rest[PLUGIN_LOG_FILES_PARAM];
+  delete rest[PLUGIN_DEBUG_PARAM];
+  return { ...config, params: rest };
+}
+
+export function pluginOwnerFromConfig(config: Pick<RunConfig, "id" | "kind">): string | null {
+  if (config.kind.startsWith("plugin:")) {
+    const rest = config.kind.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  if (config.kind === "plugin") {
+    const rawId = config.id.startsWith("workspace:") ? config.id.split(":").slice(2).join(":") : config.id;
+    if (!rawId.startsWith("plugin:")) return null;
+    const rest = rawId.slice("plugin:".length);
+    const sep = rest.indexOf(":");
+    return sep > 0 ? rest.slice(0, sep) : null;
+  }
+  return null;
 }
 
 export const useRunConfigTypes = create<{ types: Map<string, RunConfigTypeContribution> }>(() => ({
@@ -2389,6 +2546,43 @@ export const useDebugRunSessions = create<{
   /** The whole debugger of a session (Services shows it in place); `console` replaces its Console tab. */
   View: ComponentType<{ sessionId: number; console?: ReactNode }> | null;
 }>(() => ({ sessions: [], serviceSessions: [], Console: null, View: null }));
+
+export interface DebugExtraTab {
+  id: string;
+  label: string;
+  render: () => ReactNode;
+}
+
+export interface DebugSessionExtension {
+  consoleLabel?: string;
+  consolePane?: (fallback?: ReactNode) => ReactNode;
+  extraTabs: DebugExtraTab[];
+}
+
+export type DebugSessionExtensionProvider = (
+  config: RunConfig,
+  processId: RunId | null,
+) => DebugSessionExtension | null;
+
+export const useDebugSessionExtensions = create<{
+  providers: ReadonlyMap<string, DebugSessionExtensionProvider>;
+}>(() => ({ providers: new Map() }));
+
+export function registerDebugSessionExtension(kind: string, provider: DebugSessionExtensionProvider): () => void {
+  useDebugSessionExtensions.setState((s) => {
+    const providers = new Map(s.providers);
+    providers.set(kind, provider);
+    return { providers };
+  });
+  return () => {
+    useDebugSessionExtensions.setState((s) => {
+      if (s.providers.get(kind) !== provider) return s;
+      const providers = new Map(s.providers);
+      providers.delete(kind);
+      return { providers };
+    });
+  };
+}
 
 /**
  * The Services tool window's badge: how many of its listed services are running.

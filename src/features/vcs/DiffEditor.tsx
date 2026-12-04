@@ -38,7 +38,7 @@ import { softWrapActive } from "@/editor/core/cm/prefs";
 import { FindPanel, searchAgain, seedFind, type FindTarget } from "@/editor/core/view/FindBar";
 import { executeAction, getAction } from "@/platform/actions";
 import { auxiliaryWindow } from "@/platform/auxWindow";
-import { getContext, setContext } from "@/platform/context";
+import { setContext } from "@/platform/context";
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands } from "@/platform/ipc";
 import { reducedMotion } from "@/platform/motion";
@@ -109,8 +109,8 @@ import {
 import { useGitDiffEntries } from "./gitDiffEntries";
 import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
-import { annotationsShown, blameSlot, toggleAnnotations } from "./blame";
-import { diffBlameTarget } from "./diffBlame";
+import { annotationsShown, blameSlot } from "./blame";
+import { diffBlamePane, toggleDiffBlame } from "./diffBlame";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -1286,9 +1286,10 @@ function TwoPaneDiff({
       const request = {};
       navigation.current = request;
       try {
+        // The chain contains the original requests, even when the viewer reverses the sides.
         const neighbour = skipUnchangedFiles
-          ? await changedChainNeighbour(data, dir, opts.ignore)
-          : chainNeighbour(data, dir);
+          ? await changedChainNeighbour(input_, dir, opts.ignore)
+          : chainNeighbour(input_, dir);
         if (navigation.current !== request || !neighbour) return;
         try {
           await indexDoc?.save();
@@ -1302,7 +1303,7 @@ function TwoPaneDiff({
         if (navigation.current === request) navigation.current = null;
       }
     },
-    [data, opts.ignore, onNeighbour, indexDoc, skipUnchangedFiles],
+    [input_, opts.ignore, onNeighbour, indexDoc, skipUnchangedFiles],
   );
   useEffect(() => {
     if (!navHint) return;
@@ -1322,7 +1323,7 @@ function TwoPaneDiff({
       const start = (c: Chunk) => (onA ? c.fromA : c.fromB);
       const more = dir === 1 ? chunks.some((c) => start(c) > head) : chunks.some((c) => start(c) < head);
       if (!more) {
-        const neighbour = chainNeighbour(data, dir);
+        const neighbour = chainNeighbour(input_, dir);
         if (!neighbour) return;
         if (pendingFile.current === dir) {
           pendingFile.current = 0;
@@ -1377,7 +1378,7 @@ function TwoPaneDiff({
       }
       updateChunkInfo();
     },
-    [updateChunkInfo, data, openNeighbour],
+    [updateChunkInfo, input_, openNeighbour],
   );
 
   // A file-backed side is the source; for a diff of revisions (Git Log, Compare) the
@@ -1732,15 +1733,13 @@ function TwoPaneDiff({
     ]);
   };
   /** Annotate with Git Blame for a pane, by that side's own revision. */
-  const blameItems = (pane: DiffViewerPane) => {
-    const target = diffBlameTarget(pane.side === "left" ? left : right, path, !!getContext().vcsAvailable);
+  const blameItems = (viewer: DiffViewerHost, pane: DiffViewerPane) => {
+    const target = diffBlamePane(viewer, pane);
     if (!target) return [];
-    const view = pane.view;
-    const text = target.revision ? view.state.doc.toString() : undefined;
     return [
       {
-        label: annotationsShown(view) ? "Close Annotations" : annotateLabel(target.path),
-        run: () => void toggleAnnotations(view, target.path, text, target.revision),
+        label: annotationsShown(target.view) ? "Close Annotations" : annotateLabel(target.path),
+        run: () => void toggleDiffBlame(target),
       },
     ];
   };
@@ -1782,7 +1781,7 @@ function TwoPaneDiff({
     const groups = [
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
       inclusion,
-      blameItems(pane),
+      blameItems(viewer, pane),
     ].filter((g) => g.length);
     if (!groups.length) return;
     e.preventDefault();
@@ -1909,14 +1908,14 @@ function TwoPaneDiff({
           size="small"
           onClick={() => step(1)}
         />
-        {data.chain && (
+        {input_.chain && (
           <>
             <IconButton
               icon="arrow-left"
               title="Compare Previous File"
               shortcut={shortcutLabel("diff.prevFile")}
               size="small"
-              disabled={!chainNeighbour(data, -1)}
+              disabled={!chainNeighbour(input_, -1)}
               onClick={() => file(-1)}
             />
             <IconButton
@@ -1924,7 +1923,7 @@ function TwoPaneDiff({
               title="Compare Next File"
               shortcut={shortcutLabel("diff.nextFile")}
               size="small"
-              disabled={!chainNeighbour(data, 1)}
+              disabled={!chainNeighbour(input_, 1)}
               onClick={() => file(1)}
             />
           </>

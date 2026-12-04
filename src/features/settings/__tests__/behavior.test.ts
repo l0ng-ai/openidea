@@ -45,6 +45,7 @@ describe("appearance & behavior settings", () => {
           hollowFolders: "x",
           hideUiIcons: true,
           hidePsiIcons: 1,
+          fileIconsForCode: true,
           monochrome: "#546E7A",
           saturation: 50,
           opacity: 1,
@@ -65,6 +66,7 @@ describe("appearance & behavior settings", () => {
         hollowFolders: false,
         hideUiIcons: true,
         hidePsiIcons: false,
+        fileIconsForCode: true,
         monochrome: "#546E7A",
         saturation: 20,
         opacity: 10,
@@ -275,4 +277,54 @@ it("clamps projectColorStrength to 10–70% and scales the header wash only when
 
   applyAppearanceOptions(validateSettings({}), root);
   expect(root.style.getPropertyValue("--project-gradient-strength")).toBe("");
+});
+
+describe("update channel", () => {
+  const channelOption = async () => {
+    const { UPDATES_PAGE } = await import("../pages/updates");
+    const options = (UPDATES_PAGE.sections ?? []).flatMap((s) => s.options);
+    return { options, channel: options.find((o) => "key" in o && o.key === "general.updateChannel") };
+  };
+
+  it("keeps stable and nightly and falls back to the build's channel", async () => {
+    const { BUILD_UPDATE_CHANNEL } = await import("../model/behaviorSchema");
+    const { version } = await import("../../../../package.json");
+    expect(BUILD_UPDATE_CHANNEL).toBe(version.includes("-nightly.") ? "nightly" : "stable");
+    expect(validateGeneralExtras({ updateChannel: "stable" }).updateChannel).toBe("stable");
+    expect(validateGeneralExtras({ updateChannel: "nightly" }).updateChannel).toBe("nightly");
+    for (const raw of [undefined, "", "eap", "Nightly", 1]) {
+      expect(validateGeneralExtras({ updateChannel: raw }).updateChannel).toBe(BUILD_UPDATE_CHANNEL);
+    }
+  });
+
+  it("sits before the update source and says what switching does", async () => {
+    const { CLIENT_SETTINGS_KEYS } = await import("@/platform/clientSettings");
+    const { options, channel } = await channelOption();
+    const keys = options.map((o) => ("key" in o ? o.key : o.label));
+    expect(keys.indexOf("general.updateChannel")).toBe(keys.indexOf("general.updateSource") - 1);
+    expect(channel).toMatchObject({
+      kind: "select",
+      label: "Update channel",
+      options: [
+        { value: "stable", label: "Stable" },
+        { value: "nightly", label: "Nightly" },
+      ],
+    });
+    const hint = (channel as { hint: string }).hint;
+    // No downgrade when switching back, GitHub only, shared settings.
+    expect(hint).toContain("keeps the nightly until the next stable release");
+    expect(hint).toContain("from GitHub only");
+    expect(hint).toContain("Settings are shared");
+    expect(CLIENT_SETTINGS_KEYS).toContain("general.updateChannel");
+  });
+
+  it("is translated wherever the update source is", async () => {
+    const { hint } = (await channelOption()).channel as { hint: string };
+    const langs = ["zh", "zh-TW", "ru", "tr"];
+    const texts = await Promise.all(langs.map((lang) => import(`@/platform/locales/text/${lang}.json`)));
+    texts.forEach(({ default: text }: { default: Record<string, string> }, i) => {
+      for (const key of ["Update channel", "Stable", "Nightly", hint])
+        expect(text[key], `${langs[i]}: ${key}`).toBeTruthy();
+    });
+  });
 });

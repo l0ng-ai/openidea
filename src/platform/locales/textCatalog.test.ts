@@ -138,6 +138,7 @@ const UNTRANSLATED = new Set<string>([
   "example.com",
   "java",
   "node",
+  "php",
   "python3",
   // Command Rules pattern placeholders
   "cargo test",

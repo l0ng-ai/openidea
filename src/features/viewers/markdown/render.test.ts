@@ -160,6 +160,40 @@ describe("markdown preview rendering", () => {
     expect(root.querySelector("h1")?.id).toBe("user-content-title");
   });
 
+  it("renders single newlines as <br> only when breaks is enabled, preserving hard and paragraph breaks", () => {
+    const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nNext paragraph";
+
+    const standard = document.createElement("div");
+    standard.innerHTML = renderMarkdown(source);
+    const standardParagraphs = standard.querySelectorAll("p");
+    expect(standardParagraphs).toHaveLength(3);
+    expect(standardParagraphs[0]?.querySelectorAll("br")).toHaveLength(0);
+    expect(standardParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(standardParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const broken = document.createElement("div");
+    broken.innerHTML = renderMarkdown(source, { breaks: true });
+    const brokenParagraphs = broken.querySelectorAll("p");
+    expect(brokenParagraphs).toHaveLength(3);
+    expect(brokenParagraphs[0]?.querySelectorAll("br")).toHaveLength(2);
+    expect(brokenParagraphs[1]?.querySelectorAll("br")).toHaveLength(1);
+    expect(brokenParagraphs[2]?.textContent).toBe("Next paragraph");
+
+    const stateful = createMarkdownRenderer({ breaks: true });
+    expect(stateful(source)).toBe(broken.innerHTML);
+  });
+
+  it("records nested list item offsets relative to their top-level block", () => {
+    const root = document.createElement("div");
+    root.innerHTML = renderMarkdown("# Title\n\n- parent\n  continued\n  - nested\n  - next\n\n- last\n");
+    expect([...root.querySelectorAll<HTMLElement>("li")].map((item) => item.dataset.markdownLineOffset)).toEqual([
+      "0",
+      "2",
+      "3",
+      "5",
+    ]);
+  });
+
   it("keeps embedded image destinations and code samples intact", () => {
     const url = "data:image/png;base64," + "abcd".repeat(100);
     const line = `![](${url})`;

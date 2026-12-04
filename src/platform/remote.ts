@@ -213,7 +213,7 @@ async function attachRemote(r: RemoteProject, path: string): Promise<void> {
   if (takeLegacyRemoteTrust(r.target, path, r.host)) {
     const status = await call(commands.projectTrustStatus(r.root));
     if (!status.decided) await call(commands.projectTrustSet(r.root, true, false));
-    if (!(await call(commands.remoteTrustStatus())).decided) await call(commands.remoteTrustSet(true));
+    if (!(await call(commands.remoteTrustStatus())).decided) await call(commands.remoteTrustSet(true, false));
   }
   try {
     await confirmProjectTrust(r.root);

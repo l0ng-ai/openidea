@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentTask } from "@/bindings";
+import type { AgentEntry } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T } from "@/ui";
@@ -17,7 +17,7 @@ import { cancelTask } from "../store";
 import { openChangeDiff } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
-import { commandTitle, shortTitle, useNow } from "./shared";
+import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
 
 /** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
 const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
@@ -50,7 +50,7 @@ export function ThoughtEntry({
   working,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   text: string;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
@@ -123,7 +123,7 @@ export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: Extract<AgentEntry, { type: "tool" }>;
 }) {
   const { expandToolOutput } = useAgentSettings();
@@ -289,7 +289,7 @@ export function SubagentCard({
   onOpen,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: SubagentEntry;
   onOpen: () => void;
   onDiagramDrawn: () => void;

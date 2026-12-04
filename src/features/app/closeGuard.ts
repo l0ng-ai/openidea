@@ -65,6 +65,12 @@ export function closeWithoutWelcomeEnabled(settings: Settings | null | undefined
   return settings?.general?.closeWithoutWelcome === true;
 }
 
+/** The backend choice a remote window's close applies without asking, when the user chose to remember one. */
+export function remoteCloseChoice(settings: Settings | null | undefined): "keep" | "stop" | null {
+  const v = settings?.general?.closeRemoteWindow;
+  return v === "keep" || v === "stop" ? v : null;
+}
+
 /** The confirmation guards an open project; a window without one (Welcome) exits without asking. */
 export function hasSession(state: { project: ProjectInfo | null; lightEdit: boolean }): boolean {
   return !!(state.project || state.lightEdit);
@@ -105,6 +111,8 @@ export interface CloseDeps {
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
   disableConfirmTerminateAgents?: () => Promise<void>;
+  /** Saves the Stop / Keep Backend choice of a remote window's close when Don't ask again is checked. */
+  rememberRemoteClose?: (choice: "keep" | "stop") => Promise<void>;
   /** Running Run/Debug process names in this window. */
   runningProcesses: () => Promise<readonly string[]>;
   /** Active AI agent tasks in this window. */
@@ -238,6 +246,10 @@ const defaultDeps: CloseDeps = {
     const r = await commands.settingsSet("global", "agents.confirmTerminateOnClose", "false");
     if (r.status === "ok") useProject.setState({ settings: r.data });
   },
+  rememberRemoteClose: async (choice) => {
+    const r = await commands.settingsSet("global", "general.closeRemoteWindow", JSON.stringify(choice));
+    if (r.status === "ok") useProject.setState({ settings: r.data });
+  },
   runningProcesses: async () => (await liveProcesses()).map((p) => p.name),
   runningAgentTasks: () => liveAgentTasks(),
   armAutoResumeAgents: (ids, enabled) => setAgentAutoResumeOnce(ids, enabled),
@@ -338,6 +350,13 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
   let promptHeld = false;
   let batchAborted = false;
   let frozen: (() => void) | undefined;
+  const acquirePromptTurn = async () => {
+    if (!promptHeld) {
+      promptHeld = await commands.windowBeginPrompt();
+      batchAborted = !promptHeld;
+    }
+    return promptHeld;
+  };
   const cancel = async () => {
     if (!batchAborted) {
       await (quitting ? commands.appCancelQuit() : commands.windowGroupCancelClose());
@@ -359,14 +378,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
       deps = {
         ...deps,
         ask: async (request) => {
-          if (!promptHeld) {
-            const proceed = await commands.windowBeginPrompt();
-            if (!proceed) {
-              batchAborted = true;
-              return { button: "cancel", checked: false };
-            }
-            promptHeld = true;
-          }
+          if (!(await acquirePromptTurn())) return { button: "cancel", checked: false };
           await raiseWindowForPrompts();
           return baseAsk(request);
         },
@@ -378,16 +390,22 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
     const remote = useRemote.getState();
     let stop = false;
     if (remote.session && !remote.lost) {
-      const r = await deps.ask({
-        title: tx("Close Remote Development Window"),
-        body: createElement(RemoteCloseMessage, { session: remote.session }),
-        buttons: [
-          { id: "stop", label: tx("Stop Backend") },
-          { id: "keep", label: tx("Keep Backend Running"), primary: true },
-        ],
-      });
-      if (r.button !== "keep" && r.button !== "stop") return await cancel();
-      stop = r.button === "stop";
+      const remembered = remoteCloseChoice(s.settings);
+      if (remembered) stop = remembered === "stop";
+      else {
+        const r = await deps.ask({
+          title: tx("Close Remote Development Window"),
+          body: createElement(RemoteCloseMessage, { session: remote.session }),
+          buttons: [
+            { id: "stop", label: tx("Stop Backend") },
+            { id: "keep", label: tx("Keep Backend Running"), primary: true },
+          ],
+          checkbox: t("app.exit.dontAsk"),
+        });
+        if (r.button !== "keep" && r.button !== "stop") return await cancel();
+        stop = r.button === "stop";
+        if (r.checked) await deps.rememberRemoteClose?.(r.button).catch(() => {});
+      }
     }
     const confirmTerminate = !remote.session && workflowSettings().run.confirmTerminate;
     const confirmTerminateAgents = (!remote.session || stop) && confirmTerminateAgentsEnabled(s.settings);
@@ -421,6 +439,12 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean> {
         });
         return await cancel();
       }
+    }
+    // Returning to Welcome detaches and focuses this window. Wait for any peer's dialog
+    // before doing that, and hold the turn until the native transition is complete.
+    if (welcome && ctx.batch && !(await acquirePromptTurn())) {
+      maybeEditorService()?.cancelClose?.();
+      return false;
     }
     forgot = forgetTabs();
     if (!forgot && (!welcome || remote.session)) maybeEditorService()?.flushSession?.();

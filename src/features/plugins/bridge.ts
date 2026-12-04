@@ -19,10 +19,12 @@ import { trackIconTheme } from "./iconThemes";
 import { defineBuiltinUiPoints } from "./points";
 import { handleRuntimeEvent, refreshEventKinds, startRuntimeUi } from "./runtimeUi";
 import {
+  compareVersions,
   grantPlugin,
   runPluginCommand,
   refreshPlugins,
   setActivePluginTheme,
+  syncPluginsAcrossWindows,
   updateAllPlugins,
   usePlugins,
 } from "./store";
@@ -60,9 +62,15 @@ function trackActiveFile(): () => void {
 
 // --- events -----------------------------------------------------------------
 
+const UPDATES_NOTICE = "plugins.updates";
+/** The updates the last notice offered, until they are installed (here or in another window). */
+let offered: readonly PluginUpdate[] = [];
+
 function announceUpdates(updates: readonly PluginUpdate[]) {
+  offered = updates;
   const names = updates.map((u) => `${u.name} ${u.version}`).join(", ");
   notifications().notify({
+    key: UPDATES_NOTICE,
     group: "plugins",
     level: "info",
     title: updates.length === 1 ? "Plugin update available" : `${updates.length} plugin updates available`,
@@ -71,6 +79,20 @@ function announceUpdates(updates: readonly PluginUpdate[]) {
       { label: "Update All", run: () => void updateAllPlugins() },
       { label: "Show Plugins", run: () => void executeAction("plugins.settings") },
     ],
+  });
+}
+
+/** Hides the update notice once every update it offered is installed. */
+export function expireInstalledUpdates(): () => void {
+  return usePlugins.subscribe((s, prev) => {
+    if (s.plugins === prev.plugins || !offered.length) return;
+    const installed = (u: PluginUpdate) => {
+      const plugin = s.plugins.find((p) => p.id === u.id);
+      return !!plugin && compareVersions(plugin.version, u.version) >= 0;
+    };
+    if (!offered.every(installed)) return;
+    offered = [];
+    notifications().expire?.(UPDATES_NOTICE);
   });
 }
 
@@ -167,6 +189,8 @@ export function startPluginBridge(): () => void {
     trackActiveFile(),
     trackActivationEvents(),
     startRuntimeUi(),
+    expireInstalledUpdates(),
+    syncPluginsAcrossWindows(),
   ];
   return () => {
     if (refreshTimer) clearTimeout(refreshTimer);

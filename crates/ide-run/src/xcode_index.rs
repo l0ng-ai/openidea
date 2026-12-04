@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 
 use crate::xcode;
 
-/// The DerivedData directory of the first scheme, using the selected project or workspace.
+/// The DerivedData directory of the scheme Run builds first ([`xcode::first_run_params`]), using the selected project or workspace.
 /// Used when generating the BSP config so a workspace's package schemes can be skipped.
 pub fn first_scheme_build_root(root: &Path, container: &str) -> Option<PathBuf> {
-    let scheme = xcode::schemes(root).into_iter().next()?.name;
+    let scheme = xcode::first_run_params(root)?.remove("scheme")?;
     let flag = if container.ends_with(".xcworkspace") { "-workspace" } else { "-project" };
     let args = [flag, container, "-scheme", &scheme, "-showBuildSettings", "-json"].map(String::from);
     let out = xcode::output(root, "xcodebuild", &args, None).ok()?;
@@ -98,14 +98,24 @@ pub fn build(
             return Ok(XcodeIndexBuild::XcodeBusy);
         }
         let args = xcode::build_args(params, Some(&destination)).map_err(IdeError::invalid)?;
-        let mut cmd = Command::new("taskpolicy");
-        cmd.args(["-c", "utility", "xcodebuild"]).args(args).arg("build").current_dir(root);
-        run_build(cmd, on_target, cancel)
+        run_build(build_command(root, args), on_target, cancel)
     })();
     match result {
         Err(e) if e.kind == ErrorKind::Cancelled => Ok(XcodeIndexBuild::Cancelled),
         outcome => outcome,
     }
+}
+
+/// `xcodebuild build` at utility priority, with the environment a Run builds with, so the Run
+/// after it reuses its build description.
+fn build_command(root: &Path, args: Vec<String>) -> Command {
+    let mut cmd = Command::new("taskpolicy");
+    cmd.args(["-c", "utility", "xcodebuild"])
+        .args(args)
+        .arg("build")
+        .current_dir(root)
+        .env(xcode::XCODEBUILD_ENV.0, xcode::XCODEBUILD_ENV.1);
+    cmd
 }
 
 fn run_build(cmd: Command, on_target: xcode::Progress, cancel: &CancellationToken) -> IdeResult<XcodeIndexBuild> {
@@ -200,6 +210,15 @@ mod tests {
         assert!(in_use(&db));
         drop(open);
         assert!(!in_use(&db));
+    }
+
+    #[test]
+    fn the_build_runs_with_the_environment_of_a_run() {
+        let cmd = build_command(Path::new("/p"), vec!["-scheme".into(), "App".into()]);
+        let env: Vec<_> = cmd.get_envs().collect();
+        let (key, value) = xcode::XCODEBUILD_ENV;
+        assert_eq!(env, [(std::ffi::OsStr::new(key), Some(std::ffi::OsStr::new(value)))]);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["-c", "utility", "xcodebuild", "-scheme", "App", "build"]);
     }
 
     #[cfg(unix)]

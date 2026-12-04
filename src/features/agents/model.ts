@@ -18,8 +18,12 @@ export const REGISTRY_PAGE = "agents.list";
 export const AGENTS_GROUP = "Agents";
 /** Settings › Agents › Agent Plugins: composite agent bundles (skills, MCP, rules, hooks). */
 export const AGENT_PLUGINS_PAGE = "agents.plugins";
-/** Settings › Agents › MCP Connections. */
-export const MCP_PAGE = "agents.mcpServers";
+/** Settings › Agents › MCP parent group. */
+export const MCP_GROUP_PAGE = "agents.mcp";
+/** Settings › Agents › MCP › External Servers. */
+export const MCP_PAGE = "agents.mcp.servers";
+/** Settings › Agents › MCP › IDE Server. */
+export const IDE_MCP_PAGE = "agents.mcp.server";
 /** Settings › Agents › Skills: every CLI's SKILL.md folders and their modes. */
 export const SKILLS_PAGE = "agents.skills";
 /** Settings › Agents › Memory: instructions, path-scoped rules, and auto-memories across agents. */
@@ -97,12 +101,12 @@ export const isWaitingForNetwork = (t: Pick<AgentTask, "status" | "retry"> | nul
   !!t && isBusy(t.status) && t.retry?.deadlineMs != null;
 
 export interface TaskGroup {
-  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "archived";
+  status: "needsInput" | "failed" | "limited" | "running" | "interrupted" | "ready" | "automated" | "archived";
   label: string;
   tasks: AgentTask[];
 }
 
-/** Groups in attention order: what waits for the user comes first. */
+/** Groups in attention order: what waits for the user comes first; non-urgent automated runs sit in their own group. */
 const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["needsInput", "Needs Input", ["needsInput"]],
   ["failed", "Failed", ["failed"]],
@@ -110,21 +114,51 @@ const GROUPS: Array<[TaskGroup["status"], string, AgentStatus[]]> = [
   ["running", "Running", ["running", "starting"]],
   ["interrupted", "Interrupted", []],
   ["ready", "Ready to Review", ["ready"]],
+  ["automated", "Automations", []],
   ["archived", "Archived", ["archived"]],
 ];
 
-const GROUP_RANK = new Map<TaskGroup["status"], number>(GROUPS.map(([status], rank) => [status, rank]));
+const STATUS_RANK: Record<AgentStatus, number> = {
+  needsInput: 0,
+  failed: 1,
+  limited: 2,
+  running: 3,
+  starting: 3,
+  ready: 5,
+  archived: 6,
+};
 
 /** The group a status is shown in (`starting` runs). */
 const groupStatus = (status: AgentStatus): TaskGroup["status"] =>
   GROUPS.find(([, , members]) => members.includes(status))?.[0] ?? "ready";
 
-/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`). */
-export const taskGroupStatus = (task: Pick<AgentTask, "status" | "interrupted">): TaskGroup["status"] =>
-  isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+/** Whether an automated task needs immediate attention and should escalate out of `Automations`. */
+export const isUrgentTask = (task: Pick<AgentTask, "status">): boolean =>
+  task.status === "needsInput" || task.status === "failed" || task.status === "limited";
+
+/** The group a task is shown in (`ready` with `interrupted` goes to `interrupted`; non-urgent, non-archived automated tasks go to `automated`). */
+export const taskGroupStatus = (
+  task: Pick<AgentTask, "status" | "interrupted" | "automation">,
+): TaskGroup["status"] => {
+  if (task.status === "archived") return "archived";
+  if (task.automation && !isUrgentTask(task)) return "automated";
+  return isInterrupted(task) ? "interrupted" : groupStatus(task.status);
+};
 
 export const taskAttentionRank = (task: Pick<AgentTask, "status" | "interrupted">): number =>
-  GROUP_RANK.get(taskGroupStatus(task)) ?? GROUPS.length;
+  isInterrupted(task) ? 4 : (STATUS_RANK[task.status] ?? 6);
+
+/** Display title in the task list: strips auto-generated `(#N)` suffix on automated tasks since `#runNumber` is shown separately. */
+export function taskDisplayTitle(task: Pick<AgentTask, "title" | "automation">): string {
+  const auto = task.automation;
+  if (!auto) return task.title;
+  const prefix = `${auto.automationName} (#`;
+  if (task.title.startsWith(prefix) && task.title.endsWith(")")) {
+    const num = task.title.slice(prefix.length, -1);
+    if (num.length > 0 && /^\d+$/.test(num)) return auto.automationName;
+  }
+  return task.title;
+}
 
 /** Active sections sort by creation time (newest first) so turns don't reshuffle rows. */
 export const compareTaskCreated = (a: AgentTask, b: AgentTask): number =>
@@ -141,7 +175,13 @@ export function groupTasks(tasks: Iterable<AgentTask>): TaskGroup[] {
     label,
     tasks: list
       .filter((t) => taskGroupStatus(t) === status)
-      .sort(status === "archived" ? compareTaskUpdated : compareTaskCreated),
+      .sort(
+        status === "archived"
+          ? compareTaskUpdated
+          : status === "automated"
+            ? (a, b) => taskAttentionRank(a) - taskAttentionRank(b) || compareTaskUpdated(a, b)
+            : compareTaskCreated,
+      ),
   })).filter((g) => g.tasks.length > 0);
 }
 
@@ -317,10 +357,27 @@ export function replyTurns(entries: AgentEntry[]): Map<number, ReplyTurn> {
   return out;
 }
 
-export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, turnCount: number) {
+type ForkTask = Pick<AgentTask, "status" | "capabilities">;
+
+/** Whether the task can be copied now: while a turn runs, the copy drops it, which needs rollback. */
+export function canForkTask(task: ForkTask): boolean {
+  const { fork = false, rollback = false } = task.capabilities ?? {};
+  return task.status !== "archived" && fork && (!isBusy(task.status) || rollback);
+}
+
+/** Whether the task can be copied up to and including `turn` of its `turnCount` turns. */
+export function canForkAt(task: ForkTask, turn: number, turnCount: number): boolean {
+  if (!canForkTask(task)) return false;
+  const latest = turn === turnCount - 1;
+  // A running turn is the latest one: only the finished ones before it can be copied.
+  if (isBusy(task.status)) return !latest;
+  return !!task.capabilities?.rollback || latest;
+}
+
+export function replyOperations(task: ForkTask, reply: ReplyTurn | undefined, turnCount: number) {
   const idle = task.status !== "archived" && !isBusy(task.status) && !!reply;
   const latest = reply?.turn === turnCount - 1;
-  const { fork = false, rollback = false } = task.capabilities ?? {};
+  const { rollback = false } = task.capabilities ?? {};
   return {
     regenerate:
       idle &&
@@ -329,7 +386,7 @@ export function replyOperations(task: AgentTask, reply: ReplyTurn | undefined, t
       !reply.steered &&
       !!reply.prompt.text.trim() &&
       reply.prompt.attachments.length === (reply.prompt.images?.length ?? 0),
-    fork: idle && fork && (rollback || latest),
+    fork: !!reply && canForkAt(task, reply.turn, turnCount),
   };
 }
 

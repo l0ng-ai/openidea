@@ -1,8 +1,17 @@
-import type { AgentEntry, AgentQuestion, AgentTask } from "@/bindings";
+import type { AgentEntry, AgentQuestion } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { Button, Checkbox, Icon, Input, Radio, T, Tabs } from "@/ui";
 import clsx from "clsx";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FocusEventHandler,
+  type Ref,
+  type RefObject,
+} from "react";
 import { FormCard } from "../FormCard";
 import styles from "../Session.module.css";
 import {
@@ -14,21 +23,14 @@ import {
   type PermissionEntry,
 } from "../permission";
 import { answerQuestion, respond } from "../store";
-import { providerName, shortTitle } from "./shared";
+import { Fold } from "./Folds";
+import { providerName, type RowTask, shortTitle } from "./shared";
 
 /**
  * The answers to an open permission request. A request without options (some agents send
  * none) can still be cancelled, so the agent doesn't wait for an answer it can't get.
  */
-function PermissionAnswers({
-  task,
-  entry,
-  className,
-}: {
-  task: AgentTask;
-  entry: PermissionEntry;
-  className?: string;
-}) {
+function PermissionAnswers({ task, entry, className }: { task: RowTask; entry: PermissionEntry; className?: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
@@ -79,8 +81,173 @@ function PermissionAnswers({
   );
 }
 
+const SHORT_QUESTION_CHARS = 100;
+
+interface QuestionContextItem {
+  header?: string;
+  text: string;
+}
+
+const collapseWhitespace = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Compact record for a settled question or form: always wraps the user's chosen answer(s)
+ * inline in full, while folding long or multi-item question context behind a disclosure row.
+ */
+export function QuestionRecord({
+  task,
+  entry,
+  regionRef,
+  onFocusCapture,
+  onBlurCapture,
+}: {
+  task: RowTask;
+  entry: PermissionEntry | AsyncQuestionEntry;
+  regionRef?: Ref<HTMLDivElement>;
+  onFocusCapture?: FocusEventHandler<HTMLDivElement>;
+  onBlurCapture?: FocusEventHandler<HTMLDivElement>;
+}) {
+  const tx = useTx();
+  const chosen = entry.chosen ?? "";
+  let answered: boolean;
+  let answerText: string;
+  if (entry.type === "question") {
+    answered = chosen !== "Skipped";
+    if (!answered) {
+      answerText = tx("Skipped");
+    } else if (entry.questions.length === 1) {
+      const single = entry.questions[0]!.question;
+      answerText = chosen.startsWith(`${single}: `) ? chosen.slice(single.length + 2) : chosen;
+    } else {
+      answerText = chosen;
+    }
+  } else {
+    const result = permissionResult(entry);
+    answered = result.allowed;
+    answerText = result.label ?? "";
+  }
+
+  const questions = entry.questions ?? [];
+  const form = entry.type === "permission" ? (entry.form ?? null) : null;
+  const fallbackTitle = shortTitle(task, entry.title.trim());
+
+  let items: QuestionContextItem[] = [];
+  let leadMessage = "";
+  let needsFold = false;
+  let collapsedSummary = "";
+  let expandedSummary = "";
+
+  if (questions.length > 0) {
+    items = questions
+      .map((q) => ({ header: q.header?.trim() || undefined, text: shortTitle(task, q.question.trim()) }))
+      .filter((item) => item.text);
+    if (!items.length && fallbackTitle) items = [{ text: fallbackTitle }];
+    const single = items.length === 1 ? items[0]! : null;
+    needsFold =
+      items.length > 1 || (!!single && (single.text.includes("\n") || single.text.length > SHORT_QUESTION_CHARS));
+    if (needsFold) {
+      if (single) {
+        collapsedSummary = collapseWhitespace(single.text);
+        expandedSummary = single.header && single.header.toLowerCase() !== "question" ? single.header : tx("Question");
+      } else {
+        const count = items.length;
+        const countLabel = tx`${count} questions`;
+        const headers = items.map((item) => item.header).filter((header): header is string => !!header);
+        collapsedSummary = headers.length
+          ? `${countLabel} · ${headers.join(", ")}`
+          : `${countLabel} · ${collapseWhitespace(items[0]!.text)}`;
+        expandedSummary = countLabel;
+      }
+    }
+  } else if (form && form.fields.length > 0) {
+    const fields = form.fields;
+    const message =
+      fallbackTitle && !fields.some((field) => shortTitle(task, field.title.trim()) === fallbackTitle)
+        ? fallbackTitle
+        : "";
+    if (fields.length === 1 && !message) {
+      const field = fields[0]!;
+      const description = field.description?.trim();
+      const singleText = description
+        ? `${field.title.trim()} — ${shortTitle(task, description)}`
+        : shortTitle(task, field.title.trim());
+      items = [{ text: singleText }];
+      needsFold = singleText.includes("\n") || singleText.length > SHORT_QUESTION_CHARS;
+      collapsedSummary = collapseWhitespace(singleText);
+      expandedSummary = tx("Form");
+    } else {
+      leadMessage = message;
+      items = fields.map((field) => ({
+        header: field.title.trim(),
+        text: shortTitle(task, field.description?.trim() || field.title.trim()),
+      }));
+      needsFold = true;
+      const count = fields.length;
+      const countLabel = count > 1 ? tx`${count} fields` : tx("Form");
+      collapsedSummary = message
+        ? `${collapseWhitespace(message)} · ${countLabel}`
+        : `${countLabel} · ${fields.map((field) => field.title.trim()).join(", ")}`;
+      expandedSummary = countLabel;
+    }
+  } else if (fallbackTitle) {
+    items = [{ text: fallbackTitle }];
+    needsFold = fallbackTitle.includes("\n") || fallbackTitle.length > SHORT_QUESTION_CHARS;
+    collapsedSummary = collapseWhitespace(fallbackTitle);
+    expandedSummary = tx("Question");
+  }
+
+  return (
+    <div
+      ref={regionRef}
+      role="region"
+      aria-label={entry.title || tx("Question")}
+      tabIndex={-1}
+      onFocusCapture={onFocusCapture}
+      onBlurCapture={onBlurCapture}
+      className={clsx(styles.permissionLine, styles.permissionDone, styles.questionRecord)}
+    >
+      <Icon name={answered ? "check" : "minus"} size={14} />
+      <div className={styles.questionRecordBody}>
+        {needsFold ? (
+          <Fold
+            id={`question:${entry.type}:${entry.id}`}
+            className={styles.questionRecordFold}
+            summary={
+              <summary className={styles.questionRecordSummary}>
+                <Icon name="chevron-right" size={12} className={styles.questionRecordChevron} />
+                <span className={styles.questionRecordPreview}>{collapsedSummary}</span>
+                <span className={styles.questionRecordOpenLabel}>{expandedSummary}</span>
+              </summary>
+            }
+          >
+            <div className={styles.questionRecordContext}>
+              {leadMessage && <div className={styles.questionRecordPrompt}>{leadMessage}</div>}
+              {items.map((item, i) => {
+                const showHeader = !!item.header && (items.length > 1 || !!leadMessage);
+                const showPrompt = !showHeader || item.text !== item.header;
+                return (
+                  // oxlint-disable-next-line react/no-array-index-key -- question/field wording can repeat; position is identity
+                  <div key={i} className={styles.questionRecordContextItem}>
+                    {showHeader && <span className={styles.questionRecordContextHeader}>{item.header}</span>}
+                    {showPrompt && <span className={styles.questionRecordPrompt}>{item.text}</span>}
+                  </div>
+                );
+              })}
+            </div>
+          </Fold>
+        ) : (
+          items[0] && <span className={styles.questionRecordInlinePrompt}>{items[0].text}</span>
+        )}
+        <span className={clsx(styles.questionRecordAnswer, !answered && styles.questionRecordDismissed)}>
+          {answerText}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** A single inline decision, reduced to a compact record after it is answered. */
-export function PermissionLine({ task, entry }: { task: AgentTask; entry: PermissionEntry }) {
+export function PermissionLine({ task, entry }: { task: RowTask; entry: PermissionEntry }) {
   const tx = useTx();
   const ref = useRef<HTMLDivElement>(null);
   const hadFocus = useRef(false);
@@ -90,6 +257,21 @@ export function PermissionLine({ task, entry }: { task: AgentTask; entry: Permis
     if (entry.chosen && hadFocus.current && document.activeElement === document.body)
       ref.current?.focus({ preventScroll: true });
   }, [entry.chosen]);
+  if (entry.chosen && asksInCard(entry)) {
+    return (
+      <QuestionRecord
+        regionRef={ref}
+        task={task}
+        entry={entry}
+        onFocusCapture={() => {
+          hadFocus.current = true;
+        }}
+        onBlurCapture={(e) => {
+          if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget as Node)) hadFocus.current = false;
+        }}
+      />
+    );
+  }
   return (
     <div
       ref={ref}
@@ -156,7 +338,7 @@ export function QuestionCard({
   entries,
   drafts,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entries: AgentEntry[] | null;
   drafts: RefObject<Map<string, QuestionAnswer[]>>;
 }) {
@@ -199,7 +381,7 @@ export function QuestionForm({
   drafts,
   pinned = false,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: PermissionEntry | AsyncQuestionEntry;
   questions: AgentQuestion[];
   drafts: RefObject<Map<string, QuestionAnswer[]>>;

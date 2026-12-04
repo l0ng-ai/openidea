@@ -23,10 +23,12 @@ import {
   registerOverlay,
   registerRunningAgentTasksProvider,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import {
   AUTOMATIONS_KIND,
@@ -265,6 +267,13 @@ export function activate(): () => void {
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
     }),
+    registerTitleItem({
+      id: "agents.newTask",
+      title: "New Agent Task",
+      align: "right",
+      priority: 10,
+      component: NewTaskTitleItem,
+    }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
       id: "agents.send",
@@ -425,7 +434,7 @@ export function activate(): () => void {
       },
       {
         id: "agents.automatedRunsAttention",
-        title: "Show Active & Needs Input Automated Runs",
+        title: "Show Latest & Active Automated Runs",
         category: "Agents",
         hidden: true,
         run: () => setAutomatedRunFilter("attention"),

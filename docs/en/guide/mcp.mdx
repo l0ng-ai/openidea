@@ -10,7 +10,7 @@ Agent tasks started inside OpenIDEA (see [Agents](/en/guide/agents)) get the sam
 ## Turn it on
 
 <Steps>
-  <Step title="Open the settings page">Go to **Settings › Agents › IDE MCP Server**.</Step>
+  <Step title="Open the settings page">Go to **Settings › Agents › MCP › IDE Server**.</Step>
   <Step title="Enable it">Turn on **Enable MCP server** and apply. It is off by default.</Step>
   <Step title="Check the status">
     **Status** shows the port it is running on, or why it failed to start. **Endpoint** shows the URL for the current
@@ -98,6 +98,7 @@ While the server runs, OpenIDEA writes its port and token to `mcp/server.json` i
 | Command state | `get_run_status`, `read_run_output`, `list_runs`                                                                                                                                                                                                                                                                                                    |
 | Git           | `get_repositories`, `git_status`, `git_diff`                                                                                                                                                                                                                                                                                                        |
 | HTTP Client   | `http_list_requests`, `http_run_request`                                                                                                                                                                                                                                                                                                            |
+| Automations   | `list_automations`, `preview_automation_schedule`, `save_automation`, `control_automation`, `schedule_next_run`                                                                                                                                                                                                                                     |
 
 Notes on what they do:
 
@@ -116,6 +117,7 @@ Notes on what they do:
 - `apply_patch` accepts the Codex `apply_patch` format and unified diffs. Paths must stay inside the project.
 - `git_diff` compares files on disk, so unsaved editor text is not included.
 - `http_list_requests` lists requests in a project `.http` / `.rest` file; `http_run_request` sends one by index (optional `env` from `http-client.env.json`), asks first, and returns status plus a truncated body — not request headers or body.
+- `list_automations` lists the project's Agent Automations, recent run history, active in-session schedules (`Send Later` and `/loop`), and scheduler status (optional `.automation.md` text with `includeMarkdown: true`); `preview_automation_schedule` validates a trigger and previews upcoming zoned firing times. `save_automation` creates or updates a project automation (including from `.automation.md` text; non-schedule updates preserve any valid future agent override unless `clearOverride: true`), and `control_automation` enables, pauses (`pause` / `pause_all`), runs now or deletes one. Both project-mutating tools always ask in an open trusted project window — even when brave mode is on — never change login-service or approval-ceiling settings, and refuse calls from unattended scheduled runs. When **Allow agent to schedule its next run (unattended)** (`allowAgentSchedule`) is enabled on an automation, its active scheduled runs (authenticated by an unguessable per-session capability nonce, including in `ChatOnly`, headless, or `oneShot` seed runs) can call `schedule_next_run` without confirmation to store a one-time `nextRunOverrideMs` and optional `nextPromptOverride` (`done: true` clears the override and lets the regular schedule continue, leaving `manual` automations idle and auto-disabling elapsed `oneShot` automations once a run completes without scheduling another), subject to a 60-second minimum delay and any `maxRuns` or `disableAfter` limits.
 - The `xdebug_*` tools expose the IDE's debugger (JetBrains' Debugger MCP toolset). `xdebug_get_debugger_status` lists the active sessions; pass its `id` (the session name, or `name#id` when names collide) as `sessionId` to the other tools. `xdebug_start_debugger_session` uses the same run configurations and run points as `execute_run_configuration`, asks first, and then lets the IDE's own Debug action build the launch and open the session in the Debug tool window; program output goes there rather than into the tool result. It needs a project window.
 - Breakpoints set with `xdebug_set_breakpoint` are the editor's breakpoints: they show in the gutter and View Breakpoints, are persisted with the project, and are mirrored to the backend for sessions to use. `xdebug_list_breakpoints` reads that same list and returns canonical `id`s for updating and removing breakpoints. `temporary`, `isLogStack` and `suspendPolicy` are accepted for compatibility but are not implemented. After `RESUME`, call `xdebug_control_session(action=WAIT_FOR_PAUSE)` and then `xdebug_get_stack` / `xdebug_get_frame_values`; frame indices and value paths from an earlier pause must not be reused.
 
@@ -131,7 +133,7 @@ As JetBrains IDEs do, the command runs on pipes, not a terminal: programs print 
 - **One tab per name.** A name whose command finished runs the next command in the same tab. A name whose command is still running is refused, with that command and its last output: the agent has to stop it with `stop_run` first or pick another name. Nothing is stopped behind your back.
 - **Following a command up.** `wait_for_run` waits for the command to end or for a pattern in its output (a server's "listening" line), `read_run_output` reads the output from any point, `get_run_status` tells whether it is running, succeeded, failed, crashed or was stopped by the agent or by you, and `send_run_input` writes text and Enter to its input; Ctrl+C stops it and Ctrl+D ends its input.
 - **You can step in.** What you type into the tab's input line, a rerun, a Stop and closing the tab are reported to the agent with their time. A wait ends at once, and the agent is advised to stop what it is doing, tell you it received the intervention and wait for your confirmation.
-- **Finished tabs are greyed out.** Beyond **Finished agent tabs to show** (1 by default) the oldest finished ones move to an archive at the end of the tab strip, shown as **Archived (n)**. Beyond **Archived agent tabs to keep** (999) the oldest archived ones are closed. Running commands are never archived or closed. Both settings are on **Settings › Agents › IDE MCP Server**.
+- **Finished tabs are greyed out.** Beyond **Finished agent tabs to show** (1 by default) the oldest finished ones move to an archive at the end of the tab strip, shown as **Archived (n)**. Beyond **Archived agent tabs to keep** (999) the oldest archived ones are closed. Running commands are never archived or closed. Both settings are on **Settings › Agents › MCP › IDE Server**.
 
 Plugins can add more tools; they appear in the same list. A plugin tool marked as destructive asks for confirmation the same way.
 
@@ -139,7 +141,7 @@ Plugins can add more tools; they appear in the same list. A plugin tool marked a
 
 Five tools work on the project's [dev container](/en/guide/remote/containers) from the local desktop. `devcontainer_status` and `devcontainer_logs` only read Docker's state and are available for any local project. `devcontainer_up`, `devcontainer_exec` and `devcontainer_stop` need a trusted project and ask first, unless brave mode is on.
 
-- `devcontainer_status` lists the project's `devcontainer.json` files and its containers with their state, image and ports, and says whether Docker and the Dev Containers CLI are ready.
+- `devcontainer_status` lists the project's `devcontainer.json` files and its containers with their state, image and ports, and says whether Docker and the Dev Containers CLI are ready. When Docker is ready, `resources` includes limits, usage, OOM status and host requirements for the selected configuration.
 - `devcontainer_logs` returns the last lines of a container's log (200 by default, at most 5000).
 - `devcontainer_up` starts the container, building it if needed. With `rebuild: true` it removes the container and builds it again; `noCache` (only with `rebuild`) skips the build cache. It waits up to `timeout` milliseconds (30 minutes by default, and more than 0); the Dev Containers CLI is stopped when it passes.
 - `devcontainer_exec` runs a command in the container, with the user and environment a terminal in the container has. It runs in a tab of the Run tool window like `run_command`, takes the same `name`, `timeout`, `pattern`, `maxLinesCount` and `truncateMode` arguments, plus `envs` and `config`, and is followed up with `wait_for_run`, `read_run_output` and `stop_run`. It needs a window.
@@ -156,7 +158,7 @@ Five tools work on the project's [dev container](/en/guide/remote/containers) fr
 
 ## Background projects
 
-By default the server answers only for projects open in a window. **Serve without a window** lets it also answer for a folder that has no window: the first tool call for a path inside it opens the project, and OpenIDEA unloads it again after it has been idle for a while. The setting is under **Background projects** on **Settings › Agents › IDE MCP Server**. It is off by default.
+By default the server answers only for projects open in a window. **Serve without a window** lets it also answer for a folder that has no window: the first tool call for a path inside it opens the project, and OpenIDEA unloads it again after it has been idle for a while. The setting is under **Background projects** on **Settings › Agents › MCP › IDE Server**. It is off by default.
 
 **Serve without a window** picks which folders are served:
 
@@ -203,7 +205,7 @@ A background project has no window, so some tools differ:
 
 ## Remote development
 
-In a remote window ([SSH](/en/guide/remote/ssh), WSL or [Dev Containers](/en/guide/remote/containers)), `openidea-server` runs its own MCP server on the remote host, configured independently in **Settings › Agents › IDE MCP Server** while that remote window is focused. Coding agents started inside the remote window connect to it automatically; external CLI clients on the remote host can use **Copy Stdio Config** (`~/.openidea/bin/openidea-server --mcp-stdio`) or **Copy HTTP Config**, and clients on your desktop can reach it by forwarding its port in the **Ports** tool window. The remote server serves only the project open in its window: [background projects](#background-projects) are served by OpenIDEA on your desktop, and the **Background projects** group is disabled in a remote window's Settings. The [dev container tools](#dev-containers) run on the desktop for the local folder; a window opened in the container is a remote window, and its MCP server has no access to the desktop's Docker.
+In a remote window ([SSH](/en/guide/remote/ssh), WSL or [Dev Containers](/en/guide/remote/containers)), `openidea-server` runs its own MCP server on the remote host, configured independently in **Settings › Agents › MCP › IDE Server** while that remote window is focused. Coding agents started inside the remote window connect to it automatically; external CLI clients on the remote host can use **Copy Stdio Config** (`~/.openidea/bin/openidea-server --mcp-stdio`) or **Copy HTTP Config**, and clients on your desktop can reach it by forwarding its port in the **Ports** tool window. The remote server serves only the project open in its window: [background projects](#background-projects) are served by OpenIDEA on your desktop, and the **Background projects** group is disabled in a remote window's Settings. The [dev container tools](#dev-containers) run on the desktop for the local folder; a window opened in the container is a remote window, and its MCP server has no access to the desktop's Docker.
 
 ## Limits
 

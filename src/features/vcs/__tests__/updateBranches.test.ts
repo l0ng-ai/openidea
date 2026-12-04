@@ -129,7 +129,7 @@ describe("Update Selected", () => {
     const [action] = mocks.notify.mock.lastCall![0].actions;
     expect(action.label).toBe("Open Worktree topic");
     action.run();
-    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic", true);
+    expect(mocks.openWorktree).toHaveBeenCalledWith("/worktrees/topic");
   });
 
   it("offers GitHub account settings for an unchecked branch's HTTPS failure", async () => {
@@ -267,6 +267,17 @@ describe("Checkout and Update", () => {
     expect(mocks.updateCurrent).toHaveBeenCalledWith([
       { repo: "/p", op: { op: "pull", expectedBranch: "topic", rebase: false } },
     ]);
+  });
+
+  it("reports a failed HEAD read before the update", async () => {
+    mocks.checkout.mockResolvedValue({ status: "ok", data: { kind: "done" } });
+    mocks.head.mockResolvedValue({ status: "error", error: { kind: "io", message: "Cannot read HEAD" } });
+    await checkoutAndUpdate(branch("topic"));
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ level: "error", userInitiated: true, body: "Cannot read HEAD" }),
+    );
+    expect(mocks.updateCurrent).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   it("updates nothing when the checkout did not happen", async () => {

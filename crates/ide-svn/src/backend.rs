@@ -7,7 +7,7 @@
 //! the chosen paths.
 
 use crate::cli::{args, is_absent, target, url_target};
-use crate::workspace::{BATCH, Layout, Rev, WorkingCopy, decode, normalize};
+use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -395,6 +395,58 @@ fn revision_number(id: &str) -> IdeResult<u64> {
 }
 
 impl WorkingCopy {
+    /// Restore the schedule of recreated tracked files. New paths are handled by VCS confirmation.
+    pub fn restore_recreated_files(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        self.update_created_paths(paths, false)
+    }
+
+    fn update_created_paths(&self, paths: &[PathBuf], add: bool) -> IdeResult<()> {
+        // Its svn commands and the file steps between them run as one write.
+        self.exclusively(|| {
+            // A file deleted and created again (the IDE's overwrite: Delete, then a new file of that
+            // name): the deletion is taken back, keeping the new content, instead of a replacement.
+            let mut paths = outermost(self.inside(paths));
+            let deleted: Vec<PathBuf> = self
+                .entries_of(&paths)?
+                .into_iter()
+                .filter(|e| e.item == "deleted" && e.moved_to.is_none() && Path::new(&e.path).is_file())
+                .map(|e| PathBuf::from(e.path))
+                .collect();
+            if !deleted.is_empty() {
+                // The new files are parked on disk while svn reverts (put back if it fails), then
+                // take the place of the base svn put back.
+                let mut parked = Leftovers::default();
+                parked.carry.extend(deleted.iter().map(|p| (p.clone(), p.clone())));
+                parked.stash_away(self.wc_root())?;
+                parked.reverting(|| {
+                    for chunk in deleted.chunks(BATCH) {
+                        self.run(
+                            &[args(["revert", "--depth", "empty"]), chunk.iter().map(|p| target(p)).collect()].concat(),
+                        )?;
+                    }
+                    Ok(())
+                })?;
+                for path in &deleted {
+                    remove(path);
+                }
+                parked.clean_up();
+            }
+            if !add {
+                return Ok(());
+            }
+            paths.retain(|p| !deleted.contains(p));
+            // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
+            let mut kept = Vec::with_capacity(paths.len());
+            for path in paths.drain(..) {
+                if !self.is_ignored(&path)? {
+                    kept.push(path);
+                }
+            }
+            self.add(&kept)?;
+            Ok(())
+        })
+    }
+
     /// Changes as the Changes view shows them. Folders are left out when
     /// their files are listed (an added or deleted folder); an unversioned
     /// folder is one entry, as `svn status` reports it.
@@ -498,11 +550,11 @@ impl WorkingCopy {
 
     /// Log messages of `revisions`, read in one `svn log -c` per batch.
     fn messages(&self, revisions: &[u64]) -> IdeResult<HashMap<u64, LogEntry>> {
-        self.log_entries(revisions, false)
+        self.log_entries(revisions, false, None)
     }
 
     fn revision_entry(&self, revision: u64) -> IdeResult<LogEntry> {
-        self.log_entries(&[revision], true)?
+        self.log_entries(&[revision], true, None)?
             .remove(&revision)
             .ok_or_else(|| IdeError::not_found(format!("revision {revision} does not exist")))
     }
@@ -511,7 +563,12 @@ impl WorkingCopy {
     /// first: a server that authorizes by path may refuse the repository root (E175013) to a
     /// user who can read the project. Revisions it does not list (a change outside the working
     /// copy's history) are asked of the root. A failure is told only when nothing was read.
-    fn log_entries(&self, revisions: &[u64], verbose: bool) -> IdeResult<HashMap<u64, LogEntry>> {
+    fn log_entries(
+        &self,
+        revisions: &[u64],
+        verbose: bool,
+        cancel: Option<&CancellationToken>,
+    ) -> IdeResult<HashMap<u64, LogEntry>> {
         let repository = self.current_repository();
         let mut urls = vec![repository.url];
         if repository.root_url != urls[0] {
@@ -528,7 +585,7 @@ impl WorkingCopy {
                     argv.push("-v".into());
                 }
                 argv.push(url_target(&url));
-                match self.remote(&argv, None).and_then(|log| xml::log(&log)) {
+                match self.remote(&argv, cancel).and_then(|log| xml::log(&log)) {
                     Ok(entries) => out.extend(entries.into_iter().map(|e| (e.revision, e))),
                     Err(e) => {
                         failure.get_or_insert(e);
@@ -579,7 +636,25 @@ impl WorkingCopy {
         out
     }
 
-    fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
+    /// Last changes to the named paths as they existed immediately before a commit.
+    fn last_changed_revisions(&self, paths: &[(String, u64)]) -> HashMap<(String, u64), u64> {
+        let repository = self.current_repository();
+        let mut revisions = HashMap::new();
+        for chunk in paths.chunks(BATCH) {
+            let mut argv = args(["info", "--xml"]);
+            argv.extend(chunk.iter().map(|(path, revision)| repository.revision_target(path, *revision)));
+            // A server may hide some paths. The caller can still use the known peg revision.
+            if let Ok(entries) = self.remote(&argv, None).and_then(|out| xml::info(&out)) {
+                revisions.extend(entries.into_iter().filter_map(|info| {
+                    let path = unescape_url(info.relative_url.strip_prefix('^')?);
+                    Some(((path, info.revision?), info.last_changed_revision?))
+                }));
+            }
+        }
+        revisions
+    }
+
+    pub(crate) fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
         let id = entry.revision.to_string();
         let message = entry.message.trim_end().to_owned();
         Commit {
@@ -1241,20 +1316,18 @@ impl Backend for WorkingCopy {
         VcsKind::Subversion
     }
 
-    /// `trunk`, `branches/x` or `tags/x`; outside that layout, the last folder of the URL.
+    /// `trunk`, `branches/x`, `<container>/x` or `tags/x`; outside configured/standard layout, the last folder of the URL.
     fn head_label(&self) -> Option<String> {
         // Read again: the working copy may have been switched in a terminal.
         let repository = self.current_repository();
-        let path = repository.path;
-        match Layout::of(&path) {
-            Some(layout) => Some(layout.line),
-            // Without the standard layout: the folder's name; at the root, the repository's.
-            None => path
-                .rsplit('/')
-                .find(|p| !p.is_empty())
-                .map(str::to_owned)
-                .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned)),
+        if let Some(line) = self.current_line_name(&repository) {
+            return Some(line);
         }
+        let path = repository.path;
+        path.rsplit('/')
+            .find(|p| !p.is_empty())
+            .map(str::to_owned)
+            .or_else(|| repository.root_url.rsplit('/').find(|p| !p.is_empty()).map(str::to_owned))
     }
 
     fn file_bytes_at(&self, path: &Path, rev: Option<&str>) -> IdeResult<Option<Vec<u8>>> {
@@ -1273,11 +1346,12 @@ impl Backend for WorkingCopy {
         })
     }
 
-    /// Update Project: `svn update` of the whole working copy. Conflicts stay for the merge editor.
-    fn update(&self, cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<()> {
-        let revision = WorkingCopy::update(self, &[], None, cancel)?;
+    /// Update Project, Update File / Update Directory: `svn update` of the whole working copy
+    /// or of `paths`. Conflicts stay for the merge editor.
+    fn update(&self, paths: &[PathBuf], cancel: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<usize> {
+        let (revision, changed) = WorkingCopy::update_counted(self, paths, None, cancel)?;
         output(format!("Updated to revision {revision}."));
-        Ok(())
+        Ok(changed)
     }
 
     fn branches(&self) -> IdeResult<Vec<Branch>> {
@@ -1583,6 +1657,14 @@ impl Backend for WorkingCopy {
     }
 
     fn log(&self, query: &LogQuery, cancel: &CancellationToken) -> IdeResult<Vec<Commit>> {
+        // Direct lookups by revision (for example, the annotation popup) must not return HEAD.
+        if query.path.is_none()
+            && query.paths.is_empty()
+            && let Some(revision) = query.branch.as_deref().and_then(|id| revision_number(id).ok())
+        {
+            let entries = self.log_entries(&[revision], false, Some(cancel))?;
+            return Ok(entries.values().skip(query.skip as usize).map(|entry| Self::commit_of(entry, None)).collect());
+        }
         let mut paths: Vec<PathBuf> = query.paths.iter().map(|p| p.0.clone()).collect();
         paths.extend(query.path.iter().map(|p| p.0.clone()));
         let paths = self.inside(&paths);
@@ -1669,9 +1751,34 @@ impl Backend for WorkingCopy {
         numbers.dedup();
         // Oldest first, so a file touched by several revisions spans the first before and the last after.
         let mut spans: Vec<RevisionChange> = Vec::new();
+        let repository = self.current_repository();
         for number in numbers {
-            for file in self.revision_files(&self.revision_entry(number)?) {
-                let before = (file.kind != ChangeKind::Added).then(|| (number - 1).to_string());
+            let entry = self.revision_entry(number)?;
+            let files = self.revision_files(&entry);
+            let previous: HashMap<_, _> = files
+                .iter()
+                .filter(|file| file.kind != ChangeKind::Added && !spans.iter().any(|span| span.path == file.path))
+                .map(|file| {
+                    let path = repository.path_of_relative(file.old_path.as_deref().unwrap_or(&file.path));
+                    // A file edited under a copied directory was at the source before the copy.
+                    let ancestor = entry
+                        .paths
+                        .iter()
+                        .filter_map(|p| {
+                            let suffix = path.strip_prefix(&p.path)?.strip_prefix('/')?;
+                            p.copy_from.as_ref().map(|source| (p.path.len(), suffix, source))
+                        })
+                        .max_by_key(|(len, _, _)| *len);
+                    let target = match ancestor {
+                        Some((_, suffix, (source, revision))) => (format!("{source}/{suffix}"), *revision),
+                        None => (path, number.saturating_sub(1)),
+                    };
+                    (file.path.clone(), target)
+                })
+                .collect();
+            let targets: Vec<_> = previous.values().cloned().collect();
+            let last_changed = self.last_changed_revisions(&targets);
+            for file in files {
                 let after = (file.kind != ChangeKind::Deleted).then(|| number.to_string());
                 match spans.iter_mut().find(|s| s.path == file.path) {
                     Some(span) => {
@@ -1683,14 +1790,21 @@ impl Backend for WorkingCopy {
                             (true, true) => ChangeKind::Modified,
                         };
                     }
-                    None => spans.push(RevisionChange {
-                        path: file.path,
-                        kind: file.kind,
-                        old_path: file.old_path,
-                        before,
-                        after,
-                        link: None,
-                    }),
+                    None => {
+                        let target = previous.get(&file.path);
+                        let before =
+                            target.map(|target| last_changed.get(target).copied().unwrap_or(target.1).to_string());
+                        let old_path =
+                            target.map(|(path, _)| self.rel_of_repo_path(path)).filter(|path| path != &file.path);
+                        spans.push(RevisionChange {
+                            path: file.path,
+                            kind: file.kind,
+                            old_path,
+                            before,
+                            after,
+                            link: None,
+                        });
+                    }
                 }
             }
         }
@@ -1822,47 +1936,7 @@ impl Backend for WorkingCopy {
     }
 
     fn files_added(&self, paths: &[PathBuf]) -> IdeResult<()> {
-        // Its svn commands and the file steps between them run as one write.
-        self.exclusively(|| {
-            // A file deleted and created again (the IDE's overwrite: Delete, then a new file of that
-            // name): the deletion is taken back, keeping the new content, instead of a replacement.
-            let mut paths = outermost(self.inside(paths));
-            let deleted: Vec<PathBuf> = self
-                .entries_of(&paths)?
-                .into_iter()
-                .filter(|e| e.item == "deleted" && e.moved_to.is_none() && Path::new(&e.path).is_file())
-                .map(|e| PathBuf::from(e.path))
-                .collect();
-            if !deleted.is_empty() {
-                // The new files are parked on disk while svn reverts (put back if it fails), then
-                // take the place of the base svn put back.
-                let mut parked = Leftovers::default();
-                parked.carry.extend(deleted.iter().map(|p| (p.clone(), p.clone())));
-                parked.stash_away(self.wc_root())?;
-                parked.reverting(|| {
-                    for chunk in deleted.chunks(BATCH) {
-                        self.run(
-                            &[args(["revert", "--depth", "empty"]), chunk.iter().map(|p| target(p)).collect()].concat(),
-                        )?;
-                    }
-                    Ok(())
-                })?;
-                for path in &deleted {
-                    remove(path);
-                }
-                parked.clean_up();
-            }
-            paths.retain(|p| !deleted.contains(p));
-            // `svn add` of a named path adds it even where `svn:ignore` covers it (a build folder).
-            let mut kept = Vec::with_capacity(paths.len());
-            for path in paths.drain(..) {
-                if !self.is_ignored(&path)? {
-                    kept.push(path);
-                }
-            }
-            self.add(&kept)?;
-            Ok(())
-        })
+        self.update_created_paths(paths, true)
     }
 
     fn files_deleted(&self, paths: &[PathBuf]) -> IdeResult<()> {
@@ -1923,6 +1997,12 @@ mod tests {
             revision: None,
             lock: None,
             changelist: None,
+            repos_item: None,
+            repos_props: None,
+            repos_revision: None,
+            repos_author: String::new(),
+            repos_time_ms: 0.0,
+            repos_lock: None,
         }
     }
 

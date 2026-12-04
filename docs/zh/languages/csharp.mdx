@@ -12,9 +12,15 @@ OpenIDEA 通过微软的 [Roslyn 语言服务器](https://github.com/dotnet/rosl
 | C#   | roslyn-language-server 或 csharp-ls | `*.sln`、`*.slnx`、`*.csproj`、`global.json`、`Directory.Build.props`、`ProjectSettings/ProjectVersion.txt` |
 | F#   | fsautocomplete                      | `*.sln`、`*.fsproj`、`global.json`                                                                          |
 
+F# 的语法高亮、折叠、结构视图和项目符号无需语言服务器即可使用。源文件和脚本（`.fs`、`.fsx`）与签名文件（`.fsi`，语言名 **F# Signature**）使用各自的语法，并共用一个 FsAutoComplete。没有写 `interface … end` 的接口在结构视图中显示为类。
+
 C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 VS Code C# 扩展使用的服务器，需要 .NET 10 或更新的 SDK；csharp-ls 在较旧的 SDK 上也能运行。用 Roslyn 时，补全还会列出当前文件尚未导入的命名空间里的类型（附带命名空间），选中后自动加上 `using` 指令。Roslyn 以 `--autoLoadProjects` 启动，会自己找到并打开解决方案或项目。在 macOS 和 Linux 上它只加载 SDK 风格的项目：.NET Framework 项目需要 Mono MSBuild，它不使用。Unity 的 Visual Studio Editor 包生成的就是 SDK 风格的 `.csproj`。
 
+使用 Roslyn 时，编辑器显示内联提示：字面量、`new` 对象和索引器实参前的参数名（变量和其他表达式前不显示，方法名或实参名已经说明含义时也不显示），以及 `var` 和 lambda 参数的类型。可在 **Settings › Editor › Inlay Hints** 中关闭（类型、参数名，或整个 C#）。服务器自身的选项优先于这些默认值：在 **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings 中设置，例如 `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`。csharp-ls 发送它自己的内联提示。输入 `(` 和 `,` 之后或按 ⌘P / Ctrl+P 会弹出参数信息，当前参数以粗体显示。
+
 语言服务器会加载根据这些标记找到的解决方案或项目。FsAutoComplete 启动时开启了 `AutomaticWorkspaceInit`，无需等待编辑器请求就会自动加载项目。
+
+使用 Roslyn 时，在诊断上按 `⌥↵` / `Alt+Enter` 会出现 **Suppress or configure issues**，条目按组排列：抑制该诊断，或设置它、它所属类别或全部分析器的严重级别（None、Silent、Suggestion、Warning、Error）。级别写入最近的 `.editorconfig`；没有该文件时，服务器在解决方案旁（没有解决方案时在项目旁）创建。修改可以撤销，诊断无需重启服务器即可更新。
 
 跳转到类库类型的定义时，语言服务器返回反编译后的源码，以只读文档打开；源生成器生成的代码同样以只读方式打开。
 
@@ -37,11 +43,22 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
 
+## 格式化
+
+**Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
+
+- 清单里有它时，用 `dotnet csharpier` 运行项目指定的版本。克隆后需要运行 `dotnet tool restore`，在此之前格式化会报这个错误。
+- 清单里没有时，运行已安装的全局工具：在 **Settings › Languages & Frameworks › Language Servers** 安装，或执行 `dotnet tool install --global csharpier`。没有安装时仍由语言服务器格式化。
+- `.csharpierignore` 中的文件和生成的文件保持不变。CSharpier 只能格式化整个文件，格式化选区时使用语言服务器。有语法错误的文件不会被修改。
+- Restricted Mode 下不运行 CSharpier。
+
+要对整个解决方案或 C# / VB 项目运行 `dotnet format` 或只做检查，在项目视图中右键选择 **运行 dotnet format** 或 **校验 dotnet format（不改动）**，也可以在 Find Action 中执行。输出和问题位置显示在 **Build** 窗口。
+
 ## 解决方案和项目
 
 **项目**工具窗口会列出找到的 .NET 解决方案和项目，无需手动重新加载。每个解决方案是一个 `Solution '<名称>'` 节点，其下是它的项目；不属于任何解决方案的项目单独成一个节点，位于项目文件夹之上。只有直接位于内容根目录的解决方案和项目文件会这样显示，子文件夹中的 .NET 代码仍留在各自的文件夹里。工作区正在扫描或扫描失败时，项目文件夹之上的 **.NET** 节点会用灰色文字显示状态。
 
-在解决方案（`.sln`、`.slnx`）或项目（`.csproj`、`.fsproj`、`.vbproj`）上右键，可以执行 **构建 .NET 项目**、**还原 .NET 项目**、**清理 .NET 项目**。同样的操作也在 **查找操作…**（`⌘⇧A` / `Ctrl+Shift+A`）中，作用对象依次为：项目视图中选中的文件、当前编辑器文件所在的项目、第一个解决方案。**重新加载 .NET 工作区** 会重新扫描文件夹，**取消 .NET 操作** 会停止正在进行的构建、还原或清理。
+在解决方案（`.sln`、`.slnx`）或项目（`.csproj`、`.fsproj`、`.vbproj`）上右键，可以执行 **构建 .NET 项目**、**还原 .NET 项目**、**清理 .NET 项目**。同样的操作也在 **查找操作…**（`⌘⇧A` / `Ctrl+Shift+A`）中，作用对象依次为：项目视图中选中的文件、当前编辑器文件所在的项目、第一个解决方案。它们在 **构建** 工具窗口中运行：状态栏显示进度，错误列在树中，完成时会有通知；**停止构建** 可以中止。**重新加载 .NET 工作区** 会重新扫描文件夹，**取消 .NET 操作** 会停止正在进行的工作区扫描或 NuGet 操作。
 
 项目信息由 MSBuild 求值得到，因此目标框架、输出路径和包都是 MSBuild 实际计算的结果，包括导入的属性。构建使用 `Debug` 配置。
 
@@ -56,14 +73,27 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 运行
 
-对找到的每个 `.csproj`（包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
+对找到的每个 C#、F# 和 Visual Basic 项目（`.csproj`、`.fsproj`、`.vbproj`，包括通过 `.sln` / `.slnx` 找到的），如果输出类型是 `Exe` 或 `WinExe`，或者使用了 `Microsoft.NET.Sdk.Web`，OpenIDEA 会生成运行配置：
 
 - **&lt;项目&gt; (.NET Project)**：`dotnet run --project <路径> --no-launch-profile`。
-- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json` 中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
+- **&lt;项目&gt;: &lt;启动配置&gt;**：`Properties/launchSettings.json`（Visual Basic 为 `My Project/launchSettings.json`，与 `dotnet run` 读取的位置一致）中每个启动配置各一个，以 `--launch-profile` 运行，并应用该配置中的环境变量、工作目录、命令行参数以及 `applicationUrl`（作为 `ASPNETCORE_URLS`）。
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
+在 .NET 项目运行配置中勾选 **使用 dotnet watch 运行**，会以 `dotnet watch --non-interactive run` 启动。保存的改动通过热重载生效；热重载无法应用的改动，以及不支持热重载的项目，会直接重启应用而不询问。这种运行使用终端（与 **在输出控制台中模拟终端** 相同），`dotnet watch` 需要终端才能随应用一起停止。输出一直在同一个运行标签页中，应用退出或构建失败后仍继续监视，**停止** 会同时结束 `dotnet watch` 和应用。启动配置的应用方式与不勾选时相同。调试时不使用 `dotnet watch`。
+
+## 发布
+
+在项目视图中右键项目文件，选择 **发布 .NET 项目…**，或从“查找操作”运行。它执行 `dotnet publish`，输出和编译错误显示在 **构建** 窗口中，可在那里停止和重新运行。
+
+- 项目在 `Properties/PublishProfiles/*.pubxml`（Visual Basic 为 `My Project/PublishProfiles`）中有文件夹发布配置文件时，选择其中一个；它以 `-p:PublishProfile=<名称>` 传入，并带上该配置文件上次使用的配置和目标框架。
+- 不使用发布配置文件时，可选择配置、多目标项目的目标框架、目标运行时、是否包含 .NET 运行时（独立部署）以及输出文件夹（相对于项目文件夹）。
+
+只支持发布到文件夹。发布到 Azure、IIS（MSDeploy）、FTP 或容器的配置文件不会列出。
+
 也可以在项目视图中右键项目文件（`.csproj`、`.fsproj` 或 `.vbproj`），选择 **运行 '<名称>'** 或 **调试 '<名称>'**。这会创建一个临时的 `dotnet run --project <路径> --no-launch-profile` 配置，可以像其他配置一样编辑或保存。解决方案只提供构建、还原和清理。
+
+`Properties/launchSettings.json` 和 `global.json` 通过 JSON 语言服务器按 [SchemaStore](https://www.schemastore.org) 的 schema 补全键名并校验。
 
 运行配置的编辑与新建见[运行配置](/zh/guide/run)。
 
@@ -86,9 +116,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 已知限制
 
-- 只有 C# 项目（`.csproj`）会自动生成运行配置。F# 和 VB 项目可以在项目视图中构建，并通过项目文件的右键菜单运行或调试，但保存的运行配置需要自己创建。
+- Visual Basic 没有语言支持：VB 项目有运行、调试和测试配置，但在 `.vb` 文件里打行断点需要开启 **Allow placing breakpoints in any file**。单个测试的行号栏图标只支持 C#。
 - 构建始终使用 `Debug` 配置，项目视图中无法选择构建 `Release`。
 - 测试配置不带调试器运行，.NET 测试没有调试入口。
 - 没有 Visual Basic 语言服务器。
-- netcoredbg 没有 Windows on Arm 的预编译包。
+- 使用 csharp-ls 时，输入最后一个实参的过程中它不返回当前参数，参数信息会加粗第一个参数。Roslyn 没有这个问题。
+- netcoredbg 没有 Intel Mac 和 Windows ARM64 的预编译包，这两个平台不提供**安装**。请[从源码编译](https://github.com/Samsung/netcoredbg#building-from-source-code)，然后把 `netcoredbg` 放到 `PATH` 上，或在 **Settings › Languages & Frameworks › Language Servers** 里设置它的可执行文件路径。
 - 没有 WinForms、WPF 或 XAML 设计器。

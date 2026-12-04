@@ -643,12 +643,13 @@ export function SourceDialog({
   const externalTunnel = lakeMode ? null : s.externalTunnel;
   const setExternalTunnel = (patch: Partial<DbExternalTunnel>) =>
     setS((x) => (x.externalTunnel ? { ...x, externalTunnel: { ...x.externalTunnel, ...patch } } : x));
-  const externalAvailable = postgres && isTauri() && !remote && !s.pluginOwner;
   /** Drivers that can list every database on the host (tree level + Schemas tab). */
   const serverDatabases = postgres || s.driver === "sqlServer" || s.driver === "snowflake";
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
+  const externalAvailable = !sqlite && !snowflake && !jdbc && isTauri() && !remote && !s.pluginOwner;
   const sf: DbSnowflake = { ...blankSnowflake(), ...s.snowflake };
   const urlOnly = !sqlite && !jdbc && !!s.urlOnly;
   const parsedUrl = urlOnly ? parseSourceUrl(s.url ?? "") : null;
@@ -682,7 +683,7 @@ export function SourceDialog({
   };
   const externalError = externalTunnel
     ? !externalAvailable
-      ? tx("External TCP tunnels require a local desktop window and a user-managed PostgreSQL source.")
+      ? tx("External TCP tunnels require a local desktop window and a user-managed network database source.")
       : urlOnly
         ? tx("External TCP tunnels use the host and port from the default connection type.")
         : s.ssl === "verifyFull"
@@ -1997,7 +1998,7 @@ export function SourceDialog({
                 <span className={styles.formHint}>
                   <T>
                     {
-                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the PostgreSQL destination."
+                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the database destination."
                     }
                   </T>
                 </span>
@@ -2346,7 +2347,7 @@ export function SourceDialog({
         >
           {busy && !shownTest
             ? busyKind === "external"
-              ? tx("Testing external TCP tunnel and PostgreSQL connection…")
+              ? tx("Testing external TCP tunnel and database connection…")
               : busyKind === "creatingLake"
                 ? tx("Creating DuckLake…")
                 : tx("Connecting…")

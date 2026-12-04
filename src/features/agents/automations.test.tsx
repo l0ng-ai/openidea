@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentAutomation_Serialize,
+  AgentConfigOption,
+  AgentProvider,
   AgentTask,
   AutomationRun_Serialize,
   AutomationSnapshot_Serialize,
@@ -9,12 +11,15 @@ import type {
 import { useProject } from "@/platform/project";
 import { AutomationDialog } from "./AutomationDialog";
 import { AutomationsEditor } from "./AutomationsEditor";
+import { useAgents } from "./store";
 import {
   EMPTY_AUTOMATION_SNAPSHOT,
   automatedTaskVisible,
   closeAutomationDialog,
+  compareAutomationsBySchedule,
   describeTrigger,
   formatLoopInterval,
+  latestAutomatedTaskIds,
   openAutomationDialog,
   parseIntervalSeconds,
   parseScheduleSlashCommand,
@@ -103,6 +108,7 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
         skillOverrides: input.skillOverrides ?? {},
         memoryOverrides: input.memoryOverrides ?? null,
         trigger: input.trigger,
+        allowAgentSchedule: input.allowAgentSchedule ?? false,
         misfirePolicy: input.misfirePolicy ?? null,
         disableAfterMs: input.disableAfterMs ?? null,
         maxRuns: input.maxRuns ?? null,
@@ -211,7 +217,18 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
 afterEach(() => {
   closeAutomationDialog();
   setAutomationsTab("schedules");
-  useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
+  useAutomations.setState({
+    loaded: false,
+    focusAutomationId: null,
+    focusSeq: 0,
+    snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+  });
+  useAgents.setState({
+    providers: [],
+    modelCatalogs: new Map(),
+    modelRequests: new Set(),
+    modelRequestTargets: new Map(),
+  });
 });
 
 describe("Agent Automations model & UI", () => {
@@ -281,19 +298,77 @@ describe("Agent Automations model & UI", () => {
     );
   });
 
-  it("filters automated tasks in sidebar by attention vs all vs hidden while always keeping manual tasks", () => {
+  it("filters automated tasks by Latest & Active vs Show All vs Hide All while always keeping manual tasks", () => {
     const manualReady = makeTask("manual-1", "ready", false);
-    const autoReadyClean = makeTask("auto-ready", "ready", true);
+    const sameTaskRead: AgentTask = {
+      ...makeTask("same-task-read", "ready", true),
+      automation: {
+        automationId: "auto-rolling",
+        automationName: "Rolling Bot",
+        runId: "r-4",
+        runNumber: 4,
+        triggerSummary: "One-shot",
+      },
+    };
+    const sweepRun1: AgentTask = {
+      ...makeTask("sweep-1", "ready", true),
+      updatedMs: 1_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-1",
+        runNumber: 1,
+        triggerSummary: "Hourly at :00",
+      },
+    };
+    const sweepRun2Unread: AgentTask = {
+      ...makeTask("sweep-2", "ready", true),
+      updatedMs: 2_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-2",
+        runNumber: 2,
+        triggerSummary: "Hourly at :00",
+      },
+    };
+    const sweepRun3Latest: AgentTask = {
+      ...makeTask("sweep-3", "ready", true),
+      updatedMs: 3_000,
+      automation: {
+        automationId: "auto-sweep",
+        automationName: "Hourly Sweep",
+        runId: "s-3",
+        runNumber: 3,
+        triggerSummary: "Hourly at :00",
+      },
+    };
     const autoNeedsInput = makeTask("auto-input", "needsInput", true);
-    const autoUnread = makeTask("auto-unread", "ready", true);
-    const unread = new Set(["auto-unread"]);
+    const autoArchived = makeTask("auto-archived", "archived", true);
+    const all = [manualReady, sameTaskRead, sweepRun1, sweepRun2Unread, sweepRun3Latest, autoNeedsInput, autoArchived];
+    const latest = latestAutomatedTaskIds(all);
+    const unread = new Set(["sweep-2"]);
 
-    expect(automatedTaskVisible(manualReady, unread, "hidden")).toBe(true);
-    expect(automatedTaskVisible(autoReadyClean, unread, "attention")).toBe(false);
-    expect(automatedTaskVisible(autoNeedsInput, unread, "attention")).toBe(true);
-    expect(automatedTaskVisible(autoUnread, unread, "attention")).toBe(true);
-    expect(automatedTaskVisible(autoReadyClean, unread, "all")).toBe(true);
-    expect(automatedTaskVisible(autoNeedsInput, unread, "hidden")).toBe(false);
+    expect(latest.has("same-task-read")).toBe(true);
+    expect(latest.has("sweep-3")).toBe(true);
+    expect(latest.has("sweep-1")).toBe(false);
+    expect(latest.has("auto-archived")).toBe(false);
+
+    // Default ("attention" = Latest & Active): keeps manual, latest per schedule (including read SameTask),
+    // urgent, and unread older runs; collapses older read NewTask runs and archived automated runs.
+    expect(automatedTaskVisible(manualReady, unread, "hidden", latest)).toBe(true);
+    expect(automatedTaskVisible(sameTaskRead, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun3Latest, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun2Unread, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(sweepRun1, unread, "attention", latest)).toBe(false);
+    expect(automatedTaskVisible(autoNeedsInput, unread, "attention", latest)).toBe(true);
+    expect(automatedTaskVisible(autoArchived, unread, "attention", latest)).toBe(false);
+
+    // Show All reveals older completed runs and archived automated runs; Hide All hides all automated runs.
+    expect(automatedTaskVisible(sweepRun1, unread, "all", latest)).toBe(true);
+    expect(automatedTaskVisible(autoArchived, unread, "all", latest)).toBe(true);
+    expect(automatedTaskVisible(autoNeedsInput, unread, "hidden", latest)).toBe(false);
+    expect(automatedTaskVisible(sameTaskRead, unread, "hidden", latest)).toBe(false);
   });
 
   it("creates, runs, pauses, imports, and marks runs as read in AutomationsEditor + AutomationDialog", async () => {
@@ -343,5 +418,608 @@ describe("Agent Automations model & UI", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Mark All as Read" }));
     await waitFor(() => expect(backend.markRead).toHaveBeenCalledWith(null, null));
+  });
+
+  it("renders pending one-time agent overrides without clobbering the base schedule or prompt", async () => {
+    const overrideMs = Date.now() + 3_600_000;
+    const { backend } = makeMockBackend({
+      automations: [
+        {
+          id: "auto-game",
+          name: "Daily Game Bot",
+          enabled: true,
+          prompt: { text: "Base daily instructions.", files: [], images: [] },
+          workspace: { kind: "chatOnly" },
+          continuity: "sameTask",
+          provider: "claude",
+          config: [],
+          permissions: "allowAll",
+          trigger: { kind: "daily", hour: 9, minute: 0, timeZone: "UTC" },
+          allowAgentSchedule: true,
+          nextRunMs: overrideMs,
+          nextRunOverrideMs: overrideMs,
+          nextPromptOverride: "Harvest Starfruit on plots 1-6.",
+          runCount: 2,
+          unreadRuns: 0,
+          createdMs: 1_000,
+          updatedMs: 2_000,
+        },
+      ],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Game Bot")).toBeTruthy());
+    expect(screen.getByText("Base daily instructions.")).toBeTruthy();
+    expect(screen.getByText("Self-scheduling")).toBeTruthy();
+    const overrideEl = screen.getByTestId("automation-override-auto-game");
+    expect(overrideEl.textContent).toContain("Next run override:");
+    expect(overrideEl.textContent).toContain("Harvest Starfruit on plots 1-6.");
+  });
+
+  it("shows, preserves, and explicitly clears agent overrides in Edit Automation dialog (including elapsed One-shot)", async () => {
+    const overrideMs = Date.now() + 3_600_000;
+    const pastSeedMs = Date.now() - 900_000;
+    const dailyAuto: AgentAutomation_Serialize = {
+      id: "auto-daily-ov",
+      name: "Daily Game Bot",
+      enabled: true,
+      prompt: { text: "Base daily instructions.", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "claude",
+      config: [],
+      permissions: "allowAll",
+      trigger: { kind: "daily", hour: 8, minute: 30, timeZone: "UTC" },
+      allowAgentSchedule: true,
+      nextRunMs: overrideMs,
+      nextRunOverrideMs: overrideMs,
+      nextPromptOverride: "Harvest plots 1-4.",
+      runCount: 1,
+      unreadRuns: 0,
+      createdMs: 1_000,
+      updatedMs: 2_000,
+    };
+    const oneShotAuto: AgentAutomation_Serialize = {
+      ...dailyAuto,
+      id: "auto-oneshot-ov",
+      name: "Canary Seed",
+      trigger: { kind: "oneShot", runAtMs: pastSeedMs },
+      nextPromptOverride: "Check p99 error budget.",
+    };
+    const { backend } = makeMockBackend({ automations: [dailyAuto, oneShotAuto] });
+    render(
+      <>
+        <AutomationsEditor backend={backend} />
+        <AutomationDialog backend={backend} />
+      </>,
+    );
+
+    // 1. Editing Daily automation shows agent override card + "Fallback schedule:" and preserves override on Save
+    openAutomationDialog({ editing: dailyAuto });
+    const overrideCard = await screen.findByTestId("automation-dialog-override");
+    expect(overrideCard.textContent).toContain("Next run (scheduled by agent):");
+    expect(overrideCard.textContent).toContain("Harvest plots 1-4.");
+    await waitFor(() =>
+      expect(screen.getByTestId("automation-schedule-preview").textContent).toContain("Fallback schedule:"),
+    );
+
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Daily Game Bot v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "auto-daily-ov", name: "Daily Game Bot v2", clearOverride: false }),
+      ),
+    );
+
+    // 2. Clicking "Clear override" switches preview to "Will be cleared when you save." and submits clearOverride: true
+    openAutomationDialog({ editing: dailyAuto });
+    await screen.findByTestId("automation-dialog-override");
+    fireEvent.click(screen.getByRole("button", { name: "Clear override" }));
+    expect(screen.getByTestId("automation-dialog-override").textContent).toContain("Will be cleared when you save.");
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "auto-daily-ov", clearOverride: true }),
+      ),
+    );
+
+    // 3. Editing elapsed One-shot with active override preserves exact original runAtMs and shows seed-completed note
+    openAutomationDialog({ editing: oneShotAuto });
+    await screen.findByTestId("automation-dialog-override");
+    await waitFor(() =>
+      expect(screen.getByTestId("automation-schedule-preview").textContent).toContain(
+        "Seed run already completed; next run is scheduled by the agent above.",
+      ),
+    );
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Canary Seed v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "auto-oneshot-ov",
+          trigger: { kind: "oneShot", runAtMs: pastSeedMs },
+          clearOverride: false,
+        }),
+      ),
+    );
+  });
+
+  it("sorts Schedules by soonest upcoming nextRunMs first, then enabled idle, then paused", async () => {
+    const now = Date.now();
+    const base: AgentAutomation_Serialize = {
+      id: "base",
+      name: "Base",
+      enabled: true,
+      prompt: { text: "run", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "UTC" },
+      allowAgentSchedule: false,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 10_000,
+    };
+    const pausedRecent: AgentAutomation_Serialize = {
+      ...base,
+      id: "paused",
+      name: "Paused Recent",
+      enabled: false,
+      nextRunMs: null,
+      updatedMs: now,
+    };
+    const laterActive: AgentAutomation_Serialize = {
+      ...base,
+      id: "later",
+      name: "Evening Check-in",
+      enabled: true,
+      nextRunMs: now + 5 * 3_600_000,
+      updatedMs: now - 1_000,
+    };
+    const enabledIdle: AgentAutomation_Serialize = {
+      ...base,
+      id: "idle",
+      name: "Manual Idle",
+      enabled: true,
+      trigger: { kind: "manual" },
+      nextRunMs: null,
+      updatedMs: now - 2_000,
+    };
+    const soonestOverride: AgentAutomation_Serialize = {
+      ...base,
+      id: "soonest",
+      name: "Daily Farm Override",
+      enabled: true,
+      allowAgentSchedule: true,
+      nextRunMs: now + 30 * 60_000,
+      nextRunOverrideMs: now + 30 * 60_000,
+      updatedMs: now - 50_000,
+    };
+
+    const sorted = [pausedRecent, laterActive, enabledIdle, soonestOverride].sort(compareAutomationsBySchedule);
+    expect(sorted.map((a) => a.id)).toEqual(["soonest", "later", "idle", "paused"]);
+
+    const { backend } = makeMockBackend({
+      automations: [pausedRecent, laterActive, enabledIdle, soonestOverride],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Farm Override")).toBeTruthy());
+    const renderedIds = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="automation-row-"]')).map(
+      (el) => el.dataset.testid?.replace("automation-row-", ""),
+    );
+    expect(renderedIds).toEqual(["soonest", "later", "idle", "paused"]);
+  });
+
+  it("configures and persists effort level and context window in AutomationDialog across model & agent switches", async () => {
+    const makeOption = (
+      id: string,
+      category: string,
+      values: { value: string; name: string }[],
+      current: string,
+    ): AgentConfigOption => ({
+      id,
+      category,
+      name: id === "model" ? "Model" : id === "context_tier" ? "Context Size" : "Effort Level",
+      description: null,
+      current,
+      via: "option",
+      values: values.map((v) => ({ ...v, description: null })),
+    });
+    const copilotProvider: AgentProvider = {
+      id: "copilot",
+      name: "GitHub Copilot",
+      command: "copilot",
+      program: "copilot",
+      args: [],
+      defaultProgram: "copilot",
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [
+        makeOption(
+          "model",
+          "model",
+          [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gpt-5", name: "GPT-5" },
+          ],
+          "gemini-4-neon",
+        ),
+        makeOption(
+          "allow_all",
+          "permissions",
+          [
+            { value: "on", name: "On" },
+            { value: "off", name: "Off" },
+          ],
+          "off",
+        ),
+      ],
+      thoughtLevels: {
+        "gemini-4-neon": [
+          makeOption(
+            "reasoning_effort",
+            "thought_level",
+            [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+              { value: "xhigh", name: "Extra High" },
+            ],
+            "medium",
+          ),
+          makeOption(
+            "context_tier",
+            "model_config",
+            [
+              { value: "default", name: "200K" },
+              { value: "long_context", name: "1M" },
+            ],
+            "default",
+          ),
+        ],
+        "gpt-5": [
+          makeOption(
+            "reasoning_effort",
+            "thought_level",
+            [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+            "low",
+          ),
+        ],
+      },
+    };
+    const claudeProvider: AgentProvider = {
+      ...copilotProvider,
+      id: "claude",
+      name: "Claude Code",
+      command: "claude",
+      program: "claude",
+      defaultProgram: "claude",
+      config: [
+        makeOption("model", "model", [{ value: "claude-sonnet-4.6", name: "Claude Sonnet 4.6" }], "claude-sonnet-4.6"),
+      ],
+      thoughtLevels: {
+        "claude-sonnet-4.6": [
+          makeOption(
+            "effort",
+            "thought_level",
+            [
+              { value: "default", name: "Default" },
+              { value: "high", name: "High" },
+            ],
+            "default",
+          ),
+        ],
+      },
+    };
+    useAgents.setState({ providers: [copilotProvider, claudeProvider] });
+    useProject.setState({
+      project: { name: "acme-api", root: "/repo", trusted: true, workspace: null } as never,
+    });
+
+    const { backend } = makeMockBackend();
+    render(<AutomationDialog backend={backend} />);
+
+    // 1. Create automation with Gemini 4 Neon + Extra High + 1M
+    openAutomationDialog();
+    const dialog = await screen.findByRole("dialog", { name: "New Automation" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Daily Farm" } });
+    fireEvent.change(within(dialog).getByLabelText("Prompt Instructions"), { target: { value: "Run farm." } });
+
+    const settingsChip = within(dialog).getByRole("button", { name: /^Model settings:/ });
+    expect(settingsChip.textContent).toContain("Medium · 200K");
+    fireEvent.click(settingsChip);
+
+    const settingsPopup = await screen.findByRole("dialog", { name: "Model settings" });
+    fireEvent.click(within(settingsPopup).getByRole("option", { name: "Extra High" }));
+    fireEvent.click(within(settingsPopup).getByRole("option", { name: "1M" }));
+    expect(within(dialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain("Extra High · 1M");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: "copilot",
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "xhigh" },
+            { id: "context_tier", value: "long_context" },
+          ],
+        }),
+      ),
+    );
+
+    // 2. Edit saved automation -> restores Extra High · 1M; switching model to GPT-5 drops context_tier;
+    //    switching back to Gemini 4 Neon restores Extra High · 1M; switching agent to Claude resets Copilot choices.
+    const savedAuto = (await vi.mocked(backend.save).mock.results.at(-1)!.value) as AgentAutomation_Serialize;
+    openAutomationDialog({ editing: savedAuto });
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain(
+      "Extra High · 1M",
+    );
+
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "GPT-5" }),
+    );
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toBe("Low");
+
+    // Switching back to Gemini 4 Neon preserves the per-model choices
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "Gemini 4 Neon" }),
+    );
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain(
+      "Extra High · 1M",
+    );
+
+    // Switching to GPT-5 and saving only persists GPT-5's valid config (no stale context_tier)
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "GPT-5" }),
+    );
+    fireEvent.click(within(editDialog).getByRole("button", { name: /^Model settings:/ }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model settings" })).getByRole("option", { name: "High" }),
+    );
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: savedAuto.id,
+          provider: "copilot",
+          config: [
+            { id: "model", value: "gpt-5" },
+            { id: "reasoning_effort", value: "high" },
+          ],
+        }),
+      ),
+    );
+
+    // Switching Agent to Claude Code clears Copilot's choices and applies Claude's model + effort
+    openAutomationDialog({ editing: savedAuto });
+    const switchDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Claude Code" }));
+    expect(within(switchDialog).getByRole("button", { name: "Model" }).textContent).toContain("Claude Sonnet 4.6");
+    expect(within(switchDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain("Default");
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: savedAuto.id,
+          provider: "claude",
+          config: [
+            { id: "model", value: "claude-sonnet-4.6" },
+            { id: "effort", value: "default" },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("strips approval options from session prefill and preserves unloaded per-model config on edit", async () => {
+    const modelOpt: AgentConfigOption = {
+      id: "model",
+      category: "model",
+      name: "Model",
+      description: null,
+      current: "gemini-4-neon",
+      via: "option",
+      values: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", description: null }],
+    };
+    const effortOpt: AgentConfigOption = {
+      id: "reasoning_effort",
+      category: "thought_level",
+      name: "Effort Level",
+      description: null,
+      current: "high",
+      via: "option",
+      values: [
+        { value: "medium", name: "Medium", description: null },
+        { value: "high", name: "High", description: null },
+      ],
+    };
+    const ctxOpt: AgentConfigOption = {
+      id: "context_tier",
+      category: "model_config",
+      name: "Context Size",
+      description: null,
+      current: "long_context",
+      via: "option",
+      values: [
+        { value: "default", name: "200K", description: null },
+        { value: "long_context", name: "1M", description: null },
+      ],
+    };
+    const modeOpt: AgentConfigOption = {
+      id: "mode",
+      category: "mode",
+      name: "Mode",
+      description: null,
+      current: "bypassPermissions",
+      via: "option",
+      values: [{ value: "bypassPermissions", name: "Bypass", description: null }],
+    };
+    const allowAllOpt: AgentConfigOption = {
+      id: "allow_all",
+      category: "permissions",
+      name: "Allow All",
+      description: null,
+      current: "on",
+      via: "option",
+      values: [{ value: "on", name: "On", description: null }],
+    };
+
+    const copilotWithoutLevels: AgentProvider = {
+      id: "copilot",
+      name: "GitHub Copilot",
+      command: "copilot",
+      program: "copilot",
+      args: [],
+      defaultProgram: "copilot",
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [modelOpt, modeOpt, allowAllOpt],
+      // Deliberately empty: thoughtLevels have not finished loading yet.
+      thoughtLevels: {},
+    };
+    useAgents.setState({ providers: [copilotWithoutLevels] });
+    useProject.setState({
+      project: { name: "acme-api", root: "/repo", trusted: true, workspace: null } as never,
+    });
+
+    const { backend } = makeMockBackend();
+    render(<AutomationDialog backend={backend} />);
+
+    // 1. Prefilling from a live session task must drop mode & allow_all while keeping effort & context_tier
+    openAutomationDialog({
+      prefillName: "From Session",
+      prefillPrompt: "Check PRs",
+      prefillSettings: {
+        projectRoot: "/repo",
+        isolation: "worktree",
+        base: "main",
+        provider: "copilot",
+        config: [modelOpt, modeOpt, allowAllOpt, effortOpt, ctxOpt],
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+      },
+    });
+    const prefillDialog = await screen.findByRole("dialog", { name: "New Automation" });
+    fireEvent.click(within(prefillDialog).getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "high" },
+            { id: "context_tier", value: "long_context" },
+          ],
+        }),
+      ),
+    );
+
+    // 2. Editing an automation before thoughtLevels arrive must preserve saved per-model choices
+    const existing: AgentAutomation_Serialize = {
+      id: "auto-unloaded",
+      name: "Saved Automation",
+      enabled: true,
+      prompt: { text: "Run check.", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "copilot",
+      config: [
+        { id: "model", value: "gemini-4-neon" },
+        { id: "reasoning_effort", value: "xhigh" },
+        { id: "context_tier", value: "long_context" },
+      ],
+      permissions: "allowAll",
+      trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "local" },
+      allowAgentSchedule: false,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: 1_000,
+      updatedMs: 2_000,
+    };
+    openAutomationDialog({ editing: existing });
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    fireEvent.change(within(editDialog).getByLabelText("Name"), { target: { value: "Saved Automation v2" } });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "auto-unloaded",
+          name: "Saved Automation v2",
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "xhigh" },
+            { id: "context_tier", value: "long_context" },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("resets scroll position on tab switch and scrolls focused schedule rows into view", async () => {
+    const now = Date.now();
+    const automations: AgentAutomation_Serialize[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `auto-${i + 1}`,
+      name: `Schedule ${i + 1}`,
+      enabled: true,
+      prompt: { text: `Run task ${i + 1}`, files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "newTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 9 + i, minute: 0, timeZone: "UTC" },
+      allowAgentSchedule: false,
+      nextRunMs: now + (i + 1) * 3_600_000,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 10_000,
+    }));
+    const { backend } = makeMockBackend({ automations });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByTestId("automation-row-auto-6")).toBeTruthy());
+
+    const targetRow = screen.getByTestId("automation-row-auto-6");
+    const scrollIntoView = vi.fn();
+    targetRow.scrollIntoView = scrollIntoView;
+
+    useAutomations.setState((s) => ({ focusAutomationId: "auto-6", focusSeq: s.focusSeq + 1 }));
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+    // Re-focusing the same schedule increments focusSeq and scrolls again.
+    useAutomations.setState((s) => ({ focusAutomationId: "auto-6", focusSeq: s.focusSeq + 1 }));
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+
+    // Switching tabs resets scrollTop on the dedicated scroll body.
+    const scrollBody = screen.getByTestId("automations-scroll-body");
+    scrollBody.scrollTop = 240;
+    setAutomationsTab("runs");
+    await waitFor(() => expect(scrollBody.scrollTop).toBe(0));
   });
 });

@@ -463,11 +463,19 @@ pub struct PluginEditor {
     pub path: String,
     pub language: String,
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen (0-based, inclusive); absent from older clients.
+    #[serde(default)]
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 impl PluginEditor {
     pub fn context(self) -> ide_plugin::EditorContext {
-        ide_plugin::EditorContext { path: self.path.into(), language: self.language, selections: self.selections }
+        ide_plugin::EditorContext {
+            path: self.path.into(),
+            language: self.language,
+            selections: self.selections,
+            visible_lines: self.visible_lines,
+        }
     }
 }
 
@@ -587,4 +595,11 @@ pub enum WindowRequest {
         env: BTreeMap<String, String>,
         cwd: ide_core::IpcPath,
     },
+    /// Stop an active run/debug session belonging to this plugin (API 1.21).
+    StopRun { id: String },
+    /// Create or update a saved run configuration for one of this plugin's own types (API 1.21).
+    UpsertRunConfiguration { draft: ide_plugin::RunConfigDraft },
+    /// Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    OpenEditConfigurations { config_id: Option<String> },
 }

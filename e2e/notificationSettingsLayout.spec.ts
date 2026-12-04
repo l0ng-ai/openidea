@@ -29,10 +29,14 @@ test("notification group controls stay inside narrow settings", async ({ workben
   await list.press("Home");
 
   await page.setViewportSize({ width: 1100, height: 760 });
-  const wideList = (await list.boundingBox())!;
-  const wideControls = (await controls.boundingBox())!;
-  expect(wideControls.x).toBeGreaterThan(wideList.x + wideList.width);
-  expect(wideControls.y).toBeLessThan(wideList.y + wideList.height);
+  // The list re-measures after the resize, so wait for the two columns to settle.
+  await expect
+    .poll(async () => {
+      const wideList = (await list.boundingBox())!;
+      const wideControls = (await controls.boundingBox())!;
+      return wideControls.x > wideList.x + wideList.width && wideControls.y < wideList.y + wideList.height;
+    })
+    .toBe(true);
 });
 
 test("notification groups follow settings search and keep edits per group", async ({ workbench: page }) => {

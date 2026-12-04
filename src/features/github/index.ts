@@ -118,7 +118,7 @@ function actions(): ActionSpec[] {
       title: "GitHub Actions",
       description: "Workflow runs of the current branch, their job logs and re-runs.",
       category: "GitHub",
-      icon: "github",
+      icon: "toolwindow-github-actions",
       keywords: ["github", "actions", "workflow", "ci", "checks", "runs", "logs"],
       when: WHEN,
     },
@@ -354,7 +354,7 @@ export function activate(): () => void {
         registerToolWindow({
           id: ACTIONS_WINDOW,
           title: "GitHub Actions",
-          icon: "github",
+          icon: "toolwindow-github-actions",
           anchor: "bottom",
           stripe: "onUse",
           component: lazyComponent<{ id: string }>(() =>

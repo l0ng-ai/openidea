@@ -57,7 +57,8 @@ export type MenuItem =
       checked?: boolean;
       current?: boolean;
       danger?: boolean;
-      run?: () => void;
+      /** `row`: the menu row that ran it, for a popup that opens next to it. */
+      run?: (row?: HTMLElement) => void;
       /** Run instead of `run` on ⌘-click (macOS) / Ctrl-click, e.g. "only this one" in a multi-choice filter. */
       runWithModifier?: () => void;
       /** Tooltip of the whole row (the label's own tooltip shows a truncated label). */
@@ -82,7 +83,7 @@ interface Resolved {
   checked?: boolean;
   current?: boolean;
   danger?: boolean;
-  run?: () => void;
+  run?: (row?: HTMLElement) => void;
   runWithModifier?: () => void;
   hint?: string;
   onActive?: () => void;
@@ -191,7 +192,8 @@ export function MenuList({
   useContextKeys();
   const resolved = resolveMenuItems(items);
   const title = resolved.find((item) => item.kind === "title")?.label;
-  const hasSubmenus = resolved.some((item) => item.submenu);
+  // Shortcuts sit flush right; only when a submenu row also has one do the others leave room for its chevron.
+  const shortcutBesideArrow = resolved.some((item) => item.submenu && item.shortcut);
   // IDEA numeric mnemonics: the first nine selectable rows, in display order.
   const numbersOf: Array<number | undefined> = [];
   if (numbers) {
@@ -256,9 +258,10 @@ export function MenuList({
       setOpenSub(i);
       return;
     }
+    const row = itemRefs.current[i] ?? undefined;
     onDone();
     if (item!.runWithModifier && modifiers && hasPrimaryModifier(modifiers)) item!.runWithModifier();
-    else item!.run?.();
+    else item!.run?.(row);
   };
 
   const cancelHover = () => {
@@ -474,7 +477,7 @@ export function MenuList({
                   {r.shortcut}
                 </span>
               )}
-              {hasSubmenus && (
+              {(hasSub || (shortcutBesideArrow && r.shortcut)) && (
                 <span className={styles.subArrow} aria-hidden="true" data-menu-submenu-arrow={hasSub || undefined}>
                   {hasSub && <Icon name="chevron-right" size={14} />}
                 </span>

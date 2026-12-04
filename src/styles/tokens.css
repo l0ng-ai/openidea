@@ -167,6 +167,9 @@ html[data-os="windows"] {
   --syn-variable: #bcbec4;
   --syn-global: var(--syn-variable);
   --syn-namespace: var(--fg-editor);
+  --syn-go-package: #a9bb75;
+  --syn-go-type: #6bb7c8;
+  --syn-go-call: #bda77a;
   --syn-param: #bcbec4;
   --syn-property: #c77dbb;
   --syn-constant: #c77dbb;
@@ -339,18 +342,41 @@ html[data-os="windows"] {
   --h-titlebar: 40px;
   /* IDEA's compact header (HEADER_HEIGHT_DFM), the same in compact mode. */
   --h-compact-header: 30px;
+  /* Dialog window title bar (Settings): WebStorm's traffic lights centre 16px from the top. */
+  --h-dialog-titlebar: 32px;
   --titlebar-tool-button: 30px;
+  /* MainToolbar.Icon.insets 6,5,4,5 (Islands): 5 + 5 between toolbar items, and the
+     buttons sit 1px below the bar's centre (top 6, bottom 4). */
+  --toolbar-item-gap: 10px;
+  --titlebar-pad-top: 2px;
   /* main toolbar dropdowns: project, VCS branch, run configuration */
   --h-toolbar-widget: 30px;
+  /* MainToolbar.Dropdown.borderInsets 5,10,5,6; AbstractToolbarCombo.iconTextGap 6 and
+     ToolbarComboButtonUI BEFORE_CHEVRON_GAP 2 before the 16px chevron. */
+  --toolbar-dropdown-pad-start: 10px;
+  --toolbar-dropdown-pad-end: 6px;
+  --toolbar-dropdown-gap: var(--space-1-5);
+  --toolbar-dropdown-chevron-gap: 2px;
   /* tool window stripe button, icons only */
   --stripe-icon-button: 30px;
-  --stripe-outer-padding: 4px;
+  /* StripeToolbar.Button.leftStripeIcon.padding 5,5,5,2: 5 to the window edge; on the island
+     side 2 plus the island's own border inset (Island.borderWidth 6 / 2 = 3). */
+  --stripe-outer-padding: 5px;
+  --stripe-inner-padding: 5px;
   --h-header: 40px;
+  /* JBUI.CurrentTheme.ToolWindow.defaultHeaderHeight(): 41, no Islands override. */
+  --h-toolwindow-header: 41px;
   --h-tabbar: 38px;
   --h-tab: 28px;
   --h-row: 24px;
   --h-list-row: 24px;
+  /* IdeStatusBarImpl: a widget's label height + StatusBar.Widget.widgetInsets 6,8, at least 20;
+     the islands end 3px above it (Island.borderWidth 6 / 2), as they do below the toolbar. */
   --h-statusbar: 30px;
+  /* StatusBar.Breadcrumbs.navBarInsets 3,0,4,4 put the breadcrumbs half a pixel above the
+     middle; compact mode's navBarInsets.compact 1,0,1,4 centres them. */
+  --statusbar-crumbs-lift: 1px;
+  --island-edge: 3px;
   --h-navigationbar: 26px;
   --h-field: 28px;
   --h-button: 28px;
@@ -360,7 +386,8 @@ html[data-os="windows"] {
   --radius-dialog: 10px;
   --radius-small: 4px;
   --radius-row: 4px;
-  --radius-selection: 5px;
+  /* Tree / Popup / Menu / PopupMenu .Selection.arc 8 (JBUI.java; a diameter). */
+  --radius-selection: 4px;
   --radius-control: 4px;
   /* Combo boxes follow Component.arc 8 (radius 4); ComboBox.padding 1,9,1,6 (left 9, right 6). */
   --radius-combo: 4px;
@@ -433,9 +460,9 @@ html[data-os="windows"] {
   --bg-island: #191a1c;
   --island-gap: 6px;
   --island-radius: 10px;
-  /* Tree horizontal inset. Together with the island gap it makes JetBrains'
-     Tree.border left/right padding: 6 + 6 = 12px (4 + 4 = 8px in compact). */
-  --tree-inset: 6px;
+  /* Tree.border "4,12,4,12" left/right: the island gap sits outside the island, so the tree
+     pads the whole 12px itself (8px in compact). The top/bottom 4/2 is in ui/Tree.tsx. */
+  --tree-inset: 12px;
   --bg-stripe: var(--bg-frame);
   --bg-stripe-hover: #ffffff17;
   --bg-stripe-selected: #ffffff29;
@@ -635,6 +662,7 @@ html[data-os="windows"] {
   --diff-deleted-stripe: #c8c8c8;
   --diff-conflict-stripe: #ffc8bd;
   --diff-separator-wave: var(--fg-subtle);
+  --bg-log-current-branch: color-mix(in srgb, var(--accent) 8%, var(--bg-app));
 
   /* syntax (Light scheme + Default / Python defaults) */
   --syn-keyword: #0033b3;
@@ -659,6 +687,9 @@ html[data-os="windows"] {
   --syn-variable: #080808;
   --syn-global: var(--syn-variable);
   --syn-namespace: var(--fg-editor);
+  --syn-go-package: #526a25;
+  --syn-go-type: #007083;
+  --syn-go-call: #7d5d26;
   --syn-param: #080808;
   --syn-property: #871094;
   --syn-constant: #871094;
@@ -965,6 +996,9 @@ html[data-os="windows"] {
   --syn-variable: #e3e4e8;
   --syn-global: var(--syn-variable);
   --syn-namespace: var(--fg-editor);
+  --syn-go-package: #c7db96;
+  --syn-go-type: #6ddef3;
+  --syn-go-call: #ebbe83;
   --syn-param: #e3e4e8;
   --syn-property: #e0a0d6;
   --syn-constant: #e0a0d6;
@@ -1362,6 +1396,9 @@ html[data-os="windows"] {
   --syn-variable: var(--palette-variable);
   --syn-global: var(--syn-variable);
   --syn-namespace: var(--fg-editor);
+  --syn-go-package: #859900;
+  --syn-go-type: #2aa198;
+  --syn-go-call: #b58900;
   --syn-param: var(--palette-fg);
   --syn-property: var(--palette-property);
   --syn-constant: var(--palette-number);
@@ -1455,6 +1492,9 @@ html[data-os="windows"] {
 }
 
 :root[data-color-theme="solarized-light"] {
+  --syn-go-package: #586600;
+  --syn-go-type: #006d66;
+  --syn-go-call: #805f00;
   --palette-yellow: #b58900;
   --palette-orange: #cb4b16;
   --palette-red: #dc322f;
@@ -1573,19 +1613,25 @@ html[data-os="windows"] {
   --titlebar-tool-button: 26px;
   --h-toolbar-widget: 26px;
   --h-header: 32px;
+  --h-toolwindow-header: 32px;
   --h-tabbar: 32px;
   --h-tab: 24px;
   --h-row: 22px;
   --h-list-row: 22px;
   --h-statusbar: 24px;
+  --statusbar-crumbs-lift: 0px;
+  --island-edge: 2px;
   --stripe-icon-button: 24px;
+  --stripe-outer-padding: 4px;
+  --stripe-inner-padding: 4px;
+  --titlebar-pad-top: 0px;
   --h-field: 24px;
   --h-button: 24px;
   --fs-chrome: calc(var(--fs-ui) - 1px);
   --island-gap: 4px;
   --island-radius: 8px;
-  /* Compact Tree.border is "2,8,2,8": island gap 4 + tree inset 4 = 8 horizontally. */
-  --tree-inset: 4px;
+  /* Compact Tree.border is "2,8,2,8". */
+  --tree-inset: 8px;
   /* ComboBox.arc.compact "4,4,4,4" (radius 2) and padding.compact 1,6,1,6. */
   --radius-combo: 2px;
   --combo-pad-start: 6px;

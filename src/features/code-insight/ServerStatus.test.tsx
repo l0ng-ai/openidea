@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { registerAction } from "@/platform/actions";
+import { useEditorRegistry } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { ServerStatus } from "./ServerStatus";
 import { useServers, type ServerEntry } from "./servers";
 import { useToolUpdates } from "@/workbench/contributions";
+
+const documentServers = vi.hoisted(() => vi.fn(async (_doc: number) => ({ status: "ok", data: [1] })));
+vi.mock("@/platform/ipc", async (original) => {
+  const ipc = await original<typeof import("@/platform/ipc")>();
+  return { ...ipc, isTauri: () => true, commands: { ...ipc.commands, lspDocumentServers: documentServers } };
+});
 
 const ISSUE_49 =
   "jdtls needs JDK 25 or newer to run (found JDK 8, 17, 21). Download JDK 25, or pick an installed one in Settings › Languages & Frameworks › Java › Language Server › JDK (it restarts automatically); the project can still target an older Java version.";
@@ -14,9 +22,45 @@ const server = (status: ServerEntry["status"], message: string | null): ServerEn
 afterEach(() => {
   useServers.setState({ servers: new Map() });
   useToolUpdates.setState({ latest: {} });
+  useEditorRegistry.setState({ active: null });
+  useProject.setState({ project: null });
 });
 
 describe("Language server status popup", () => {
+  it("puts attached servers first and keeps the status widget compact across editor switches", async () => {
+    useProject.setState({ project: { root: "/work" } as never });
+    const file = (doc: number, path: string) => ({ ctx: { doc, path, language: "java" } }) as never;
+    useEditorRegistry.setState({ active: file(10, "/work/First.java") });
+    useServers.setState({
+      servers: new Map([
+        [1 as never, server("ready", null)],
+        [2 as never, { ...server("crashed", null), id: 2 as never, name: "java-analyzer" }],
+      ]),
+    });
+    documentServers.mockImplementation(async (doc) => ({ status: "ok", data: [doc === 10 ? 1 : 2] }));
+    render(<ServerStatus />);
+
+    const button = await screen.findByRole("button", { name: "Language servers: jdtls" });
+    expect(button).toHaveTextContent(/^$/);
+    fireEvent.click(button);
+    expect(within(screen.getByRole("region", { name: "Running on Current File" })).getByText("jdtls")).toBeVisible();
+    expect(
+      within(screen.getByRole("region", { name: "Running on Other Files" })).getByText("java-analyzer"),
+    ).toBeVisible();
+
+    act(() => useEditorRegistry.setState({ active: file(11, "/work/Second.java") }));
+    expect(await screen.findByRole("button", { name: "Language servers: java-analyzer" })).toBeVisible();
+    expect(
+      within(screen.getByRole("region", { name: "Running on Current File" })).getByText("java-analyzer"),
+    ).toBeVisible();
+
+    act(() => useEditorRegistry.setState({ active: null }));
+    expect(screen.getByRole("button", { name: "Language servers" })).toHaveTextContent(/^$/);
+    expect(
+      within(screen.getByRole("region", { name: "Running on Current File" })).getByText("No language servers"),
+    ).toBeVisible();
+  });
+
   it("marks a server with a newer version and updates it from its row (#7365)", () => {
     const install = vi.fn();
     const off = registerAction({ id: "tools.install", title: "Install", run: ({ arg }) => install(arg) });

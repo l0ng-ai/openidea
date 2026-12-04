@@ -28,6 +28,7 @@ import { executeAction } from "@/platform/actions";
 import {
   useMarkdownPreviewFontSize,
   useMarkdownPreviewLayout,
+  useMarkdownSoftLineBreaks,
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
@@ -290,8 +291,10 @@ function sourceResizeAnchor(view: EditorView) {
   if (pos !== null && coords) return { view, doc: view.state.doc, pos, inset: coords.top - viewport.top, top };
 }
 
-function blocksOf(root: HTMLElement) {
+function blocksOf(root: HTMLElement, source: Text) {
   const blocks = [];
+  const topOf = (element: HTMLElement) =>
+    element.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
   for (const el of root.querySelectorAll<HTMLElement>(":scope > [data-preview-blocks] > [data-line]")) {
     const line = Number(el.dataset.line);
     const endLine = Number(el.dataset.endLine);
@@ -307,7 +310,7 @@ function blocksOf(root: HTMLElement) {
           line: start,
           endLine: i === 0 ? line + 2 : start + 1,
           get top() {
-            return row.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+            return topOf(row);
           },
           get bottom() {
             return row.getBoundingClientRect().bottom - root.getBoundingClientRect().top + root.scrollTop;
@@ -315,9 +318,14 @@ function blocksOf(root: HTMLElement) {
         });
       }
     } else {
+      const listItems = listItemPositions(el, line, endLine, topOf);
+      const offsetForLine = listItems.length
+        ? (target: number) => previewOffsetForLine(listItems, target, el.offsetTop + el.offsetHeight)
+        : paragraphPosition(root, el, source, line, endLine);
       blocks.push({
         line,
         endLine,
+        offsetForLine,
         get top() {
           return el.offsetTop;
         },
@@ -330,6 +338,54 @@ function blocksOf(root: HTMLElement) {
   return blocks;
 }
 
+function listItemPositions(block: HTMLElement, start: number, end: number, topOf: (element: HTMLElement) => number) {
+  if (!block.firstElementChild?.matches("ol, ul")) return [];
+  const positions = [];
+  let previous = start - 1;
+  for (const item of block.querySelectorAll<HTMLElement>("li[data-markdown-line-offset]")) {
+    const line = start + Number(item.dataset.markdownLineOffset);
+    if (!Number.isInteger(line) || line <= previous || line >= end) continue;
+    previous = line;
+    positions.push({
+      line,
+      get top() {
+        return topOf(item);
+      },
+    });
+  }
+  return positions;
+}
+
+function paragraphPosition(root: HTMLElement, block: HTMLElement, source: Text, start: number, end: number) {
+  const paragraph = block.firstElementChild;
+  const text = paragraph?.firstChild;
+  if (
+    paragraph?.tagName !== "P" ||
+    paragraph.childNodes.length !== 1 ||
+    !(text instanceof globalThis.Text) ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    start >= source.lines
+  )
+    return;
+  const from = source.line(start + 1).from;
+  const to = end < source.lines ? source.line(end + 1).from : source.length;
+  if (source.sliceString(from, to).trimEnd() !== text.data) return;
+  return (target: number) => {
+    const line = source.line(Math.floor(target) + 1);
+    const progress = target - Math.floor(target);
+    const offset = Math.min(text.length - 1, Math.floor(line.from - from + progress * (line.length + 1)));
+    if (offset < 0) return;
+    const range = root.ownerDocument.createRange();
+    range.setStart(text, offset);
+    range.setEnd(text, offset + 1);
+    const bounds = range.getBoundingClientRect();
+    if (bounds.height) return bounds.top - root.getBoundingClientRect().top + root.scrollTop;
+  };
+}
+
 let svgRenderer: Promise<typeof renderMathSvg | null> | undefined;
 
 function loadSvgRenderer() {
@@ -339,8 +395,14 @@ function loadSvgRenderer() {
   ));
 }
 
-const previewMarkupCache = new WeakMap<Text, MarkdownMarkup>();
-const parkedPreviews = new WeakMap<EditorView, { source: Text; root: HTMLElement; markup: MarkdownMarkup }>();
+const previewMarkupCache = {
+  standard: new WeakMap<Text, MarkdownMarkup>(),
+  break: new WeakMap<Text, MarkdownMarkup>(),
+};
+const parkedPreviews = new WeakMap<
+  EditorView,
+  { source: Text; root: HTMLElement; markup: MarkdownMarkup; breaks: boolean }
+>();
 const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
 const highlightedCode = new WeakSet<HTMLElement>();
 const MATH_ATTRIBUTE = ' data-math="';
@@ -349,13 +411,19 @@ function hasMathMarkup(html: string): boolean {
   return html.includes(MATH_ATTRIBUTE) || (/<table[\s>]/i.test(html) && /[$\\]/.test(html));
 }
 
-function previewMarkup(source: Text, render: (text: string) => MarkdownMarkup, view: EditorView | null | undefined) {
+function previewMarkup(
+  source: Text,
+  render: (text: string) => MarkdownMarkup,
+  view: EditorView | null | undefined,
+  breaks: boolean,
+) {
   const parked = view && parkedPreviews.get(view);
-  if (parked?.source === source) return parked.markup;
-  let markup = previewMarkupCache.get(source);
+  if (parked?.source === source && parked.breaks === breaks) return parked.markup;
+  const cache = breaks ? previewMarkupCache.break : previewMarkupCache.standard;
+  let markup = cache.get(source);
   if (markup === undefined) {
     markup = render(source.toString());
-    previewMarkupCache.set(source, markup);
+    cache.set(source, markup);
   }
   return markup;
 }
@@ -664,31 +732,43 @@ function MarkdownPreview({
   const find = useLiveMarkdown((s) => s[path]?.find ?? null);
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
+  const breaks = useMarkdownSoftLineBreaks() === "break";
   const nextSource = text ?? Text.empty;
-  const [render] = useState(createMarkdownMarkupRenderer);
+  const render = useMemo(() => createMarkdownMarkupRenderer({ breaks }), [breaks]);
   const slot = editorController().slotFor(tabId);
   const [rendered, setRendered] = useState(() => ({
     source: nextSource,
-    markup: previewMarkup(nextSource, render, slot?.live),
+    breaks,
+    markup: previewMarkup(nextSource, render, slot?.live, breaks),
   }));
-  const { source: renderedSource, markup } = rendered;
+  const { source: renderedSource, breaks: renderedBreaks, markup } = rendered;
   const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
   useEffect(
     () => () => {
       worker.current?.dispose();
       worker.current = null;
     },
-    [path, shown],
+    [path, shown, breaks],
   );
   useEffect(() => {
-    if (!shown || (!worker.current && nextSource === renderedSource)) return;
-    const parser = (worker.current ??= createPreviewWorker(render, setRendered, rendered));
+    const modeChanged = renderedBreaks !== breaks;
+    if (!shown || (!worker.current && nextSource === renderedSource && !modeChanged)) return;
+    const parser = (worker.current ??= createPreviewWorker(
+      render,
+      (preview) => {
+        (breaks ? previewMarkupCache.break : previewMarkupCache.standard).set(preview.source, preview.markup);
+        setRendered({ ...preview, breaks });
+      },
+      rendered,
+      breaks,
+    ));
     parser.queue(
       nextSource,
-      edit?.after === nextSource ? edit : null,
+      !modeChanged && edit?.after === nextSource ? edit : null,
       (source, block) => sync && sourceEditingBlock(slot?.live, source, block.line, block.endLine),
+      modeChanged,
     );
-  }, [nextSource, edit, rendered, renderedSource, render, shown, slot, sync]);
+  }, [nextSource, edit, rendered, renderedSource, renderedBreaks, render, breaks, shown, slot, sync]);
 
   const sourceOffsets = useMemo(() => {
     if (!sync) return undefined;
@@ -732,7 +812,7 @@ function MarkdownPreview({
     const view = slot?.live;
     const parked = view && parkedPreviews.get(view);
     if (view) parkedPreviews.delete(view);
-    const cached = parked?.markup === markup ? parked.root : null;
+    const cached = parked?.markup === markup && parked.breaks === renderedBreaks ? parked.root : null;
     if (cached !== root) {
       if (cached) {
         root.replaceChildren(...cached.children);
@@ -758,12 +838,12 @@ function MarkdownPreview({
       const open = toggled.current.get(i);
       if (open !== undefined) d.open = open;
     });
-    blocks.current = blocksOf(root);
+    blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
-      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });
+      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root, breaks: renderedBreaks });
     };
-  }, [markup, renderedSource, slot, renderSvg, hasMath]);
+  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits

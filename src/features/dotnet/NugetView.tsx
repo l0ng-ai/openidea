@@ -6,7 +6,9 @@
 import { useEffect, useState } from "react";
 import { executeAction } from "@/platform/actions";
 import { useTx } from "@/platform/i18n";
+import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { Button, Input } from "@/ui";
+import { auditPackageKey, useAudit } from "./audit";
 import { compareVersions, useCentral } from "./central";
 import { ensureDotnetModel, useDotnet } from "./store";
 import { SourcesPanel } from "./SourcesPanel";
@@ -25,7 +27,9 @@ export function NugetView() {
   const matches =
     central.project === s.selected && central.framework === s.framework && central.configuration === s.configuration;
   const info = matches ? central.info : null;
-  const working = s.busy || central.busy;
+  const audit = useAudit();
+  const findings = audit.results[s.selected];
+  const working = s.busy || central.busy || audit.busy;
   const knownLatest = (p: { id: string; version: string }) => {
     const latest = matches ? central.latest[p.id.toLowerCase()] : undefined;
     return latest && compareVersions(latest, p.version) > 0 ? latest : undefined;
@@ -35,10 +39,15 @@ export function NugetView() {
     const override = info?.overrides[key];
     const file = baseName(info?.versions[key]?.file ?? "");
     const latest = knownLatest(p);
+    const deprecation = findings?.deprecated[auditPackageKey(p.id, p.version)];
+    const reasons = deprecation?.reasons.join(", ");
+    const alternative = deprecation?.alternative;
+    const replacement = reasons && alternative ? tx`${reasons}, use ${alternative}` : reasons;
     return [
       override ? tx`Version override ${override} in the project` : "",
       !override && file ? (p.transitive ? tx`Pinned in ${file}` : tx`Defined in ${file}`) : "",
       latest ? tx`Newer version available: ${latest}` : "",
+      replacement ? tx`Deprecated: ${replacement}` : "",
     ]
       .filter(Boolean)
       .join(" · ");
@@ -71,8 +80,16 @@ export function NugetView() {
           />
           {tx("Include prereleases")}
         </label>
+        <Button disabled={working || !project} onClick={() => action("audit")}>
+          {tx("Audit packages")}
+        </Button>
         {working && <Button onClick={() => action("cancel")}>{tx("Cancel")}</Button>}
       </div>
+      {audit.error && (
+        <div role="alert" className={styles.error}>
+          {audit.error}
+        </div>
+      )}
       {matches && central.error && (
         <div role="alert" className={styles.error}>
           {central.error}
@@ -150,12 +167,26 @@ export function NugetView() {
           <ul className={styles.list}>
             {s.packages.map((p) => {
               const latest = knownLatest(p);
+              const advisories = findings?.vulnerable[auditPackageKey(p.id, p.version)]?.advisories ?? [];
               return (
                 <li key={`${p.id}:${p.version}`}>
                   <span>
                     {p.id} {p.version} {p.transitive ? tx("Transitive") : ""}
                     {note(p) && ` · ${note(p)}`}
                   </span>
+                  {advisories.map(({ severity, url }) => (
+                    <a
+                      key={`${severity}:${url}`}
+                      href={isOpenable(url) ? url : undefined}
+                      className={styles.advisory}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openExternalUrl(url);
+                      }}
+                    >
+                      {tx`Vulnerable (${severity})`}
+                    </a>
+                  ))}
                   {latest && !p.transitive && (project?.frameworks.length ?? 0) <= 1 && (
                     <Button disabled={working} onClick={() => action("packageChange", { id: p.id, version: latest })}>
                       {tx`Update to ${latest}`}

@@ -261,8 +261,60 @@ const fallbackState: {
   sessionSchedules: [],
 };
 
+export function isAutomationActivelyScheduled(a: AgentAutomation_Serialize): boolean {
+  if (!a.enabled) return false;
+  if (a.trigger.kind === "manual") return a.nextRunOverrideMs != null;
+  if (a.trigger.kind === "oneShot") return a.nextRunMs != null || a.nextRunOverrideMs != null;
+  return true;
+}
+
+/**
+ * Orders schedules as an upcoming timeline:
+ * 1. Enabled schedules with an upcoming `nextRunMs` (soonest first),
+ * 2. Enabled idle/manual schedules with no `nextRunMs` (most recently updated first),
+ * 3. Paused automations (most recently updated first).
+ */
+export function compareAutomationsBySchedule(a: AgentAutomation_Serialize, b: AgentAutomation_Serialize): number {
+  const tier = (x: AgentAutomation_Serialize) => (!x.enabled ? 2 : x.nextRunMs != null ? 0 : 1);
+  const tDiff = tier(a) - tier(b);
+  if (tDiff !== 0) return tDiff;
+  if (a.enabled && b.enabled && a.nextRunMs != null && b.nextRunMs != null) {
+    const nextDiff = a.nextRunMs - b.nextRunMs;
+    if (nextDiff !== 0) return nextDiff;
+  }
+  const updDiff = (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
+  if (updDiff !== 0) return updDiff;
+  return a.name.localeCompare(b.name);
+}
+
+export function triggersEqual(a: AutomationTrigger, b: AutomationTrigger): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "manual":
+      return true;
+    case "oneShot":
+      return b.kind === "oneShot" && a.runAtMs === b.runAtMs;
+    case "hourly":
+      return b.kind === "hourly" && a.minute === b.minute && a.timeZone === b.timeZone;
+    case "daily":
+    case "weekdays":
+      return b.kind === a.kind && a.hour === b.hour && a.minute === b.minute && a.timeZone === b.timeZone;
+    case "weekly":
+      return (
+        b.kind === "weekly" &&
+        a.hour === b.hour &&
+        a.minute === b.minute &&
+        a.timeZone === b.timeZone &&
+        a.days.length === b.days.length &&
+        a.days.every((d, i) => d === b.days[i])
+      );
+    case "cron":
+      return b.kind === "cron" && a.expression === b.expression && a.timeZone === b.timeZone;
+  }
+}
+
 function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
-  const activeSchedules = fallbackState.automations.filter((a) => a.enabled && a.trigger.kind !== "manual").length;
+  const activeSchedules = fallbackState.automations.filter(isAutomationActivelyScheduled).length;
   const unreadRuns = fallbackState.runs.filter((r) => r.unread).length;
   const needsInputRuns = fallbackState.runs.filter((r) => r.status === "needsInput").length;
   const runningRuns = fallbackState.runs.filter((r) => r.status === "running").length;
@@ -276,7 +328,7 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
   }
   const bootRegistered = fallbackState.autoStartService && activeSchedules > 0;
   return {
-    automations: [...fallbackState.automations],
+    automations: [...fallbackState.automations].sort(compareAutomationsBySchedule),
     runs: [...fallbackState.runs],
     runsNextCursor: null,
     sessionSchedules: [...fallbackState.sessionSchedules],
@@ -316,10 +368,28 @@ const browserFallbackBackend: AutomationsBackend = {
     const name = input.name.trim();
     if (!name) throw new Error("Automation name is required");
     if (!input.prompt.text.trim()) throw new Error("Automation prompt is required");
-    const nextList = previewTriggerBrowser(input.trigger, Date.now(), 1);
     const now = Date.now();
+    const regularNext = previewTriggerBrowser(input.trigger, now, 1)[0] ?? null;
     const existingIdx = input.id ? fallbackState.automations.findIndex((a) => a.id === input.id) : -1;
     const prev = existingIdx >= 0 ? fallbackState.automations[existingIdx] : undefined;
+    const allowSelfSchedule = input.allowAgentSchedule ?? false;
+    const triggerUnchanged = Boolean(prev && triggersEqual(prev.trigger, input.trigger));
+    const maxRunsReached = input.maxRuns != null && (prev?.runCount ?? 0) >= input.maxRuns;
+    const preservedOverride =
+      prev &&
+      input.enabled &&
+      allowSelfSchedule &&
+      !input.clearOverride &&
+      triggerUnchanged &&
+      !maxRunsReached &&
+      prev.nextRunOverrideMs != null &&
+      prev.nextRunOverrideMs > now &&
+      (input.disableAfterMs == null || prev.nextRunOverrideMs < input.disableAfterMs)
+        ? prev.nextRunOverrideMs
+        : null;
+    if (input.enabled && preservedOverride == null && input.trigger.kind === "oneShot" && regularNext == null) {
+      throw new Error("one-shot timestamp must be in the future when enabled");
+    }
     const saved: AgentAutomation_Serialize = {
       id: prev?.id ?? `auto-${fallbackCounter++}`,
       name,
@@ -344,10 +414,13 @@ const browserFallbackBackend: AutomationsBackend = {
       skillOverrides: input.skillOverrides ?? {},
       memoryOverrides: input.memoryOverrides ?? null,
       trigger: input.trigger,
+      allowAgentSchedule: allowSelfSchedule,
       misfirePolicy: input.misfirePolicy ?? null,
       disableAfterMs: input.disableAfterMs ?? null,
       maxRuns: input.maxRuns ?? null,
-      nextRunMs: input.enabled ? (nextList[0] ?? null) : null,
+      nextRunOverrideMs: preservedOverride,
+      nextPromptOverride: preservedOverride != null ? (prev?.nextPromptOverride ?? null) : null,
+      nextRunMs: input.enabled ? (preservedOverride ?? regularNext) : null,
       runCount: prev?.runCount ?? 0,
       unreadRuns: prev?.unreadRuns ?? 0,
       createdMs: prev?.createdMs ?? now,
@@ -582,12 +655,17 @@ export const defaultAutomationsBackend: AutomationsBackend = {
 // Store & Navigation
 // ---------------------------------------------------------------------------
 
+type AutomationSettingsPrefill = Pick<
+  AgentTask,
+  "projectRoot" | "isolation" | "base" | "provider" | "config" | "mcpOverrides" | "skillOverrides" | "memoryOverrides"
+>;
+
 export interface AutomationDialogRequest {
   open: boolean;
   editing: AgentAutomation_Serialize | null;
   prefillPrompt: string;
   prefillName: string;
-  prefillTask: AgentTask | null;
+  prefillSettings: AutomationSettingsPrefill | null;
 }
 
 interface AutomationsState {
@@ -596,6 +674,7 @@ interface AutomationsState {
   snapshot: AutomationSnapshot_Serialize;
   activeTab: "schedules" | "runs";
   focusAutomationId: string | null;
+  focusSeq: number;
   automatedRunFilter: AutomatedRunFilter;
   dialog: AutomationDialogRequest;
 }
@@ -606,13 +685,14 @@ export const useAutomations = create<AutomationsState>(() => ({
   snapshot: EMPTY_AUTOMATION_SNAPSHOT,
   activeTab: "schedules",
   focusAutomationId: null,
+  focusSeq: 0,
   automatedRunFilter: typeof window === "undefined" ? "attention" : readStoredFilter(),
   dialog: {
     open: false,
     editing: null,
     prefillPrompt: "",
     prefillName: "",
-    prefillTask: null,
+    prefillSettings: null,
   },
 }));
 
@@ -634,6 +714,7 @@ export function openAutomations(opts?: { tab?: "schedules" | "runs"; automationI
     useAutomations.setState((s) => ({
       activeTab: opts.tab ?? s.activeTab,
       focusAutomationId: opts.automationId ?? null,
+      focusSeq: opts.automationId ? s.focusSeq + 1 : s.focusSeq,
     }));
   }
   void editorService().openInput({
@@ -647,7 +728,7 @@ export function openAutomationDialog(opts?: {
   editing?: AgentAutomation_Serialize | null;
   prefillPrompt?: string;
   prefillName?: string;
-  prefillTask?: AgentTask | null;
+  prefillSettings?: AutomationSettingsPrefill | null;
 }): void {
   useAutomations.setState({
     dialog: {
@@ -655,7 +736,7 @@ export function openAutomationDialog(opts?: {
       editing: opts?.editing ?? null,
       prefillPrompt: opts?.prefillPrompt ?? "",
       prefillName: opts?.prefillName ?? "",
-      prefillTask: opts?.prefillTask ?? null,
+      prefillSettings: opts?.prefillSettings ?? null,
     },
   });
 }
@@ -712,11 +793,32 @@ export function useAutomationsSync(backend: AutomationsBackend = defaultAutomati
   }, [root, trusted, backend]);
 }
 
-/** Whether an automated `AgentTask` should appear in the interactive Agents sidebar tree. */
+/** Returns the single latest non-archived task id per automation schedule (by runNumber, then updatedMs). */
+export function latestAutomatedTaskIds(tasks: Iterable<AgentTask>): Set<string> {
+  const latest = new Map<string, AgentTask>();
+  for (const task of tasks) {
+    if (!task.automation || task.status === "archived") continue;
+    const key = task.automation.automationId;
+    const prev = latest.get(key);
+    if (!prev) {
+      latest.set(key, task);
+      continue;
+    }
+    const runDiff = task.automation.runNumber - (prev.automation?.runNumber ?? 0);
+    const timeDiff = (task.updatedMs ?? task.createdMs ?? 0) - (prev.updatedMs ?? prev.createdMs ?? 0);
+    if (runDiff > 0 || (runDiff === 0 && timeDiff > 0)) {
+      latest.set(key, task);
+    }
+  }
+  return new Set([...latest.values()].map((t) => t.id));
+}
+
+/** Whether an automated `AgentTask` should appear in the Agents sidebar tree. */
 export function automatedTaskVisible(
   task: AgentTask,
   unreadSet: ReadonlySet<string>,
   filter: AutomatedRunFilter,
+  latestTaskIds?: ReadonlySet<string>,
 ): boolean {
   if (!task.automation) return true;
   if (filter === "all") return true;
@@ -726,7 +828,8 @@ export function automatedTaskVisible(
     isInterrupted(task) ||
     task.status === "failed" ||
     task.status === "limited" ||
-    unreadSet.has(task.id)
+    unreadSet.has(task.id) ||
+    (task.status !== "archived" && Boolean(latestTaskIds?.has(task.id)))
   );
 }
 

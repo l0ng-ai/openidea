@@ -6,7 +6,7 @@
  * Only Debug applies to them (`debugOnly`); they launch no process.
  */
 import { tx } from "@/platform/i18n";
-import type { LaunchConfig, RunConfig } from "@/platform/ipc";
+import type { LaunchConfig, RunConfig, RunId } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
 
@@ -451,6 +451,39 @@ export function isTargetAttach(arg: unknown): arg is TargetAttach & { process?: 
     typeof a.port === "number" &&
     typeof a.remoteRoot === "string"
   );
+}
+
+/**
+ * A PHP program debugged in a container of a run target (Run's `debugOnTarget`): php-debug listens
+ * on `port` first, then `startProcess` starts the run whose Xdebug connects to it.
+ */
+export interface XdebugListen {
+  name: string;
+  adapter: "php-debug";
+  port: number;
+  /** `[folder in the container, folder here]` of each mount. */
+  mounts: [string, string][];
+  /** Starts the run once the debugger listens; `null`: it did not start. */
+  startProcess: () => Promise<RunId | null>;
+}
+
+export function isXdebugListen(arg: unknown): arg is XdebugListen & { runConfig?: RunConfig } {
+  if (!arg || typeof arg !== "object") return false;
+  const a = arg as Partial<XdebugListen>;
+  return (
+    a.adapter === "php-debug" &&
+    typeof a.port === "number" &&
+    Array.isArray(a.mounts) &&
+    typeof a.startProcess === "function"
+  );
+}
+
+/** Launch request of an `XdebugListen`: php-debug listens, with the container's mounts mapped onto their folders here. */
+export function xdebugListenConfig(listen: XdebugListen, root: string): LaunchConfig {
+  return requestBase(listen, "php-debug", root, "launch", {
+    port: listen.port,
+    pathMappings: Object.fromEntries(listen.mounts),
+  });
 }
 
 /** Attach request of a `TargetAttach`: the project root maps onto the target's folder, as in Attach to Node.js. */

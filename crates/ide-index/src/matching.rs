@@ -665,6 +665,7 @@ pub(crate) fn find_symbols_until(
                 path: e.path.clone().into(),
                 rel_path: e.rel.to_string(),
                 range: syms.range(c.sym),
+                definition: syms.definition(c.sym),
                 score,
                 indices,
             }
@@ -706,6 +707,7 @@ pub(crate) fn symbols_named_within(
                     path: e.path.clone().into(),
                     rel_path: e.rel.to_string(),
                     range: syms.range(i),
+                    definition: syms.definition(i),
                     score: 0,
                     indices: Vec::new(),
                 })
@@ -734,6 +736,7 @@ pub(crate) fn symbols_prefixed(data: &IndexData, prefix: &str, kind: SymbolKind,
                     path: e.path.clone().into(),
                     rel_path: e.rel.to_string(),
                     range: syms.range(i),
+                    definition: syms.definition(i),
                     score: 0,
                     indices: Vec::new(),
                 })
@@ -764,6 +767,7 @@ pub(crate) fn symbols_named_any(data: &IndexData, names: &[String], root: &Path,
                     path: entry.path.clone().into(),
                     rel_path: entry.rel.to_string(),
                     range: syms.range(at),
+                    definition: syms.definition(at),
                     score: 0,
                     indices: Vec::new(),
                 })

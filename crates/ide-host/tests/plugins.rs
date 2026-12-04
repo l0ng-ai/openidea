@@ -65,7 +65,7 @@ impl TestWorkspace {
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
             .collect();
-        EditorContext { path, language: "text".into(), selections }
+        EditorContext { path, language: "text".into(), selections, visible_lines: None }
     }
 
     fn text(&self, rel: &str) -> String {
@@ -2639,6 +2639,150 @@ fn linked_development_plugins() {
     assert!(again.info_of("language-toy").is_err());
 }
 
+/// Drives the event flush the app runs every 250 ms until `f` holds.
+fn flushing(host: &PluginHost, mut f: impl FnMut() -> bool) -> bool {
+    eventually(|| {
+        host.flush_events();
+        f()
+    })
+}
+
+/// Plugin changes announced since the last call (each reload announces one).
+fn announced_changes(f: &Fixture) -> usize {
+    f.take_events().iter().filter(|(_, e)| matches!(e, PluginEvent::CommandsChanged)).count()
+}
+
+/// Lets the watch of a just-linked folder go quiet: macOS reports the files written right
+/// before the watch started as a first change, which reloads the plugin once.
+fn settle(f: &Fixture) {
+    changes_within(f, Duration::from_millis(600));
+    f.host.event_wake().wait(Duration::ZERO);
+}
+
+/// Runs the flush for `span` and counts the plugin changes announced meanwhile.
+fn changes_within(f: &Fixture, span: Duration) -> usize {
+    let until = Instant::now() + span;
+    while Instant::now() < until {
+        f.host.flush_events();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    announced_changes(f)
+}
+
+fn night_tokens(f: &Fixture) -> Option<String> {
+    let active = f.host.active_theme()?;
+    active.theme.tokens.get("--bg-frame").cloned()
+}
+
+fn night_json(color: &str) -> String {
+    format!(r##"{{"id":"night","name":"Night","kind":"dark","tokens":{{"--bg-frame":"{color}"}}}}"##)
+}
+
+#[test]
+fn linked_plugins_reload_when_their_files_change() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    f.host.grant("theme-pair", &Consent::default()).unwrap();
+    f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
+    assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
+    settle(&f);
+
+    // A script regenerates the theme: temp file, rename, then touches it again.
+    let theme = pkg.join("t/night.json");
+    for color in ["#222222", "#333333", "#444444"] {
+        let tmp_file = pkg.join("t/night.json.tmp");
+        std::fs::write(&tmp_file, night_json(color)).unwrap();
+        std::fs::rename(&tmp_file, &theme).unwrap();
+    }
+    let mut reloads = 0;
+    let loaded = flushing(&f.host, || {
+        reloads += announced_changes(&f);
+        night_tokens(&f).as_deref() == Some("#444444")
+    });
+    assert!(loaded, "the final write is loaded");
+    reloads += changes_within(&f, Duration::from_millis(600));
+    assert_eq!(reloads, 1, "the whole burst is one batch and reloads once");
+
+    // A change that doesn't load shows its error; the next valid write recovers.
+    std::fs::write(&theme, "{ not json").unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Failed));
+    assert!(f.host.info_of("theme-pair").unwrap().error.is_some());
+    std::fs::write(&theme, night_json("#555555")).unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Static));
+    assert_eq!(night_tokens(&f).as_deref(), Some("#555555"), "the selected theme survives the failed reload");
+
+    // Build output and VCS metadata are not part of the package.
+    f.take_events();
+    std::fs::create_dir_all(pkg.join("target/debug")).unwrap();
+    std::fs::create_dir_all(pkg.join(".git")).unwrap();
+    std::fs::write(pkg.join("target/debug/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join(".git/index"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+}
+
+#[test]
+fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    settle(&f);
+    let wake = f.host.event_wake();
+    assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
+
+    std::fs::write(pkg.join("t/night.json"), night_json("#666666")).unwrap();
+    assert!(wake.wait(Duration::from_secs(5)), "the pump is woken without waiting for its period");
+    f.host.flush_events();
+    assert_eq!(announced_changes(&f), 1, "the woken flush reloads the plugin");
+
+    // Files that are not part of the package leave the pump asleep.
+    std::fs::create_dir_all(pkg.join("target")).unwrap();
+    std::fs::write(pkg.join("target/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert!(!wake.wait(Duration::from_millis(600)));
+}
+
+#[test]
+fn only_linked_plugins_are_watched() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let linked = tmp.path().join("linked");
+    write_theme_pair(&linked);
+    f.host.link(&linked).unwrap();
+    let copied = tmp.path().join("copied");
+    write_theme_pair(&copied);
+    std::fs::write(
+        copied.join("plugin.toml"),
+        std::fs::read_to_string(copied.join("plugin.toml")).unwrap().replace("theme-pair", "theme-copy"),
+    )
+    .unwrap();
+    f.install(&copied);
+    let installed = f.installed("theme-copy");
+    settle(&f);
+
+    // The installed copy is not read in place again: editing it changes nothing.
+    std::fs::write(installed.join("t/night.json"), night_json("#999999")).unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+
+    // Unlinking ends the watch (and the plugin): later edits don't bring it back.
+    std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
+    assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
+    f.host.unlink("theme-pair").unwrap();
+    f.take_events();
+    std::fs::write(
+        linked.join("t/day.json"),
+        r##"{"id":"day","name":"Day","kind":"light","tokens":{"--bg-frame":"#fff"}}"##,
+    )
+    .unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+    assert!(f.host.info_of("theme-pair").is_err());
+}
+
 #[test]
 fn catalog_lists_sample_packages() {
     let f = fixture(Limits::default());
@@ -3607,6 +3751,26 @@ fn settings_actions_choose_their_layer_without_losing_the_project() {
         assert_eq!(result["profiles"][0]["name"], name);
         assert_eq!(result["hasProject"], true);
     }
+}
+
+/// API 1.21: radio, segmented, slider, colour and checkbox-list settings, `enumOptions` with
+/// icons and `when` conditions reach the page; the option icons are served sanitised.
+#[test]
+fn settings_controls_project_with_their_option_icons() {
+    let f = fixture(Limits::default());
+    let info = f.install(&sample("settings-controls"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let settings = f.host.ui_items("settings").into_iter().find(|s| s.plugin_id == "settings-controls").unwrap();
+    let props = settings.decl["properties"].as_array().unwrap();
+    let presentations: Vec<_> = props.iter().map(|p| p["presentation"].as_str().unwrap_or("")).collect();
+    assert_eq!(presentations, ["segmented", "slider", "radio", "color", "checkbox-list", "slider", ""]);
+    assert_eq!(props[0]["enumOptions"][0]["label"], "Compact");
+    assert_eq!(props[3]["when"], serde_json::json!({"key": "folders", "in": ["specific", "classic"]}));
+    assert!(settings.decl["iconRevision"].is_string());
+    let icons: Vec<_> =
+        f.host.assets("settings-controls", "settingIcon/").unwrap().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(icons.len(), 4, "{icons:?}");
+    assert!(icons.contains(&"settingIcon/density/0/dark".to_owned()));
 }
 
 /// API 1.19: a plugin opens Settings at its own node, one of its declared pages or its
@@ -6789,6 +6953,36 @@ fn http_setting_of<'a>(info: &'a PluginInfo, setting: &str) -> Option<&'a Plugin
     info.net_settings.iter().find(|s| s.setting == setting && s.http)
 }
 
+/// Listing a plugin with `net:setting:` grants while a grant change refreshes the
+/// pins must not deadlock: the listing reads the ledger after the plugin's state,
+/// the refresh holds the ledger and then reads each plugin's state.
+#[test]
+fn listing_plugins_while_grants_change_does_not_deadlock() {
+    let f = std::sync::Arc::new(fixture(Limits::default()));
+    f.install(&sample("net-setting"));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let lister = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for _ in 0..2000 {
+                f.host.list(None);
+            }
+            done_tx.send(()).unwrap();
+        })
+    };
+    let changer = {
+        let f = f.clone();
+        std::thread::spawn(move || {
+            for i in 0..2000 {
+                f.host.set_capability("netsetting", "net:setting:server", i % 2 == 0).unwrap();
+            }
+        })
+    };
+    done_rx.recv_timeout(Duration::from_secs(60)).expect("plugin listing deadlocked");
+    changer.join().unwrap();
+    lister.join().unwrap();
+}
+
 /// `net:setting:` grants: the host is approved in Settings, materializes while
 /// the setting holds it, replaces and clears with it, and never asks at
 /// request time — a pending host stays denied without a dialog (#3809).
@@ -7180,6 +7374,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             path: path.clone(),
             language: "text".into(),
             selections: vec![ide_core::Range::default()],
+            visible_lines: Some((10, 52)),
         }),
     );
     f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
@@ -7205,6 +7400,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[4]["editor"][0], path.as_str());
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
 }
 
 #[cfg(unix)]
@@ -8186,4 +8382,81 @@ fn restricting_a_project_without_its_plugins_announces_nothing() {
     host.restrict_project(tmp.path());
     host.restrict_project(tmp.path());
     assert!(!events.lock().iter().any(|(_, e)| matches!(e, PluginEvent::CommandsChanged)));
+}
+
+#[test]
+fn run_config_types_serve_web_pages_assets_and_view_messages() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("custom-run");
+    copy_dir(&sample("jobs"), &pkg);
+    std::fs::create_dir_all(pkg.join("web/assets")).unwrap();
+    std::fs::create_dir_all(pkg.join("icons")).unwrap();
+    std::fs::write(pkg.join("web/form.html"), "<html><body>Form</body></html>").unwrap();
+    std::fs::write(pkg.join("web/assets/app.js"), "console.log('run-config');").unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>"#;
+    std::fs::write(pkg.join("icons/run.svg"), svg).unwrap();
+    std::fs::write(pkg.join("icons/run_dark.svg"), svg).unwrap();
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"id = "jobs"
+name = "Custom Run"
+version = "0.1.0"
+engines.openidea = "^1.20"
+wasm = "dist/plugin.wasm"
+activation = ["on-view:jobs", "on-command:*"]
+
+[capabilities]
+required = ["process:jobs"]
+
+[[contributes.runConfigTypes]]
+id = "jobs"
+label = "Custom Job"
+group = "Servers"
+icon = "icons/run.svg"
+iconDark = "icons/run_dark.svg"
+web = "web/form.html"
+layout = "full"
+prepareCommand = "prepare"
+
+[[contributes.commands]]
+id = "prepare"
+title = "Prepare"
+"#,
+    )
+    .unwrap();
+
+    let info = f.install(&pkg);
+    assert_eq!(info.status, PluginStatus::Inactive, "{:?}", info.error);
+
+    let items = f.host.ui_items("runConfigTypes");
+    assert_eq!(items.len(), 1);
+    assert_eq!((items[0].plugin_id.as_str(), items[0].key.as_str()), ("jobs", "jobs"));
+    assert_eq!(items[0].decl["label"], "Custom Job");
+    assert_eq!(items[0].decl["layout"], "full");
+
+    let light = f.host.assets("jobs", "runConfigIcon/jobs").unwrap();
+    assert_eq!(light.len(), 1);
+    assert!(light[0].1.contains("<rect"));
+    let dark = f.host.assets("jobs", "runConfigIconDark/jobs").unwrap();
+    assert_eq!(dark.len(), 1);
+
+    let page = f.host.web_page("jobs", "jobs").unwrap();
+    let (rev, entry) = page.path.strip_prefix("jobs/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry, "web/form.html");
+    let html = f.host.web_file("jobs", &format!("{rev}/web/form.html")).unwrap();
+    assert_eq!(html.mime, "text/html; charset=utf-8");
+    let js = f.host.web_file("jobs", &format!("{rev}/web/assets/app.js")).unwrap();
+    assert_eq!(js.mime, "text/javascript; charset=utf-8");
+
+    f.take_events();
+    f.host.view_event("jobs", "jobs", ide_plugin::ViewEvent::Message { text: "sync-form".into() }, f.inv()).unwrap();
+    let reply = f.take_events().into_iter().find_map(|(_, e)| match e {
+        PluginEvent::ViewMessage { plugin_id, view, message } if plugin_id == "jobs" && view == "jobs" => Some(message),
+        _ => None,
+    });
+    assert_eq!(reply.as_deref(), Some("sync-form"));
+
+    f.host.set_enabled("jobs", false).unwrap();
+    assert!(f.host.web_page("jobs", "jobs").is_err());
 }

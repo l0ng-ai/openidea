@@ -1,0 +1,260 @@
+import { describe, expect, it } from "vitest";
+import { mentionsRoutes, parsePhpRoutes, type PhpRoute } from "./routes";
+
+const parse = (rel: string, text: string) => parsePhpRoutes({ path: `/p/${rel}`, rel, text });
+const shown = (routes: PhpRoute[]) =>
+  routes.map((r) => `${r.method} ${r.url}${r.controller ? ` ${r.controller}::${r.handler}` : ""}`);
+
+describe("Laravel routes", () => {
+  it("reads the facade's calls with their controllers", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+use App\\Http\\Controllers\\OrderController;
+use Illuminate\\Support\\Facades\\Route;
+
+Route::get('/', fn () => view('welcome'));
+Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
+Route::post("orders", 'OrderController@store');
+Route::delete('/orders/{order}', \\App\\Http\\Controllers\\DeleteOrder::class);
+Route::match(['get', 'post'], '/search', [SearchController::class, 'run']);
+Route::any('/hook', function () { return 'ok'; });
+Route::view('/about', 'pages.about');
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /",
+      "GET /orders OrderController::index",
+      "POST /orders OrderController::store",
+      "DELETE /orders/{order} DeleteOrder::__invoke",
+      "GET /search SearchController::run",
+      "POST /search SearchController::run",
+      "* /hook",
+      "GET /about",
+    ]);
+    expect(routes[1]).toMatchObject({ framework: "Laravel", path: "/p/routes/web.php", line: 5, col: 0 });
+  });
+
+  it("adds the prefixes and controllers of the groups around a route", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+Route::prefix('admin')->middleware('auth')->group(function () {
+    Route::get('/', [DashboardController::class, 'show']);
+    Route::controller(UserController::class)->prefix('users')->group(function () {
+        Route::get('/{user?}', 'show');
+        Route::put('{user:slug}/roles', 'roles');
+    });
+    Route::group(['prefix' => 'reports', 'middleware' => ['can:read']], function () {
+        Route::get('monthly', MonthlyReport::class);
+    });
+});
+Route::prefix('v2')->get('/ping', fn () => 'pong');
+Route::get('/after', fn () => 1);
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /admin DashboardController::show",
+      "GET /admin/users/{user} UserController::show",
+      "PUT /admin/users/{user}/roles UserController::roles",
+      "GET /admin/reports/monthly MonthlyReport::__invoke",
+      "GET /v2/ping",
+      "GET /after",
+    ]);
+    expect(routes[1]!.line).toBe(4);
+    expect(routes[1]!.col).toBe(8);
+  });
+
+  it("puts the routes of routes/api.php under /api and expands resources", () => {
+    const routes = parse(
+      "routes/api.php",
+      `<?php
+Route::apiResource('photos', PhotoController::class)->only(['index', 'show']);
+Route::resource('photos.comments', CommentController::class)->except('create', 'edit', 'index', 'store');
+Route::apiResource('categories', CategoryController::class);
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /api/photos PhotoController::index",
+      "GET /api/photos/{photo} PhotoController::show",
+      "GET /api/photos/{photo}/comments/{comment} CommentController::show",
+      "PUT /api/photos/{photo}/comments/{comment} CommentController::update",
+      "DELETE /api/photos/{photo}/comments/{comment} CommentController::destroy",
+      "GET /api/categories CategoryController::index",
+      "POST /api/categories CategoryController::store",
+      "GET /api/categories/{category} CategoryController::show",
+      "PUT /api/categories/{category} CategoryController::update",
+      "DELETE /api/categories/{category} CategoryController::destroy",
+    ]);
+  });
+
+  it("leaves out what a comment, a string or another class named Route holds, and paths known only at runtime", () => {
+    const routes = parse(
+      "routes/web.php",
+      `<?php
+// Route::get('/commented', fn () => 1);
+/* Route::get('/block', fn () => 1); */
+# Route::get('/hash', fn () => 1);
+$help = "Route::get('/in-a-string', …)";
+Route::get($prefix . '/dynamic', fn () => 1);
+Route::get("/users/$id", fn () => 1);
+Route::get('/kept', fn () => ')' . "(");
+Route::middleware('web')->group(base_path('routes/extra.php'));
+`,
+    );
+    expect(shown(routes)).toEqual(["GET /kept"]);
+    // Outside a routes folder, only a file that imports the facade.
+    const other = `<?php\nnamespace App;\nclass Map { function a() { Route::get('/x', 1); } }\n`;
+    expect(parse("app/Map.php", other)).toEqual([]);
+    const provider = `<?php\nuse Illuminate\\Support\\Facades\\Route;\nRoute::get('/health', fn () => 'ok');\n`;
+    expect(shown(parse("app/Providers/AppServiceProvider.php", provider))).toEqual(["GET /health"]);
+  });
+});
+
+describe("Symfony routes", () => {
+  it("reads the attributes of a controller and its methods", () => {
+    const routes = parse(
+      "src/Controller/BlogController.php",
+      `<?php
+namespace App\\Controller;
+
+use Symfony\\Component\\Routing\\Attribute\\Route;
+
+#[Route('/blog', name: 'blog_')]
+final class BlogController extends AbstractController
+{
+    #[Route('', name: 'index', methods: ['GET'])]
+    public function index(): Response {}
+
+    #[Route(path: '/{slug}', name: 'show', requirements: ['slug' => '[a-z-]+'], methods: ['GET', 'HEAD'])]
+    #[IsGranted('ROLE_USER')]
+    public function show(string $slug): Response {}
+
+    #[Route('/{id}/edit', 'edit')]
+    public function edit(int $id): Response {}
+
+    private function helper(): void {}
+}
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /blog BlogController::index",
+      "GET /blog/{slug} BlogController::show",
+      "HEAD /blog/{slug} BlogController::show",
+      "* /blog/{id}/edit BlogController::edit",
+    ]);
+    expect(routes[0]).toMatchObject({ framework: "Symfony", line: 8, col: 4 });
+  });
+
+  it("gives a class's methods to routes that name none, and reads an invokable controller", () => {
+    const api = parse(
+      "src/Controller/Api.php",
+      `<?php
+#[\\Symfony\\Component\\Routing\\Attribute\\Route('/api', methods: 'POST')]
+class Api {
+    #[Route('/orders')]
+    public function create() {}
+    #[Route('/orders/{id}', methods: ['DELETE'])]
+    public function remove() {}
+}
+`,
+    );
+    expect(shown(api)).toEqual(["POST /api/orders Api::create", "DELETE /api/orders/{id} Api::remove"]);
+    const invokable = parse(
+      "src/Controller/Health.php",
+      `<?php\n#[AsController]\n#[Route('/health', methods: ['GET'])]\nclass Health { public function __invoke() { return new class extends Base {}; } }\n`,
+    );
+    expect(shown(invokable)).toEqual(["GET /health Health::__invoke"]);
+    // A prefix on a class without routed methods or `__invoke` is no route.
+    expect(parse("src/A.php", `<?php\n#[Route('/a')]\nclass A { public function b() {} }\n`)).toEqual([]);
+  });
+
+  it("reads the annotations of older controllers", () => {
+    const routes = parse(
+      "src/Controller/LegacyController.php",
+      `<?php
+/**
+ * @Route("/legacy")
+ */
+class LegacyController
+{
+    /**
+     * Lists them.
+     *
+     * @Route("/items", name="legacy_items", methods={"GET", "POST"})
+     */
+    public function items() {}
+
+    /** @Route("/items/{id}") */
+    public function item() {}
+}
+`,
+    );
+    expect(shown(routes)).toEqual([
+      "GET /legacy/items LegacyController::items",
+      "POST /legacy/items LegacyController::items",
+      "* /legacy/items/{id} LegacyController::item",
+    ]);
+    expect(routes[0]!.line).toBe(9);
+  });
+
+  it("reads the routes of config/routes.yaml that name a controller", () => {
+    const text = `# Routes
+home:
+    path: /
+    controller: App\\Controller\\HomeController::index
+
+blog_show:
+    path: '/blog/{slug}'   # one post
+    controller: 'App\\Controller\\BlogController::show'
+    methods: GET|HEAD
+
+api_orders:
+    path: /api/orders
+    controller: App\\Controller\\Api\\OrderController
+    methods: [POST, put]
+
+listed:
+    path: /listed
+    controller: App\\Controller\\Listed::run
+    methods:
+        - GET
+        - DELETE
+    defaults:
+        _format: json
+
+controllers:
+    resource:
+        path: ../src/Controller/
+        namespace: App\\Controller
+    type: attribute
+
+redirect:
+    path: /old
+`;
+    const routes = parse("config/routes.yaml", text);
+    expect(shown(routes)).toEqual([
+      "* / HomeController::index",
+      "GET /blog/{slug} BlogController::show",
+      "HEAD /blog/{slug} BlogController::show",
+      "POST /api/orders OrderController::__invoke",
+      "PUT /api/orders OrderController::__invoke",
+      "GET /listed Listed::run",
+      "DELETE /listed Listed::run",
+    ]);
+    expect(routes[1]).toMatchObject({ framework: "Symfony", line: 5, col: 0, rel: "config/routes.yaml" });
+    expect(shown(parse("config/routes/admin.yml", "admin:\n  path: /admin\n  controller: App\\Admin::home\n"))).toEqual(
+      ["* /admin Admin::home"],
+    );
+    // Other YAML that happens to say `controller:` is not a routes file.
+    expect(parse("config/services.yaml", "home:\n  path: /\n  controller: App\\Home::index\n")).toEqual([]);
+  });
+});
+
+describe("the route source filter", () => {
+  it("matches what the backend picks files by", () => {
+    for (const text of ["Route::get('/')", "#[Route('/')]", '@Route("/")', "controller: App\\Home::index"])
+      expect(mentionsRoutes(text), text).toBe(true);
+    expect(mentionsRoutes("<?php class Post {}")).toBe(false);
+  });
+});

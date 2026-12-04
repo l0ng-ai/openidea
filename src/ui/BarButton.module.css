@@ -23,17 +23,20 @@
 }
 /* Status bar widget (StatusBar.Widget): UI font, secondary text, rounded hover. */
 .status {
-  height: max(var(--h-statusbar) - 8px, var(--h-control-small));
-  margin: 0 -2px;
-  padding: 0 6px;
+  /* StatusBar.Widget.hoverInsets 3,4,1,4: the hover is 4px shorter than the bar. */
+  height: max(var(--h-statusbar) - 4px, var(--h-control-small));
+  margin: 0;
+  padding: 0 4px;
   color: var(--fg-secondary);
   font-size: var(--fs-chrome);
 }
-/* Main toolbar widget (project / VCS / run configuration). */
+/* Main toolbar widget (project / VCS / run configuration): MainToolbar.Dropdown.borderInsets
+   and the combo's icon-text gap. */
 .title {
+  gap: var(--toolbar-dropdown-gap);
   height: var(--h-toolbar-widget);
-  margin: 0 -4px;
-  padding: 0 8px;
+  margin: 0;
+  padding: 0 var(--toolbar-dropdown-pad-end) 0 var(--toolbar-dropdown-pad-start);
   border-radius: var(--radius-toolbar-dropdown);
   color: var(--fg-strong);
 }

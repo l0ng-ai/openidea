@@ -68,7 +68,7 @@ import {
   type ProjectStructureValid,
 } from "@/platform/languageSettings";
 import { initProjectRoots, useDetectedRoots } from "@/platform/projectRoots";
-import { Row, SearchLabel, Section } from "../components/Form";
+import { FormGroup, Row, SearchLabel, Section } from "../components/Form";
 import { detectSdks, forgetSdk, rememberSdk, useSdks, type SdkKind } from "./api";
 import { choosePath } from "@/platform/choosePath";
 import { DownloadJdkDialog } from "./DownloadJdkDialog";
@@ -340,8 +340,8 @@ function ProjectSection() {
   const outId = useId();
 
   return (
-    <div className={styles.page}>
-      <Section title="Project">
+    <FormGroup className={styles.projectSettings}>
+      <Section title="Project" stackFields>
         <Row label="Project name" hint={root ?? "No project is currently open."}>
           <span className={styles.path}>{name || "Default Project"}</span>
         </Row>
@@ -364,19 +364,21 @@ function ProjectSection() {
           label="Language level"
           hint="Default Java language level for source code assistance and compilation across project modules."
         >
-          <Select
-            value={languageLevel ?? ""}
-            options={PROJECT_JAVA_LEVEL_OPTIONS}
-            onChange={setLanguageLevel}
-            aria-label="Project language level"
-          />
+          <span className={styles.alignedField}>
+            <Select
+              value={languageLevel ?? ""}
+              options={PROJECT_JAVA_LEVEL_OPTIONS}
+              onChange={setLanguageLevel}
+              aria-label="Project language level"
+            />
+          </span>
         </Row>
         <Row
           label="Compiler output"
           htmlFor={outId}
           hint="Default directory where compiled classes are placed when not managed by Maven or Gradle."
         >
-          <span className={styles.pathRow}>
+          <span className={styles.alignedField}>
             <Input
               id={outId}
               mono
@@ -386,6 +388,7 @@ function ProjectSection() {
               onChange={(e) => setCompilerOutput(e.target.value)}
             />
             <IconButton
+              className={styles.alignedBrowse}
               icon="folder-open"
               size="small"
               title="Browse…"
@@ -401,7 +404,7 @@ function ProjectSection() {
           </span>
         </Row>
       </Section>
-      <Section title="Language Server">
+      <Section title="Language Server" stackFields>
         <Row label="JDK" hint={jdtls.hint}>
           <SdkField
             kind="jdk"
@@ -416,7 +419,7 @@ function ProjectSection() {
           />
         </Row>
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -431,7 +434,13 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
   const roots = useMemo(() => effectiveRoots(detected, ps), [detected, ps]);
   useEffect(() => initProjectRoots(), []);
   const [children, setChildren] = useState<Map<string, DirNode[]>>(new Map());
-  const moduleRoot = root ? (moduleKey === "." ? root : `${root}/${moduleKey}`) : null;
+  const moduleRoot = root
+    ? moduleKey === "."
+      ? root
+      : isAbsolutePath(moduleKey)
+        ? moduleKey
+        : `${root}/${moduleKey}`
+    : null;
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(moduleRoot ? [moduleRoot] : []));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const container = useRef<HTMLDivElement>(null);
@@ -451,7 +460,8 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
   const load = useCallback(
     async (node: DirNode) => {
       if (!root) return;
-      const dirs = await readDirs(root, node.path);
+      // An unreadable folder shows as empty rather than loading forever.
+      const dirs = await readDirs(root, node.path).catch(() => []);
       setChildren((m) => new Map(m).set(node.path, dirs));
     },
     [root],
@@ -463,7 +473,7 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
         ? {
             path: moduleRoot,
             name: moduleKey === "." ? name : moduleKey.split("/").pop()!,
-            rel: moduleKey === "." ? "" : moduleKey,
+            rel: moduleKey === "." ? "" : isAbsolutePath(moduleKey) ? null : moduleKey,
           }
         : null,
     [moduleRoot, moduleKey, name],
@@ -488,8 +498,8 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
     let live = true;
     for (const dir of [moduleRoot!, ...(moduleKey === "." ? ps.contentRoots : [])])
       void readDirs(root, dir)
-        .then((dirs) => live && setChildren((m) => new Map(m).set(dir, dirs)))
-        .catch(() => {});
+        .catch(() => [])
+        .then((dirs) => live && setChildren((m) => new Map(m).set(dir, dirs)));
     return () => {
       live = false;
     };
@@ -503,7 +513,8 @@ function ModuleSourcesTab({ moduleKey }: { moduleKey: string }) {
     );
 
   const markable = [...selected]
-    .filter((path) => inside(rootNode.path, path))
+    // Folders of an attached project are marked in that project, not in this one.
+    .filter((path) => inside(rootNode.path, path) && inside(root, path))
     .map((path) => (path === root ? "" : relativePath(root, path)));
   const moduleDetected =
     moduleKey === "."
@@ -857,7 +868,15 @@ function ModulesSection() {
     const seen = new Set<string>();
     const list: DiscoveredModule[] = [];
     const add = (key: string, name: string, buildTool: "maven" | "gradle" | "custom") => {
-      const norm = normalizeFolder(key) || ".";
+      const folder = key.replace(/\\/g, "/").replace(/\/+$/, "");
+      // Projects attached to the window report their modules by absolute path.
+      const norm = isAbsolutePath(folder)
+        ? root && inside(root, folder)
+          ? folder === root
+            ? "."
+            : relativePath(root, folder)
+          : folder
+        : normalizeFolder(key) || ".";
       if (seen.has(norm)) return;
       seen.add(norm);
       list.push({ key: norm, name, buildTool });

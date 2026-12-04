@@ -49,6 +49,7 @@ const sym = (name: string, kind: SymbolMatch["kind"], rel: string): SymbolMatch 
   path: `/p/${rel}`,
   relPath: rel,
   range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+  definition: true,
   score: 1,
   indices: [],
 });

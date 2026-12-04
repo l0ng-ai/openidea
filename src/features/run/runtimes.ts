@@ -9,7 +9,7 @@ import { useProject } from "@/platform/project";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isWindows } from "./jvmTypes";
-import type { LocatedTool, ToolEnv } from "./producers";
+import { projectJavaLauncher, type LocatedTool, type ToolEnv } from "./producers";
 
 const TTL = 60_000;
 
@@ -20,6 +20,7 @@ interface Entry {
 
 const cache = new Map<string, Entry>();
 let compileDir: string | null = null;
+let macosSysroot: string | null = null;
 let locateUnavailable = false;
 
 export function clearRuntimeCache() {
@@ -64,6 +65,7 @@ export async function locateTools(
     try {
       const res = await call(commands.sdkLocateTools(todo, near || null));
       compileDir = res.compileDir;
+      macosSysroot = res.macosSysroot ?? null;
       found = new Map(res.tools.map((t) => [t.name, t.path ? { path: t.path, version: t.version } : null]));
     } catch {
       // The backend predates `sdk_locate_tools` (needs a restart).
@@ -158,7 +160,13 @@ export async function toolEnv(
   return {
     tool: (n) => tools.get(n),
     compileDir: compileDir ?? "/tmp/openidea-run",
+    macosSysroot,
     windows: isWindows(),
+    // A single Java file runs on the Project JDK, like the project's own launch
+    // configurations; the `java` on the PATH only stands in when none is set.
+    java: names.includes("java")
+      ? projectJavaLauncher(useProject.getState().settings?.languages?.java?.jdk, root, isWindows())
+      : null,
     python: py,
     php: phpInterpreter,
     ...markers,

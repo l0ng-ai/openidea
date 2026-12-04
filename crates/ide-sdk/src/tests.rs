@@ -39,6 +39,10 @@ pub(crate) fn server(name: &str) -> LanguageServerConfig {
         connect: None,
         fallback: false,
         replaces: Vec::new(),
+        dynamic_documents: false,
+        language_id: None,
+        joins: None,
+        files: Vec::new(),
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
@@ -588,6 +592,31 @@ fn run_configs_use_selected_interpreter_and_package_manager() {
     assert_eq!(configs[8].args, ["-m", "unittest", "tests"]);
     assert_eq!(configs[9].command, python);
     assert_eq!(configs[9].args, ["-m", "celery", "-A", "proj", "worker"]);
+}
+
+#[test]
+fn package_manager_override_updates_detected_npm_config_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Settings::default();
+    s.languages.node.package_manager = "npm".into();
+
+    let mut install = run("npm", "bun", &["install"]);
+    install.name = "bun install".into();
+    let mut dev = run("npm", "bun", &["run", "dev"]);
+    dev.name = "bun run dev".into();
+    let mut workspace = run("npm", "bun", &["run", "build"]);
+    workspace.name = "packages/web: bun run build".into();
+    let mut user = run("npm", "bun", &["run", "custom"]);
+    user.name = "bun run custom".into();
+    user.detected = false;
+
+    let mut configs = vec![install, dev, workspace, user];
+    apply_to_run_configs(&mut configs, tmp.path(), &s);
+
+    assert_eq!((configs[0].command.as_str(), configs[0].name.as_str()), ("npm", "npm install"));
+    assert_eq!((configs[1].command.as_str(), configs[1].name.as_str()), ("npm", "npm run dev"));
+    assert_eq!((configs[2].command.as_str(), configs[2].name.as_str()), ("npm", "packages/web: npm run build"));
+    assert_eq!((configs[3].command.as_str(), configs[3].name.as_str()), ("bun", "bun run custom"));
 }
 
 #[test]
@@ -3254,6 +3283,100 @@ fn intelephense_gets_the_required_stubs_and_include_paths() {
     let mut other = server("phpactor");
     configure_server(&mut other, tmp.path(), tmp.path(), &s);
     assert_eq!(other.initialization_options, None);
+}
+
+#[test]
+fn phoxite_gets_the_php_settings_at_startup_and_on_every_configuration_change() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    // Auto: Phoxite reads the version and the `ext-*` stubs from composer.json itself.
+    std::fs::write(tmp.path().join("composer.json"), r#"{"require": {"php": "^8.1", "ext-redis": "*"}}"#).unwrap();
+    let mut cfg = server("phoxite");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &Settings::default());
+    assert_eq!((cfg.initialization_options, cfg.settings), (None, None));
+
+    let mut s = Settings::default();
+    s.languages.php.language_level = "8.3".into();
+    s.languages.php.stubs = vec!["wordpress".into(), " ".into()];
+    s.languages.php.include_paths = vec!["../platform".into()];
+    s.languages.php.interpreter = "/opt/php83/bin/php".into();
+    // As the settings resolve it (a drive is added on Windows).
+    let interpreter = crate::apply::setting_path(tmp.path(), "/opt/php83/bin/php").unwrap();
+    let own = json!({
+        "phpVersion": "8.3",
+        "includePaths": [tmp.path().join("../platform").to_string_lossy()],
+        "stubs": ["wordpress"],
+        "analyzers": {"phpPath": interpreter.to_string_lossy()},
+    });
+    let mut cfg = server("phoxite");
+    cfg.initialization_options = Some(toml::Value::try_from(json!({"cacheDir": "/cache"})).unwrap());
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    assert_eq!(
+        serde_json::to_value(&cfg.initialization_options).unwrap(),
+        json!({"cacheDir": "/cache", "settings": own})
+    );
+    // What `workspace/didChangeConfiguration` carries: Phoxite reads the `phoxite` section.
+    assert_eq!(cfg.settings, Some(json!({"phoxite": own})));
+
+    // The server's own settings in Settings › Language Servers go on top, wrapped or not.
+    for user in [
+        json!({"frameworks": {"wordpress": "enabled"}, "phpVersion": "8.4"}),
+        json!({"phoxite": {"frameworks": {"wordpress": "enabled"}, "phpVersion": "8.4"}}),
+    ] {
+        let mut s = s.clone();
+        s.language_servers.entry("phoxite".into()).or_default().settings = Some(user);
+        let mut cfg = server("phoxite");
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        let sent = &cfg.settings.as_ref().unwrap()["phoxite"];
+        assert_eq!(sent["frameworks"], json!({"wordpress": "enabled"}));
+        assert_eq!((&sent["phpVersion"], &sent["stubs"]), (&json!("8.4"), &json!(["wordpress"])));
+        assert_eq!(&serde_json::to_value(&cfg.initialization_options).unwrap()["settings"], sent);
+    }
+
+    let mut other = server("intelephense");
+    configure_server(&mut other, tmp.path(), tmp.path(), &s);
+    assert_eq!(other.settings, None);
+}
+
+#[test]
+fn phpantom_is_trusted_and_gets_the_file_filters_at_startup_and_on_every_configuration_change() {
+    use serde_json::json;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = Settings::default();
+    s.project_structure.excluded = vec!["storage/".into()];
+    s.files.file_types.insert(
+        "php".into(),
+        ide_core::settings::FileTypeAssociation {
+            // Only the patterns that name an extension: `inc`, `module`.
+            patterns: vec![
+                "*.inc".into(),
+                " *.module ".into(),
+                "*.blade.php".into(),
+                "Jenkinsfile".into(),
+                "*.".into(),
+            ],
+            ..Default::default()
+        },
+    );
+    let mut cfg = server("phpantom");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+    let options = serde_json::to_value(&cfg.initialization_options).unwrap();
+    assert_eq!(options["workspaceTrusted"], json!(true));
+    let indexing = &options["indexing"];
+    assert_eq!(indexing["extensions"], json!(["inc", "module"]));
+    assert_eq!(indexing["exclude"], json!(s.exclude_globs()));
+    assert!(s.exclude_globs().contains(&"/storage".to_owned()));
+    // What `workspace/didChangeConfiguration` carries: PHPantom reads the `phpantom` section.
+    assert_eq!(cfg.settings, Some(json!({"phpantom": {"indexing": indexing}})));
+
+    // An empty list is sent too: it clears what an earlier notification set.
+    let mut cfg = server("phpantom");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &Settings::default());
+    assert_eq!(cfg.settings.unwrap()["phpantom"]["indexing"]["extensions"], json!([]));
+
+    let mut other = server("phoxite");
+    configure_server(&mut other, tmp.path(), tmp.path(), &s);
+    assert_eq!(other.settings, None);
 }
 
 #[test]

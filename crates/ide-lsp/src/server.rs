@@ -29,6 +29,14 @@ pub struct Running {
     pub caps: Arc<RwLock<ServerCaps>>,
     /// `workspace/didChangeWatchedFiles` registrations.
     pub watchers: Arc<RwLock<crate::file_watch::FileWatchers>>,
+    /// The registrations by document selector of a `dynamic-documents` server.
+    pub documents: Arc<RwLock<crate::doc_selectors::DocumentSelectors>>,
+}
+
+impl Running {
+    pub(crate) fn opens_document(&self, language: &ide_core::LanguageId, path: &Path) -> bool {
+        self.caps.read().open_close || self.documents.read().opens(language.as_str(), path)
+    }
 }
 
 pub enum Conn {
@@ -288,11 +296,31 @@ impl Server {
         true
     }
 
-    pub fn add_language(&self, language: &LanguageId) {
+    /// Whether `language` was new to this instance.
+    pub fn add_language(&self, language: &LanguageId) -> bool {
         let mut langs = self.languages.lock();
-        if !langs.contains(language) {
-            langs.push(language.clone());
+        if langs.contains(language) {
+            return false;
         }
+        langs.push(language.clone());
+        true
+    }
+
+    /// Reports the current status again while the server runs, so the UI's list of the
+    /// languages it serves (`LspManager::servers`) catches up with one it was given since.
+    pub fn announce_languages(&self, sink: &SharedSink) {
+        let (status, message) = self.status.lock().clone();
+        if !matches!(status, ServerStatus::Starting | ServerStatus::Ready | ServerStatus::Busy) {
+            return;
+        }
+        let event = IdeEvent::LanguageServer {
+            server: self.id,
+            name: self.name.clone(),
+            label: self.display_name(),
+            status,
+            message,
+        };
+        self.emit(sink, event);
     }
 
     pub fn languages(&self) -> Vec<LanguageId> {
@@ -764,6 +792,38 @@ impl Server {
     pub fn set_java_ready(&self) {
         self.java_ready.store(true, std::sync::atomic::Ordering::Release);
         self.phase_ended();
+    }
+
+    /// Whether jdtls instance `generation` imported the project (`ServiceReady`).
+    pub fn java_ready(&self, generation: u64) -> bool {
+        self.java_ready.load(std::sync::atomic::Ordering::Acquire) && self.running_gen(generation).is_some()
+    }
+
+    /// Waits for [`Server::java_ready`], however long the import takes; false once the instance is
+    /// gone. [`Server::wait_indexed`] also returns while jdtls reports no work yet.
+    pub async fn wait_java_ready(&self, generation: u64) -> bool {
+        loop {
+            let phase = self.phase_notify.notified();
+            if self.java_ready(generation) {
+                return true;
+            }
+            if self.running_gen(generation).is_none() {
+                return false;
+            }
+            phase.await;
+        }
+    }
+
+    /// Down, with nothing about to start it: stopped on request, missing, or given up on.
+    /// Not a server that was never started, is restarting, or crashed and comes back.
+    pub fn is_stopped(&self) -> bool {
+        let st = self.state.lock();
+        match &st.conn {
+            Conn::Starting | Conn::Ready(_) => false,
+            Conn::Stopping => !st.restarting,
+            Conn::Idle => st.generation > 0 && !st.restarting && self.status() != ServerStatus::Crashed,
+            Conn::Missing | Conn::Failed => true,
+        }
     }
 
     /// Whether progress token `token` is still running on this instance.
@@ -1297,6 +1357,26 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(s.fail_start(generation, Conn::Failed, &sink, ServerStatus::Crashed, Some("boom".into())));
         assert_eq!(waiter.await.unwrap(), (true, ServerStatus::Crashed));
+    }
+
+    #[test]
+    fn only_a_server_nothing_starts_again_is_stopped() {
+        let sink: SharedSink = Arc::new(|_: IdeEvent| {});
+        let s = server();
+        assert!(!s.is_stopped(), "never started");
+        let generation = s.begin_start().unwrap();
+        assert!(!s.is_stopped(), "starting");
+        s.on_closed(generation, &sink, Some(1)).unwrap().unwrap();
+        assert!(!s.is_stopped(), "comes back after the crash");
+        s.begin_start().unwrap();
+        s.begin_stop(&sink, false);
+        assert!(!s.is_stopped(), "restarting");
+        s.begin_start().unwrap();
+        s.begin_stop(&sink, true);
+        assert!(s.is_stopped(), "stopped on request");
+        let generation = s.begin_start().unwrap();
+        assert!(s.fail_start(generation, Conn::Missing, &sink, ServerStatus::Missing, None));
+        assert!(s.is_stopped(), "missing");
     }
 
     #[test]

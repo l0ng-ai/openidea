@@ -1,10 +1,11 @@
 id = "fsharp"
 name = "F#"
-extensions = ["fs", "fsi", "fsx"]
+extensions = ["fs", "fsx"]
 line-comment = "//"
 block-comment = ["(*", "*)"]
 indent = { tab-size = 4, insert-spaces = true }
 ui-mode = "F#"
+tree-sitter = "fsharp"
 
 [[language-servers]]
 name = "fsautocomplete"

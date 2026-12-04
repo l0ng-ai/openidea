@@ -2,6 +2,7 @@
  * Database tools state: data sources, connection status, the introspection
  * cache of the tree, query consoles (file → data source) and their results.
  */
+import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { Channel } from "@tauri-apps/api/core";
@@ -233,6 +234,8 @@ interface DatabaseState {
   tables: Record<string, Loaded<DbTableInfo[]>>;
   /** `${id}\u0000${schema}\u0000${table}` → columns / indexes. */
   details: Record<string, Loaded<DbTableDetails>>;
+  /** `${id}\u0000${schema}\u0000${table}` (+catalog) → DDL text, prefetched so Go to DDL opens at once. */
+  ddl: Record<string, string>;
   /** `${id}\u0000${schema}` → routines and sequences (loaded with the tables). */
   objects: Record<string, DbSchemaObjects>;
   /** Console / SQL file path → data source id. */
@@ -341,6 +344,7 @@ export const useDatabase = create<DatabaseState>(() => ({
   schemas: {},
   tables: {},
   details: {},
+  ddl: {},
   objects: {},
   consoles: readBindings(),
   ddlFiles: {},
@@ -693,6 +697,7 @@ function forget(id: string) {
       completion: dropKeys(s.completion),
       tables: dropKeys(s.tables),
       details: dropKeys(s.details),
+      ddl: dropKeys(s.ddl),
       objects: dropKeys(s.objects),
     };
   });
@@ -1750,7 +1755,8 @@ export function watchConsoleSessions(): () => void {
         cancelConsole(path);
       }
       const current = databaseRequest(id);
-      const pending = consoleHasPending(useDatabase.getState(), id, path);
+      // A manual transaction of the whole data source outlives this console.
+      const pending = useDatabase.getState().consolePendingTx.has(key);
       const closing = scope.modeRequest
         .then(() => {
           if (current()) return call(commands.dbReleaseConsole(path, id));
@@ -1811,7 +1817,7 @@ function withConsoleConnection<T>(
   const current = databaseRequest(id);
   return withConnection(id, async () => {
     const driver = sourceById(id)?.driver;
-    if (!path || (driver !== "clickhouse" && driver !== "postgres" && driver !== "jdbc")) return op(null, null);
+    if (!path || !driver || driver === "snowflake") return op(null, null);
     const key = consoleScopeKey(id, path);
     // A reopened editor waits for the previous session's release before using the same path.
     const closing = closingConsoles.get(key);
@@ -1933,14 +1939,15 @@ async function run(
 /**
  * Runs statements the tree's object actions generated (Drop, Rename, Modify
  * Table…) on `id`, logging them to Output; false (and a notification) on error.
+ * With `schema` and `path`, they run as that console's statements do.
  */
-export async function runSql(id: string, texts: string[]): Promise<boolean> {
+export async function runSql(id: string, texts: string[], schema?: string, path?: string): Promise<boolean> {
   const statements = texts.map((t) => {
     const text = t.trim().replace(/;$/, "");
     return { from: 0, to: text.length, text };
   });
   try {
-    const outcomes = await run(id, statements, nextRequestId());
+    const outcomes = await run(id, statements, nextRequestId(), undefined, 0, schema, path);
     const failed = outcomes.find((o) => o.error);
     if (failed) {
       notifications().notify({
@@ -2033,16 +2040,34 @@ export function readableDdl(text: string, driver: DbDriver | undefined): string 
   return driver === "sqlite" ? formatted(text, driver) : text;
 }
 
+/** Writes a generated DDL file; its file lives outside the project, so an open editor is reloaded here. */
+async function writeDdl(path: string, text: string): Promise<void> {
+  await call(commands.dbExportFile(path, text));
+  await executeAction("file.reloadFromDisk", [path]);
+}
+
 /** Go to DDL: the definition of a table / view, in a SQL file next to the data source's console. */
+/** Best-effort DDL prefetch so Go to DDL opens from cache; a plain call avoids connection prompts. */
+export function prefetchDdl(id: string, schema: string, table: string, catalog?: string): void {
+  const key = detailsKey(id, schema, table, catalog);
+  if (useDatabase.getState().ddl[key] !== undefined) return;
+  void call(commands.dbDdl(id, schema, table))
+    .then((text) => useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } })))
+    .catch(() => undefined);
+}
+
 export async function openDdl(id: string, schema: string, name: string, catalog?: string): Promise<void> {
   try {
+    const key = detailsKey(id, schema, name, catalog);
+    const cached = useDatabase.getState().ddl[key];
     const [text, console] = await Promise.all([
-      withConnection(id, () => call(commands.dbDdl(id, schema, name))),
+      cached !== undefined ? cached : withConnection(id, () => call(commands.dbDdl(id, schema, name))),
       call(commands.dbConsolePath(id)),
     ]);
+    if (cached === undefined) useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     const safe = (s: string) => s.replace(/[^\w.-]+/g, "_");
     const path = console.replace(/[^\\/]*$/, `${safe(schema)}.${safe(name)}.sql`);
-    await call(commands.dbExportFile(path, readableDdl(text, sourceById(id)?.driver)));
+    await writeDdl(path, readableDdl(text, sourceById(id)?.driver));
     bindConsole(path, id);
     // Reload on the generated file needs the table it came from; the path cannot be parsed back
     // into one (`safe` above is lossy).
@@ -2063,7 +2088,9 @@ export async function reloadDdl(path: string): Promise<void> {
   if (!target) return;
   try {
     const text = await withConnection(target.id, () => call(commands.dbDdl(target.id, target.schema, target.table)));
-    await call(commands.dbExportFile(path, readableDdl(text, sourceById(target.id)?.driver)));
+    await writeDdl(path, readableDdl(text, sourceById(target.id)?.driver));
+    const key = detailsKey(target.id, target.schema, target.table, target.catalog);
+    useDatabase.setState((s) => ({ ddl: { ...s.ddl, [key]: text } }));
     notifications().notify({ level: "info", title: `Reloaded the DDL of ${target.table}`, key: "db-ddl-reload" });
   } catch (e) {
     notifications().notify({ level: "error", title: `Cannot get the DDL of ${target.table}`, body: message(e) });

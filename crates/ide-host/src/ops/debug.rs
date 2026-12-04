@@ -13,9 +13,13 @@ use std::path::{Path, PathBuf};
 
 /// Starts a session owned by this window: its events (and those of child sessions) go here only.
 #[command(trust = trusted)]
-pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> IdeResult<DebugSessionId> {
+pub async fn debug_start(host: &Host, window: &str, mut config: LaunchConfig) -> IdeResult<DebugSessionId> {
     let project = host.project(window)?;
     project.require_trust()?;
+    let plugin_run = take_plugin_run(&mut config)?;
+    if let Some(run) = &plugin_run {
+        verify_plugin_run(host, window, run, Some(&config.adapter)).await?;
+    }
     let cancel = project.closed.child_token();
     let unity_pid = if config.adapter == "unity" {
         if config.request != "attach" {
@@ -36,7 +40,6 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
     } else {
         None
     };
-    let mut config = config;
     let enhanced = take_enhanced_redefinition(&mut config);
     let executor = take_executor(&mut config);
     let java_exec = java_exec_path(&config);
@@ -179,6 +182,9 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         return Err(ide_core::IdeError::cancelled());
     }
     host.require_trust(window)?;
+    if let Some(run) = &plugin_run {
+        verify_plugin_run(host, window, run, None).await?;
+    }
     let server_port = debug_server_port(&config);
     let exception_classes = server_port.and_then(|port| exception_class_backend(host, window, port));
     let result = host.debugger.start_with_cancel(config, owner, custom, exception_classes, cancel).await;
@@ -201,6 +207,36 @@ pub async fn debug_start(host: &Host, window: &str, config: LaunchConfig) -> Ide
         attach_jvm_inspector(host, window, *id, port);
     }
     result
+}
+
+#[derive(serde::Deserialize)]
+struct PluginRun {
+    config: ide_run::RunConfig,
+    program: String,
+}
+
+fn take_plugin_run(config: &mut LaunchConfig) -> IdeResult<Option<PluginRun>> {
+    let Some(raw) = &config.extra_json else { return Ok(None) };
+    if !raw.contains("__openideaPluginRun") {
+        return Ok(None);
+    }
+    let mut extra: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(raw).map_err(|e| ide_core::IdeError::invalid(e.to_string()))?;
+    let Some(run) = extra.remove("__openideaPluginRun") else { return Ok(None) };
+    extra.remove(ide_dap::native::ADAPTER_COMMAND);
+    config.extra_json = Some(serde_json::Value::Object(extra).to_string());
+    serde_json::from_value(run).map(Some).map_err(|e| ide_core::IdeError::invalid(e.to_string()))
+}
+
+async fn verify_plugin_run(host: &Host, window: &str, run: &PluginRun, adapter: Option<&str>) -> IdeResult<()> {
+    let denied = |message| ide_core::IdeError::new(ide_core::error::ErrorKind::PermissionDenied, message);
+    let plugins = host.plugin_host().ok_or_else(|| denied("plugin host is not available"))?;
+    let (window, config) = (window.to_owned(), run.config.clone());
+    let checked = host.blocking(move || plugins.prepare_debug_run(&window, config)).await?;
+    if checked.command != run.program || adapter.is_some_and(|name| checked.debug_adapter.as_deref() != Some(name)) {
+        return Err(denied("plugin debug configuration changed before launch"));
+    }
+    Ok(())
 }
 
 fn native_debugger_command(

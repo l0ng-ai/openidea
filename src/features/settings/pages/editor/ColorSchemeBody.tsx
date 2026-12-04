@@ -39,6 +39,7 @@ import {
   CLEAR_COLOR,
   listSchemes,
   customSchemes,
+  inheritChain,
   type AttributeDef,
 } from "@/platform/colorScheme";
 import { HEX_COLOR } from "../../model/schema";
@@ -196,11 +197,13 @@ function tokenStyle(attr: AttributeDef | undefined): CSSProperties {
   const italic = t === "comment" ? "var(--syn-comment-style)" : attr.defaultItalic ? "italic" : "inherit";
   const bold = attr.defaultBold ? "var(--fw-code-bold, 700)" : "inherit";
   const effect = attr.defaultEffect === "underline" ? "underline" : "none";
-  // An inheriting token shows its parent's values while its own are unset.
+  // An inheriting token shows its parent's values while its own are unset, and so on up the chain.
+  const chain = inheritChain(attr);
   const v = (suffix: string, fallback?: string) =>
-    attr.inherit
-      ? `var(--syn-${t}${suffix}, var(--syn-${attr.inherit}${suffix}${fallback ? `, ${fallback}` : ""}))`
-      : `var(--syn-${t}${suffix}${fallback ? `, ${fallback}` : ""})`;
+    chain.reduceRight<string | undefined>(
+      (inner, name) => `var(--syn-${name}${suffix}${inner ? `, ${inner}` : ""})`,
+      fallback,
+    )!;
   return {
     color: v(""),
     fontWeight: v("-bold", bold) as CSSProperties["fontWeight"],
@@ -360,6 +363,11 @@ const SAMPLES: Record<string, CodeSample> = {
         [" MAX", "constant"],
         [" = ", "operator"],
         ["0xff", "number"],
+        [";", "operator"],
+      ],
+      [
+        ["  static", "staticSymbol"],
+        [" counter", "staticField"],
         [";", "operator"],
       ],
       [
@@ -766,21 +774,27 @@ const SAMPLES: Record<string, CodeSample> = {
       [
         ["    private ", "java.keyword"],
         ["Mode", "java.enum"],
-        [" mode", "java.field"],
+        [" mode", "java.instanceField"],
+        [";", "java.operator"],
+      ],
+      [
+        ["    private static ", "java.keyword"],
+        ["int", "java.keyword"],
+        [" count", "java.staticField"],
         [";", "java.operator"],
       ],
       [
         ["    private static final ", "java.keyword"],
         ["int", "java.keyword"],
-        [" MAX", "java.constant"],
+        [" MAX", "java.staticFinalField"],
         [" = ", "java.operator"],
         ["3", "java.number"],
         [";", "java.operator"],
       ],
       [
-        ["    private ", "java.keyword"],
+        ["    private final ", "java.keyword"],
         ["String", "java.className"],
-        [" name", "java.field"],
+        [" name", "java.instanceFinalField"],
         [" = ", "java.operator"],
         ['"a', "java.string"],
         ["\\n", "java.escape"],
@@ -802,7 +816,7 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["System", "java.predefined"],
         [".", "java.operator"],
-        ["out", "java.field"],
+        ["out", "java.staticFinalField"],
         [".", "java.operator"],
         ["println", "java.functionCall"],
         ["(", "java.operator"],
@@ -814,7 +828,7 @@ const SAMPLES: Record<string, CodeSample> = {
         ["        ", "text"],
         ["Greeter", "java.className"],
         [".", "java.operator"],
-        ["MAX", "java.staticSymbol"],
+        ["MAX", "java.staticFinalField"],
       ],
       [["    }", "java.operator"]],
       [["}", "java.operator"]],
@@ -1803,8 +1817,8 @@ export function ColorSchemePage({
   const attr = ATTRIBUTES.find((a) => a.id === selected);
   const language = attr?.language;
   const inherited = useMemo(
-    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens) : {}),
-    [id, attr, customs, redGreen, themeTokens],
+    () => (attr ? resolvedAttribute(id, attr.id, customs, redGreen, themeTokens, mine) : {}),
+    [id, attr, customs, redGreen, themeTokens, mine],
   );
   const vars = useMemo(() => {
     const next = {

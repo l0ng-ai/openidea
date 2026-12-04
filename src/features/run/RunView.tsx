@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import type { GroupImperativeHandle, Layout } from "react-resizable-panels";
-import type { RunConfig } from "@/platform/ipc";
+import { call, commands, isTauri, type RunConfig } from "@/platform/ipc";
 import type { RunTargetValid } from "@/platform/remoteSettings";
 import { setConsoleSoftWrap, useAgentRunSettings, useWorkflowSettings } from "@/platform/workflowSettings";
 import {
@@ -50,6 +50,7 @@ import {
   isLive,
   pinSession,
 } from "./store";
+import { toggleAutoRerun } from "./autoRerun";
 import { rerunFailedConfigs } from "./testing/rerun";
 import { formatDuration, frameworkFor, nodeOutput } from "./testing";
 import { TestStatusBar, TestTreeView } from "./TestTreeView";
@@ -66,7 +67,9 @@ import { agentName } from "./agentConfig";
 import { archivedAgentSessions, closeAgentArchive } from "./agentRuns";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
-import { SERVICES_WINDOW } from "@/workbench/contributions";
+import { SERVICES_WINDOW, parsePluginLogFiles, pluginOwnerFromConfig } from "@/workbench/contributions";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { TomcatSessionPanel } from "./TomcatSessionPanel";
 
 const TEST_SPLIT_DEFAULTS = {
   horizontal: { tests: 34, console: 66 },
@@ -97,6 +100,13 @@ export function SessionPanel({
   /** False in the Services detail: the window's own toolbar already offers Run/Debug/Stop for the selection. */
   showLifecycle?: boolean;
 }) {
+  if (session.config.kind === "tomcat") {
+    return <TomcatSessionPanel session={session} showLifecycle={showLifecycle} />;
+  }
+  return <DefaultSessionPanel session={session} showLifecycle={showLifecycle} />;
+}
+
+function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSession; showLifecycle?: boolean }) {
   const updating = useApplicationUpdates((s) => s.ids.has(session.id));
   const version = useRun((s) => s.versions[session.id] ?? 0);
   const rt = runtime(session.id);
@@ -106,6 +116,12 @@ export function SessionPanel({
   const softWrap = useWorkflowSettings((s) => s.console.softWrap);
   const [selectedTest, setSelectedTest] = useState<string | null>(null);
   const [findOpen, setFindOpen] = useState(false);
+  const [logTabBySession, setLogTabBySession] = useState<{ sessionId: RunSession["id"]; tab: string }>({
+    sessionId: session.id,
+    tab: "console",
+  });
+  const selectedLogTab = logTabBySession.sessionId === session.id ? logTabBySession.tab : "console";
+  const setSelectedLogTab = (tab: string) => setLogTabBySession({ sessionId: session.id, tab });
   const body = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -182,6 +198,9 @@ export function SessionPanel({
     return m;
   }, [selectedTest, rt, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
+  const logOwner = useMemo(() => pluginOwnerFromConfig(session.config), [session.config]);
+
   if (!rt) return null;
   const overflowConsoleToggles = showLifecycle && compactToolbar && !rt.terminal;
   const consoleToggles = [
@@ -211,63 +230,100 @@ export function SessionPanel({
     />
   );
 
+  const activeLogFile =
+    selectedLogTab !== "console" && logOwner ? (logFiles.find((f) => f.id === selectedLogTab) ?? null) : null;
+
   const consoleColumn = (
     <div className={styles.consoleColumn}>
-      {rt.tests && <TestStatusBar results={rt.tests} version={version} running={testsRunning} />}
-      {rt.console.dropped > 0 && !testModel && (
-        <div className={styles.notice}>{tx`${rt.console.dropped.toLocaleString()} earlier lines were discarded`}</div>
-      )}
-      {testModel && (
-        <div className={styles.notice}>
-          <button type="button" className={styles.noticeLink} onClick={() => setSelectedTest(null)}>
-            <T>Show all output</T>
-          </button>
-          {selectedTest && canUpdateSnapshots(session.id, [selectedTest]) && (
-            <button
-              type="button"
-              className={styles.noticeLink}
-              onClick={() => void updateSnapshots(session.id, [selectedTest])}
-            >
-              <T>Update Snapshot</T>
-            </button>
-          )}
-        </div>
-      )}
-      {rt.terminal && !testModel ? (
-        <TerminalConsole
-          output={rt.terminal}
-          cwd={cwd}
-          onData={(data) => writeTerminal(session.id, data)}
-          onResize={(cols, rows) => resizeTerminal(session.id, cols, rows)}
-          aria-label={tx`${session.config.name} terminal`}
+      {logOwner && logFiles.length > 0 && (
+        <Tabs
+          variant="compact"
+          aria-label={tx("Console")}
+          items={[
+            { id: "console", label: tx("Console") },
+            ...logFiles.map((f) => ({ id: f.id, label: f.title, verbatim: true })),
+          ]}
+          activeId={activeLogFile ? activeLogFile.id : "console"}
+          onSelect={setSelectedLogTab}
         />
-      ) : (
-        <ConsoleView
-          model={testModel ?? rt.console}
-          version={version}
+      )}
+      {activeLogFile && logOwner ? (
+        <PluginLogTailPane
+          key={`${session.id}:${activeLogFile.id}:${activeLogFile.path}`}
+          pluginId={logOwner}
+          path={activeLogFile.path}
+          title={activeLogFile.title}
+          running={running}
           softWrap={softWrap}
-          follow={testModel ? false : follow}
+          follow={follow}
           onFollowChange={setFollow}
           findOpen={findOpen}
           onFindOpenChange={setFindOpen}
           cwd={cwd}
           module={session.config.module}
           container={container}
-          onClear={() => clearConsole(session.id)}
-          // A test run's Previous / Next Occurrence go through its failed tests.
-          occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
-          input={
-            !testModel && acceptsInput(session)
-              ? {
-                  pending: rt.input,
-                  onChange: (text) => setPendingInput(session.id, text),
-                  onSubmit: (line) => void sendStdin(session.id, line),
-                  onEof: () => void closeStdin(session.id),
-                }
-              : undefined
-          }
-          aria-label={tx`${session.config.name} output`}
         />
+      ) : (
+        <>
+          {rt.tests && <TestStatusBar results={rt.tests} version={version} running={testsRunning} />}
+          {rt.console.dropped > 0 && !testModel && (
+            <div
+              className={styles.notice}
+            >{tx`${rt.console.dropped.toLocaleString()} earlier lines were discarded`}</div>
+          )}
+          {testModel && (
+            <div className={styles.notice}>
+              <button type="button" className={styles.noticeLink} onClick={() => setSelectedTest(null)}>
+                <T>Show all output</T>
+              </button>
+              {selectedTest && canUpdateSnapshots(session.id, [selectedTest]) && (
+                <button
+                  type="button"
+                  className={styles.noticeLink}
+                  onClick={() => void updateSnapshots(session.id, [selectedTest])}
+                >
+                  <T>Update Snapshot</T>
+                </button>
+              )}
+            </div>
+          )}
+          {rt.terminal && !testModel ? (
+            <TerminalConsole
+              output={rt.terminal}
+              cwd={cwd}
+              onData={(data) => writeTerminal(session.id, data)}
+              onResize={(cols, rows) => resizeTerminal(session.id, cols, rows)}
+              aria-label={tx`${session.config.name} terminal`}
+            />
+          ) : (
+            <ConsoleView
+              model={testModel ?? rt.console}
+              version={version}
+              softWrap={softWrap}
+              follow={testModel ? false : follow}
+              onFollowChange={setFollow}
+              findOpen={findOpen}
+              onFindOpenChange={setFindOpen}
+              cwd={cwd}
+              module={session.config.module}
+              container={container}
+              onClear={() => clearConsole(session.id)}
+              // A test run's Previous / Next Occurrence go through its failed tests.
+              occurrences={rt.tests ? undefined : showLifecycle ? "run" : SERVICES_WINDOW}
+              input={
+                !testModel && acceptsInput(session)
+                  ? {
+                      pending: rt.input,
+                      onChange: (text) => setPendingInput(session.id, text),
+                      onSubmit: (line) => void sendStdin(session.id, line),
+                      onEof: () => void closeStdin(session.id),
+                    }
+                  : undefined
+              }
+              aria-label={tx`${session.config.name} output`}
+            />
+          )}
+        </>
       )}
     </div>
   );
@@ -368,6 +424,22 @@ export function SessionPanel({
             </>
           )}
           <IconButton icon="trash" title="Clear All" onClick={() => clearConsole(session.id)} />
+          <ContributedToolbar
+            slot="runConsole.toolbar"
+            whenContext={{
+              runConfigKind: session.config.kind,
+              runConfigId: session.config.id,
+              runActive: running,
+              runDebug: false,
+            }}
+            defaultArg={JSON.stringify({
+              id: session.runId !== null ? String(session.runId) : session.id,
+              configId: session.config.id,
+              kind: session.config.kind,
+              running,
+              debug: false,
+            })}
+          />
         </div>
         <div className={styles.toolbarGroup}>
           {showLifecycle ? (
@@ -428,7 +500,7 @@ export function SessionPanel({
                 rerunAutomatically={
                   frameworkFor(session.config) === "js"
                     ? { on: !!session.watching && running, toggle: () => toggleRerunAutomatically(session.id) }
-                    : undefined
+                    : { on: !!session.autoRerun, toggle: () => toggleAutoRerun(session.id), delayed: true }
                 }
               />
             </SplitPanel>
@@ -624,5 +696,99 @@ export function RunView() {
         )}
       </div>
     </div>
+  );
+}
+
+function PluginLogTailPane({
+  pluginId,
+  path,
+  title,
+  running,
+  softWrap,
+  follow,
+  onFollowChange,
+  findOpen,
+  onFindOpenChange,
+  cwd,
+  module,
+  container,
+}: {
+  pluginId: string;
+  path: string;
+  title: string;
+  running: boolean;
+  softWrap: boolean;
+  follow: boolean;
+  onFollowChange: (v: boolean) => void;
+  findOpen: boolean;
+  onFindOpenChange: (v: boolean) => void;
+  cwd: string;
+  module?: string | null;
+  container?: string | null;
+}) {
+  const model = useMemo(() => new ConsoleModel(), []);
+  const [version, setVersion] = useState(0);
+  const [exists, setExists] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const offsetRef = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      if (!isTauri()) return;
+      try {
+        const chunk = await call(commands.pluginRunLogTail(pluginId, path, offsetRef.current, null));
+        if (cancelled) return;
+        setError(null);
+        setExists(chunk.exists);
+        offsetRef.current = Number(chunk.offset);
+        if (chunk.truncated) {
+          model.clear();
+        }
+        if (chunk.content) {
+          model.append({ kind: "stdout", text: chunk.content });
+        }
+        if (chunk.truncated || chunk.content) {
+          setVersion((v) => v + 1);
+        }
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+      }
+    };
+    void poll();
+    if (!running)
+      return () => {
+        cancelled = true;
+      };
+    const timer = setInterval(() => void poll(), 1200);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [pluginId, path, running, model]);
+
+  return (
+    <>
+      {error && <div className={styles.notice}>{error}</div>}
+      {!error && !exists && <div className={styles.notice}>{tx("Waiting for output…")}</div>}
+      <ConsoleView
+        model={model}
+        version={version}
+        softWrap={softWrap}
+        follow={follow}
+        onFollowChange={onFollowChange}
+        findOpen={findOpen}
+        onFindOpenChange={onFindOpenChange}
+        cwd={cwd}
+        module={module}
+        container={container}
+        onClear={() => {
+          model.clear();
+          setVersion((v) => v + 1);
+        }}
+        occurrences="run"
+        aria-label={title}
+      />
+    </>
   );
 }
