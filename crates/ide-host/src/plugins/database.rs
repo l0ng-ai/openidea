@@ -282,7 +282,7 @@ fn valid_db_ident(value: &str, non_empty: bool) -> bool {
 }
 
 pub(super) fn connected_sources(db: &ide_db::DbManager) -> Result<Vec<PluginConnectedDataSource>, HostError> {
-    let mut out: Vec<PluginConnectedDataSource> = db
+    Ok(db
         .connected_sources()
         .into_iter()
         .take(4096)
@@ -292,11 +292,30 @@ pub(super) fn connected_sources(db: &ide_db::DbManager) -> Result<Vec<PluginConn
             driver: driver_name(s.driver).to_owned(),
             database: s.database,
         })
-        .collect();
-    if out.len() > 4096 {
-        out.truncate(4096);
+        .collect())
+}
+
+pub(super) fn connected_sources_across(
+    dbs: &[Arc<ide_db::DbManager>],
+) -> Result<Vec<PluginConnectedDataSource>, HostError> {
+    let mut by_id = std::collections::BTreeMap::new();
+    for db in dbs {
+        for s in db.connected_sources() {
+            by_id.entry(s.source_id.clone()).or_insert_with(|| PluginConnectedDataSource {
+                source_id: s.source_id,
+                name: s.name,
+                driver: driver_name(s.driver).to_owned(),
+                database: s.database,
+            });
+            if by_id.len() >= 4096 {
+                break;
+            }
+        }
+        if by_id.len() >= 4096 {
+            break;
+        }
     }
-    Ok(out)
+    Ok(by_id.into_values().collect())
 }
 
 pub(super) async fn list_schemas(
@@ -371,12 +390,50 @@ pub(super) async fn execute_query(
         return Err(HostError::Cancelled);
     }
     let limit = max_rows.unwrap_or(100).clamp(1, 1000) as usize;
-    let run = db.connected_execute(source_id, sql, limit, cancel);
-    let mut result = tokio::select! {
+    let query_cancel = cancel.child_token();
+    let timer_cancel = query_cancel.clone();
+    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let timed_out_flag = timed_out.clone();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(timeout).await;
+        timed_out_flag.store(true, std::sync::atomic::Ordering::Release);
+        timer_cancel.cancel();
+    });
+    // Allow a brief grace window after cancelling `query_cancel` so drivers can send server-side
+    // cancel (`pg_cancel_backend` / `KILL QUERY`) and discard the interrupted connection cleanly.
+    let grace = timeout.saturating_add(Duration::from_secs(2));
+    let run = db.connected_execute(source_id, sql, limit, &query_cancel);
+    let outcome = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return Err(HostError::Cancelled),
-        result = tokio::time::timeout(timeout, run) => result
-            .map_err(|_| HostError::Failed("Database query execution timed out".into()))?.map_err(error)?,
+        result = tokio::time::timeout(grace, run) => result,
+        _ = async {
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        } => {
+            timer.abort();
+            return Err(HostError::Cancelled);
+        }
+    };
+    timer.abort();
+    let mut result = match outcome {
+        Err(_) => {
+            return Err(if cancel.is_cancelled() {
+                HostError::Cancelled
+            } else {
+                HostError::Failed("Database query execution timed out".into())
+            });
+        }
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            if cancel.is_cancelled() {
+                return Err(HostError::Cancelled);
+            }
+            if timed_out.load(std::sync::atomic::Ordering::Acquire) && err.kind == ide_core::error::ErrorKind::Cancelled
+            {
+                return Err(HostError::Failed("Database query execution timed out".into()));
+            }
+            return Err(error(err));
+        }
     };
     result.cap_cells(8192);
     Ok(PluginDatabaseQueryResult {
@@ -386,9 +443,9 @@ pub(super) async fn execute_query(
             .map(|c| PluginDatabaseQueryColumn { name: c.name, type_name: c.type_name })
             .collect(),
         rows: result.rows,
-        affected: result.affected.and_then(|v| (v >= 0.0).then_some(v as u64)),
+        affected: result.affected.and_then(|v| (v.is_finite() && v >= 0.0).then_some(v as u64)),
         has_more: result.has_more,
-        elapsed_ms: result.elapsed_ms.max(0.0) as u64,
+        elapsed_ms: if result.elapsed_ms.is_finite() { result.elapsed_ms.max(0.0) as u64 } else { 0 },
     })
 }
 

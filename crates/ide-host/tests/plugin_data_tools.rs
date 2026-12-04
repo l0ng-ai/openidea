@@ -461,17 +461,20 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         db.execute("user-source", sql, 100, &cancel).await.unwrap();
     }
 
-    // Window isolation: second window has no connection of its own.
+    // Window isolation: second window has no connection of its own for discovery or queries.
+    let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
+    let second_sources: Vec<serde_json::Value> = serde_json::from_str(
+        &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
+    )
+    .unwrap();
+    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
     assert!(
         f.plugins
-            .run_command(
-                ID,
-                "execute-query",
-                Some(&q_req),
-                Invocation { client: Some("second".into()), ..f.invocation() }
-            )
+            .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
             .is_err()
     );
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
 
     // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
     let sources_json = f.run("connected-sources", None).unwrap().unwrap();
@@ -498,6 +501,25 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
     assert_eq!(q_res["rows"][0][1], "alice");
     assert_eq!(q_res["hasMore"], true);
 
+    // Large cells are capped at 8192 UTF-16 code units.
+    let wide_req = serde_json::json!({
+        "sourceId": "user-source",
+        "sql": "SELECT replace(hex(zeroblob(5000)), '0', 'a')",
+    })
+    .to_string();
+    let wide_res: serde_json::Value =
+        serde_json::from_str(&f.run("execute-query", Some(&wide_req)).unwrap().unwrap()).unwrap();
+    assert_eq!(wide_res["rows"][0][0].as_str().unwrap().encode_utf16().count(), 8192);
+
+    // Invalid inputs (empty SQL, NUL bytes) are rejected cleanly.
+    for bad in [
+        serde_json::json!({ "sourceId": "user-source", "sql": "   " }),
+        serde_json::json!({ "sourceId": "user-source", "sql": "SELECT 1\0" }),
+        serde_json::json!({ "sourceId": "user\0source", "sql": "SELECT 1" }),
+    ] {
+        assert!(f.run("execute-query", Some(&bad.to_string())).is_err(), "{bad}");
+    }
+
     // DDL/DML affected count works under database.query.
     let dml_req = serde_json::json!({
         "sourceId": "user-source",
@@ -508,9 +530,42 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
         serde_json::from_str(&f.run("execute-query", Some(&dml_req)).unwrap().unwrap()).unwrap();
     assert_eq!(dml_res["affected"], 1);
 
+    // Background calls (client: None) see sources connected in any window of the project.
+    db.disconnect("user-source").await;
+    let second_db = f.host.project("second").unwrap().db.clone();
+    second_db.execute("user-source", "SELECT 1", 1, &cancel).await.unwrap();
+    let bg_sources: Vec<serde_json::Value> = serde_json::from_str(
+        &f.plugins
+            .run_command(ID, "connected-sources", None, Invocation { client: None, ..f.invocation() })
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bg_sources.len(), 1);
+    assert_eq!(bg_sources[0]["sourceId"], "user-source");
+    second_db.disconnect("user-source").await;
+
+    // Read-only sources allow SELECT but refuse writes even with database.query granted.
+    db.save_sources(vec![ide_db::DataSource {
+        id: "ro-source".into(),
+        name: "Read-only SQLite".into(),
+        driver: ide_db::DbDriver::Sqlite,
+        file: Some(f.root.join("db.sqlite").into()),
+        read_only: true,
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    db.execute("ro-source", "SELECT 1", 1, &cancel).await.unwrap();
+    let ro_select = serde_json::json!({ "sourceId": "ro-source", "sql": "SELECT count(*) FROM users" }).to_string();
+    let ro_update =
+        serde_json::json!({ "sourceId": "ro-source", "sql": "UPDATE users SET name = 'blocked'" }).to_string();
+    assert!(f.run("execute-query", Some(&ro_select)).is_ok());
+    assert!(f.run("execute-query", Some(&ro_update)).is_err(), "read-only sources must reject writes");
+
     // Revoking `database.query` blocks queries while leaving `database.schema` discovery intact.
     f.plugins.set_capability(ID, "database.query", false).unwrap();
-    let err = f.run("execute-query", Some(&q_req)).unwrap_err();
+    let err = f.run("execute-query", Some(&ro_select)).unwrap_err();
     assert!(err.message.contains("database.query"));
     assert!(f.run("connected-sources", None).is_ok());
 
@@ -518,5 +573,5 @@ async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connectio
     f.plugins.set_capability(ID, "database.query", true).unwrap();
     f.host.set_project_trust(&f.root, false, false).await.unwrap();
     assert!(f.run("connected-sources", None).is_err());
-    assert!(f.run("execute-query", Some(&q_req)).is_err());
+    assert!(f.run("execute-query", Some(&ro_select)).is_err());
 }

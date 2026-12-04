@@ -1801,8 +1801,21 @@ impl HostApi for PluginApi {
         client: Option<&str>,
     ) -> Result<Vec<ide_plugin::PluginConnectedDataSource>, HostError> {
         self.require_api("database connected sources", 21)?;
-        let (_, db) = self.database_for_client(root, client, None)?;
-        super::database::connected_sources(&db)
+        let (host, _) = self.database_host(root)?;
+        if let Some(db) = client
+            .and_then(|client| host.project(client).ok())
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+        {
+            return super::database::connected_sources(&db);
+        }
+        let dbs: Vec<_> = host
+            .projects()
+            .into_iter()
+            .filter(|project| project.root == root)
+            .map(|project| project.db.clone())
+            .collect();
+        super::database::connected_sources_across(&dbs)
     }
     fn database_list_schemas(
         &self,

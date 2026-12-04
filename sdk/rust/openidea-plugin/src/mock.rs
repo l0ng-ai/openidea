@@ -277,6 +277,7 @@ const ALL: &[&str] = &[
     "ide.commands",
     "database.sources",
     "database.schema",
+    "database.query",
     "project.read",
     "project.write",
     "editor.read",

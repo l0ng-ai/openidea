@@ -1311,12 +1311,17 @@ impl DbManager {
     /// Lists non-secret metadata for every currently connected source target on this project/window.
     /// Never allocates a pool, connects a source, or reads credentials.
     pub fn connected_sources(&self) -> Vec<ConnectedSourceInfo> {
-        let mut out: Vec<ConnectedSourceInfo> = self
-            .connected()
+        let connected = self.connected();
+        if connected.is_empty() {
+            return Vec::new();
+        }
+        let sources: std::collections::HashMap<String, DataSource> =
+            self.sources().unwrap_or_default().into_iter().map(|s| (s.id.clone(), s)).collect();
+        let mut out: Vec<ConnectedSourceInfo> = connected
             .into_iter()
             .filter_map(|source_id| {
                 let (base_id, db_suffix) = split_target(&source_id);
-                let source = self.source(base_id).ok()?;
+                let source = sources.get(base_id)?.resolved().ok()?;
                 let database =
                     db_suffix.map(str::to_owned).or_else(|| (!source.database.is_empty()).then_some(source.database));
                 Some(ConnectedSourceInfo { source_id, name: source.name, driver: source.driver, database })
@@ -1397,6 +1402,9 @@ impl DbManager {
         let pool = self.connected_pool(id)?;
         if pool.transaction_read_only() {
             conn::validate_pg_read_only(statement).map_err(IdeError::invalid)?;
+        }
+        if !conn::cursor_statement(statement) {
+            self.cursors.release_target(id);
         }
         pool.execute_from(statement, 0, max_rows, cancel).await
     }
