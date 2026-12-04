@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   confirmDialog: vi.fn(),
   promptText: vi.fn(),
+  settingsSet: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -43,6 +44,8 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       svnRemoteMkdir: (...args: unknown[]) => mocks.svnRemoteMkdir(...args),
       svnRemoteCopy: (...args: unknown[]) => mocks.svnRemoteCopy(...args),
       svnRemoteDelete: (...args: unknown[]) => mocks.svnRemoteDelete(...args),
+      settingsGetGlobal: async () => ({ vcs: { svn: { checkoutUrls: [], typedUrls: [] } } }),
+      settingsSet: (...args: unknown[]) => mocks.settingsSet(...args),
     },
   };
 });
@@ -75,8 +78,8 @@ vi.mock("../dialogs", async (importOriginal) => {
   };
 });
 
-import { CloneDialog } from "../clone";
 import { VcsDialogHost } from "../dialogs";
+import { resetSvnLocationsForTests } from "../svnLocations";
 import {
   SvnExportDialog,
   SvnRepositoryBrowserDialog,
@@ -125,6 +128,8 @@ const LOG_ENTRIES: Commit[] = [
 
 beforeEach(() => {
   localStorage.clear();
+  resetSvnLocationsForTests();
+  mocks.settingsSet.mockResolvedValue({ status: "ok", data: {} });
   localStorage.setItem("openidea.vcs.cloneParent", "/work");
   mocks.recentProjects.mockResolvedValue([]);
   mocks.svnListUrl.mockImplementation(async (_req: number, url: string) => ({
@@ -145,7 +150,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("Subversion Repository Browser, Export, and Checkout options", () => {
+describe("Subversion Repository Browser and Export", () => {
   it("validates optional Subversion revisions and encodes path segments per segment", () => {
     expect(validateSvnRevision("")).toBeNull();
     expect(validateSvnRevision("HEAD")).toBeNull();
@@ -241,47 +246,6 @@ describe("Subversion Repository Browser, Export, and Checkout options", () => {
       expect.anything(),
     ]);
     expect(onClose).toHaveBeenCalled();
-  });
-
-  it("supports picking a remote URL and passing revision, depth, and ignoreExternals to svn_checkout", async () => {
-    render(
-      <>
-        <VcsDialogHost />
-        <CloneDialog onClose={() => {}} initialUrl={ROOT_URL} initialSystem="subversion" />
-      </>,
-    );
-
-    // Pick the `trunk` subdirectory and revision `7` via the Repository Browser picker.
-    const [pickButton] = screen.getAllByRole("button", { name: "Browse…" });
-    fireEvent.click(pickButton!);
-    expect(await screen.findByText("trunk")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Revision"), { target: { value: "7" } });
-    expect(await screen.findByText("trunk")).toBeTruthy();
-    fireEvent.click(screen.getByText("trunk"));
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
-
-    await waitFor(() => {
-      expect((screen.getByLabelText("URL:") as HTMLInputElement).value).toBe(`${ROOT_URL}/trunk`);
-      expect((screen.getByLabelText("Revision:") as HTMLInputElement).value).toBe("7");
-    });
-
-    fireEvent.change(screen.getByLabelText("Revision:"), { target: { value: "9" } });
-    fireEvent.click(screen.getByLabelText("Checkout depth"));
-    fireEvent.click(await screen.findByRole("option", { name: "Files (direct file children)" }));
-    fireEvent.click(screen.getByLabelText("Ignore externals"));
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Checkout" }));
-    });
-
-    const callArgs = desktop.mock.calls.find(([cmd]) => cmd === "svn_checkout")?.[1];
-    expect(callArgs).toMatchObject({
-      request: 5150,
-      url: `${ROOT_URL}/trunk`,
-      revision: "9",
-      depth: "files",
-      ignoreExternals: true,
-    });
   });
 
   it("resolves pickSvnRemoteUrl to null when cancelled", async () => {

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const desktop = vi.hoisted(() => vi.fn());
@@ -10,7 +10,13 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     isTauri: () => false,
     callDesktop: desktop,
     nextRequestId: () => 4242,
-    commands: { ...real.commands, recentProjects: async () => [] },
+    commands: {
+      ...real.commands,
+      recentProjects: async () => [],
+      settingsGetGlobal: async () => ({
+        vcs: { svn: { checkoutUrls: ["https://svn.example.com/repos/weather/trunk"] } },
+      }),
+    },
   };
 });
 
@@ -21,9 +27,13 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   },
 }));
 
+vi.mock("@/platform/dialog", () => ({ open: async () => "/work" }));
+
 import { CloneDialog } from "../clone";
+import { resetSvnLocationsForTests } from "../svnLocations";
 
 beforeEach(() => {
+  resetSvnLocationsForTests();
   localStorage.setItem("openidea.vcs.cloneParent", "/work");
   // The checkout runs until it is cancelled.
   desktop.mockImplementation((command: string) =>
@@ -37,10 +47,13 @@ afterEach(() => {
 
 describe("Get from Version Control › Subversion", () => {
   it("checks out under a request its Cancel stops, with svn's progress lines", async () => {
-    render(<CloneDialog onClose={() => {}} initialUrl="https://svn.example.com/repos/weather/trunk" />);
+    render(<CloneDialog onClose={() => {}} initialUrl="" />);
     fireEvent.click(screen.getByLabelText("Version control"));
     fireEvent.click(await screen.findByRole("option", { name: "Subversion" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Checkout" })));
+    fireEvent.click(await screen.findByText("https://svn.example.com/repos/weather/trunk"));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check Out" })));
+    const options = screen.getByRole("dialog", { name: "SVN Checkout Options" });
+    await act(async () => fireEvent.click(within(options).getByRole("button", { name: "OK" })));
     const checkout = desktop.mock.calls.find(([command]) => command === "svn_checkout");
     expect(checkout?.[1]).toMatchObject({ request: 4242, url: "https://svn.example.com/repos/weather/trunk" });
     expect(checkout?.[1].onOutput).toBeDefined();
