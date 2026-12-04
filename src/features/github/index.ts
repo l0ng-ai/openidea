@@ -74,8 +74,8 @@ function actions(): ActionSpec[] {
       category: "GitHub",
       icon: "branch",
       when: CONNECTED,
-      enabled: () => maybeEditorService()?.activeInput?.()?.kind === ISSUE_KIND,
-      run: async () => (await import("./issues/actions")).createIssueBranch(),
+      enabled: ({ arg }) => Boolean(arg) || maybeEditorService()?.activeInput?.()?.kind === ISSUE_KIND,
+      run: async ({ arg }) => (await import("./issues/actions")).createIssueBranch(arg),
     },
     // Git › GitHub
     {

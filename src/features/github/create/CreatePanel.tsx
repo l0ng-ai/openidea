@@ -24,7 +24,8 @@ import {
   T,
   type MenuItem,
 } from "@/ui";
-import { issueForBranch } from "../issues/input";
+import { connectedRoot } from "../data/repository";
+import { hasClosingReference, issueForBranch } from "../issues/input";
 import { openPullRequest } from "../toolwindow/open";
 import { ChangesPanel } from "./ChangesPanel";
 import { DirectionSelector } from "./DirectionSelector";
@@ -109,7 +110,10 @@ function TextPanel() {
   const templateLoading = useCreatePr((s) => s.templateLoading);
   const direction = useCreatePr((s) => s.direction);
   const head = direction?.headBranch;
-  const number = direction && head?.kind === "local" ? issueForBranch(direction.baseRepo, head.name) : null;
+  const number =
+    direction && head?.kind === "local"
+      ? issueForBranch({ ...direction.baseRepo, root: direction.baseRepo.root ?? connectedRoot() }, head.name)
+      : null;
   const closing = number ? `Closes #${number}` : null;
   return (
     <div className={styles.text}>
@@ -120,7 +124,7 @@ function TextPanel() {
         value={title}
         onChange={(e) => setTitle(e.target.value)}
       />
-      {closing && !templateLoading && !description.split("\n").includes(closing) && (
+      {closing && number && !templateLoading && !hasClosingReference(description, number) && (
         <Button
           size="small"
           variant="ghost"

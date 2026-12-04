@@ -46,8 +46,15 @@ function Discussion({ connection, number }: { connection: GHConnection; number: 
         )}
       </div>
     );
-  const comments = page.items.flatMap((item) => item.comments.nodes);
-  const seen = new Set(comments.map((c) => c.id));
+  const seen = new Set<string>();
+  const comments: IssueComment[] = [];
+  for (const item of page.items) {
+    for (const c of item.comments.nodes) {
+      if (seen.has(c.id)) continue;
+      seen.add(c.id);
+      comments.push(c);
+    }
+  }
   return (
     <div className={timeline.scroll}>
       <div className={timeline.column}>
@@ -72,7 +79,18 @@ function Discussion({ connection, number }: { connection: GHConnection; number: 
           {issue.assignees.nodes.map((u) => (
             <span key={u.login}>@{u.login}</span>
           ))}
-          <Button size="small" icon="branch" onClick={() => void executeAction("github.issue.createBranch")}>
+          <Button
+            size="small"
+            icon="branch"
+            onClick={() =>
+              void executeAction("github.issue.createBranch", {
+                repository: repositoryKey(connection.coordinates),
+                number: issue.number,
+                title: issue.title,
+                state: issue.state,
+              })
+            }
+          >
             <T>Create Branch…</T>
           </Button>
           <IconButton size="small" title="Refresh" icon="refresh" onClick={() => void page.refresh()} />

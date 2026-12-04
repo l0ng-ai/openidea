@@ -25,25 +25,43 @@ export function issueData(input: EditorInput): IssueInput | null {
 }
 
 export function issueBranchName(issue: IssueRow) {
-  const slug = issue.title
+  const normalized = issue.title
+    .normalize("NFC")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, "-")
-    .slice(0, 48)
-    .replace(/^-+|-+$/g, "");
+    .replace(/^-+/, "");
+  const slug = [...normalized].slice(0, 48).join("").replace(/-+$/, "");
   return [`issue-${issue.number}`, slug].filter(Boolean).join("-");
+}
+
+export function hasClosingReference(description: string, number: number): boolean {
+  return new RegExp(`(?:^|[\\s(])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\\s+#${number}(?:$|[^\\d])`, "i").test(
+    description,
+  );
 }
 
 type Checkout = GHRepositoryCoordinates & { root?: string | null };
 
 function branchKey(repo: Checkout, branch: string) {
   const root = repo.root ?? useProject.getState().project?.root ?? "";
-  return `openidea.github.issueBranch.v1:${root}:${repo.host ?? "github.com"}/${repo.owner}/${repo.name}:${branch}`;
+  const host = (repo.host ?? "github.com").toLowerCase();
+  const owner = repo.owner.toLowerCase();
+  const name = repo.name.toLowerCase();
+  return `openidea.github.issueBranch.v1:${root}:${host}/${owner}/${name}:${branch}`;
 }
 
 export function rememberIssueBranch(repo: Checkout, branch: string, number: number) {
-  localStorage.setItem(branchKey(repo, branch), String(number));
+  try {
+    localStorage.setItem(branchKey(repo, branch), String(number));
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export function issueForBranch(repo: Checkout, branch: string): number | null {
-  return Number(localStorage.getItem(branchKey(repo, branch))) || null;
+  try {
+    return Number(localStorage.getItem(branchKey(repo, branch))) || null;
+  } catch {
+    return null;
+  }
 }

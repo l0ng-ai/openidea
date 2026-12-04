@@ -4,16 +4,24 @@ import { maybeEditorService } from "@/workbench/contributions";
 import { pickItems } from "@/workbench/inputDialogs";
 import { useGhRepository, repositoryKey } from "../data/repository";
 import { openInBrowser } from "../data/local";
-import { issueBranchName, issueData, rememberIssueBranch } from "./input";
+import { issueBranchName, issueData, rememberIssueBranch, type IssueInput } from "./input";
 
 export function newIssue() {
   const connection = useGhRepository.getState().connection;
   if (connection) return openInBrowser(`${connection.repository.url}/issues/new/choose`);
 }
 
-export async function createIssueBranch() {
+function asIssueInput(arg: unknown): IssueInput | null {
+  if (!arg || typeof arg !== "object") return null;
+  const d = arg as Partial<IssueInput>;
+  return typeof d.number === "number" && typeof d.repository === "string" && typeof d.title === "string"
+    ? (d as IssueInput)
+    : null;
+}
+
+export async function createIssueBranch(arg?: unknown) {
   const input = maybeEditorService()?.activeInput?.();
-  const issue = input && issueData(input);
+  const issue = asIssueInput(arg) ?? (input && issueData(input));
   const connection = useGhRepository.getState().connection;
   if (!connection || !issue || repositoryKey(connection.coordinates) !== issue.repository) return;
   const branches = await call(commands.vcsBranches(connection.root));
@@ -21,6 +29,7 @@ export async function createIssueBranch() {
   const choices = branches
     .filter((b) => !b.remote || !b.name.endsWith("/HEAD"))
     .sort((a, b) => Number(b.current) - Number(a.current));
+  if (!choices.length) return;
   const picked = await pickItems({
     title: "Choose Base Branch",
     multiple: false,

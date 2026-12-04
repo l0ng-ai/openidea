@@ -7,7 +7,20 @@ interface Page<T> {
   next: string | null;
 }
 
-function pagesFor<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>) {
+function mergeItems<T>(previous: T[], incoming: T[], keyOf?: (item: T) => string | number) {
+  if (!keyOf) return [...previous, ...incoming];
+  const seen = new Set(previous.map(keyOf));
+  const out = [...previous];
+  for (const item of incoming) {
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function pagesFor<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>, keyOf?: (item: T) => string | number) {
   const store = createStore(() => ({
     items: [] as T[],
     next: null as string | null,
@@ -23,7 +36,7 @@ function pagesFor<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>) {
       const result = await fetchPage(cursor);
       if (request === sequence)
         store.setState((previous) => ({
-          items: cursor ? [...previous.items, ...result.items] : result.items,
+          items: cursor ? mergeItems(previous.items, result.items, keyOf) : mergeItems([], result.items, keyOf),
           next: result.next,
           loading: false,
         }));
@@ -40,8 +53,11 @@ function pagesFor<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>) {
   };
 }
 
-export function usePages<T>(fetchPage: (cursor: string | null) => Promise<Page<T>>) {
-  const pages = useMemo(() => pagesFor(fetchPage), [fetchPage]);
+export function usePages<T>(
+  fetchPage: (cursor: string | null) => Promise<Page<T>>,
+  keyOf?: (item: T) => string | number,
+) {
+  const pages = useMemo(() => pagesFor(fetchPage, keyOf), [fetchPage, keyOf]);
   const state = useStore(pages.store);
   useEffect(() => {
     void pages.load(null);
