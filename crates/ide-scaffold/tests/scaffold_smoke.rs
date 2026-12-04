@@ -88,6 +88,7 @@ smoke! {
     php: "php", [], ["php", "public/index.php"];
     laravel: "laravel", [], ["php", "artisan", "--version"];
     symfony: "symfony", [], ["php", "bin/console", "about"];
+    cakephp: "cakephp", [], ["bin/cake", "--version"];
     ruby: "ruby", [], ["ruby", "main.rb"];
     rails: "rails", [], ["bin/rails", "about"];
     dart: "dart", [], ["dart", "analyze"];

@@ -49,6 +49,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "php",
     "laravel",
     "symfony",
+    "cakephp",
     // Ruby
     "ruby",
     "rails",

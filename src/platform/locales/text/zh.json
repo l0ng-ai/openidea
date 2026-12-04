@@ -9338,6 +9338,8 @@
   "Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).": "加入 Twig、Doctrine、表单、安全等 Web 相关包 (symfony/webapp-pack)。",
   "Running composer create-project symfony/skeleton": "正在运行 composer create-project symfony/skeleton",
   "Adding the web application packages": "正在添加 Web 应用相关包",
+  "A CakePHP application from composer create-project.": "用 composer create-project 创建的 CakePHP 应用。",
+  "Running composer create-project cakephp/app": "正在运行 composer create-project cakephp/app",
   "A front-end app from create-vite: React, Vue, Svelte, Solid and more.": "用 create-vite 创建的前端应用：React、Vue、Svelte、Solid 等。",
   "Running create-vite": "正在运行 create-vite",
   "A Vue app from create-vue, with optional router, Pinia, Vitest and ESLint.": "用 create-vue 创建的 Vue 应用，可选路由、Pinia、Vitest 和 ESLint。",
