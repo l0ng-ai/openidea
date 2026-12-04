@@ -2428,6 +2428,8 @@
   "Running mix new": "Running mix new",
   "An empty folder to add files to.": "An empty folder to add files to.",
   "A minimal Express server.": "A minimal Express server.",
+  "A Fastify server from create-fastify.": "A Fastify server from create-fastify.",
+  "Running create-fastify": "Running create-fastify",
   "A FastAPI service, with its environment managed by uv.": "A FastAPI service, with its environment managed by uv.",
   "Adding FastAPI": "Adding FastAPI",
   "A Flask application, with its environment managed by uv.": "A Flask application, with its environment managed by uv.",

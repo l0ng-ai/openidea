@@ -32,6 +32,9 @@ express:
 fastapi:
   - uv init --bare --name my-app --vcs none --no-workspace
   - "uv add fastapi[standard]"
+fastify:
+  - npx --yes create-fastify@latest my-app
+  - npm install
 flask:
   - uv init --bare --name my-app --vcs none --no-workspace
   - uv add flask
