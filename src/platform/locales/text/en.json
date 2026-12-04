@@ -1029,6 +1029,7 @@
   "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.": "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.",
   "Cannot show current revision": "Cannot show current revision",
   "Compare": "Compare",
+  "Comparisons": "Comparisons",
   "Compare with Revision…": "Compare with Revision…",
   "Revision changes are still loading": "Revision changes are still loading",
   "Swap Sides": "Swap Sides",
@@ -2190,6 +2191,7 @@
   "Fork": "Fork",
   "Fork Conversation from Here": "Fork Conversation from Here",
   "Rainbow indent guides": "Rainbow indent guides",
+  "Fill indent levels": "Fill indent levels",
   "Round brackets ( )": "Round brackets ( )",
   "Square brackets [ ]": "Square brackets [ ]",
   "Curly braces { }": "Curly braces { }",
@@ -5656,5 +5658,8 @@
   "{count} fields": "{count} fields",
   "Included changes": "Included changes",
   "Changelist": "Changelist",
-  "Changelist:": "Changelist:"
+  "Changelist:": "Changelist:",
+  "Clone Sources": "Clone Sources",
+  "Could not load the {label} icon": "Could not load the {label} icon",
+  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"
 }
