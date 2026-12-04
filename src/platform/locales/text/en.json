@@ -5610,5 +5610,7 @@
   "Switched {switchTarget} to {targetUrl}": "Switched {switchTarget} to {targetUrl}",
   "Switch Working Copy URL ({repo})": "Switch Working Copy URL ({repo})",
   "Switching…": "Switching…",
-  "To URL": "To URL"
+  "To URL": "To URL",
+  "Use native window title bar": "Use native window title bar",
+  "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA.": "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA."
 }

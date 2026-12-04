@@ -38,10 +38,41 @@ describe("Main menu appearance setting", () => {
     expect(screen.getByRole("button", { name: "Main menu" })).toBeInTheDocument();
   });
 
+  it("defaults the native title bar off and keeps only a boolean", () => {
+    expect(validateAppearanceExtras({}).nativeTitleBar).toBe(false);
+    expect(validateAppearanceExtras({ nativeTitleBar: "yes" }).nativeTitleBar).toBe(false);
+    expect(validateAppearanceExtras({ nativeTitleBar: true }).nativeTitleBar).toBe(true);
+  });
+
   it("preserves the hamburger default for existing or invalid settings", () => {
     expect(validateAppearanceExtras({}).mainMenuStyle).toBe("hamburger");
     expect(validateAppearanceExtras({ mainMenuStyle: "unknown" }).mainMenuStyle).toBe("hamburger");
     expect(validateAppearanceExtras({ mainMenuStyle: "merged" }).mainMenuStyle).toBe("merged");
     expect(validateAppearanceExtras({ mainMenuStyle: "toolbar" }).mainMenuStyle).toBe("toolbar");
+  });
+});
+
+describe("Native title bar setting", () => {
+  const nativeOption = BEHAVIOR_PAGES.find((p) => p.id === "appearance")!
+    .sections!.find((s) => s.title === "UI Options")!
+    .options.find((o) => o.kind === "custom" && o.label === "Use native window title bar")!;
+  if (nativeOption.kind !== "custom") throw new Error("native title bar option missing");
+  const NativeTitleBarRow = nativeOption.component;
+
+  it("stages the choice on a Linux desktop", () => {
+    usePlatform.setState({ os: "linux", framelessTitleBar: true });
+    render(<NativeTitleBarRow />);
+    fireEvent.click(screen.getByRole("checkbox", { name: /Use native window title bar/ }));
+    expect(useSettingsDialog.getState().staged["global|appearance.nativeTitleBar"]?.value).toBe(true);
+  });
+
+  it.each([
+    { os: "windows", framelessTitleBar: true },
+    { os: "macos", framelessTitleBar: false },
+    { os: "linux", framelessTitleBar: false },
+  ])("is hidden where the desktop frame is not an option (%j)", (platform) => {
+    usePlatform.setState(platform);
+    render(<NativeTitleBarRow />);
+    expect(screen.queryByText("Use native window title bar")).toBeNull();
   });
 });

@@ -13,7 +13,7 @@ import { isImeKey } from "@/platform/ime";
 import { commands, type EditorLaunch } from "@/platform/ipc";
 import { basename, useProject } from "@/platform/project";
 import { restoreRemote } from "@/platform/remote";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen } from "@/ui";
 import { editorService, notifications, useContributions, type EditorInput } from "@/workbench/contributions";
 import { EditorArea } from "@/workbench/EditorArea";
@@ -175,10 +175,10 @@ export function activateEditorWindow(parent: string): () => void {
 export function EditorWindow() {
   useApplyTheme();
   const { path, title, error } = useEditorWindow();
-  const os = usePlatform((s) => s.os);
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const edge = usePlatform(drawsWindowEdge);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   return (
-    <main className={clsx(styles.window, os === "linux" && styles.edge)}>
+    <main className={clsx(styles.window, edge && styles.edge)}>
       {ownTitleBar && <TitleBar minimal title={title} />}
       {error ? (
         <div className={styles.error} role="alert">

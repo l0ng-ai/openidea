@@ -335,6 +335,19 @@ function MainMenuStyleRow() {
   );
 }
 
+/** Linux desktop only: swap the title bar the page draws for the desktop's own. */
+function NativeTitleBarRow() {
+  const linuxDesktop = usePlatform((s) => s.os === "linux" && s.framelessTitleBar);
+  if (!linuxDesktop) return null;
+  return (
+    <BoundToggle
+      k="appearance.nativeTitleBar"
+      label="Use native window title bar"
+      hint="Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA."
+    />
+  );
+}
+
 function ProjectColorsOption() {
   const [on, setOn] = useSetting<boolean>("appearance.projectColorsInToolbar");
   const [strength, setStrength] = useSetting<number>("appearance.projectColorStrength");
@@ -1026,6 +1039,12 @@ export const BEHAVIOR_PAGES: PageSpec[] = [
             label: "Main menu",
             keywords: ["Hamburger button", "Merged with main toolbar"],
             component: MainMenuStyleRow,
+          },
+          {
+            kind: "custom",
+            label: "Use native window title bar",
+            keywords: ["title bar", "window frame", "window decorations", "caption", "native", "system title bar"],
+            component: NativeTitleBarRow,
           },
           {
             kind: "custom",
