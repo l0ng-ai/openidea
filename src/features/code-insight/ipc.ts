@@ -83,10 +83,16 @@ function wordAt(view: EditorView, offset: number): string | null {
 }
 
 /** Screen point below the caret of the active editor. */
-export function caretPoint(): { x: number; y: number } {
+export function caretPoint(preferVisible = false): { x: number; y: number } {
   const ed = activeEditor();
   if (ed) {
     const c = ed.view.coordsAtPos(ed.view.state.selection.main.head);
+    if (preferVisible) {
+      const visible = ed.view.scrollDOM.getBoundingClientRect();
+      if (c && c.left >= visible.left && c.left <= visible.right && c.bottom >= visible.top && c.top <= visible.bottom)
+        return { x: c.left, y: c.bottom };
+      return { x: visible.left + visible.width / 3, y: visible.top + visible.height / 2 };
+    }
     if (c) return { x: c.left, y: c.bottom };
     const r = ed.view.dom.getBoundingClientRect();
     return { x: r.left + 40, y: r.top + 40 };
