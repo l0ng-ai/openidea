@@ -460,13 +460,13 @@ describe("comparison tabs", () => {
     expect(await screen.findByText("app.ts")).toBeInTheDocument();
     expect(mocks.revisions).toHaveBeenCalledWith("/workspace/client", "main", "next");
 
-    const tabRoot = (tab: HTMLElement) => tab.parentElement as HTMLElement;
+    const closeButtons = () => within(strip().parentElement!).getAllByRole("button", { name: "Close Tab" });
     // Closing the active dev tab falls back to the remaining comparison.
-    fireEvent.click(within(tabRoot(tabs()[1]!)).getByRole("button", { name: "Close" }));
+    fireEvent.click(closeButtons()[1]!);
     expect(tabs()).toHaveLength(1);
     expect(tabs()[0]).toHaveAttribute("aria-selected", "true");
     expect(within(strip()).getByRole("tab", { name: "Changes between main and next" })).toBeInTheDocument();
-    fireEvent.click(within(tabRoot(tabs()[0]!)).getByRole("button", { name: "Close" }));
+    fireEvent.click(closeButtons()[0]!);
     // The last close clears the comparison (and the tool window body) entirely.
     expect(screen.queryByRole("tablist", { name: "Comparisons" })).toBeNull();
   });

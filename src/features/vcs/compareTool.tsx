@@ -9,9 +9,8 @@
  * BranchComparisonEditor.
  */
 import { useCallback, useEffect, useRef } from "react";
-import clsx from "clsx";
 import { create } from "zustand";
-import { Button, Icon } from "@/ui";
+import { Button, Tabs, showContextMenu } from "@/ui";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
 import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
@@ -238,29 +237,34 @@ export function CompareToolWindow() {
   };
   return (
     <div className={styles.comparisonWindow}>
-      <div className={styles.compareTabs} role="tablist" aria-label={tx`Comparisons`}>
-        {tabs.map((tab) => (
-          <div key={tab.id} className={clsx(styles.compareTab, tab.id === active.id && styles.compareTabActive)}>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab.id === active.id}
-              title={tab.title}
-              onClick={() => activate(tab.id)}
-            >
-              {tab.title}
-            </button>
-            <button
-              type="button"
-              aria-label={tx("Close")}
-              onClick={() => closeTab(tab.id)}
-              className={styles.compareTabClose}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          </div>
-        ))}
-      </div>
+      <Tabs
+        variant="compact"
+        aria-label="Comparisons"
+        items={tabs.map((tab) => ({
+          id: String(tab.id),
+          label: tab.title,
+          verbatim: true,
+          tooltip: tab.title,
+          closable: true,
+        }))}
+        activeId={String(active.id)}
+        onSelect={(id) => activate(Number(id))}
+        onClose={(id) => closeTab(Number(id))}
+        onContextMenu={(id, e) => {
+          const tab = tabs.find((t) => t.id === Number(id));
+          if (!tab) return;
+          showContextMenu(e, [
+            { id: "close", label: "Close Tab", run: () => closeTab(tab.id) },
+            { id: "closeAll", label: "Close All Tabs", run: () => tabs.forEach((t) => closeTab(t.id)) },
+            {
+              id: "closeOthers",
+              label: "Close Other Tabs",
+              disabled: tabs.length < 2,
+              run: () => tabs.forEach((t) => t.id !== tab.id && closeTab(t.id)),
+            },
+          ]);
+        }}
+      />
       <div className={styles.compareToolbar}>
         <Button size="small" onClick={jumpToSource} disabled={!current || current.kind === "deleted"}>
           Jump to Source
