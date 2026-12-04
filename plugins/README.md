@@ -2748,6 +2748,15 @@ fn handle(view: &str, event: ViewEvent) {
 The page talks to the plugin's code as any web view does (`openidea.postMessage`
 / `onMessage`, `views::post_message("preview", …)`), and sees nothing else of the
 IDE, so a dialog needs no capability. Only a dialog's page has `openidea.dialog`.
+The dialog gives its page the keyboard when it opens, as a tool window does when
+activated. The engine doesn't let a sandboxed page focus a field before the user
+types or clicks, so mark the field with `autofocus`: the first key typed goes to it.
+With API 1.21, `popup = true` makes it a lightweight popup instead, like Search
+Everywhere: the title heads the popup instead of a title bar, and a click outside
+it or switching to another window closes it as well (with the same `closed`
+event). Leave it off for a dialog that holds input the user shouldn't lose to a
+stray click.
+
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
 
