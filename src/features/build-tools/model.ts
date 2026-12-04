@@ -108,18 +108,34 @@ export function profileKey(profile: MavenProfile): string {
   return profile.projectRoot ? JSON.stringify([profile.projectRoot, profile.id]) : profile.id;
 }
 
-/** Whether a profile is active for runs: the explicit choice, else `activeByDefault`. */
-export function profileChecked(profile: MavenProfile, choices: Record<string, boolean>): boolean {
-  return choices[profileKey(profile)] ?? profile.activeByDefault;
+/** Tri-state display for a Maven profile: default-active (grey check), explicitly enabled, or unchecked. */
+type MavenProfileState = "default" | "enabled" | "disabled" | "unchecked";
+
+export function profileState(profile: MavenProfile, choices: Record<string, boolean>): MavenProfileState {
+  const choice = choices[profileKey(profile)];
+  if (choice === true) return "enabled";
+  if (choice === false) return profile.activeByDefault ? "disabled" : "unchecked";
+  return profile.activeByDefault ? "default" : "unchecked";
 }
 
-/** `-P` value for the choices that differ from the defaults (`a,!b`), or null. */
+/** Next stored choice when clicking a profile: default-active cycles default (grey) → enabled (-Pid) → disabled (-P!id) → default. */
+export function nextProfileChoice(profile: MavenProfile, choices: Record<string, boolean>): boolean | undefined {
+  const state = profileState(profile, choices);
+  if (profile.activeByDefault) {
+    if (state === "default") return true;
+    if (state === "enabled") return false;
+    return undefined;
+  }
+  return state === "enabled" ? undefined : true;
+}
+
+/** `-P` value for explicit profile choices (`a,!b`), or null. Explicitly enabled default profiles are included so `-P` does not deactivate them. */
 export function profilesArg(profiles: readonly MavenProfile[], choices: Record<string, boolean>): string | null {
   const ids: string[] = [];
   for (const p of profiles) {
-    const checked = profileChecked(p, choices);
-    if (checked && !p.activeByDefault) ids.push(p.id);
-    else if (!checked && p.activeByDefault) ids.push(`!${p.id}`);
+    const choice = choices[profileKey(p)];
+    if (choice === true) ids.push(p.id);
+    else if (choice === false && p.activeByDefault) ids.push(`!${p.id}`);
   }
   return ids.length ? ids.join(",") : null;
 }
