@@ -2009,8 +2009,10 @@ export const commands = {
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
 	remoteStopForwarding: (remotePort: number, host: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_forwarding", { remotePort, host })),
+	/**  Forgets a trusted folder of the window's remote host on this machine. */
+	remoteTrustRemoveLocation: (folder: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_remove_location", { folder })),
 	/**  Records the user's trust decision for the window's remote project on this machine. */
-	remoteTrustSet: (trusted: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted })),
+	remoteTrustSet: (trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted, folder })),
 	/**  This machine's trust decision for the window's remote project (see [`Connection::authorize`]). */
 	remoteTrustStatus: () => typedError<TrustStatus, IdeError>(__TAURI_INVOKE("remote_trust_status")),
 	remoteUploadInto: (connection: FsConnection, paths: IpcPath[], target: string, replace: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_upload_into", { connection, paths, target, replace, request })),
