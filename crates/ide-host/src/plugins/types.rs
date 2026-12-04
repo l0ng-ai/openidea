@@ -277,6 +277,9 @@ pub enum PluginEvent {
     /// Complete replacement of one plugin's console highlight rules (empty: none).
     #[serde(rename_all = "camelCase")]
     ConsoleRulesChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleRule> },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
     /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
     #[serde(rename_all = "camelCase")]
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },

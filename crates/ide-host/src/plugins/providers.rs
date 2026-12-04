@@ -59,7 +59,11 @@ pub enum ProviderKind {
     HoverActions,
     Injections,
     SyntaxDecorations,
+    Rename,
 }
+
+/// One plugin's rename answer: text edits per file.
+pub type RenameEdits = Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -238,6 +242,9 @@ impl ExtensionPoint for ProvidersPoint {
         }
         if d.kinds.contains(&ProviderKind::HoverActions) {
             pkg.manifest.needs_api("contributes.providers: hover-actions", 14)?;
+        }
+        if d.kinds.contains(&ProviderKind::Rename) {
+            pkg.manifest.needs_api("contributes.providers: rename", 21)?;
         }
         for l in &d.languages {
             if l != "*"
@@ -601,6 +608,61 @@ impl PluginHost {
         .collect()
     }
 
+    pub fn provide_prepare_rename(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        invocation: ide_plugin::Invocation,
+    ) -> Vec<(String, ide_plugin::PrepareRenameResult)> {
+        let d = Arc::new(doc.clone());
+        self.edit_calls(ProviderKind::Rename, &doc.language, move |rt, timeout| {
+            rt.provide_prepare_rename(&d, at, invocation.clone(), timeout)
+        })
+        .into_iter()
+        .filter_map(|(p, res)| res.map(|r| (p.id().to_owned(), r)))
+        .collect()
+    }
+
+    pub fn provide_rename(
+        &self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        new_name: &str,
+        invocation: ide_plugin::Invocation,
+        cancel: &CancellationToken,
+    ) -> Vec<(String, RenameEdits)> {
+        let d = Arc::new(doc.clone());
+        let new_name = new_name.to_owned();
+        std::thread::scope(|scope| {
+            let calls: Vec<_> = self
+                .provider_plugins(ProviderKind::Rename, &doc.language)
+                .into_iter()
+                .map(|plugin| {
+                    let d = d.clone();
+                    let new_name = new_name.clone();
+                    let invocation = invocation.clone();
+                    scope.spawn(move || {
+                        if cancel.is_cancelled() {
+                            return None;
+                        }
+                        let (actor, activated) = self.ensure_active(&plugin, None).ok()?;
+                        if activated {
+                            self.changed();
+                        }
+                        let started = Instant::now();
+                        let timeout = self.limits.timeout;
+                        let result = actor.call_cancellable(cancel, CANCEL_GRACE, move |rt| {
+                            rt.provide_rename(&d, at, &new_name, invocation, timeout)
+                        });
+                        let files = self.finish_provider_call(&plugin, &actor, started, result)?;
+                        (!cancel.is_cancelled()).then_some((plugin.id().to_owned(), files))
+                    })
+                })
+                .collect();
+            calls.into_iter().filter_map(|call| call.join().ok().flatten()).collect()
+        })
+    }
+
     pub fn provide_line_markers(&self, doc: &ProviderDocument) -> Vec<(String, LineMarker)> {
         let d = Arc::new(doc.clone());
         self.edit_calls(ProviderKind::LineMarkers, &doc.language, move |rt, timeout| {
@@ -842,5 +904,17 @@ mod tests {
         assert!(providers.diagnostic_generations("text").is_empty());
         let _reloaded = declare("plugin-0", ProviderKind::Diagnostics, "text");
         assert_ne!(providers.diagnostic_generations("text")["plugin-0"], after["plugin-0"]);
+    }
+
+    #[test]
+    fn rename_provider_requires_api21() {
+        use ide_extension::{Manifest, Package};
+        let point = ProvidersPoint::new(Arc::new(Providers::default()));
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let source = format!("id='p'\nname='P'\nversion='1.0.0'\nwasm='p.wasm'\nengines.openidea='{api}'");
+            let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+            let decl = toml::from_str("kinds=['rename']\nlanguages=['xml']").unwrap();
+            assert_eq!(point.prepare(&pkg, decl).is_ok(), valid, "{api}");
+        }
     }
 }

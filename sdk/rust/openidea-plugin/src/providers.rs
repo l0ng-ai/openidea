@@ -238,3 +238,24 @@ pub trait CompletionResolveProvider {
         Ok(item.item)
     }
 }
+
+/// Target range and optional placeholder for inline/dialog rename (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrepareRename {
+    pub range: Range,
+    pub placeholder: Option<String>,
+}
+
+/// Cross-language rename provider (API 1.21): register with `register_plugin!(T, rename)`.
+pub trait RenameProvider {
+    fn prepare_rename(&mut self, _doc: &Document, _at: Position) -> Option<PrepareRename> {
+        None
+    }
+
+    fn rename(
+        &mut self,
+        _doc: &Document,
+        _at: Position,
+        _new_name: &str,
+    ) -> Result<Vec<(String, Vec<TextEdit>)>, crate::Error>;
+}

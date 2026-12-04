@@ -63,6 +63,7 @@ pub mod views;
 pub use host::{Invocation, Project, Task, TextEditor};
 pub use language_features::{HoverAction, HoverActions};
 pub use providers::{CompletionResolveProvider, ResolvableCompletionItem, ResolvableCompletionList};
+pub use providers::{PrepareRename, RenameProvider};
 pub use types::*;
 
 #[cfg(target_arch = "wasm32")]
@@ -132,6 +133,22 @@ pub mod completion_resolve_bindings {
         pub_export_macro: true,
         export_macro_name: "__export_completion_resolve_world",
         default_bindings_module: "openidea_plugin::completion_resolve_bindings",
+        with: {
+            "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
+        },
+    });
+}
+
+/// The optional `rename-provider` export (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod rename_bindings {
+    wit_bindgen::generate!({
+        world: "rename-exports",
+        path: "wit",
+        pub_export_macro: true,
+        export_macro_name: "__export_rename_world",
+        default_bindings_module: "openidea_plugin::rename_bindings",
         with: {
             "openidea:plugin/types@1.21.0": crate::bindings::openidea::plugin::types,
         },
@@ -400,6 +417,10 @@ macro_rules! __optional_exports {
     (completion_resolve, $plugin:ty, $component:ident) => {
         $crate::__completion_resolve_exports!($plugin, $component);
     };
+
+    (rename, $plugin:ty, $component:ident) => {
+        $crate::__rename_exports!($plugin, $component);
+    };
     (search, $plugin:ty, $component:ident) => { $crate::__search_exports!($plugin, $component); };
     (endpoints, $plugin:ty, $component:ident) => {
         $crate::__endpoints_exports!($plugin, $component);
@@ -513,6 +534,39 @@ macro_rules! __completion_resolve_exports {
             $crate::completion_resolve_bindings::__export_completion_resolve_world!(
                 $component with_types_in $crate::completion_resolve_bindings
             );
+        }
+    };
+}
+
+/// Internal glue for `register_plugin!(T, rename)` (API 1.21).
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __rename_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::rename_bindings::exports::openidea::plugin::rename_provider::Guest for $component {
+            fn prepare_rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::core::option::Option<$crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult>
+            {
+                $crate::__rt::prepare_rename::<$plugin>(doc, at)
+            }
+
+            fn rename(
+                doc: $crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+                new_name: ::std::string::String,
+            ) -> ::core::result::Result<
+                ::std::vec::Vec<$crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>,
+                $crate::bindings::openidea::plugin::types::Error,
+            > {
+                $crate::__rt::rename::<$plugin>(doc, at, new_name)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_rename() {
+            $crate::rename_bindings::__export_rename_world!($component with_types_in $crate::rename_bindings);
         }
     };
 }
@@ -1080,6 +1134,34 @@ pub mod __rt {
             data: r.data,
         };
         with::<T, _>(|x| x.resolve(&d, req)).map(|i| completion_item!(cr, i)).map_err(error_out)
+    }
+
+    pub fn prepare_rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+    ) -> Option<crate::rename_bindings::exports::openidea::plugin::rename_provider::PrepareRenameResult> {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.prepare_rename(&d, at(pos)))
+            .map(|r| wr::PrepareRenameResult { range: crate::host::__range_to(r.range), placeholder: r.placeholder })
+    }
+
+    pub fn rename<T: Plugin + p::RenameProvider + Default>(
+        d: crate::rename_bindings::exports::openidea::plugin::rename_provider::Document,
+        pos: b::types::Position,
+        new_name: String,
+    ) -> Result<Vec<crate::rename_bindings::exports::openidea::plugin::rename_provider::FileEdit>, b::types::Error>
+    {
+        use crate::rename_bindings::exports::openidea::plugin::rename_provider as wr;
+        let d = p::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|x| x.rename(&d, at(pos), &new_name))
+            .map(|files| {
+                files
+                    .into_iter()
+                    .map(|(path, edits)| wr::FileEdit { path, edits: edits.into_iter().map(edit_out).collect() })
+                    .collect()
+            })
+            .map_err(error_out)
     }
 
     pub fn inline_completion<T: Plugin + p::Providers + Default>(
