@@ -171,6 +171,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
     whitespaceTrailing: true,
     indentGuides: true,
     rainbowIndentGuides: false,
+    /** Rainbow indent guides › Fill indent levels: draw each guide as a faint filled step. */
+    rainbowIndentGuidesFill: false,
     hardWrapGuides: true,
     intentionBulb: true,
     renderDocComments: false,
