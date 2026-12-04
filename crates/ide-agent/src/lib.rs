@@ -5456,6 +5456,7 @@ impl Task {
             content
         };
         let mut content = with_shell(self.content(&live, prompt).await);
+        self.state.lock().history.conversation.main.seal();
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot
