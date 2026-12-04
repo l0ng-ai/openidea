@@ -12560,5 +12560,8 @@
   "Question": "问题",
   "{count} questions": "{count} 个问题",
   "{count} fields": "{count} 个字段",
-  "Included changes": "包含的更改"
+  "Included changes": "包含的更改",
+  "Clone Sources": "克隆来源",
+  "Could not load the {label} icon": "无法加载 {label} 图标",
+  "plugin {pluginId}: {e}": "插件 {pluginId}：{e}"
 }
