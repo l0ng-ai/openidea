@@ -217,7 +217,12 @@ function makeMockBackend(initial?: Partial<AutomationSnapshot_Serialize>): {
 afterEach(() => {
   closeAutomationDialog();
   setAutomationsTab("schedules");
-  useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
+  useAutomations.setState({
+    loaded: false,
+    focusAutomationId: null,
+    focusSeq: 0,
+    snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT),
+  });
   useAgents.setState({
     providers: [],
     modelCatalogs: new Map(),
@@ -973,5 +978,48 @@ describe("Agent Automations model & UI", () => {
         }),
       ),
     );
+  });
+
+  it("resets scroll position on tab switch and scrolls focused schedule rows into view", async () => {
+    const now = Date.now();
+    const automations: AgentAutomation_Serialize[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `auto-${i + 1}`,
+      name: `Schedule ${i + 1}`,
+      enabled: true,
+      prompt: { text: `Run task ${i + 1}`, files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "newTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 9 + i, minute: 0, timeZone: "UTC" },
+      allowAgentSchedule: false,
+      nextRunMs: now + (i + 1) * 3_600_000,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 10_000,
+    }));
+    const { backend } = makeMockBackend({ automations });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByTestId("automation-row-auto-6")).toBeTruthy());
+
+    const targetRow = screen.getByTestId("automation-row-auto-6");
+    const scrollIntoView = vi.fn();
+    targetRow.scrollIntoView = scrollIntoView;
+
+    useAutomations.setState((s) => ({ focusAutomationId: "auto-6", focusSeq: s.focusSeq + 1 }));
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1));
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+    // Re-focusing the same schedule increments focusSeq and scrolls again.
+    useAutomations.setState((s) => ({ focusAutomationId: "auto-6", focusSeq: s.focusSeq + 1 }));
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(2));
+
+    // Switching tabs resets scrollTop on the dedicated scroll body.
+    const scrollBody = screen.getByTestId("automations-scroll-body");
+    scrollBody.scrollTop = 240;
+    setAutomationsTab("runs");
+    await waitFor(() => expect(scrollBody.scrollTop).toBe(0));
   });
 });
