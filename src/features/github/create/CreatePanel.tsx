@@ -24,6 +24,7 @@ import {
   T,
   type MenuItem,
 } from "@/ui";
+import { issueForBranch } from "../issues/input";
 import { openPullRequest } from "../toolwindow/open";
 import { ChangesPanel } from "./ChangesPanel";
 import { DirectionSelector } from "./DirectionSelector";
@@ -106,6 +107,10 @@ function TextPanel() {
   const title = useCreatePr((s) => s.title);
   const description = useCreatePr((s) => s.description);
   const templateLoading = useCreatePr((s) => s.templateLoading);
+  const direction = useCreatePr((s) => s.direction);
+  const head = direction?.headBranch;
+  const number = direction && head?.kind === "local" ? issueForBranch(direction.baseRepo, head.name) : null;
+  const closing = number ? `Closes #${number}` : null;
   return (
     <div className={styles.text}>
       <Input
@@ -115,6 +120,15 @@ function TextPanel() {
         value={title}
         onChange={(e) => setTitle(e.target.value)}
       />
+      {closing && !templateLoading && !description.split("\n").includes(closing) && (
+        <Button
+          size="small"
+          variant="ghost"
+          onClick={() => setDescription([description.trimEnd(), closing].filter(Boolean).join("\n\n"))}
+        >
+          {tx`Add “${closing}” to description`}
+        </Button>
+      )}
       <div className={styles.descriptionBox}>
         <textarea
           className={styles.description}
