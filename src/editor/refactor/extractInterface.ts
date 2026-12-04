@@ -149,7 +149,7 @@ export async function extractInterface(
       if (fatal) return { status: "stay", error: fatal.message };
       if (!extracted.edit && !extracted.confirmation) {
         // java-analyzer is stateless: a problem that blocks the edit has no token, so show its message.
-        const blocking = extracted.problems.find((p) => p.severity === "error");
+        const blocking = extracted.problems.find((p) => p.severity === "error") ?? extracted.problems[0];
         return { status: "stay", error: blocking?.message ?? "Nothing to change" };
       }
       if (!extracted.confirmation) {
