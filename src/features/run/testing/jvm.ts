@@ -70,7 +70,17 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
     case "testFinished": {
       const status = outcomes.get(key) ?? "passed";
       const durationMs = attrs.duration ? Number(attrs.duration) : undefined;
-      return [{ type: "result", path, status, ...(durationMs === undefined ? {} : { durationMs }) }];
+      // Match the normalization of the XML testcase name in ide-run::junit.
+      const reportName = attrs.reportName?.split("(")[0]!.trim() || attrs.reportName;
+      return [
+        {
+          type: "result",
+          path,
+          status,
+          ...(durationMs === undefined ? {} : { durationMs }),
+          ...(reportName ? { reportName } : {}),
+        },
+      ];
     }
   }
   return [];

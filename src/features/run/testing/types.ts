@@ -21,7 +21,14 @@ export interface TestLocation {
 
 export type TestEvent =
   | { type: "start"; path: string[] }
-  | { type: "result"; path: string[]; status: Exclude<TestStatus, "running">; durationMs?: number }
+  | {
+      type: "result";
+      path: string[];
+      status: Exclude<TestStatus, "running">;
+      durationMs?: number;
+      /** Name used by the test runner's XML report when it differs from the path's method identity. */
+      reportName?: string;
+    }
   | { type: "location"; path: string[]; location: TestLocation }
   | { type: "output"; path: string[]; line: string }
   /** The runner named the test at `from` in full: its results and its tests' are now at `into`. */
