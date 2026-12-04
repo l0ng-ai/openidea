@@ -4732,6 +4732,83 @@ async fn formatting_a_snapshot_never_changes_an_open_document() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn snapshot_diagnostics_retries_when_the_server_withdraws_a_pull() {
+    for code in [-32801, -32802] {
+        let mut caps = incremental_caps();
+        caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+        let h = harness(&[("mock", caps)]);
+        let s = h.launcher.state("mock");
+        *s.responder.lock() = Some(pull_responder());
+        s.errors.lock().insert("textDocument/diagnostic".into(), (code, "retry".into()));
+        let path = h.root.join("a.mk");
+        std::fs::write(&path, "clean disk\n").unwrap();
+        let (mgr, request_path, language) = (h.mgr.clone(), path.clone(), h.lang.clone());
+        let request = tokio::spawn(async move {
+            mgr.snapshot_diagnostics(&request_path, &language, "bad\n", &CancellationToken::new()).await
+        });
+
+        // The first request was withdrawn, and the retry is now in flight. Stop withdrawing.
+        eventually(|| s.requested("textDocument/diagnostic").len() >= 2).await;
+        s.errors.lock().clear();
+        let items = request.await.unwrap().unwrap();
+        assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["bad"]);
+        assert_eq!(items[0].range, rng(0, 0, 0, 3));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "clean disk\n");
+        let requests = uris(&s.requested("textDocument/diagnostic"));
+        let shadow = &requests[0];
+        assert_ne!(shadow, &uri_of(&path));
+        assert!(requests.iter().all(|uri| uri == shadow));
+        assert_eq!(uris(&s.notified("textDocument/didOpen")), vec![shadow.clone()]);
+        eventually(|| uris(&s.notified("textDocument/didClose")) == vec![shadow.clone()]).await;
+        assert_eq!(shown(&h, &path, "mock"), None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_withdrawn_snapshot_diagnostics_pull_stops_retries() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    s.errors.lock().insert("textDocument/diagnostic".into(), (-32801, "content modified".into()));
+    let path = h.root.join("a.mk");
+    std::fs::write(&path, "clean disk\n").unwrap();
+    let token = CancellationToken::new();
+    let (mgr, language, cancel) = (h.mgr.clone(), h.lang.clone(), token.clone());
+    let request = tokio::spawn(async move { mgr.snapshot_diagnostics(&path, &language, "bad\n", &cancel).await });
+    eventually(|| s.requested("textDocument/diagnostic").len() >= 2).await;
+    token.cancel();
+    assert_eq!(request.await.unwrap().unwrap_err().kind, ide_core::error::ErrorKind::Cancelled);
+    let count = s.requested("textDocument/diagnostic").len();
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(s.requested("textDocument/diagnostic").len(), count);
+    let opens = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opens.len(), 1);
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opens).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_diagnostics_retries_are_bounded_when_the_server_stays_busy() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    s.errors.lock().insert("textDocument/diagnostic".into(), (-32802, "indexing".into()));
+    let path = h.root.join("a.mk");
+    std::fs::write(&path, "clean disk\n").unwrap();
+    let token = CancellationToken::new();
+    let result =
+        tokio::time::timeout(Duration::from_secs(5), h.mgr.snapshot_diagnostics(&path, &h.lang, "bad\n", &token))
+            .await
+            .expect("a withdrawn diagnostic pull must not retry indefinitely");
+    assert!(result.is_err(), "a withdrawn response is not a clean report");
+    assert!(s.requested("textDocument/diagnostic").len() >= 2);
+    let opens = uris(&s.notified("textDocument/didOpen"));
+    assert_eq!(opens.len(), 1);
+    eventually(|| uris(&s.notified("textDocument/didClose")) == opens).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn snapshot_diagnostics_collect_pull_and_push_without_publishing_problems() {
     let mut pull_caps = incremental_caps();
     pull_caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
