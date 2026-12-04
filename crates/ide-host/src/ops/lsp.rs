@@ -1528,7 +1528,24 @@ pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos)
         })
         .await;
     }
-    host.project(window)?.lsp.prepare_rename(doc, pos).await
+    let result = host.project(window)?.lsp.prepare_rename(doc, pos).await;
+    let should_query_plugin = matches!(&result, Ok(None))
+        || matches!(
+            &result,
+            Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::Protocol)
+        );
+    if should_query_plugin && let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+        let invocation = ide_plugin::Invocation {
+            client: Some(window.to_owned()),
+            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
+            ..Default::default()
+        };
+        let found = plugin_call(move || plugins.provide_prepare_rename(&d, pos, invocation)).await.unwrap_or_default();
+        if let Some((_, first)) = found.into_iter().next() {
+            return Ok(Some(first.range));
+        }
+    }
+    result
 }
 
 /// The Throwable class the caret at `pos` names, for the exception breakpoint intention.
@@ -1833,6 +1850,41 @@ pub async fn lsp_rename(
                 }
                 Renamed { incomplete, ..Default::default() }
             }
+            Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::Protocol) => {
+                if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+                    let cancel_ref = cancel.clone();
+                    let name_clone = new_name.clone();
+                    let invocation = ide_plugin::Invocation {
+                        client: Some(window.to_owned()),
+                        workspace_root: Some(project.root.clone()),
+                        ..Default::default()
+                    };
+                    let plugin_answers =
+                        plugin_call(move || plugins.provide_rename(&d, pos, &name_clone, invocation, &cancel_ref))
+                            .await
+                            .unwrap_or_default();
+                    let mut plugin_renamed = Renamed::default();
+                    if merge_plugin_rename(&project, &mut plugin_renamed, plugin_answers)? {
+                        let plugin_docs = project.clone();
+                        let cancel_post = cancel.clone();
+                        return blocking(move || {
+                            if plugin_docs.documents.version(doc)? != version {
+                                return Err(ide_core::IdeError::new(
+                                    ErrorKind::OutOfSync,
+                                    "document changed while computing rename; request it again",
+                                ));
+                            }
+                            plugin_docs.documents.prepare_workspace_edit(&mut plugin_renamed.edit)?;
+                            if cancel_post.is_cancelled() {
+                                return Err(ide_core::IdeError::cancelled());
+                            }
+                            Ok(plugin_renamed)
+                        })
+                        .await;
+                    }
+                }
+                return Err(e);
+            }
             Err(e) => return Err(e),
         };
         if native_owned
@@ -1843,6 +1895,20 @@ pub async fn lsp_rename(
         {
             return Err(ide_core::IdeError::invalid("Native server declined rename"));
         }
+        let plugin_answers = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+            let cancel_ref = cancel.clone();
+            let name_clone = new_name.clone();
+            let invocation = ide_plugin::Invocation {
+                client: Some(window.to_owned()),
+                workspace_root: Some(project.root.clone()),
+                ..Default::default()
+            };
+            plugin_call(move || plugins.provide_rename(&d, pos, &name_clone, invocation, &cancel_ref))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         blocking(move || {
             if project.documents.version(doc)? != version {
                 return Err(ide_core::IdeError::new(
@@ -1853,6 +1919,7 @@ pub async fn lsp_rename(
             if let Some(symbol) = &symbol {
                 merge_indexed_rename(&mut renamed, symbol, &new_name, &project.documents);
             }
+            merge_plugin_rename(&project, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
@@ -1900,6 +1967,47 @@ async fn indexed_code_identifier(
         ))))
     })
     .await
+}
+
+fn merge_plugin_rename(
+    project: &crate::Project,
+    renamed: &mut Renamed,
+    answers: Vec<(String, crate::plugins::RenameEdits)>,
+) -> IdeResult<bool> {
+    use ide_core::FileEdit;
+    let roots = plugin_edit_roots(project);
+    let had_existing = !renamed.edit.files.is_empty();
+    let mut added = false;
+    for (_plugin, files) in answers {
+        for (raw_path, edits) in files {
+            if edits.is_empty() {
+                continue;
+            }
+            let path = ide_plugin::resolve_writable_in_roots(&roots, &raw_path.to_string_lossy())
+                .map_err(IdeError::invalid)?;
+            let simplified = dunce::simplified(&path).to_path_buf();
+            if let Some(FileEdit::Edit { edits: existing, .. }) = renamed.edit.files.iter_mut().find(|op| {
+                matches!(op, FileEdit::Edit { path: target, .. } if dunce::simplified(target) == simplified.as_path())
+            }) {
+                for edit in edits {
+                    let overlaps = existing.iter().any(|e| {
+                        edit.range.start < e.range.end && e.range.start < edit.range.end || (edit.range == e.range)
+                    });
+                    if !overlaps {
+                        existing.push(edit);
+                        added = true;
+                    }
+                }
+            } else {
+                renamed.edit.files.push(FileEdit::Edit { path: path.into(), edits, version: None });
+                added = true;
+            }
+        }
+    }
+    if added && (had_existing || renamed.edit.files.len() > 1) {
+        renamed.preview = true;
+    }
+    Ok(added)
 }
 
 fn merge_indexed_rename(

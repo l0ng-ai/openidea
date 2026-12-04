@@ -77,6 +77,8 @@ pub enum Capability {
     Agents,
     /// Read stdout and stderr lines from Run and Debug consoles in trusted projects (API 1.21).
     RunOutput,
+    /// Query running IDE language servers for symbol types, definitions, references and outlines (API 1.21).
+    CodeSemantics,
 }
 
 /// How a grant is presented (plan 4.2).
@@ -94,9 +96,13 @@ pub enum Risk {
 impl Capability {
     pub fn risk(&self) -> Risk {
         match self {
-            Self::ProjectRead | Self::EditorRead | Self::Storage | Self::Events | Self::VcsRead | Self::BuildRead => {
-                Risk::Low
-            }
+            Self::ProjectRead
+            | Self::EditorRead
+            | Self::Storage
+            | Self::Events
+            | Self::VcsRead
+            | Self::BuildRead
+            | Self::CodeSemantics => Risk::Low,
             Self::EditorWrite
             | Self::DatabaseSources
             | Self::DatabaseSchema
@@ -179,6 +185,9 @@ impl Capability {
             Self::JavaAgent => "Run code inside the Java applications you start".into(),
             Self::Agents => "Fork a recorded agent session into a new task in the open project".into(),
             Self::RunOutput => "Read stdout and stderr output from Run and Debug consoles in trusted projects".into(),
+            Self::CodeSemantics => {
+                "Query language server symbol definitions, types, references and outlines in trusted projects".into()
+            }
         }
     }
 
@@ -325,6 +334,7 @@ impl fmt::Display for Capability {
             Self::JavaAgent => f.write_str("java.agent"),
             Self::Agents => f.write_str("agents"),
             Self::RunOutput => f.write_str("run.output"),
+            Self::CodeSemantics => f.write_str("code.semantics"),
         }
     }
 }
@@ -412,6 +422,7 @@ impl FromStr for Capability {
             "java.agent" => Self::JavaAgent,
             "agents" => Self::Agents,
             "run.output" => Self::RunOutput,
+            "code.semantics" => Self::CodeSemantics,
             _ => return Err(format!("unknown capability {s:?}")),
         })
     }

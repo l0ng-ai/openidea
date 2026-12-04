@@ -845,6 +845,14 @@ pub struct PluginHover {
     pub range: Option<ide_core::Range>,
 }
 
+/// Target range and optional placeholder returned by `rename-provider.prepare-rename` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRenameResult {
+    pub range: ide_core::Range,
+    pub placeholder: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginInlayHint {
     pub position: ide_core::Pos,

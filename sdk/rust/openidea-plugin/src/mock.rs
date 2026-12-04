@@ -213,6 +213,12 @@ struct State {
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
+    lsp_definitions: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_type_definitions: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_implementations: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
+    lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
     run_targets: BTreeMap<(String, String), crate::PluginRunTargetWithOverrides>,
@@ -295,6 +301,7 @@ const ALL: &[&str] = &[
     "java.agent",
     "agents",
     "run.output",
+    "code.semantics",
 ];
 
 impl MockHost {
@@ -582,6 +589,30 @@ impl MockHost {
     /// The clickable link rules of the last successful [`crate::host::set_console_links`] (API 1.21).
     pub fn console_links(&self) -> Vec<ConsoleLinkRule> {
         self.state.borrow().console_links.clone()
+    }
+
+    pub fn set_lsp_definition(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_definitions.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_type_definition(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_type_definitions.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_implementations(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_implementations.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_references(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_references.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_hover(&self, root: &str, path: &str, at: Position, markdown: &str) {
+        self.state.borrow_mut().lsp_hovers.insert((root.into(), path.into(), at.line, at.character), markdown.into());
+    }
+
+    pub fn set_lsp_document_symbols(&self, root: &str, path: &str, symbols: Vec<SymbolInfo>) {
+        self.state.borrow_mut().lsp_document_symbols.insert((root.into(), path.into()), symbols);
     }
 
     pub fn context_keys(&self) -> BTreeMap<String, ContextValue> {
@@ -3001,6 +3032,75 @@ pub mod current {
             let answer = s.lsp_responses.get(&(server.to_owned(), method.to_owned())).cloned();
             s.lsp_requests.push(message);
             answer.ok_or_else(|| Error::Failed(format!("{server}: method not found: {method}")))
+        })
+    }
+    pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_definitions
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_type_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_type_definitions
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_implementations(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_implementations
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_references(project: &ProjectRes, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            let mut out = s
+                .lsp_references
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default();
+            out.truncate(limit as usize);
+            Ok(out)
+        })
+    }
+    pub fn lsp_hover_info(project: &ProjectRes, path: &str, at: Position) -> Result<Option<String>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_hovers.get(&(project.root.clone(), path.into(), at.line, at.character)).cloned())
+        })
+    }
+    pub fn lsp_document_symbols(project: &ProjectRes, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_document_symbols.get(&(project.root.clone(), path.into())).cloned().unwrap_or_default())
         })
     }
     /// The module roots matching `module` (`group:artifact`, or a Gradle path) and what is

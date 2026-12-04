@@ -200,7 +200,11 @@ export const commands = {
 	 *  recovery policy and safety guardrails.
 	 */
 	agentReconcileInterrupted: () => typedError<AgentRecoveryReport, IdeError>(__TAURI_INVOKE("agent_reconcile_interrupted")),
-	/**  Refreshes the model catalog; force bypasses freshness, not the cooldown. */
+	/**
+	 *  Refreshes the model catalog; force bypasses freshness, not the cooldown.
+	 *  Reads provider config and resolves the agent executable on PATH, so it runs on the
+	 *  blocking pool.
+	 */
 	agentRefreshModels: (provider: string, force: boolean, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_refresh_models", { provider, force, model })),
 	/**
 	 *  Installs the registry's current version of agent `id` (also to update it), streaming

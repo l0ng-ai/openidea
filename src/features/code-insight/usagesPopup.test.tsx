@@ -48,7 +48,7 @@ vi.mock("./usages", async (orig) => ({
   showUsageResults: (a: unknown) => showUsageResults(a),
 }));
 
-const { UsagesPopup, filterUsages, usageLocations } = await import("./UsagesPopup");
+const { UsagesPopup, filterUsages, setUsagesPopupPreview, usageLocations } = await import("./UsagesPopup");
 const { showUsagesPopup, useUsagesPopup, dismissUsagesPopup, setUsagesPopupScope } = await import("./usages");
 
 const usage = (path: string, line: number, text: string) => ({ path, line, col: 0, endCol: 3, text });
@@ -69,6 +69,7 @@ afterEach(() =>
     dismissUsagesPopup();
     useUsageAccessOptions.setState({ read: true, write: true });
     localStorage.removeItem("openidea.usages.accessFilter.v1");
+    localStorage.removeItem("openidea.usages.popupSize.v1");
   }),
 );
 
@@ -109,18 +110,65 @@ describe("Show Usages popup", () => {
     });
   });
 
-  it("is resizable and opens at the size it was left at", () => {
-    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 120 }));
+  it("recalculates size from results instead of locking future popups to saved width", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 720 }));
     try {
       open();
       expect(screen.getByRole("separator", { name: "Resize" })).toBeInTheDocument();
       const popup = screen.getByRole("dialog", { name: "Usages" });
-      expect(popup).toHaveAttribute("data-resized");
-      // Clamped to the minimum height.
-      expect(popup.style.width).toBe("900px");
-      expect(popup.style.height).toBe("160px");
+      expect(popup).not.toHaveAttribute("data-resized");
+      const width = parseFloat(popup.style.getPropertyValue("--usages-width"));
+      expect(width).toBeGreaterThanOrEqual(360);
+      expect(width).toBeLessThan(900);
+      expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("160px");
     } finally {
       localStorage.removeItem("openidea.usages.popupSize.v1");
+    }
+  });
+
+  it("does not cap a wider popup to a previously saved narrow width", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 360, h: 160 }));
+    try {
+      render(<UsagesPopup />);
+      const path = "/p/TransportPlanConfigurationService.ts";
+      act(() =>
+        useUsagesPopup.setState({
+          open: true,
+          anchor: { x: 0, y: 0 },
+          symbol: "run",
+          groups: [
+            {
+              path,
+              usages: [
+                usage(path, 1, "run(configuration, currentUser, transportPlan, approvalStatus, tenantContext);"),
+              ],
+            },
+          ],
+          note: null,
+        }),
+      );
+      const popup = screen.getByRole("dialog", { name: "Usages" });
+      expect(parseFloat(popup.style.getPropertyValue("--usages-width"))).toBeGreaterThan(360);
+    } finally {
+      localStorage.removeItem("openidea.usages.popupSize.v1");
+    }
+  });
+
+  it("restores focus to the previous element after toggling preview and closing", () => {
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    try {
+      open();
+      fireEvent.click(screen.getByRole("button", { name: "Show Preview" }));
+      expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(useUsagesPopup.getState().open).toBe(false);
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      act(() => setUsagesPopupPreview(false));
+      localStorage.removeItem("openidea.usages.popupPreview.v1");
+      opener.remove();
     }
   });
 
