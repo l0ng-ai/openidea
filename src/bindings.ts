@@ -1939,6 +1939,8 @@ export const commands = {
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
+	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
+	remoteCancelConnect: () => __TAURI_INVOKE<void>("remote_cancel_connect"),
 	/**
 	 *  File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 	 *  dev container, whose project folder is the container's own) in this window (installs /
@@ -3046,16 +3048,18 @@ export const commands = {
 	/**
 	 *  Opens `path` in a new window (`new_window`) or tells the caller to open it
 	 *  itself (`current`). A project already open in some window is focused instead.
-	 *  `files` then open in that project's editor.
+	 *  `files` then open in that project's editor. When `in_tab` is true, the opened
+	 *  or focused window joins this window's tab group directly without flashing as
+	 *  a separate window.
 	 */
-	windowOpenProject: (path: string, newWindow: boolean, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files })),
+	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
 	 *  [`window_open_project`] for folder `path` of `target` (an SSH host or a WSL distribution;
 	 *  Remote Development); a new window connects itself.
 	 */
-	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow })),
+	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean, inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow, inTab })),
 	/**
 	 *  Opens this window's Settings window on `page` (or focuses it and navigates);
 	 *  `new_projects` edits the global layer only ("Settings for New Projects").

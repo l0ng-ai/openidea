@@ -669,7 +669,7 @@ it.each(["focused", "failed"])("opens a checked-out SSH branch without retrying 
   mocks.executeAction.mockClear();
   mocks.notify.mockClear();
   await checkoutBranch(local("feature/wt"));
-  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true);
+  expect(mocks.windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, path, true, false);
   expect(mocks.checkout).toHaveBeenCalledTimes(1);
   expect(mocks.executeAction).not.toHaveBeenCalledWith("file.openProjectPath", expect.anything());
   if (outcome === "failed") {

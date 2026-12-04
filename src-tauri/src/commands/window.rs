@@ -15,17 +15,26 @@ use tauri::{AppHandle, State, WebviewWindow, Window};
 
 /// Opens `path` in a new window (`new_window`) or tells the caller to open it
 /// itself (`current`). A project already open in some window is focused instead.
-/// `files` then open in that project's editor.
+/// `files` then open in that project's editor. When `in_tab` is true, the opened
+/// or focused window joins this window's tab group directly without flashing as
+/// a separate window.
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
 pub async fn window_open_project(
     app: AppHandle,
+    window: WebviewWindow,
     path: PathBuf,
     new_window: bool,
     files: Vec<PathBuf>,
+    in_tab: bool,
 ) -> IdeResult<OpenOutcome> {
-    windows::open_project_window(&app, &path, new_window, files)
+    let tab_anchor = in_tab.then(|| window.label());
+    let outcome = windows::open_project_window(&app, &path, new_window, files, tab_anchor)?;
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
+    }
+    Ok(outcome)
 }
 
 /// Loose `files` opened from a window without a local project: a file inside a local project
@@ -64,11 +73,18 @@ pub async fn window_open_file_in_new_window(
 #[specta::specta]
 pub async fn window_open_remote(
     app: AppHandle,
+    window: WebviewWindow,
     target: crate::remote_dev::RemoteTarget,
     path: String,
     new_window: bool,
+    in_tab: bool,
 ) -> IdeResult<OpenOutcome> {
-    windows::open_remote_window(&app, &target, &path, new_window)
+    let tab_anchor = in_tab.then(|| window.label());
+    let outcome = windows::open_remote_window(&app, &target, &path, new_window, tab_anchor)?;
+    if tab_anchor.is_some() && !matches!(outcome, OpenOutcome::Current) {
+        crate::window_groups::persist(&app).await?;
+    }
+    Ok(outcome)
 }
 
 /// Opens an empty (welcome) window; returns its label.

@@ -76,10 +76,20 @@
   transform-origin: left;
   animation: opening-progress var(--splash-progress-duration) var(--splash-progress-easing) both;
 }
+.openingRemoteProgress {
+  width: min(320px, 100%);
+  flex-shrink: 0;
+}
 .openingTitle {
   max-width: 100%;
   overflow-wrap: anywhere;
   font-size: var(--fs-small);
+}
+.openingStage {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-small);
+  color: var(--fg);
 }
 .openingPath {
   max-width: 100%;
