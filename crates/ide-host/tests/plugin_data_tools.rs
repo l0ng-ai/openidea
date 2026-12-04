@@ -1,4 +1,4 @@
-//! Database and MCP calls through a real sandboxed API 1.4 component.
+//! Database and MCP calls through a real sandboxed component.
 mod common;
 
 use ide_core::{CancellationToken, IdeEvent, event::McpUiRequest};
@@ -354,4 +354,224 @@ fn eventually(mut ready: impl FnMut() -> bool) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     false
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schema_reads_user_tables_without_rows_or_credentials_and_enforces_grants() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    let table =
+        serde_json::json!({"sourceId":"user-source","catalog":null,"schema":"main","table":"users"}).to_string();
+    assert!(f.run("table-schema", Some(&table)).is_err(), "untrusted projects are refused");
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let db = f.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![ide_db::DataSource {
+        id: "user-source".into(),
+        name: "User-owned SQLite".into(),
+        driver: ide_db::DbDriver::Sqlite,
+        file: Some(f.root.join("db.sqlite").into()),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    assert!(f.run("table-schema", Some(&table)).is_err(), "inspection never connects implicitly");
+    assert!(!db.is_connected("user-source"));
+    let cancel = CancellationToken::new();
+    for sql in [
+        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'guest', manager_id INTEGER REFERENCES users(id))",
+        "CREATE INDEX users_name ON users(name)",
+        "INSERT INTO users(name) VALUES ('private-row-value')",
+    ] {
+        db.execute("user-source", sql, 100, &cancel).await.unwrap();
+    }
+    assert!(!f.host.project("second").unwrap().db.is_connected("user-source"));
+    assert!(
+        f.plugins
+            .run_command(
+                ID,
+                "table-schema",
+                Some(&table),
+                Invocation { client: Some("second".into()), ..f.invocation() }
+            )
+            .is_err(),
+        "a disconnected window cannot borrow another window's connection"
+    );
+    let response = f.run("table-schema", Some(&table)).unwrap().unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(schema["columns"][0]["name"], "id");
+    assert_eq!(schema["columns"][0]["primaryKey"], true);
+    assert_eq!(schema["columns"][1]["nullable"], false);
+    assert_eq!(schema["columns"][1]["defaultValue"], "'guest'");
+    assert!(schema["indexes"].as_array().unwrap().iter().any(|i| i["name"] == "users_name"));
+    assert!(schema["foreignKeys"].as_array().unwrap().iter().any(|k| k["referencedTable"] == "users"));
+    let menu_argument = serde_json::json!({ "tables": [{
+        "sourceId": "user-source", "catalog": null, "schema": "main", "table": "users",
+        "kind": "table", "driver": "sqlite",
+    }] })
+    .to_string();
+    assert_eq!(f.run("table-schema", Some(&menu_argument)).unwrap().unwrap(), response);
+    assert!(!response.contains("private-row-value"));
+    assert!(schema.get("password").is_none() && schema.get("url").is_none() && schema.get("host").is_none());
+    f.plugins.set_capability(ID, "database.schema", false).unwrap();
+    let denied = f.run("table-schema", Some(&table)).unwrap_err();
+    assert!(denied.message.contains("database.schema"));
+    assert!(db.is_connected("user-source"), "revoking inspection leaves user connections alone");
+    f.plugins.set_capability(ID, "database.schema", true).unwrap();
+    f.host.set_project_trust(&f.root, false, false).await.unwrap();
+    assert!(f.run("table-schema", Some(&table)).is_err());
+    db.disconnect("user-source").await;
+    assert!(db.connected_table_details("user-source", None, "main", "users").await.is_err());
+    assert!(!db.is_connected("user-source"), "schema reads cannot reconnect a disconnected source");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn schema_discovery_and_query_execution_enforce_grants_trust_and_connection_isolation() {
+    let f = Harness::with_timeout(Duration::from_secs(10));
+    f.host.set_project_trust(&f.root, true, false).await.unwrap();
+    let db = f.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![ide_db::DataSource {
+        id: "user-source".into(),
+        name: "User SQLite".into(),
+        driver: ide_db::DbDriver::Sqlite,
+        file: Some(f.root.join("db.sqlite").into()),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+
+    // Disconnected sources are never listed or queried implicitly.
+    let initial_sources: Vec<serde_json::Value> =
+        serde_json::from_str(&f.run("connected-sources", None).unwrap().unwrap()).unwrap();
+    assert!(initial_sources.is_empty());
+    assert!(f.run("list-schemas", Some("user-source")).is_err());
+    assert!(!db.is_connected("user-source"));
+    let q_req = serde_json::json!({
+        "sourceId": "user-source",
+        "sql": "SELECT id, name FROM users ORDER BY id",
+        "maxRows": 1
+    })
+    .to_string();
+    assert!(f.run("execute-query", Some(&q_req)).is_err(), "query execution never connects implicitly");
+    assert!(!db.is_connected("user-source"));
+
+    let cancel = CancellationToken::new();
+    for sql in [
+        "CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+        "INSERT INTO users(name) VALUES ('alice'), ('bob')",
+    ] {
+        db.execute("user-source", sql, 100, &cancel).await.unwrap();
+    }
+
+    // Window isolation: second window has no connection of its own for discovery or queries.
+    let second_inv = Invocation { client: Some("second".into()), ..f.invocation() };
+    let second_sources: Vec<serde_json::Value> = serde_json::from_str(
+        &f.plugins.run_command(ID, "connected-sources", None, second_inv.clone()).unwrap().unwrap(),
+    )
+    .unwrap();
+    assert!(second_sources.is_empty(), "a disconnected window cannot see another window's connections");
+    assert!(f.plugins.run_command(ID, "list-schemas", Some("user-source"), second_inv.clone()).is_err());
+    assert!(
+        f.plugins
+            .run_command(ID, "list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#), second_inv.clone())
+            .is_err()
+    );
+    assert!(f.plugins.run_command(ID, "execute-query", Some(&q_req), second_inv).is_err());
+
+    // Schema discovery returns only non-secret identity + schemas/tables (never credentials or row data).
+    let sources_json = f.run("connected-sources", None).unwrap().unwrap();
+    let sources: Vec<serde_json::Value> = serde_json::from_str(&sources_json).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["sourceId"], "user-source");
+    assert_eq!(sources[0]["driver"], "sqlite");
+    assert!(!sources_json.contains("password") && !sources_json.contains("alice"));
+
+    let schemas: Vec<String> =
+        serde_json::from_str(&f.run("list-schemas", Some("user-source")).unwrap().unwrap()).unwrap();
+    assert!(schemas.iter().any(|s| s == "main"));
+
+    let tables: Vec<serde_json::Value> = serde_json::from_str(
+        &f.run("list-tables", Some(r#"{"sourceId":"user-source","schema":"main"}"#)).unwrap().unwrap(),
+    )
+    .unwrap();
+    assert!(tables.iter().any(|t| t["name"] == "users" && t["kind"] == "table"));
+
+    // Query execution respects max_rows & has_more and returns rows.
+    let q_res: serde_json::Value =
+        serde_json::from_str(&f.run("execute-query", Some(&q_req)).unwrap().unwrap()).unwrap();
+    assert_eq!(q_res["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(q_res["rows"][0][1], "alice");
+    assert_eq!(q_res["hasMore"], true);
+
+    // Large cells are capped at 8192 UTF-16 code units.
+    let wide_req = serde_json::json!({
+        "sourceId": "user-source",
+        "sql": "SELECT replace(hex(zeroblob(5000)), '0', 'a')",
+    })
+    .to_string();
+    let wide_res: serde_json::Value =
+        serde_json::from_str(&f.run("execute-query", Some(&wide_req)).unwrap().unwrap()).unwrap();
+    assert_eq!(wide_res["rows"][0][0].as_str().unwrap().encode_utf16().count(), 8192);
+
+    // Invalid inputs (empty SQL, NUL bytes) are rejected cleanly.
+    for bad in [
+        serde_json::json!({ "sourceId": "user-source", "sql": "   " }),
+        serde_json::json!({ "sourceId": "user-source", "sql": "SELECT 1\0" }),
+        serde_json::json!({ "sourceId": "user\0source", "sql": "SELECT 1" }),
+    ] {
+        assert!(f.run("execute-query", Some(&bad.to_string())).is_err(), "{bad}");
+    }
+
+    // DDL/DML affected count works under database.query.
+    let dml_req = serde_json::json!({
+        "sourceId": "user-source",
+        "sql": "UPDATE users SET name = 'charlie' WHERE id = 2",
+    })
+    .to_string();
+    let dml_res: serde_json::Value =
+        serde_json::from_str(&f.run("execute-query", Some(&dml_req)).unwrap().unwrap()).unwrap();
+    assert_eq!(dml_res["affected"], 1);
+
+    // Background calls (client: None) see sources connected in any window of the project.
+    db.disconnect("user-source").await;
+    let second_db = f.host.project("second").unwrap().db.clone();
+    second_db.execute("user-source", "SELECT 1", 1, &cancel).await.unwrap();
+    let bg_sources: Vec<serde_json::Value> = serde_json::from_str(
+        &f.plugins
+            .run_command(ID, "connected-sources", None, Invocation { client: None, ..f.invocation() })
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(bg_sources.len(), 1);
+    assert_eq!(bg_sources[0]["sourceId"], "user-source");
+    second_db.disconnect("user-source").await;
+
+    // Read-only sources allow SELECT but refuse writes even with database.query granted.
+    db.save_sources(vec![ide_db::DataSource {
+        id: "ro-source".into(),
+        name: "Read-only SQLite".into(),
+        driver: ide_db::DbDriver::Sqlite,
+        file: Some(f.root.join("db.sqlite").into()),
+        read_only: true,
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    db.execute("ro-source", "SELECT 1", 1, &cancel).await.unwrap();
+    let ro_select = serde_json::json!({ "sourceId": "ro-source", "sql": "SELECT count(*) FROM users" }).to_string();
+    let ro_update =
+        serde_json::json!({ "sourceId": "ro-source", "sql": "UPDATE users SET name = 'blocked'" }).to_string();
+    assert!(f.run("execute-query", Some(&ro_select)).is_ok());
+    assert!(f.run("execute-query", Some(&ro_update)).is_err(), "read-only sources must reject writes");
+
+    // Revoking `database.query` blocks queries while leaving `database.schema` discovery intact.
+    f.plugins.set_capability(ID, "database.query", false).unwrap();
+    let err = f.run("execute-query", Some(&ro_select)).unwrap_err();
+    assert!(err.message.contains("database.query"));
+    assert!(f.run("connected-sources", None).is_ok());
+
+    // Revoking project trust blocks both.
+    f.plugins.set_capability(ID, "database.query", true).unwrap();
+    f.host.set_project_trust(&f.root, false, false).await.unwrap();
+    assert!(f.run("connected-sources", None).is_err());
+    assert!(f.run("execute-query", Some(&ro_select)).is_err());
 }

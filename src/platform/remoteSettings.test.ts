@@ -3,11 +3,13 @@ import { CLIENT_SETTINGS_KEYS } from "./clientSettings";
 import { commands, call, type Settings } from "./ipc";
 import { loadSettings, useProject } from "./project";
 import {
+  cancelRemoteConnect,
   connectRemote,
   disableRemote,
   enableRemote,
   isRemoteWindow,
   localGlobalSettings,
+  remoteLocation,
   remoteRouting,
   useRemote,
   useRemoteProgress,
@@ -63,7 +65,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   disableRemote();
-  useProject.setState({ opening: false, settings: null });
+  useProject.setState({ project: null, opening: false, openingPath: null, settings: null });
   useRemoteProgress.setState({ progress: null, location: null });
 });
 
@@ -286,6 +288,123 @@ describe("remote client settings", () => {
     await expect(newer).resolves.toMatchObject({ root: "/srv/app" });
     expect(useRemote.getState().session?.root).toBe("/srv/app");
     expect(useRemoteProgress.getState()).toEqual({ progress: null, location: null });
+    expect(useProject.getState()).toMatchObject({ opening: false, openingPath: null });
+  });
+  it("sets openingPath to the remote location while connecting and clears it on cancel", async () => {
+    disableRemote();
+    useRemoteProgress.setState({ progress: null, location: null });
+    useProject.setState({ project: null, opening: false, openingPath: null });
+    let release: (value: unknown) => void = () => {};
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "remote_connect") return cmd === "remote_invoke" ? "null" : local;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    const target = { kind: "ssh" as const, config: "box" };
+    const location = remoteLocation(target, "/srv/idea");
+    const pending = connectRemote(target, "/srv/idea");
+    expect(useProject.getState()).toMatchObject({ opening: true, openingPath: location });
+    cancelRemoteConnect();
+    expect(useProject.getState()).toMatchObject({ opening: false, openingPath: null });
+    expect(useRemoteProgress.getState()).toEqual({ progress: null, location: null });
+    release({
+      target,
+      root: "/srv/idea",
+      host: "box",
+      os: "linux",
+      commands: [...served],
+      project: { root: "/srv/idea", name: "idea", displayName: "idea", settings: remote },
+    });
+    await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
+  });
+  it("keeps the existing remote session alive when cancelling a This Window remote open", async () => {
+    useRemoteProgress.setState({ progress: null, location: null });
+    useProject.setState({
+      project: { root: "/remote", name: "remote", displayName: "remote", settings: remote } as never,
+      opening: false,
+      openingPath: null,
+    });
+    let rejectConnect: (reason?: unknown) => void = () => {};
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "remote_connect") return cmd === "remote_invoke" ? "null" : local;
+      return new Promise((_, reject) => {
+        rejectConnect = reject;
+      });
+    });
+    const pending = connectRemote({ kind: "ssh", config: "other" }, "/srv/other");
+    cancelRemoteConnect();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_cancel_connect")).toHaveLength(1);
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect")).toHaveLength(0);
+    rejectConnect({ kind: "cancelled", message: "Remote connection cancelled" });
+    await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
+    expect(useRemote.getState()).toMatchObject({ session: { root: "/remote", host: "test" }, lost: null });
+    expect(useProject.getState()).toMatchObject({
+      project: { root: "/remote" },
+      opening: false,
+      openingPath: null,
+    });
+  });
+  it("drops a newly published replacement and marks the displaced session lost if cancel raced with publish", async () => {
+    useRemoteProgress.setState({ progress: null, location: null });
+    useProject.setState({
+      project: { root: "/remote", name: "remote", displayName: "remote", settings: remote } as never,
+      opening: false,
+      openingPath: null,
+    });
+    let release: (value: unknown) => void = () => {};
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "remote_connect") return cmd === "remote_invoke" ? "null" : local;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    const target = { kind: "ssh" as const, config: "other" };
+    const pending = connectRemote(target, "/srv/other");
+    cancelRemoteConnect();
+    release({
+      target,
+      root: "/srv/other",
+      host: "other",
+      os: "linux",
+      commands: [...served],
+      project: { root: "/srv/other", name: "other", displayName: "other", settings: remote },
+    });
+    await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect")).toHaveLength(1);
+    expect(useRemote.getState()).toMatchObject({ session: { root: "/remote", host: "test" }, lost: "test" });
+    expect(useProject.getState().project?.root).toBe("/remote");
+  });
+  it("does not attach a remote project if cancelled while attachRemote is awaiting", async () => {
+    disableRemote();
+    useRemoteProgress.setState({ progress: null, location: null });
+    useProject.setState({ project: null, opening: false, openingPath: null });
+    let releaseCurrent: (value: string) => void = () => {};
+    const target = { kind: "ssh" as const, config: "box" };
+    const project = { root: "/srv/idea", name: "idea", displayName: "idea", settings: remote };
+    invoke.mockImplementation(async (cmd: string, args?: { cmd?: string }) => {
+      if (cmd === "remote_connect") {
+        return { target, root: "/srv/idea", host: "box", os: "linux", commands: [...served], project };
+      }
+      if (cmd === "remote_invoke" && args?.cmd === "project_current") {
+        return new Promise<string>((resolve) => {
+          releaseCurrent = resolve;
+        });
+      }
+      return cmd === "remote_invoke" ? "null" : local;
+    });
+    const pending = connectRemote(target, "/srv/idea");
+    await vi.waitFor(() =>
+      expect(invoke.mock.calls.some(([cmd, args]) => cmd === "remote_invoke" && args?.cmd === "project_current")).toBe(
+        true,
+      ),
+    );
+    cancelRemoteConnect();
+    releaseCurrent(JSON.stringify(project));
+    await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
+    expect(useProject.getState()).toMatchObject({ project: null, opening: false, openingPath: null });
+    expect(useRemote.getState().session).toBeNull();
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "remote_disconnect").length).toBeGreaterThanOrEqual(1);
   });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>

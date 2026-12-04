@@ -1,9 +1,9 @@
 name: PR check
 on:
   # pull_request_target so the check can label PRs from forks. It never checks out
-  # or runs PR code: it only reads the PR title and description.
+  # or runs PR code: it only reads the PR title, description and changed file names.
   pull_request_target:
-    types: [opened, edited, reopened, ready_for_review]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
 
 permissions:
   issues: write
@@ -34,6 +34,24 @@ jobs:
 
             const { owner, repo } = context.repo;
             const issue_number = pr.number;
+
+            if (verified && verified[1].trim()) {
+              const section = verified[1];
+              const hasMedia =
+                /!\[[^\]]*\]\(|<img\b|<video\b|github\.com\/user-attachments\/|https?:\/\/\S+\.(png|jpe?g|gif|webp|mp4|mov|webm)\b/i.test(section);
+              const optedOut = /no visible change/i.test(section);
+              if (!hasMedia && !optedOut) {
+                const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: issue_number, per_page: 100 });
+                const ui = files
+                  .filter(f => f.status !== 'removed')
+                  .map(f => f.filename)
+                  .filter(name => /^src\/.*\.(tsx|css)$/.test(name) && !/\.(test|spec)\.tsx$/.test(name));
+                if (ui.length) {
+                  const shown = ui.slice(0, 3).map(n => `\`${n}\``).join(', ') + (ui.length > 3 ? ', …' : '');
+                  problems.push(`This PR changes UI files (${shown}). Add before/after screenshots, or a recording for interactions, to **How it was verified**; if nothing users see changed, write "No visible change" and say what you checked.`);
+                }
+              }
+            }
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
             const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(MARKER));
             const labeled = pr.labels.some(l => l.name === LABEL);

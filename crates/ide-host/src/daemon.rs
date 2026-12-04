@@ -398,6 +398,7 @@ pub async fn serve(
     };
 
     let shutdown = CancellationToken::new();
+    host.automations.start(&host);
     let idle_policy = RemoteIdlePolicy { override_seconds: idle_override() };
     let mut check = tokio::time::interval(Duration::from_secs(idle_policy.override_seconds.unwrap_or(5).min(5)));
     let mut idle = None;
@@ -541,6 +542,7 @@ fn has_live_work(host: &Host) -> bool {
     !host.terminals.list().is_empty()
         || host.processes.has_live_runs()
         || !host.debugger.sessions(None).is_empty()
+        || host.automations.keeps_remote_daemon_alive(host)
         || host
             .projects()
             .iter()

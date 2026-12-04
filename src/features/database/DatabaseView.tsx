@@ -562,7 +562,7 @@ export function DatabaseView() {
       case "schema":
         return n.schema;
       case "folder":
-        return FOLDER_LABELS[n.folder];
+        return t(FOLDER_LABELS[n.folder]);
       case "routine":
         return n.routine.name;
       case "package":
@@ -576,7 +576,7 @@ export function DatabaseView() {
       case "table":
         return n.table.name;
       case "group":
-        return GROUP_LABELS[n.group];
+        return t(GROUP_LABELS[n.group]);
       case "column":
         return n.column.name;
       // Unnamed (SQLite) keys are numbered like IDEA's `key #1` / `foreign-key #1`.

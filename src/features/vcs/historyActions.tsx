@@ -1,4 +1,5 @@
 import { writeClipboardText } from "@/platform/clipboard";
+import { gateByVcsKind } from "./vcsKind";
 import { useBookmarkPopups } from "@/features/search/bookmarks/store";
 import { commitBookmarkPath, parseCommitBookmark } from "./logBookmarks";
 import { canApplyCommits, commitKey, commitRepo } from "./multiRoot";
@@ -688,7 +689,7 @@ export function registerHistoryActions(): () => void {
       title: "Edit Changelist…",
       category: "Git",
       when: VCS,
-      keyWhen: IN_COMMIT,
+      keyWhen: `${IN_COMMIT} && !shelfFocus`,
       run: ({ arg }) => {
         const id = listArg(arg) ?? useChangelists.getState().state.active;
         editChangelist(id);
@@ -799,7 +800,9 @@ export function registerHistoryActions(): () => void {
       title: "Rename Shelved Changes…",
       category: "Git",
       when: VCS,
+      keyWhen: "vcsAvailable && shelfFocus && shelfListSelected",
       hidden: true,
+      keymap: true,
       run: ({ arg }) => {
         const target = shelfTarget(arg);
         if (target && !target.path) void renameShelf(target.entry);
@@ -908,5 +911,5 @@ export function registerHistoryActions(): () => void {
       },
     },
   ];
-  return registerActions(actions);
+  return registerActions(gateByVcsKind(actions));
 }

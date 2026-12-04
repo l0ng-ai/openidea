@@ -78,6 +78,15 @@ describe("askpass title", () => {
   it("keeps the SSH titles for ssh prompts", () => {
     expect(askpassTitle({ kind: "secret", prompt: "dev@host's password: " })).toBe("SSH Password");
     expect(askpassTitle({ kind: "text", prompt: "Enter passphrase for key '/home/u/.ssh/id_ed25519': " })).toBe("SSH");
+    // svn's own prompts share the dialog.
+    const realm = "(<svn://host:3690> Project)";
+    expect(askpassTitle({ kind: "secret", prompt: `Subversion password for 'ann' ${realm}:` })).toBe("Password");
+    expect(askpassTitle({ kind: "text", prompt: `Subversion username ${realm}:` })).toBe("Username");
+    // Linux svn without a keyring asks before storing a password in plain text.
+    const plaintext = `ATTENTION!  Your password for authentication realm:\n\n   <svn://host:3690> Project\n\ncan only be stored to disk unencrypted!\n\nStore the password unencrypted?`;
+    expect(askpassTitle({ kind: "confirm", prompt: plaintext })).toBe("Subversion");
+    const certificate = "Error validating server certificate for 'https://host':\n - Unknown issuer\n\nTrust it?";
+    expect(askpassTitle({ kind: "confirm", prompt: certificate })).toBe("Subversion");
   });
 });
 

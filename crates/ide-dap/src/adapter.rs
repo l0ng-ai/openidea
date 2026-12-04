@@ -51,6 +51,8 @@ pub struct AdapterSpec {
     pub pinned: Option<ProgramPin>,
     /// See [`DebuggerConfig::resolve_lazy_variables`].
     pub resolve_lazy_variables: bool,
+    /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
+    pub shared: bool,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -193,6 +195,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
+        shared: false,
     }
 }
 
@@ -298,7 +301,7 @@ fn managed_dirs(root: &Path) -> Vec<PathBuf> {
 /// The `PATH` an adapter runs with, unless its launch sets one: the search path language servers
 /// get, so what it starts in turn (js-debug's wrapper runs `node`, Delve runs `go build`) is
 /// found like Run finds it, even when the login shell's `PATH` didn't reach the app.
-fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
     let own = env.iter().any(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k == "PATH" });
     (!own).then(|| ide_core::tool_path::search_path_in(cwd))
 }
@@ -585,8 +588,9 @@ async fn prepare_gdb(spec: &AdapterSpec, binary: &Path) -> IdeResult<bool> {
         return Ok(major == 15);
     }
     let mut msg = format!(
-        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor}): \
-         this one has no DAP interpreter (`gdb -i dap`)"
+        "debugging with GDB needs GDB {GDB_MIN_MAJOR} or newer (found {major}.{minor} at {}): \
+         this one has no DAP interpreter (`gdb -i dap`)",
+        binary.display(),
     );
     if let Some(hint) = &spec.install_hint {
         msg.push_str(". ");
@@ -612,11 +616,20 @@ pub fn not_standalone(spec: &AdapterSpec) -> IdeError {
 }
 
 pub fn missing(spec: &AdapterSpec) -> IdeError {
+    let no_prebuilt = ide_core::tool_path::netcoredbg_no_prebuilt(
+        cfg!(all(target_os = "macos", target_arch = "x86_64")),
+        cfg!(all(windows, target_arch = "aarch64")),
+    )
+    .filter(|_| spec.adapter == "netcoredbg");
+    missing_with(spec, no_prebuilt.as_deref().or(spec.install_hint.as_deref()))
+}
+
+fn missing_with(spec: &AdapterSpec, hint: Option<&str>) -> IdeError {
     let mut msg = format!(
         "debug adapter `{}` not found (`{}` is neither installed by OpenIDEA nor on PATH)",
         spec.adapter, spec.command
     );
-    if let Some(hint) = &spec.install_hint {
+    if let Some(hint) = hint {
         msg.push_str(". ");
         msg.push_str(hint);
     }
@@ -734,6 +747,18 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
+            #[cfg(target_os = "macos")]
+            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
+                match crate::lldb_server::connect(&spec, &binary).await {
+                    Ok(Some(io)) => return Ok(io),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        target: "ide_dap::adapter",
+                        "no shared lldb-dap server ({}); starting one for this session",
+                        e.message
+                    ),
+                }
+            }
             let launch_after_configuration =
                 if spec.adapter == "gdb" { prepare_gdb(&spec, &binary).await? } else { false };
             let base_args = substitute_root(&spec.args, &spec.cwd);
@@ -881,7 +906,7 @@ fn is_port_race(err: &IdeError) -> bool {
         || message.contains("exited before accepting connections")
 }
 
-fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
+pub(crate) fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
     stream: R,
     name: String,
     sink: Arc<parking_lot::Mutex<Vec<String>>>,
@@ -1068,6 +1093,26 @@ mod tests {
         assert!(builtin("nope").is_none());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gdb_version_check_probes_the_adapter_command() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("custom gdb");
+        std::fs::write(&binary, "#!/bin/sh\n[ \"$1\" = --version ] && echo 'GNU gdb (GDB) 13.2'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spec = resolve(&builtin("gdb").unwrap(), dir.path().to_path_buf());
+        spec.command = binary.to_str().unwrap().to_owned();
+
+        let Err(error) = ProcessLauncher.launch(spec, None).await else {
+            panic!("GDB 13 was started as a DAP adapter");
+        };
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
+        assert!(error.message.contains("needs GDB 14 or newer (found 13.2 at "), "{}", error.message);
+        assert!(error.message.contains(binary.to_str().unwrap()), "{}", error.message);
+    }
+
     /// Debian/Ubuntu's versioned lldb-dap (and lldb-vscode before LLVM 18): the newest LLVM wins.
     #[cfg(unix)]
     #[test]
@@ -1182,6 +1227,17 @@ mod tests {
         let err = missing(&spec);
         assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
         assert!(err.message.contains("Settings › Languages & Frameworks › Language Servers"));
+    }
+
+    #[test]
+    fn missing_netcoredbg_without_a_build_says_how_to_get_one() {
+        let spec = resolve(&builtin("netcoredbg").unwrap(), std::env::temp_dir());
+        let hint = ide_core::tool_path::netcoredbg_no_prebuilt(true, false).unwrap();
+        let message = missing_with(&spec, Some(&hint)).message;
+        assert!(message.starts_with("debug adapter `netcoredbg` not found"), "{message}");
+        assert!(message.contains("no prebuilt netcoredbg for Intel Macs"), "{message}");
+        assert!(message.contains("on PATH"), "{message}");
+        assert_eq!(ide_core::tool_path::netcoredbg_no_prebuilt(false, false), None);
     }
 
     #[tokio::test]

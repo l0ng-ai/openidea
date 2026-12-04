@@ -105,6 +105,7 @@ fn manager(dir: &Path, agent: Arc<FakeV2Agent>) -> AgentManager {
             store_dir: dir.join("store"),
             worktrees_dir: dir.join("worktrees"),
             models_file: dir.join("models.json"),
+            cli_dir: dir.join("agent-cli"),
             custom_agents_dir: None,
             home_dir: None,
             env_secrets: None,

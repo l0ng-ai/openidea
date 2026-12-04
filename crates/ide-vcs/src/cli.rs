@@ -61,6 +61,12 @@ pub fn set_askpass_env(env: Vec<(String, String)>) {
     *ASKPASS.write().unwrap_or_else(|e| e.into_inner()) = env;
 }
 
+/// The environment [`set_askpass_env`] installed, for other tools that start `ssh`
+/// (`svn+ssh://`).
+pub fn askpass_env() -> Vec<(String, String)> {
+    ASKPASS.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Called once per git child with its id, success flag, and stderr.
 pub type GitCommandObserver = std::sync::Arc<dyn Fn(u64, bool, &str) + Send + Sync>;
 
@@ -212,7 +218,7 @@ pub(crate) fn batch_paths(base_len: usize, paths: &[String], limit: usize) -> Ve
 /// [`run`] with a list of paths appended after `--`, split into as many invocations as
 /// the platform's command-line limit needs (a large rollback would otherwise fail with
 /// `os error 206` on Windows). `args` must already carry `--literal-pathspecs` and
-/// end with `--`; the first error stops the remaining batches.
+/// end with `--`; the output joins every batch's, and the first error stops the rest.
 pub(crate) fn run_paths_env(
     root: &Path,
     args: &[&str],
@@ -228,7 +234,10 @@ pub(crate) fn run_paths_env(
     for batch in batch_paths(base_len, paths, command_line_limit()) {
         let mut full: Vec<&str> = args.to_vec();
         full.extend(batch.iter().map(String::as_str));
-        out = run_env(root, &full, stdin, env)?;
+        let batch = run_env(root, &full, stdin, env)?;
+        out.stdout.extend(batch.stdout);
+        out.stderr.extend(batch.stderr);
+        out.code = batch.code;
     }
     Ok(out)
 }

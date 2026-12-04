@@ -10,6 +10,7 @@ import { ContextMenuHost, iconMarkup } from "@/ui";
 const probe = vi.fn();
 const openFile = vi.fn();
 const openInput = vi.fn();
+const blame = vi.fn();
 const texts: Record<string, string> = { HEAD: "a\n", abc123: "a\n" };
 let working = "a\n";
 let workingEol = "lf";
@@ -22,6 +23,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       ...real.commands,
       fsProbe: (path: string) => probe(path),
       vcsFileAt: (_path: string, rev: string) => Promise.resolve({ status: "ok", data: texts[rev] }),
+      vcsBlame: (...args: unknown[]) => blame(...args),
       fsReadText: () => Promise.resolve({ status: "ok", data: working }),
     },
   };
@@ -58,6 +60,7 @@ import { useVcs } from "../store";
 import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { setContext } from "@/platform/context";
 import { registerCompareActions } from "../compare";
+import { registerVcsActions } from "../actions";
 
 /** Git Log opens a commit's file: both sides are revisions. */
 const input = {
@@ -83,6 +86,37 @@ beforeEach(() => {
 });
 
 describe("Diff toolbar", () => {
+  it("annotates the focused revision with the configured shortcut and toggles it off", async () => {
+    const keymap = useKeymap.getState();
+    const unregister = registerVcsActions();
+    const uninstall = installKeyboardDispatcher(window);
+    const vcsAvailable = useVcs.getState().available;
+    applyKeymapSettings("intellij-macos", { "vcs.annotate": ["F8"] });
+    setContext("vcsAvailable", true);
+    blame.mockReset().mockResolvedValue({ status: "ok", data: [] });
+    texts.abc123 = "b\n";
+    const mounted = render(<DiffEditor input={input} />);
+    try {
+      await waitFor(() => expect(mounted.container.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const [left, right] = mounted.container.querySelectorAll<HTMLElement>(".cm-content");
+      right!.focus();
+      fireEvent.keyDown(right!, { key: "F8", code: "F8" });
+      await waitFor(() => expect(blame).toHaveBeenCalledExactlyOnceWith("/p/a.ts", "b\n", "abc123"));
+      await waitFor(() => expect(right!.closest(".cm-editor")?.querySelector(".cm-vcs-blame")).toBeTruthy());
+      expect(left!.closest(".cm-editor")?.querySelector(".cm-vcs-blame")).toBeNull();
+      fireEvent.keyDown(right!, { key: "F8", code: "F8" });
+      await waitFor(() => expect(right!.closest(".cm-editor")?.querySelector(".cm-vcs-blame")).toBeNull());
+      expect(blame).toHaveBeenCalledTimes(1);
+      expect(openFile).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+      uninstall();
+      unregister();
+      setContext("vcsAvailable", vcsAvailable);
+      useKeymap.setState(keymap);
+    }
+  });
+
   it("opens the displayed revisions in a separate window through the registered action", async () => {
     const run = vi.fn();
     const off = registerAction({ id: "vcs.showDiffInNewWindow", title: "Show Diff in New Window", run });
@@ -548,6 +582,35 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
     expect(screen.queryByRole("button", { name: "Compare Next File" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Compare Previous File" })).toBeNull();
   });
+});
+
+it.each([
+  ["Previous", "/p/a.ts", "last"],
+  ["Next", "/p/c.ts", "first"],
+])("navigates to the %s file from a one-sided deletion", async (direction, path, reveal) => {
+  texts.HEAD = "same\nold\n";
+  texts.abc123 = "same\nnew\n";
+  const items: DiffData[] = ["/p/a.ts", "/p/deleted.ts", "/p/c.ts"].map((path, index) => ({
+    path,
+    left: { type: "rev", rev: "HEAD" },
+    right: index === 1 ? { type: "text", text: "", label: "(deleted)", absent: true } : { type: "rev", rev: "abc123" },
+  }));
+  const { container } = render(<DiffEditor input={diffInput(withChain(items, 1))} />);
+  await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(1));
+
+  const fileButton = screen.getByRole("button", { name: `Compare ${direction} File` });
+  expect(fileButton).toBeEnabled();
+  fireEvent.click(fileButton);
+  await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
+  expect(openInput.mock.calls[0]![0].data).toMatchObject({ path, reveal });
+
+  const differenceButton = screen.getByRole("button", { name: `${direction} Difference` });
+  fireEvent.click(differenceButton);
+  expect(await screen.findByText(`Press again to go to the ${direction.toLowerCase()} file`)).toBeInTheDocument();
+  expect(openInput).toHaveBeenCalledOnce();
+  fireEvent.click(differenceButton);
+  await waitFor(() => expect(openInput).toHaveBeenCalledTimes(2));
+  expect(openInput.mock.calls[1]![0].data).toMatchObject({ path, reveal });
 });
 
 const doc = (s: string) => Text.of(s.split("\n"));

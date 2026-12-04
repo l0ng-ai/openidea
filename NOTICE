@@ -6,6 +6,11 @@ contributors as part of the IntelliJ Platform (https://github.com/JetBrains/inte
 https://github.com/JetBrains/intellij-plugins), licensed under the Apache License 2.0.
 Copyright 2000-2026 JetBrains s.r.o. and contributors.
 
+The Subversion tests (crates/ide-svn/tests/matrix.rs) take the tree-conflict scenarios,
+their names and file contents from IntelliJ's svn4idea TreeConflictData
+(plugins/svn4idea/testSource/org/jetbrains/idea/svn/), Apache License 2.0, Copyright
+2000-2026 JetBrains s.r.o. and contributors.
+
 Some Simplified Chinese UI terms follow the Visual Studio Code Simplified Chinese
 language pack (https://github.com/microsoft/vscode-loc), Copyright (c) Microsoft
 Corporation, licensed under the MIT License.

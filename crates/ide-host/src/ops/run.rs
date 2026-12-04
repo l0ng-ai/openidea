@@ -93,14 +93,17 @@ fn detected_and_saved(
         .linked_projects
         .as_ref()
         .map(|_| ide_build::gradle::load_linked(root, &settings.languages.java.gradle));
-    let mut detected = ide_run::detect_with_profiles(root, &excluded_poms, settings.cmake.profiles.as_deref());
+    let (mut saved, mut suppressed) = (saved.to_vec(), suppressed.to_vec());
+    ide_run::upgrade_cmake_profile_ids(root, &settings.cmake, &mut saved, &mut suppressed);
+    let mut detected = ide_run::detect_with_cmake(root, &excluded_poms, &settings.cmake, &settings.toolchains);
+    ide_run::refresh_saved_cmake_profiles(&mut saved, &detected);
     detected.extend(ide_run::detect_builds(root, &linked_build_dirs(root, settings, gradle.as_deref(), &detected)));
     let mut all: Vec<RunConfig> = detected
         .into_iter()
         .filter(|d| !suppressed.contains(&d.id) && !saved.iter().any(|u| u.id == d.id))
         .filter(|d| linked_config(root, gradle.as_deref(), &excluded_poms, d))
         .collect();
-    all.extend(saved.iter().cloned());
+    all.extend(saved);
     for config in all.iter_mut().filter(|c| !matches!(c.kind.as_str(), "gradle" | "maven")) {
         ide_sdk::apply::apply_to_run_configs(std::slice::from_mut(config), root, settings);
     }
@@ -323,13 +326,15 @@ pub async fn run_start(
     let on_output: Emit<OutputChunk> = Arc::new(move |chunk| {
         let _ = on_output.send(chunk);
     });
-    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let operation = config.extras.params.get("plugin.operation").cloned();
+    let plugin_debug =
+        config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
+    let user_owner = if operation.is_none() { crate::plugins::plugin_run_config_owner(&config)? } else { None };
+    let user_config_snap = user_owner.as_ref().map(|_| config.clone());
     let mut config = config;
-    let agent = match host.project(window) {
-        Ok(project) => host.mcp_agent_runs.launch(&project.root, window, &mut config),
-        Err(_) => None,
-    };
+    let project = host.project(window)?;
+    let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
     let on_output = match &agent {
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
@@ -350,8 +355,12 @@ pub async fn run_start(
     if let Some(id) = request {
         host.end_request(id);
     }
-    if let (Ok(info), Some(operation), Some(plugins)) = (&result, operation, host.plugin_host()) {
-        plugins.run_operation_started(window, &operation, info.id);
+    if let (Ok(info), Some(plugins)) = (&result, host.plugin_host()) {
+        if let Some(operation) = operation {
+            plugins.run_operation_started(window, &operation, info.id);
+        } else if let (Some(owner), Some(snap)) = (&user_owner, &user_config_snap) {
+            plugins.user_run_started(window, owner, snap, info.id, plugin_debug);
+        }
     }
     result
 }
@@ -372,28 +381,24 @@ async fn start_inner(
     if config.extras.target.is_none() {
         config.extras.target = ide_sdk::apply::run_target(&config, &project.settings.effective()).map(str::to_owned);
     }
-    if config.detected
-        && config.id.starts_with(ide_run::EXTERNAL_PREFIX)
-        && let Some(plugins) = host.plugin_host()
-    {
-        let provider = plugins.run_detection();
-        let binary =
-            provider.launch(&config).map_err(|e| IdeError::new(ide_core::error::ErrorKind::PermissionDenied, e))?;
-        config.command = if config.extras.target.as_ref().is_some_and(|t| !t.is_empty()) {
-            provider
-                .detect(&project.root)
-                .into_iter()
-                .find(|c| c.id == config.id)
-                .ok_or_else(|| IdeError::not_found("plugin configuration no longer available"))?
-                .command
-        } else {
-            binary.to_string_lossy().into_owned()
-        };
-        config.detected = false;
-    }
     let mut sink = project.sink.clone();
+    let mut direct_stop = None;
+    let mut plugin_authorized = false;
     if let Some(plugins) = host.plugin_host() {
-        sink = plugins.run_operation_sink(window, &mut config, sink)?;
+        let (next_sink, matched_op, op_stop) = plugins.run_operation_sink(window, &project.root, &mut config, sink)?;
+        sink = next_sink;
+        if matched_op {
+            plugin_authorized = true;
+            direct_stop = op_stop;
+        }
+    }
+    if !plugin_authorized && let Some(owner) = crate::plugins::plugin_run_config_owner(&config)? {
+        let plugins = host.plugin_host().ok_or_else(|| {
+            IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "plugin host is not available")
+        })?;
+        direct_stop = plugins.authorize_run_config(&project.root, &owner, &mut config)?;
+        sink = plugins.user_run_exit_sink(window, &owner, &config, sink);
+        plugin_authorized = true;
     }
     if let Some(agent) = agent {
         sink = agent.wrap_sink(sink);
@@ -441,6 +446,8 @@ async fn start_inner(
                     plots: None,
                     capture_junit_reports: false,
                     conda_prefix: None,
+                    direct_stop: None,
+                    plugin_authorized: true,
                 },
                 sink,
                 Box::new(move |c| on_output(c)),
@@ -472,6 +479,8 @@ async fn start_inner(
                 plots: None,
                 capture_junit_reports: false,
                 conda_prefix: None,
+                direct_stop: None,
+                plugin_authorized,
             };
             project.require_trust()?;
             return host.processes.start(
@@ -505,7 +514,7 @@ async fn start_inner(
             fallback.as_deref(),
             &settings,
         );
-    } else {
+    } else if !plugin_authorized {
         ide_sdk::apply::resolve_run_command(&mut config, root, &settings);
     }
     if config.kind == "go" {
@@ -518,6 +527,10 @@ async fn start_inner(
         ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
+    // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
+    // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
+    // path is honoured. The rewritten command starts below like any other.
+    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
@@ -548,23 +561,30 @@ async fn start_inner(
         .await
         .map_err(|e| IdeError::internal(e.to_string()))??;
     }
+    if matches!(config.kind.as_str(), "xcode" | "xcode-test" | ide_run::xcode_clean::KIND) {
+        super::xcode_bsp::stop_index_build(&project.root).await;
+    }
     let xcode_container = matches!(config.kind.as_str(), "xcode" | "xcode-test")
         .then(|| xcode_container(&config).map(|c| run_dir.join(c)))
         .flatten();
     if config.kind == "xcode" {
-        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        let dir = run_dir.clone();
+        let say = on_output.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode::prepare(&dir, &cache, &mut config)?;
+                // Reading build settings can take a minute on a large workspace: say what's going on.
+                ide_run::xcode::prepare(&dir, &mut config, &|text| {
+                    say(OutputChunk::System { text: format!("{text}\n") })
+                })?;
                 Ok(config)
             })
             .await?;
     }
     if config.kind == ide_run::xcode_clean::KIND {
-        let (dir, cache) = (run_dir.clone(), project.cache_dir.clone());
+        let dir = run_dir.clone();
         config = host
             .blocking(move || {
-                ide_run::xcode_clean::prepare(&dir, &cache, &mut config)?;
+                ide_run::xcode_clean::prepare(&dir, &mut config)?;
                 Ok(config)
             })
             .await?;
@@ -609,6 +629,8 @@ async fn start_inner(
         plots: if is_python { super::plots::prepare(host, &project).await } else { None },
         capture_junit_reports: config.is_test && config.extras.test_runner.as_deref() == Some("jvm"),
         conda_prefix,
+        direct_stop,
+        plugin_authorized,
     };
     project.require_trust()?;
     if config.kind == "go" && matches!(config.args.first().map(String::as_str), Some("mod" | "work")) {
@@ -623,6 +645,8 @@ async fn start_inner(
     }
     let on_output = match xcode_container {
         Some(container) => {
+            let on_output =
+                if config.kind == "xcode" { split_build_log(&project, &config, on_output) } else { on_output };
             let (output, problems) = xcodebuild_problems(&project, &config.id, &run_dir, container, on_output, sink);
             sink = problems;
             output
@@ -641,6 +665,53 @@ fn xcode_container(config: &RunConfig) -> Option<String> {
 }
 
 const XCODEBUILD_SOURCE: &str = "xcodebuild";
+
+/// Sends an Xcode run's build output to a log file instead of the console, which keeps the app's
+/// own output ([`ide_run::xcode::RunOutputSplit`]). Each run of the configuration replaces the
+/// file. It is in the temporary folder: the console links a path only without spaces, and the
+/// project's cache is under `Application Support`. Problems still sees all of the output: this
+/// wraps the console, after [`xcodebuild_problems`] has read it.
+fn split_build_log(
+    project: &crate::project::Project,
+    config: &RunConfig,
+    on_output: Emit<OutputChunk>,
+) -> Emit<OutputChunk> {
+    use std::io::Write;
+    let name: String =
+        config.id.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+    let project_key = project.cache_dir.file_name().unwrap_or_default();
+    let path = std::env::temp_dir().join("openidea-xcode-build").join(project_key).join(format!("{name}.log"));
+    let file = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+        .and_then(|()| std::fs::File::create(&path))
+        .map(std::io::BufWriter::new);
+    let file = match file {
+        Ok(file) => Some(file),
+        Err(e) => {
+            on_output(OutputChunk::System { text: format!("Cannot write the build log {}: {e}\n", path.display()) });
+            None
+        }
+    };
+    let wait = config.extras.params.get(ide_run::xcode::WAIT_FOR_DEBUGGER_PARAM).is_some_and(|v| !v.trim().is_empty());
+    let split = ide_run::xcode::RunOutputSplit::new(&path, wait);
+    let state = parking_lot::Mutex::new((split, file));
+    Arc::new(move |chunk: OutputChunk| {
+        let mut guard = state.lock();
+        let (split, file) = &mut *guard;
+        let out = split.feed(chunk);
+        if let Some(f) = file.as_mut()
+            && !out.log.is_empty()
+        {
+            let _ = f.write_all(out.log.as_bytes());
+            if !split.building() {
+                let _ = f.flush();
+            }
+        }
+        drop(guard);
+        for chunk in out.console {
+            on_output(chunk);
+        }
+    })
+}
 
 /// Sends the compiler messages in an Xcode configuration's `xcodebuild` output to Problems as they
 /// arrive, after clearing the ones its previous run reported. Messages without a location (linker
@@ -863,6 +934,7 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
 
 pub mod commands;
 pub(crate) mod container;
+mod java_file;
 pub use commands::*;
 
 #[cfg(test)]
@@ -918,6 +990,60 @@ mod ownership_tests {
         container_python_path(&mut none, &["/elsewhere".into()], root);
         assert!(none.is_empty());
     }
+    #[test]
+    fn saved_cmake_configs_follow_the_active_profile_and_keep_launch_customizations() {
+        use ide_core::settings::CMakeProfile;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("CMakeLists.txt"), "project(app)").unwrap();
+        let profile = |name: &str| {
+            let reply = root.join(name).join(".cmake/api/v1/reply");
+            std::fs::create_dir_all(&reply).unwrap();
+            std::fs::write(
+                reply.join("index-1.json"),
+                r#"{"objects":[{"kind":"codemodel","version":{"major":2},"jsonFile":"model.json"}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("model.json"),
+                r#"{"configurations":[{"name":"","targets":[{"jsonFile":"app.json"}]}]}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                reply.join("app.json"),
+                r#"{"name":"app","type":"EXECUTABLE","artifacts":[{"path":"app"}]}"#,
+            )
+            .unwrap();
+            CMakeProfile { name: name.into(), build_dir: name.into(), ..Default::default() }
+        };
+        let mut settings = ide_core::settings::Settings::default();
+        settings.cmake.profiles = Some(vec![profile("first"), profile("second")]);
+        let mut saved = detected_and_saved(root, &settings, &[], &[]);
+        let app = saved.iter_mut().find(|c| c.id == "cmake:profile:target:app").unwrap();
+        app.name = "Custom app".into();
+        app.args.push("--custom".into());
+        app.env.insert("APP_MODE".into(), "custom".into());
+        app.extras.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: "run".into(),
+            target: "user:prepare".into(),
+            ..Default::default()
+        });
+        let tasks = app.extras.before_launch.clone();
+
+        settings.cmake.active_profile = "second".into();
+        let configs = detected_and_saved(root, &settings, &saved, &[]);
+        let find = |id: &str| configs.iter().find(|c| c.id == id).unwrap();
+        let app = find("cmake:profile:target:app");
+        assert_eq!(Path::new(&app.command), root.join("second/app"));
+        assert_eq!(app.name, "Custom app");
+        assert_eq!(app.args, ["--custom"]);
+        assert_eq!(app.env["APP_MODE"], "custom");
+        assert_eq!(app.extras.before_launch, tasks);
+        assert_eq!(find("cmake:profile:target:app:build").args[1], "second");
+        assert_eq!(find("cmake:profile:configure").extras.params["buildDir"], "second");
+    }
+
     #[test]
     fn unlinked_builds_do_not_reappear_as_detected_application_configs() {
         let temp = tempfile::tempdir().unwrap();
@@ -1120,6 +1246,39 @@ pub async fn run_container_path(
     .await
 }
 
+/// Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+/// folders the container mounts.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerXdebug {
+    /// A free port on this machine.
+    pub port: u16,
+    /// `(folder in the container, folder here)`, the project's first.
+    pub mounts: Vec<(String, ide_core::IpcPath)>,
+}
+
+/// What debugging PHP in a container of the Docker or Compose run target `target` needs before
+/// the run starts: the debugger listens first, then Xdebug connects to it.
+#[command(trust = trusted)]
+pub async fn run_container_xdebug(host: &Host, window: &str, target: String) -> IdeResult<ContainerXdebug> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let run_target = ide_remote::service::run_target(&settings, &target)?;
+    if !matches!(run_target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
+        return Err(IdeError::invalid(format!("Run target '{}' is not a container", run_target.name)));
+    }
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        let mounts = container::mounts(&data_dir, &root, &run_target)?;
+        Ok(ContainerXdebug {
+            port: container::free_port()?,
+            mounts: mounts.into_iter().map(|(here, there)| (there, here.into())).collect(),
+        })
+    })
+    .await
+}
+
 /// `config` for a container or WSL distribution: without what settings derived from this
 /// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
 /// would replace the values there, and with the project's source roots on `PYTHONPATH`.
@@ -1170,6 +1329,7 @@ ide_command::domain!(
     run_close_stdin,
     run_configs,
     run_container_path,
+    run_container_xdebug,
     run_list,
     run_resize,
     run_save_configs,

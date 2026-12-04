@@ -764,22 +764,122 @@ async fn a_console_schema_is_switched_with_its_statement_and_only_when_needed() 
     );
 }
 
+fn status() -> String {
+    json!({ "success": true, "data": { "rowtype": [{ "name": "status", "type": "text" }],
+        "rowset": [["Statement executed successfully."]], "queryResultFormat": "json", "statementTypeId": 0x5000 } })
+    .to_string()
+}
+
+const REFUSED: &str = r#"{"success":false,"code":"002043","message":"SQL compilation error:\nObject does not exist, or operation cannot be performed."}"#;
+
+#[test]
+fn a_use_statement_says_whether_it_moves_the_session() {
+    assert_eq!(use_kind("use role auditor"), Some(Use::Role));
+    assert_eq!(use_kind("-- admin\n/* now */ USE /* the */ ROLE \"Auditor\""), Some(Use::Role));
+    assert_eq!(use_kind("Use Secondary Roles ALL"), Some(Use::Role));
+    assert_eq!(use_kind("use warehouse wh"), Some(Use::Warehouse));
+    assert_eq!(use_kind("use database d"), Some(Use::Place));
+    assert_eq!(use_kind("use schema d.s"), Some(Use::Place));
+    assert_eq!(use_kind("use d.s"), Some(Use::Place));
+    // A database called ROLE.
+    assert_eq!(use_kind("use \"ROLE\""), Some(Use::Place));
+    assert_eq!(use_kind("use"), Some(Use::Place));
+    assert_eq!(use_kind("select 'use role x'"), None);
+    assert_eq!(use_kind("user_defined()"), None);
+}
+
 #[tokio::test]
-async fn a_role_that_may_not_use_the_schema_runs_nothing_elsewhere() {
-    let status = || {
-        json!({ "success": true, "data": { "rowtype": [{ "name": "status", "type": "text" }],
-            "rowset": [["Statement executed successfully."]], "queryResultFormat": "json", "statementTypeId": 0x5000 } })
-        .to_string()
-    };
-    let refused = r#"{"success":false,"code":"002043","message":"SQL compilation error:\nObject does not exist, or operation cannot be performed."}"#;
+async fn a_role_switch_keeps_the_session_where_it_is() {
     let (listener, port) = bind().await;
-    // use role | the schema is refused, the statement is not sent | asked again, refused again |
-    // use role back, the schema is entered, the statement runs
+    // The schema is not asked for again after a role or a warehouse: the new role may not use it,
+    // and statements that name what they read in full still run.
+    let replies =
+        vec![ok(LOGIN_OK), ok(status()), ok(one()), ok(status()), ok(one()), ok(status()), ok(one()), ok(CLOSED_OK)];
+    let server = serve(listener, replies);
+    let pool = Pool::connect(&source(port), None, None).await.unwrap();
+    let cancel = CancellationToken::new();
+    let statements =
+        ["use role auditor", "select 1", "USE WAREHOUSE \"Big\"", "select 2", "use secondary roles all", "select 3"];
+    for sql in statements {
+        pool.execute(sql, 1, &cancel).await.unwrap();
+    }
+    pool.close().await;
+    let sent: Vec<String> =
+        server.await.unwrap()[1..7].iter().map(|r| r.json()["sqlText"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent, statements);
+}
+
+#[tokio::test]
+async fn a_role_switch_first_enters_the_consoles_schema() {
+    let (listener, port) = bind().await;
+    // select 1 in PUBLIC | the console's schema, while the role being left may use it, use role |
+    // select 2 without asking for the schema again
+    let replies = vec![ok(LOGIN_OK), ok(one()), ok(status()), ok(status()), ok(one()), ok(CLOSED_OK)];
+    let server = serve(listener, replies);
+    let pool = Pool::connect(&source(port), None, None).await.unwrap();
+    let cancel = CancellationToken::new();
+    pool.execute("select 1", 1, &cancel).await.unwrap();
+    let mut console = crate::conn::Held::acquire(&pool).await.unwrap();
+    console.apply_context(Some("SALES")).await.unwrap();
+    console.execute(&pool, "use role auditor", 0, &cancel).await.unwrap();
+    console.execute(&pool, "select 2", 1, &cancel).await.unwrap();
+    pool.close().await;
+    let sent: Vec<String> =
+        server.await.unwrap()[1..5].iter().map(|r| r.json()["sqlText"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent, ["select 1", "USE SCHEMA \"ANALYTICS\".\"SALES\"", "use role auditor", "select 2"]);
+}
+
+#[tokio::test]
+async fn reading_the_role_and_warehouse_leaves_the_session_where_it_is() {
+    let (listener, port) = bind().await;
+    let current = json!({ "success": true, "data": { "rowtype": [{ "name": "W", "type": "text" },
+        { "name": "R", "type": "text" }, { "name": "A", "type": "text" }],
+        "rowset": [["WH", "AUDITOR", "[\"AUDITOR\",\"ANALYST\"]"]], "queryResultFormat": "json" } })
+    .to_string();
+    let warehouses = json!({ "success": true, "data": { "rowtype": [{ "name": "name", "type": "text" }],
+        "rowset": [["AUDIT_WH"]], "queryResultFormat": "json" } })
+    .to_string();
+    // Both pickers read the console session, where the new role is active.
+    let replies = vec![ok(LOGIN_OK), ok(status()), ok(status()), ok(current), ok(warehouses), ok(one()), ok(CLOSED_OK)];
+    let server = serve(listener, replies);
+    let pool = Pool::connect(&source(port), None, None).await.unwrap();
+    let Pool::Snowflake(snowflake) = &pool else { unreachable!() };
+    let cancel = CancellationToken::new();
+    let mut console = crate::conn::Held::acquire(&pool).await.unwrap();
+    console.apply_context(Some("SALES")).await.unwrap();
+    console.execute(&pool, "use role auditor", 0, &cancel).await.unwrap();
+    let session = meta::session(snowflake).await.unwrap();
+    assert_eq!((session.role.as_str(), session.roles.len()), ("AUDITOR", 2));
+    assert_eq!(session.warehouses, ["AUDIT_WH"]);
+    console.execute(&pool, "select 1", 1, &cancel).await.unwrap();
+    pool.close().await;
+    let seen = server.await.unwrap();
+    let sent: Vec<String> = seen.iter().filter_map(|r| r.json()["sqlText"].as_str().map(str::to_owned)).collect();
+    assert_eq!(
+        sent,
+        [
+            "USE SCHEMA \"ANALYTICS\".\"SALES\"",
+            "use role auditor",
+            "SELECT CURRENT_WAREHOUSE(), CURRENT_ROLE(), CURRENT_AVAILABLE_ROLES()",
+            "SHOW WAREHOUSES",
+            "select 1"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_schema_the_role_may_not_use_runs_nothing_elsewhere() {
+    let (listener, port) = bind().await;
+    // use role in PUBLIC | the console's schema is refused, its statement is not sent | select 2
+    // in PUBLIC, where the session still is | refused again | refused before use role, which is
+    // sent all the same | the schema is entered, select 4
     let replies = vec![
         ok(LOGIN_OK),
         ok(status()),
-        ok(refused),
-        ok(refused),
+        ok(REFUSED),
+        ok(one()),
+        ok(REFUSED),
+        ok(REFUSED),
         ok(status()),
         ok(status()),
         ok(one()),
@@ -788,8 +888,10 @@ async fn a_role_that_may_not_use_the_schema_runs_nothing_elsewhere() {
     let server = serve(listener, replies);
     let pool = Pool::connect(&source(port), None, None).await.unwrap();
     let cancel = CancellationToken::new();
+    let mut console = crate::conn::Held::acquire(&pool).await.unwrap();
+    console.apply_context(Some("SALES")).await.unwrap();
     pool.execute("use role auditor", 0, &cancel).await.unwrap();
-    let error = pool.execute("delete from t", 1, &cancel).await.unwrap_err();
+    let error = console.execute(&pool, "delete from t", 1, &cancel).await.unwrap_err();
     assert!(
         error.message.contains("USE SCHEMA")
             && error.message.contains("was not run")
@@ -797,14 +899,46 @@ async fn a_role_that_may_not_use_the_schema_runs_nothing_elsewhere() {
         "{}",
         error.message
     );
-    assert!(pool.execute("select 2", 1, &cancel).await.is_err());
-    pool.execute("use role analyst", 0, &cancel).await.unwrap();
-    pool.execute("select 3", 1, &cancel).await.unwrap();
+    pool.execute("select 2", 1, &cancel).await.unwrap();
+    assert!(console.execute(&pool, "select 3", 1, &cancel).await.is_err());
+    console.execute(&pool, "use role analyst", 0, &cancel).await.unwrap();
+    console.execute(&pool, "select 4", 1, &cancel).await.unwrap();
     pool.close().await;
     let sent: Vec<String> =
-        server.await.unwrap()[1..7].iter().map(|r| r.json()["sqlText"].as_str().unwrap().to_owned()).collect();
-    let schema = "USE SCHEMA \"ANALYTICS\".\"PUBLIC\"";
-    assert_eq!(sent, ["use role auditor", schema, schema, "use role analyst", schema, "select 3"]);
+        server.await.unwrap()[1..9].iter().map(|r| r.json()["sqlText"].as_str().unwrap().to_owned()).collect();
+    let sales = "USE SCHEMA \"ANALYTICS\".\"SALES\"";
+    assert_eq!(sent, ["use role auditor", sales, "select 2", sales, sales, "use role analyst", sales, "select 4"]);
+}
+
+#[tokio::test]
+async fn a_schema_refusal_after_login_does_not_restore_the_old_context() {
+    let (listener, port) = bind().await;
+    let gone = r#"{"success":false,"code":"390114","message":"Session closed."}"#;
+    let server = serve(
+        listener,
+        vec![
+            ok(LOGIN_OK),
+            ok(status()),
+            ok(status()),
+            ok(gone),
+            ok(LOGIN_OK),
+            ok(REFUSED),
+            ok(status()),
+            ok(one()),
+            ok(CLOSED_OK),
+        ],
+    );
+    let pool = Pool::connect(&source(port), None, None).await.unwrap();
+    let cancel = CancellationToken::new();
+    let mut sales = crate::conn::Held::acquire(&pool).await.unwrap();
+    sales.apply_context(Some("SALES")).await.unwrap();
+    sales.execute(&pool, "use role auditor", 0, &cancel).await.unwrap();
+    assert!(pool.execute("select 1", 1, &cancel).await.is_err());
+    sales.execute(&pool, "select 2", 1, &cancel).await.unwrap();
+    pool.close().await;
+    let seen = server.await.unwrap();
+    assert_eq!(seen[6].json()["sqlText"], "USE SCHEMA \"ANALYTICS\".\"SALES\"");
+    assert_eq!(seen[7].json()["sqlText"], "select 2");
 }
 
 #[tokio::test]

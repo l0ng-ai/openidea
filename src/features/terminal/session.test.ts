@@ -37,7 +37,13 @@ const workbench = vi.hoisted(() => ({
   notify: vi.fn(),
 }));
 
+const clipboard = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
+
 vi.mock("@/platform/ipc", () => ({ call: ipc.call, commands: ipc.commands, isTauri: () => true }));
+vi.mock("@/platform/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  writeClipboardText: clipboard.writeClipboardText,
+}));
 vi.mock("@/workbench/contributions", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorService: () => ({ openFile: workbench.openFile }),
@@ -768,6 +774,25 @@ describe("terminal tab spinner state (#3831)", () => {
       await feed(session, "\x1b]133;D;0\x07");
       expect(session.state).toMatchObject({ commandRunning: false, progress: null });
     } finally {
+      session.dispose();
+    }
+  });
+
+  it("puts OSC 52 clipboard writes on the clipboard unless turned off, and never answers a read", async () => {
+    const session = new TerminalSession({ key: "s-osc52", cwd: "/repo", onChange() {}, onFocus() {} });
+    const b64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+    try {
+      clipboard.writeClipboardText.mockClear();
+      await feed(session, `\x1b]52;c;${b64("复制 me")}\x07`);
+      expect(clipboard.writeClipboardText).toHaveBeenCalledExactlyOnceWith("复制 me");
+      await feed(session, "\x1b]52;c;?\x07");
+      expect(clipboard.writeClipboardText).toHaveBeenCalledTimes(1);
+      expect(ipc.commands.termWrite).not.toHaveBeenCalled();
+      useProject.setState({ settings: { terminal: { osc52Clipboard: false } } } as never);
+      await feed(session, `\x1b]52;c;${b64("off")}\x07`);
+      expect(clipboard.writeClipboardText).toHaveBeenCalledTimes(1);
+    } finally {
+      useProject.setState({ settings: null });
       session.dispose();
     }
   });

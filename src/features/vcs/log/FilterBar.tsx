@@ -25,11 +25,11 @@ import {
   updateLogOptions,
   useGitLog,
 } from "../logStore";
-import { relTo } from "../model";
+import { authorLabel, relTo } from "../model";
 import { branchesByRepo } from "../multiRoot";
 import { LogPathsEditor, chooseLogPaths } from "../PathFilterDialog";
 import { openExternalLog } from "../RevisionBrowser";
-import { currentRepo, repoName, useVcs } from "../store";
+import { currentRepo, repoName, useVcs, useVcsKind } from "../store";
 import { useDropdownMenu, useLogRepositories, useReadOnlyLog } from "./logHooks";
 import { fetchLogUsers, knownLogUsers } from "./logUsers";
 import { toggle } from "./shared";
@@ -108,6 +108,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
   const [branches, setBranches] = useState(selectedBranches);
   const version = useVcs((s) => s.version);
   const root = useVcs((s) => s.root);
+  // A Subversion log is searched by message or revision number (`123`, `r123`).
+  const svn = useVcsKind() === "subversion";
   const repositories = useLogRepositories();
   const readOnly = useReadOnlyLog();
   useGitLog((s) => s.selection);
@@ -208,25 +210,18 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
     // (loaded commits and earlier lists) and let only Select… wait for the full list.
     const fetching = Promise.all(roots.map((repo) => fetchLogUsers(repo)));
     const authorsOf = (users: readonly (readonly string[])[]) =>
-      [...new Set(users.flat().concat(commits.map((c) => `${c.author} <${c.email}>`)))].sort((a, b) =>
+      [...new Set(users.flat().concat(commits.map((c) => authorLabel(c.author, c.email))))].sort((a, b) =>
         a.localeCompare(b),
       );
     const authors = authorsOf(roots.map((repo) => knownLogUsers(repo)));
+    const recent: MenuItem[] = recentFilterValues("authors").map((authors) => ({
+      verbatim: true,
+      label: authors.join(", "),
+      run: () => setLogFilters({ authors }),
+    }));
+    // IDEA's order: Select… and me first, so both stay in view however many authors follow,
+    // then the recent filters (several users apply in one click).
     menuBelow(anchor, [
-      ...recentFilterValues("authors").map((authors) => ({
-        verbatim: true,
-        label: authors.join(", "),
-        run: () => setLogFilters({ authors }),
-      })),
-      { label: ME, checked: filters.authors.includes(ME), run: () => setLogFilters({ authors: [ME] }) },
-      ...(authors.length ? [{ kind: "separator" as const }] : []),
-      ...authors.slice(0, 30).map((a) => ({
-        verbatim: true,
-        label: a,
-        checked: filters.authors.includes(a),
-        run: () => setLogFilters({ authors: [a] }),
-      })),
-      { kind: "separator" },
       {
         label: "Select…",
         run: async () => {
@@ -239,6 +234,16 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           if (r) setLogFilters({ authors: r });
         },
       },
+      // A click sets the filter to that user alone, as IDEA does (several users go through Select…), so the
+      // rows carry no check marks that would read as a multi-select.
+      { label: ME, run: () => setLogFilters({ authors: [ME] }) },
+      ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent] : []),
+      ...(authors.length ? [{ kind: "separator" as const }] : []),
+      ...authors.slice(0, 30).map((a) => ({
+        verbatim: true,
+        label: a,
+        run: () => setLogFilters({ authors: [a] }),
+      })),
     ]);
   };
 
@@ -388,7 +393,7 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
           className={styles.textFilter}
           value={text}
           onChange={setText}
-          placeholder="Text or hash"
+          placeholder={svn ? "Text or revision" : "Text or hash"}
           aria-label="Filter by message"
           toggles={[
             {

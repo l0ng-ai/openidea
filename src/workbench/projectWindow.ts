@@ -50,7 +50,8 @@ export async function chooseProjectWindow(
   if (mode !== "ask") return mode;
   const r = await ask({
     title: t("app.window.askTitle"),
-    width: canAttach ? 640 : undefined,
+    // Leave room for all four (or five) actions, including New Tab for remote projects.
+    width: canTab ? 640 : undefined,
     body: canAttach
       ? tx`Projects can be opened in a new window, replace the current project, be attached to the already opened projects, or open as a new tab of this window.\nHow would you like to open "${name}"?`
       : canTab
@@ -90,13 +91,11 @@ export async function openRemoteProject(
   here: () => Promise<unknown> = () => connectRemote(target, path),
   override?: ProjectWindowOverride | null,
 ): Promise<boolean> {
-  if ((await call(commands.windowOpenRemote(target, path, false))).kind === "focused") return true;
+  if ((await call(commands.windowOpenRemote(target, path, false, false))).kind === "focused") return true;
   const mode = override ?? (await chooseProjectWindow(path.replace(/\/+$/, "").split("/").pop() || path, false));
   if (!mode) return false;
   if (mode === "new" || mode === "tab") {
-    const outcome = await call(commands.windowOpenRemote(target, path, true));
-    // As a local project tab: the window holding the project, new or focused, joins this one's group.
-    if (mode === "tab" && outcome.kind !== "current") await call(commands.windowGroupJoin(outcome.label));
+    await call(commands.windowOpenRemote(target, path, true, mode === "tab"));
     return true;
   }
   // The remote host's project doesn't take this window's untitled buffers.

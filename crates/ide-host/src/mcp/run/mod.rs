@@ -1,7 +1,7 @@
 //! Run configurations, builds and agent commands; every start asks the user first.
 
 pub(crate) mod agent;
-mod agent_tools;
+pub(crate) mod agent_tools;
 mod build;
 pub(crate) mod configs;
 mod output;

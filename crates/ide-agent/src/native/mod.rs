@@ -4,7 +4,9 @@
 //!
 //! A shim speaks ACP v1 as the agent side, plus:
 //! - `agentCapabilities.sessionCapabilities.fork` and `session/fork`
-//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy);
+//!   (`{ sessionId, cwd, mcpServers }` → a `session/new` result for the copy). With
+//!   `_meta.openidea.forkTurns`, the copy keeps only the source's first that many turns;
+//!   the result repeats it in its `_meta.openidea.forkTurns` when the shim cut the copy;
 //! - `agentCapabilities._meta.openidea.rollback` and `_openidea/rollback`
 //!   (`{ sessionId, turns }`: drops the last `turns` user turns from the session);
 //! - `agentCapabilities._meta.openidea.steer` and `_openidea/steer`
@@ -25,11 +27,7 @@ use std::sync::Arc;
 /// A path, or a name not found on `PATH`, is used as it is; a single match returns its
 /// resolved path so Windows `PATHEXT` shims (`claude.cmd`, `codex.cmd`) start.
 pub(crate) fn newest_install(command: &str) -> String {
-    let path = ide_core::process::host_var_os("PATH")
-        .or_else(|| ide_core::process::shell_env().find(|(k, _)| *k == "PATH").map(|(_, v)| v.to_owned()))
-        .unwrap_or_default();
-    // Windows: read afresh, so a tool the user installed since the IDE started is found too.
-    newest_install_in(command, &ide_core::process::with_user_path(&path))
+    newest_install_in(command, &ide_core::tool_path::search_path())
 }
 
 fn newest_install_in(command: &str, search: &std::ffi::OsStr) -> String {

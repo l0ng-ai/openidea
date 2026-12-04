@@ -18,6 +18,24 @@ IDE 不安装 Swift 相关工具。安装一个工具链即可，其中包含 `s
 
 找不到 `sourcekit-lsp` 时，打开 Swift 文件会显示安装提示，没有 **安装** 按钮。在 macOS 上，`/usr/bin/sourcekit-lsp` 运行的是 `xcode-select`（或 `DEVELOPER_DIR`，见[多个 Xcode 版本](#多个-xcode-版本)）所选 Xcode 中的副本。如需使用其他可执行文件，在 **设置 › 语言和框架 › 语言服务器** 中为 sourcekit-lsp 设置 **可执行文件**。
 
+## 新建项目
+
+**文件 › 新建项目** 可以用两种方式创建 Swift 项目：
+
+- **Swift** 运行 `swift package init`，创建 SwiftPM 包：可执行程序、库或命令行工具。
+- **Xcode 项目** 直接写出 Xcode 项目，不需要任何生成工具（不用 XcodeGen 或 Tuist）。用法与 Xcode 的模板选择器相同：先选平台标签（**多平台**、**iOS** 或 **macOS**），再从 **应用程序** 或 **框架与库** 分区中选一个模板（**过滤** 可以缩小范围；双击模板，或选中后点击 **继续**）。下一页填写项目选项：
+
+  | 选项                  | 作用                                                                                           |
+  | --------------------- | ---------------------------------------------------------------------------------------------- |
+  | **产品名称**          | 项目、目标和 scheme 的名称。可用字母、数字、空格、连字符和下划线。                             |
+  | **团队**              | `DEVELOPMENT_TEAM`，10 个字符的团队 ID。留空则签名为仅在本机运行，模拟器和 Mac 上运行已足够。  |
+  | **组织标识符**        | Bundle Identifier 的前缀，例如 `com.example`。IDE 会填入上次使用的值。                         |
+  | **Bundle Identifier** | 只读：组织标识符加产品名称，产品名称中 Bundle Identifier 不允许的字符替换为 `-`。              |
+  | **界面**、**语言**    | SwiftUI 和 Swift。                                                                             |
+  | **测试系统**          | 单元测试目标用 **Swift Testing** 或 **XCTest**（应用另有一个 XCTest UI 测试目标），或 **无**。 |
+
+  模板有 **应用**（SwiftUI 应用：`<名称>App.swift`、`ContentView.swift`，以及含 AppIcon 和 AccentColor 的 `Assets.xcassets`；多平台应用是同时面向 iOS 和 macOS 的一个目标）和 **框架**（Swift 框架）。项目需要 Xcode 16 或更高版本：其中的文件夹都是同步文件夹，之后在 IDE 中添加的文件会自动属于对应目标，无需编辑 `project.pbxproj`（见 [Xcode 项目中的新文件](#xcode-项目中的新文件)）。项目带有以产品名称命名的共享 scheme，因此打开新项目时 scheme 和模拟器已经选好，可以直接 **运行** 和运行测试（见 [Xcode scheme](#xcode-scheme)）。
+
 ## 语言服务器
 
 sourcekit-lsp 从当前文件向上查找以下文件来确定工作区根目录：`Package.swift`、`buildServer.json`、`compile_commands.json`、`.sourcekit-lsp`。项目内含有其中之一的最外层文件夹就是根目录；都没有时，项目文件夹就是根目录。
@@ -49,7 +67,7 @@ sourcekit-lsp 读不了 `.xcodeproj` 和 `.xcworkspace`。没有构建服务器�
   xcode-build-server config -workspace App.xcworkspace -scheme App
   ```
 
-  没有 workspace 的项目把 `-workspace` 换成 `-project App.xcodeproj`。xcode-build-server 从 Xcode 的构建日志中读取编译参数，所以要先在 Xcode 里或用 `xcodebuild` 构建一次该 scheme；新增文件或修改构建设置后也要重新构建。
+  没有 workspace 的项目把 `-workspace` 换成 `-project App.xcodeproj`。xcode-build-server 从 Xcode 的构建日志中读取编译参数，所以要先在 Xcode 里或用 `xcodebuild` 构建一次该 scheme；新增文件或修改构建设置后也要重新构建。项目还没有构建日志时，IDE 会在后台以低优先级构建一次运行所构建的内容（状态栏显示 **Building … for code insight**，可取消），结束后重启 sourcekit-lsp；之后的运行在此基础上增量构建。Xcode 正在使用该构建文件夹时会跳过。可在 **设置 › 构建、执行、部署 › 编译器 › 在后台构建 Xcode 项目以提供代码智能** 中关闭。
 
 - **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**：需要 Xcode 26 及以上版本。用 `brew install slime-studio/tap/sourcekit-xcode-bsp` 安装，然后在项目根目录执行 `sourcekit-xcode-bsp init`；它会自己找到 `.xcworkspace` 或 `.xcodeproj`，默认面向 iOS 模拟器（即 `buildServer.json` 中的 `platform` 字段）。它还处于早期版本（0.1.x）。
 
@@ -109,7 +127,7 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 
 ### SwiftPM 包
 
-`Package.swift` 中的每个可执行产品都有一个 **swift run <product>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。
+`Package.swift` 中的每个可执行产品都有一个 **swift run \<product\>** 运行配置。它的启动前任务执行 `swift build --product <product>`，然后 **运行** 在包所在文件夹中启动 `swift run --skip-build <product>`。`Tests/` 下的测试有装订区图标，点击执行 `swift test --filter`。
 
 ### Xcode scheme
 
@@ -119,6 +137,8 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 - **macOS App** 用 `-destination 'platform=macOS'` 构建，然后直接运行 App 的可执行文件（`<App>.app/Contents/MacOS/<App>`）：输出显示在运行控制台里，**停止** 会退出 App。不会启动模拟器。
 - **同时支持两者的 App** 在模拟器上运行。把 **模拟器** 设为 `macos` 就改在 Mac 上运行。
 
+和 Xcode 一样，运行控制台只显示 App 的输出，不显示构建输出。`xcodebuild` 的输出写进构建日志，构建结束后控制台给出它的链接（`Build log: …`）；构建失败时，控制台还会列出错误行。错误和警告照常进入 **问题** 工具窗口。模拟器的 `Class … is implemented in both` 警告和 `simctl` 的 `<bundle id>: <pid>` 行不显示。
+
 ### Xcode 测试的覆盖率
 
 对 Xcode 测试配置使用 **运行 › 使用覆盖率运行**，IDE 会执行 `xcodebuild test -enableCodeCoverage YES`，再用 `xcrun xccov` 读取结果包。[覆盖率](/zh/guide/coverage)工具窗口和编辑器边栏只显示项目中 App 和框架的源文件；只由测试目标（`.xctest` 包）编译的文件和项目之外的文件（例如 SDK 和 DerivedData）不计入。已执行、但其中有一段代码没有执行的行（例如跳过了 `else` 的 `if`）标为部分覆盖。
@@ -127,7 +147,7 @@ IDE 在项目中启动的所有进程都会以 `DEVELOPER_DIR` 得到它：sourc
 
 调试使用 lldb-dap。在 macOS 上，IDE 通过 `xcrun -f lldb-dap` 找到 Xcode 中的副本；其他平台使用 `PATH` 上 Swift 工具链自带的副本。
 
-用 **调试**（`⌃D` / `Shift+F9`）启动 **swift run <product>** 配置。启动前任务像 **运行** 一样构建产品，IDE 用 `swift build --show-bin-path`（带上配置中的构建选项，例如 `-c release`）找到产物所在位置，再由 lldb-dap 按配置的参数、环境变量和工作目录启动它。程序输出显示在 **调试** 控制台中。目前还不能调试 `swift test`。
+用 **调试**（`⌃D` / `Shift+F9`）启动 **swift run \<product\>** 配置。启动前任务像 **运行** 一样构建产品，IDE 用 `swift build --show-bin-path`（带上配置中的构建选项，例如 `-c release`）找到产物所在位置，再由 lldb-dap 按配置的参数、环境变量和工作目录启动它。程序输出显示在 **调试** 控制台中。目前还不能调试 `swift test`。
 
 要调试其他 Swift 可执行文件，添加一个 **程序** 配置，把 **可执行文件** 设为它的路径，**调试适配器** 设为 **lldb-dap (C, C++, Swift)**。未安装 CodeLLDB 时，**附加到进程…** 也会用 lldb-dap 附加到正在运行的 Swift 程序。断点、单步和变量视图见[调试](/zh/guide/debugging)。
 

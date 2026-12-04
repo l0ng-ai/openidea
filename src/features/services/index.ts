@@ -62,7 +62,7 @@ import {
   setDockerFilters,
   useServices,
 } from "./store";
-import { SERVICES_TREE_VIEW } from "./tree";
+import { SERVICES_TREE_VIEW, useServicesTree } from "./tree";
 import { isRunning } from "./model";
 import type { PruneTarget } from "@/platform/ipc";
 
@@ -129,6 +129,29 @@ export function activate(): () => void {
         when: PROJECT,
         hidden: true,
         run: () => showServiceView(SERVICES_TREE_VIEW, true),
+      },
+      {
+        id: "services.selectItem",
+        title: "Select Service Item",
+        category: "Services",
+        when: PROJECT,
+        hidden: true,
+        run: ({ arg }) => {
+          const item =
+            typeof arg === "string"
+              ? { key: arg }
+              : (arg as { key?: string; expandKeys?: string[]; focus?: boolean } | undefined);
+          if (!item?.key) return;
+          useServicesTree.setState((s) => {
+            const expanded = item.expandKeys?.length ? new Set([...s.expanded, ...item.expandKeys]) : s.expanded;
+            return {
+              selectedKey: item.key!,
+              selectedKeys: new Set([item.key!]),
+              expanded,
+            };
+          });
+          showServiceView(SERVICES_TREE_VIEW, !!item.focus);
+        },
       },
       {
         id: "services.addService",

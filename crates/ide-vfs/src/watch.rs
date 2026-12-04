@@ -134,9 +134,18 @@ impl Watcher {
 
     /// Replaces the exclude globs (Settings › Project Structure / File Types
     /// changed): later events below newly excluded folders are dropped. In
-    /// per-directory mode, folders no longer excluded are watched once they change.
+    /// per-directory mode, newly excluded directories are unwatched immediately,
+    /// and folders no longer excluded are watched once they change.
     pub fn set_excludes(&self, excludes: &[String]) {
         *self.excludes.write() = ExcludeMatcher::new(excludes);
+        if self.inner.state.mode == WatchMode::PerDirectory {
+            let watched: Vec<PathBuf> = self.inner.state.watched.lock().iter().cloned().collect();
+            for dir in watched {
+                if dir != self.root && !self.inner.state.filter.should_watch_dir(&dir) {
+                    self.inner.state.remove_watch(&dir);
+                }
+            }
+        }
     }
 
     /// Explicit refresh for writes to Git common metadata outside the watched root.
@@ -146,7 +155,14 @@ impl Watcher {
         // `.git` that now exists (`git init`). `/` is no ancestor of `C:\…` on Windows, so take
         // the watch root's own topmost ancestor.
         let top = self.root.ancestors().last().unwrap_or(&self.root);
-        self.rules.invalidate_tree(self.rules.repo_root().unwrap_or(top));
+        let origin = self.rules.repo_root().unwrap_or(top);
+        self.rules.invalidate_tree(origin);
+        // After `git init`, a listing may have cached a nested stack whose keys
+        // stop at the new `.git` and never include `top`. Drop the watched tree
+        // itself too, which also covers a Windows `C:\` vs `\\?\C:\` mismatch.
+        if origin != self.root.as_path() {
+            self.rules.invalidate_tree(&self.root);
+        }
     }
 
     /// The watched directory (canonical).
@@ -163,8 +179,8 @@ impl Watcher {
     /// They are invalidated by the watcher's own events, so expanding folder after folder does not
     /// look for `.git` and re-read every `.gitignore` up to the repository root each time.
     pub fn read_dir(&self, dir: &Path, excludes: &[String]) -> IdeResult<Vec<crate::FileEntry>> {
-        let shared = dir.starts_with(&self.root).then_some(&*self.rules);
-        crate::read_dir_with(dir, excludes, shared)
+        let inside = dir.starts_with(&self.root);
+        crate::read_dir_with(dir, excludes, inside.then_some(&*self.rules), inside.then_some(self.root.as_path()))
     }
 
     /// Number of OS-level watches (1 in recursive and flat mode).

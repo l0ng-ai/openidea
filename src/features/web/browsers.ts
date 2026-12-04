@@ -7,8 +7,8 @@ import { useProject } from "@/platform/project";
 import { hasIcon } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 
-/** A Django template is an HTML file the banner in `djangoTemplates.ts` retyped: it keeps the preview. */
-const HTML_LANGUAGES = ["html", "django-html"];
+/** Django and Jinja2 templates are HTML files retyped (by the banner, or in `templates`): they keep the preview. */
+const HTML_LANGUAGES = ["html", "django-html", "jinja-html"];
 const HTML_EXTENSIONS = new Set(["html", "htm", "xhtml", "shtml"]);
 
 /** Files that get the browser bar and the built-in preview: HTML by Settings › File Types. */

@@ -46,6 +46,7 @@ export const flutterType: RunConfigTypeContribution = {
     { key: "flavor", label: "Build flavor", mono: true, placeholder: "e.g. dev" },
     {
       key: "arguments",
+      control: "arguments",
       label: "Additional run args",
       mono: true,
       placeholder: "e.g. --dart-define=KEY=value",

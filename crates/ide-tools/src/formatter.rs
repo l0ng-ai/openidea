@@ -301,6 +301,70 @@ pub fn run_php_cs_fixer(mut command: Command, cancel: &CancellationToken) -> Ide
         .map_err(|e| IdeError::invalid(format!("PHP-CS-Fixer: {}", e.message.trim())))
 }
 
+/// A CSharpier invocation that formats the text of `file` given on stdin.
+pub struct CSharpierCommand {
+    command: Command,
+    /// CSharpier 0.x only: the file, and a plain stdin run that fails on a syntax error.
+    legacy: Option<(PathBuf, Command)>,
+}
+
+impl Tools {
+    /// `dotnet csharpier` when the project's tool manifest lists it (`local`: that version),
+    /// else the installed global tool.
+    pub fn csharpier_command(&self, file: &Path, local: Option<&str>) -> IdeResult<CSharpierCommand> {
+        let base = || -> IdeResult<Command> {
+            let mut command = match local {
+                Some(_) => {
+                    let dotnet = self.which("dotnet").ok_or_else(|| {
+                        IdeError::unavailable("CSharpier: the .NET SDK is not installed").with_tool("csharpier")
+                    })?;
+                    let mut command = self.command(dotnet);
+                    command.arg("csharpier");
+                    command
+                }
+                None => self.formatter_command("csharpier", file, None)?,
+            };
+            // A first-run banner on stdout would end up in the file.
+            command.env("DOTNET_NOLOGO", "1");
+            // `dotnet` finds the tool manifest from the working directory.
+            if let Some(dir) = file.parent() {
+                command.current_dir(dir);
+            }
+            Ok(command)
+        };
+        let mut command = base()?;
+        // 0.x has no `format --stdin-path`; its pipe protocol applies the path's configuration
+        // and ignore file.
+        let legacy = if local.is_some_and(|version| version.starts_with("0.")) {
+            command.arg("--pipe-multiple-files");
+            let mut check = base()?;
+            check.arg("--write-stdout");
+            Some((file.to_path_buf(), check))
+        } else {
+            command.args(["format", "--stdin-path"]).arg(file);
+            None
+        };
+        Ok(CSharpierCommand { command, legacy })
+    }
+}
+
+/// The formatted `text`; empty for a file CSharpier ignores (`.csharpierignore`, generated code).
+pub fn run_csharpier(csharpier: CSharpierCommand, text: &str, cancel: &CancellationToken) -> IdeResult<String> {
+    let CSharpierCommand { command, legacy } = csharpier;
+    let Some((file, check)) = legacy else {
+        return run("csharpier", command, text, cancel);
+    };
+    // `path\u{3}text\u{3}` in, the formatted text and `\u{3}` out.
+    let input = format!("{}\u{3}{text}\u{3}", file.display());
+    let output = run("csharpier", command, &input, cancel)?;
+    let formatted = output.trim_end_matches('\u{3}');
+    if formatted.is_empty() {
+        // Ignored, or a syntax error the pipe reports with exit code 0.
+        run("csharpier", check, text, cancel)?;
+    }
+    Ok(formatted.to_owned())
+}
+
 /// `dprint editor-info`: the plugins of the configuration dprint finds. The first run downloads
 /// them, hence the longer timeout.
 pub fn dprint_editor_info(mut command: Command) -> IdeResult<String> {

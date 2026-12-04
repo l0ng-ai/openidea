@@ -86,6 +86,30 @@ pub struct PluginRunConfiguration {
     pub framework: Option<String>,
 }
 
+/// RunStarted data exchanged with the IDE (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStarted {
+    pub id: String,
+    pub config: String,
+    pub debug: bool,
+}
+
+/// Draft passed to [`crate::host::upsert_run_configuration`] (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigDraft {
+    pub id: Option<String>,
+    pub type_id: String,
+    pub name: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub params: Vec<(String, String)>,
+    pub allow_parallel: bool,
+}
+
 /// RunExited data exchanged with the IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,6 +281,10 @@ pub trait TestResults {
 }
 
 impl crate::Event {
+    /// Start of a run owned by this plugin (API 1.21).
+    pub fn run_started(&self) -> Option<RunStarted> {
+        self.execution_event("run-started")
+    }
     /// Completion of a run started by this plugin, even after idle reclamation.
     pub fn run_exited(&self) -> Option<RunExited> {
         self.execution_event("run-exited")

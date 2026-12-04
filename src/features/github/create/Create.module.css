@@ -205,6 +205,9 @@
 .commitMeta {
   color: var(--fg-muted);
 }
+.treePane {
+  display: contents;
+}
 .tree {
   flex: 1;
   min-height: 0;

@@ -292,14 +292,22 @@ describe("catalogs", () => {
     "App.xcodeproj",
     // The Swift settings field naming the Xcode a project uses.
     "Xcode",
+    // Apple platforms, the sections of the Xcode project wizard.
+    "iOS",
+    "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    // The version control system's name, and a property name as a field's placeholder.
+    "Subversion",
+    "svn:ignore",
     "Flutter DevTools",
     // The package index's name, as a project link in the Python Packages tool window.
     "PyPI",
     // Pub / Flutter command names on the pubspec.yaml banner.
     "Pub get",
     "Pub upgrade",
+    // The Settings window title joins the translated title and the project name, no words of its own.
+    "{title} – {project}",
     "Pub outdated",
     "Flutter doctor",
     "4096 MB",
@@ -398,6 +406,8 @@ describe("catalogs", () => {
     "proj",
     "proj.tasks",
     "add",
+    // Protocol acronym used as the Settings › Agents › MCP page title.
+    "MCP",
   ]);
   const translated = SUPPORTED_LOCALES.filter((locale) => locale !== "en").sort();
 

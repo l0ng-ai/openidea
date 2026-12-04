@@ -10,7 +10,7 @@ import { call, commands, isTauri } from "@/platform/ipc";
 import { validateIconThemeOptions } from "@/platform/iconThemeOptions";
 import { useProject } from "@/platform/project";
 import type { FileIconThemeOptions } from "@/bindings";
-import { addContributedIconTheme, type IconThemeDetails } from "@/platform/themes";
+import { addContributedIconTheme, type IconThemeDetails, type IconThemePreviews } from "@/platform/themes";
 import { registerExternalIcons, setFileIconTheme } from "@/ui";
 import { setIconAppearance } from "@/ui/iconAppearance";
 import { pluginsBackend } from "./backend";
@@ -87,6 +87,31 @@ async function loadDetails(theme: IconThemeRef): Promise<IconThemeDetails | null
   return json ? (JSON.parse(json) as IconThemeDetails) : null;
 }
 
+/**
+ * Registers the given icons of a theme under their own names (`ext:preview/<theme>/<icon>`, apart
+ * from the applied theme's), so a settings page can show them whether or not the theme is selected.
+ */
+async function loadPreviews(theme: IconThemeRef, icons: readonly string[]): Promise<IconThemePreviews> {
+  const prefix = `iconTheme/${theme.id}/svg/`;
+  const name = (icon: string) => `ext:preview/${iconThemeKey(theme.pluginId, theme.id)}/${icon}`;
+  const loaded = await Promise.all(
+    icons.map(async (icon) => {
+      try {
+        const assets = await pluginsBackend().assets(theme.pluginId, prefix + icon);
+        // The prefix also matches other icons that start with this id.
+        return assets.filter(([id]) => id === prefix + icon || id === `${prefix}${icon}_dark`);
+      } catch (e) {
+        console.warn(`icon theme ${theme.id}: cannot load the icon ${icon}`, e);
+        return [];
+      }
+    }),
+  );
+  const svgs = loaded.flat().map(([id, svg]) => [name(id.slice(prefix.length)), svg] as const);
+  const unregister = registerExternalIcons(svgs);
+  const shown = new Set(svgs.map(([n]) => n));
+  return { name: (icon) => (shown.has(name(icon)) ? name(icon) : undefined), release: unregister };
+}
+
 /** Called by the `iconThemes` projection: the theme can be selected while its plugin is live. */
 export function addIconTheme(theme: IconThemeRef): () => void {
   const key = iconThemeKey(theme.pluginId, theme.id);
@@ -97,6 +122,7 @@ export function addIconTheme(theme: IconThemeRef): () => void {
     origin: theme.origin,
     settingsPage: theme.settingsPage,
     details: () => loadDetails(theme),
+    previews: (icons) => loadPreviews(theme, icons),
   });
   return () => {
     unlist();

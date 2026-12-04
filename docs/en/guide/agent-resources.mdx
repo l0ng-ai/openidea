@@ -65,7 +65,7 @@ It helps to separate **(a) where a plugin tool is registered and executed** from
 ### Agent CLI plugin bundling `.mcp.json`
 
 - OpenIDEA plugins (`plugin.toml`) do not spawn standalone MCP server processes; they export WASM tools into OpenIDEA's built-in MCP server.
-- **Agent CLI plugins** (for example Copilot CLI plugins with `.mcp.json` or Claude plugins with `mcpServers` in `.claude-plugin/plugin.json`) bundle their own standalone MCP servers. When active or imported under **Settings › Agents › MCP Connections**, the agent connects to that separate MCP server at session start, calls `tools/list`, and injects its tool schemas into the LLM context window in the same way — as a sibling MCP server alongside `OpenIDEA`.
+- **Agent CLI plugins** (for example Copilot CLI plugins with `.mcp.json` or Claude plugins with `mcpServers` in `.claude-plugin/plugin.json`) bundle their own standalone MCP servers. When active or imported under **Settings › Agents › MCP › External Servers**, the agent connects to that separate MCP server at session start, calls `tools/list`, and injects its tool schemas into the LLM context window in the same way — as a sibling MCP server alongside `OpenIDEA`.
 
 | Dimension                     | OpenIDEA WASM plugin (`plugin.toml`)                     | Agent CLI plugin (`.mcp.json` / `plugin.json`)        |
 | ----------------------------- | -------------------------------------------------------- | ----------------------------------------------------- |

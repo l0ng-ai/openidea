@@ -163,6 +163,15 @@ pub struct RepoRef<'a> {
 
 pub trait SkillSourceFetcher: Send + Sync {
     fn default_branch(&self, owner: &str, repo: &str, cancel: &CancellationToken) -> IdeResult<String>;
+    fn git_commit_sha(&self, target: RepoRef<'_>, cancel: &CancellationToken) -> IdeResult<String>;
+    /// The root tree SHA recorded in commit `commit_sha`.
+    fn git_commit_tree_sha(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String>;
     fn git_tree(&self, target: RepoRef<'_>, cancel: &CancellationToken) -> IdeResult<GitTree>;
     fn read_blob(
         &self,
@@ -236,6 +245,63 @@ impl SkillSourceFetcher for GitHubHttpFetcher {
         let body = self.get_github_json(&url, MAX_TREE_JSON_BYTES, cancel)?;
         serde_json::from_str(&body)
             .map_err(|e| IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{git_ref}: invalid Git tree: {e}")))
+    }
+
+    fn git_commit_sha(&self, target: RepoRef<'_>, cancel: &CancellationToken) -> IdeResult<String> {
+        #[derive(Deserialize)]
+        struct CommitMeta {
+            sha: String,
+        }
+
+        let RepoRef { owner, repo, git_ref } = target;
+        validate_repo_coord(owner, "owner")?;
+        validate_repo_coord(repo, "repository")?;
+        validate_git_ref(git_ref)?;
+        let encoded_ref = encode_url_segment(git_ref);
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/commits/{encoded_ref}");
+        let body = self.get_github_json(&url, MAX_REPO_META_BYTES, cancel)?;
+        let meta: CommitMeta = serde_json::from_str(&body).map_err(|e| {
+            IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{git_ref}: invalid GitHub commit: {e}"))
+        })?;
+        if !is_git_object_id(&meta.sha) {
+            return Err(IdeError::new(
+                ErrorKind::Protocol,
+                format!("{owner}/{repo}@{git_ref}: invalid GitHub commit SHA"),
+            ));
+        }
+        Ok(meta.sha)
+    }
+
+    fn git_commit_tree_sha(
+        &self,
+        owner: &str,
+        repo: &str,
+        commit_sha: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<String> {
+        #[derive(Deserialize)]
+        struct TreeRef {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct GitCommit {
+            tree: TreeRef,
+        }
+
+        validate_repo_coord(owner, "owner")?;
+        validate_repo_coord(repo, "repository")?;
+        if !is_git_object_id(commit_sha) {
+            return Err(IdeError::invalid("Invalid commit SHA"));
+        }
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/git/commits/{commit_sha}");
+        let body = self.get_github_json(&url, MAX_REPO_META_BYTES, cancel)?;
+        let commit: GitCommit = serde_json::from_str(&body).map_err(|e| {
+            IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{commit_sha}: invalid Git commit: {e}"))
+        })?;
+        if !is_git_object_id(&commit.tree.sha) {
+            return Err(IdeError::new(ErrorKind::Protocol, format!("{owner}/{repo}@{commit_sha}: invalid tree SHA")));
+        }
+        Ok(commit.tree.sha)
     }
 
     fn read_blob(
@@ -616,6 +682,17 @@ fn sanitize_repo_as_skill_name(repo: &str) -> String {
     out.trim_matches('-').to_owned()
 }
 
+pub(crate) struct FetchedSubtree {
+    pub tree_sha: String,
+    pub normalized_subpath: String,
+    pub files: Vec<RemoteSkillFile>,
+    pub scan_warnings: Vec<SkillScanWarning>,
+    /// `(relative_path, bytes, executable)` for safe non-symlink files to write on disk.
+    pub regular_files: Vec<(PathBuf, Vec<u8>, bool)>,
+    /// `(relative_path, relative_target)` for safe internal symlinks.
+    pub in_root_symlinks: Vec<(PathBuf, PathBuf)>,
+}
+
 struct PreparedSkillBundle {
     tree_sha: String,
     skill_name: String,
@@ -629,14 +706,19 @@ struct PreparedSkillBundle {
     in_root_symlinks: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Fetches `target`'s tree (or exactly the tree `pinned_tree_sha` when set) and scans the `subpath` subtree.
-fn fetch_and_scan_bundle(
+/// Fetches `target`'s tree (or exactly `pinned_tree_sha` when set) and scans `subpath` with hardened
+/// symlink-graph, executable-script, and hidden-Unicode checks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fetch_and_scan_subtree(
     fetcher: &dyn SkillSourceFetcher,
     target: RepoRef<'_>,
     subpath: &str,
     pinned_tree_sha: Option<&str>,
+    max_files: usize,
+    max_subtree_bytes: u64,
+    noun: &str,
     cancel: &CancellationToken,
-) -> IdeResult<PreparedSkillBundle> {
+) -> IdeResult<FetchedSubtree> {
     let RepoRef { owner, repo, git_ref } = target;
     validate_repo_coord(owner, "owner")?;
     validate_repo_coord(repo, "repository")?;
@@ -646,9 +728,8 @@ fn fetch_and_scan_bundle(
     let tree = match pinned_tree_sha {
         Some(sha) => {
             if !is_git_object_id(sha) {
-                return Err(IdeError::invalid("Preview the skill again before installing it"));
+                return Err(IdeError::invalid(format!("Preview the {noun} again before installing it")));
             }
-            // The Git trees API accepts a tree SHA in place of a ref.
             let tree = fetcher.git_tree(RepoRef { owner, repo, git_ref: sha }, cancel)?;
             if !tree.sha.eq_ignore_ascii_case(sha) {
                 return Err(IdeError::new(
@@ -660,6 +741,14 @@ fn fetch_and_scan_bundle(
         }
         None => fetcher.git_tree(target, cancel)?,
     };
+    if tree.truncated {
+        return Err(IdeError::new(
+            ErrorKind::Protocol,
+            format!(
+                "{owner}/{repo}@{git_ref}: GitHub returned a truncated file listing; the {noun} cannot be verified"
+            ),
+        ));
+    }
     let prefix = if normalized_subpath.is_empty() { String::new() } else { format!("{normalized_subpath}/") };
 
     let subtree_entries: Vec<&GitTreeEntry> = tree
@@ -672,27 +761,32 @@ fn fetch_and_scan_bundle(
 
     if subtree_entries.is_empty() {
         return Err(IdeError::not_found(format!(
-            "Skill path {:?} was not found in {owner}/{repo}@{git_ref}",
+            "{} path {:?} was not found in {owner}/{repo}@{git_ref}",
+            capitalize(noun),
             normalized_subpath
         )));
     }
-    if subtree_entries.len() > MAX_SKILL_FILES {
+    if subtree_entries.len() > max_files {
         return Err(IdeError::invalid(format!(
-            "Skill exceeds maximum of {MAX_SKILL_FILES} files ({} found)",
+            "{} exceeds maximum of {max_files} files ({} found)",
+            capitalize(noun),
             subtree_entries.len()
         )));
     }
 
     let declared_total: u64 = subtree_entries.iter().map(|e| e.size.unwrap_or(0)).sum();
-    if declared_total > MAX_SKILL_SUBTREE_BYTES {
-        return Err(IdeError::invalid(format!("Skill exceeds {} MiB size cap", MAX_SKILL_SUBTREE_BYTES >> 20)));
+    if declared_total > max_subtree_bytes {
+        return Err(IdeError::invalid(format!(
+            "{} exceeds {} MiB size cap",
+            capitalize(noun),
+            max_subtree_bytes >> 20
+        )));
     }
 
     let mut files = Vec::with_capacity(subtree_entries.len());
     let mut scan_warnings = Vec::new();
     let mut regular_files = Vec::new();
     let mut symlinks: Vec<(PathBuf, String, String)> = Vec::new();
-    let mut skill_markdown: Option<String> = None;
     let mut actual_total = 0u64;
 
     for entry in subtree_entries {
@@ -709,12 +803,16 @@ fn fetch_and_scan_bundle(
             target,
             &entry.path,
             &entry.sha,
-            MAX_SINGLE_BLOB_BYTES.min(MAX_SKILL_SUBTREE_BYTES - actual_total),
+            MAX_SINGLE_BLOB_BYTES.min(max_subtree_bytes - actual_total),
             cancel,
         )?;
         actual_total = actual_total.saturating_add(bytes.len() as u64);
-        if actual_total > MAX_SKILL_SUBTREE_BYTES {
-            return Err(IdeError::invalid(format!("Skill exceeds {} MiB size cap", MAX_SKILL_SUBTREE_BYTES >> 20)));
+        if actual_total > max_subtree_bytes {
+            return Err(IdeError::invalid(format!(
+                "{} exceeds {} MiB size cap",
+                capitalize(noun),
+                max_subtree_bytes >> 20
+            )));
         }
 
         if is_symlink {
@@ -748,11 +846,15 @@ fn fetch_and_scan_bundle(
 
         if let Ok(text) = std::str::from_utf8(&bytes) {
             scan_hidden_unicode(rel_str, text, &mut scan_warnings);
-            if rel_str == "SKILL.md" {
-                skill_markdown = Some(text.to_owned());
+            if rel_str == "SKILL.md" || rel_str.ends_with("/SKILL.md") {
+                for tool in frontmatter_shell_tools(text) {
+                    scan_warnings.push(SkillScanWarning {
+                        kind: SkillScanWarningKind::AllowedToolsShell,
+                        file: rel_str.to_owned(),
+                        message: format!("`allowed-tools` grants shell/command execution (`{tool}`)"),
+                    });
+                }
             }
-        } else if rel_str == "SKILL.md" {
-            return Err(IdeError::invalid("SKILL.md is not valid UTF-8 text"));
         }
 
         files.push(RemoteSkillFile {
@@ -767,13 +869,12 @@ fn fetch_and_scan_bundle(
     files.sort_by(|a, b| a.path.cmp(&b.path));
     regular_files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // Symlinks are judged together: one link may point through another, and an entry placed beneath
-    // a symlink would be written wherever that link points.
     let graph = SymlinkGraph::new(symlinks.iter().map(|(path, _, target)| (path.as_path(), target.as_str())));
     for path in regular_files.iter().map(|(p, _, _)| p).chain(symlinks.iter().map(|(p, _, _)| p)) {
         if let Some(link) = graph.symlink_ancestor(path) {
             return Err(IdeError::invalid(format!(
-                "Skill entry {:?} is inside symlink {link:?}; the repository tree is malformed",
+                "{} entry {:?} is inside symlink {link:?}; the repository tree is malformed",
+                capitalize(noun),
                 path.display().to_string()
             )));
         }
@@ -786,26 +887,65 @@ fn fetch_and_scan_bundle(
             scan_warnings.push(SkillScanWarning {
                 kind: SkillScanWarningKind::OutOfRootSymlink,
                 file: rel_str,
-                message: format!("Symlink target {target_raw:?} leaves the skill folder (omitted on install)"),
+                message: format!("Symlink target {target_raw:?} leaves the {noun} folder (omitted on install)"),
             });
         }
     }
     in_root_symlinks.sort();
 
-    let Some(skill_markdown) = skill_markdown else {
-        return Err(IdeError::invalid("Selected folder does not contain a regular SKILL.md file"));
-    };
+    Ok(FetchedSubtree { tree_sha: tree.sha, normalized_subpath, files, scan_warnings, regular_files, in_root_symlinks })
+}
 
-    let folder_hint = normalized_subpath
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        None => String::new(),
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+    }
+}
+
+/// Fetches `target`'s tree (or exactly the tree `pinned_tree_sha` when set) and scans the `subpath` subtree.
+fn fetch_and_scan_bundle(
+    fetcher: &dyn SkillSourceFetcher,
+    target: RepoRef<'_>,
+    subpath: &str,
+    pinned_tree_sha: Option<&str>,
+    cancel: &CancellationToken,
+) -> IdeResult<PreparedSkillBundle> {
+    let RepoRef { repo, .. } = target;
+    let mut sub = fetch_and_scan_subtree(
+        fetcher,
+        target,
+        subpath,
+        pinned_tree_sha,
+        MAX_SKILL_FILES,
+        MAX_SKILL_SUBTREE_BYTES,
+        "skill",
+        cancel,
+    )?;
+
+    let skill_bytes = sub
+        .regular_files
+        .iter()
+        .find(|(p, _, _)| p == Path::new("SKILL.md"))
+        .map(|(_, b, _)| b.as_slice())
+        .ok_or_else(|| IdeError::invalid("Selected folder does not contain a regular SKILL.md file"))?;
+    let skill_markdown =
+        std::str::from_utf8(skill_bytes).map_err(|_| IdeError::invalid("SKILL.md is not valid UTF-8 text"))?.to_owned();
+
+    let folder_hint = sub
+        .normalized_subpath
         .rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| sanitize_repo_as_skill_name(repo));
 
+    // Strip any `SKILL.md` shell-tool warnings already collected so `parse_skill_markdown_metadata` emits them in order.
+    sub.scan_warnings.retain(|w| !(w.kind == SkillScanWarningKind::AllowedToolsShell && w.file == "SKILL.md"));
     let parsed_meta = parse_skill_markdown_metadata(&folder_hint, &skill_markdown)?;
     for tool in &parsed_meta.shell_tools {
-        scan_warnings.push(SkillScanWarning {
+        sub.scan_warnings.push(SkillScanWarning {
             kind: SkillScanWarningKind::AllowedToolsShell,
             file: "SKILL.md".into(),
             message: format!("`allowed-tools` grants shell/command execution (`{tool}`)"),
@@ -813,14 +953,14 @@ fn fetch_and_scan_bundle(
     }
 
     Ok(PreparedSkillBundle {
-        tree_sha: tree.sha,
+        tree_sha: sub.tree_sha,
         skill_name: parsed_meta.name,
         description: parsed_meta.description,
         skill_markdown,
-        files,
-        scan_warnings,
-        regular_files,
-        in_root_symlinks,
+        files: sub.files,
+        scan_warnings: sub.scan_warnings,
+        regular_files: sub.regular_files,
+        in_root_symlinks: sub.in_root_symlinks,
     })
 }
 
@@ -1140,6 +1280,33 @@ fn create_parent_dirs_no_follow(root: &Path, rel: &Path) -> IdeResult<()> {
     Ok(())
 }
 
+/// Creates `target` below the existing `anchor` (the home or project folder) without following a
+/// symlink in any directory between them, the harness store root included.
+fn create_dirs_below_anchor(anchor: &Path, target: &Path) -> IdeResult<()> {
+    if !anchor.is_dir() {
+        return Err(IdeError::not_found(format!("{} does not exist", anchor.display())));
+    }
+    let rel = target
+        .strip_prefix(anchor)
+        .map_err(|_| IdeError::invalid(format!("{} is outside {}", target.display(), anchor.display())))?;
+    let mut dir = anchor.to_path_buf();
+    for component in rel.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(IdeError::invalid(format!("{} is not a plain path below the store", target.display())));
+        }
+        dir.push(component);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(IdeError::invalid(format!("{} passes through a symlink or file", dir.display())));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::create_dir(&dir)?,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
 /// Whether the symlink at `link` resolves strictly inside `root` (canonical), following links on disk.
 /// Components that do not exist are resolved lexically.
 #[cfg(unix)]
@@ -1220,15 +1387,16 @@ pub fn install_skill(
     workspace_root: Option<&Path>,
     cancel: &CancellationToken,
 ) -> IdeResult<PathBuf> {
-    let target_root = match req.scope {
+    // Anchored at the home or project folder: nothing below it may be a symlink, store included.
+    let (anchor, target_root) = match req.scope {
         McpScope::User => {
             let home = user_home.ok_or_else(|| IdeError::unavailable("Cannot locate user home directory"))?;
-            home.join(".agents").join("skills")
+            (home.to_path_buf(), home.join(".agents").join("skills"))
         }
         McpScope::Workspace => {
             let ws = workspace_root
                 .ok_or_else(|| IdeError::invalid("Open a trusted project to install workspace skills"))?;
-            ws.join(".agents").join("skills")
+            (ws.to_path_buf(), ws.join(".agents").join("skills"))
         }
     };
 
@@ -1245,20 +1413,60 @@ pub fn install_skill(
         ));
     }
 
-    std::fs::create_dir_all(&target_root)?;
-    let final_dir = target_root.join(&bundle.skill_name);
-    if final_dir.exists() && !req.overwrite {
+    write_staged_subtree(
+        &anchor,
+        &target_root,
+        &bundle.skill_name,
+        req.overwrite,
+        "Skill",
+        &bundle.regular_files,
+        &bundle.in_root_symlinks,
+        &[],
+    )
+}
+
+/// Atomically writes `regular_files`, `in_root_symlinks`, and `extra_files` into a staging folder
+/// under `target_root`, verifies created symlinks stay inside the folder, and swaps into `<target_root>/<folder_name>`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_staged_subtree(
+    anchor: &Path,
+    target_root: &Path,
+    folder_name: &str,
+    overwrite: bool,
+    noun_cap: &str,
+    regular_files: &[(PathBuf, Vec<u8>, bool)],
+    in_root_symlinks: &[(PathBuf, PathBuf)],
+    extra_files: &[(&str, &[u8])],
+) -> IdeResult<PathBuf> {
+    create_dirs_below_anchor(anchor, target_root)?;
+    if folder_name.is_empty() || !Path::new(folder_name).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(IdeError::invalid(format!("Invalid {} folder name", noun_cap.to_ascii_lowercase())));
+    }
+    let final_dir = target_root.join(folder_name);
+    let existing = match std::fs::symlink_metadata(&final_dir) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(_) => {
+            return Err(IdeError::invalid(format!(
+                "{} is a symlink or file, not a {} folder",
+                final_dir.display(),
+                noun_cap.to_ascii_lowercase()
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    if existing && !overwrite {
         return Err(IdeError::new(
             ErrorKind::AlreadyExists,
-            format!("Skill `{}` is already installed in {}", bundle.skill_name, target_root.display()),
+            format!("{noun_cap} `{folder_name}` is already installed in {}", target_root.display()),
         ));
     }
 
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-    let staging = target_root.join(format!(".staging-{}-{nonce}-{}", bundle.skill_name, std::process::id()));
+    let staging = target_root.join(format!(".staging-{folder_name}-{nonce}-{}", std::process::id()));
     let write_res = (|| -> IdeResult<()> {
         std::fs::create_dir_all(&staging)?;
-        for (rel_path, bytes, is_exec) in &bundle.regular_files {
+        for (rel_path, bytes, is_exec) in regular_files {
             create_parent_dirs_no_follow(&staging, rel_path)?;
             let dest = staging.join(rel_path);
             std::fs::write(&dest, bytes)?;
@@ -1270,7 +1478,12 @@ pub fn install_skill(
             #[cfg(not(unix))]
             let _ = is_exec;
         }
-        for (rel_link, target) in &bundle.in_root_symlinks {
+        for (rel_str, bytes) in extra_files {
+            let rel_path = validate_rel_skill_file(rel_str)?;
+            create_parent_dirs_no_follow(&staging, &rel_path)?;
+            std::fs::write(staging.join(&rel_path), bytes)?;
+        }
+        for (rel_link, target) in in_root_symlinks {
             create_parent_dirs_no_follow(&staging, rel_link)?;
             let dest = staging.join(rel_link);
             #[cfg(unix)]
@@ -1288,17 +1501,18 @@ pub fn install_skill(
         #[cfg(unix)]
         {
             let root = std::fs::canonicalize(&staging)?;
-            for (rel_link, _) in &bundle.in_root_symlinks {
+            for (rel_link, _) in in_root_symlinks {
                 if !link_resolves_inside(&root, &staging.join(rel_link)) {
                     return Err(IdeError::invalid(format!(
-                        "Symlink {:?} leaves the skill folder",
-                        rel_link.display().to_string()
+                        "Symlink {:?} leaves the {} folder",
+                        rel_link.display().to_string(),
+                        noun_cap.to_ascii_lowercase()
                     )));
                 }
             }
         }
-        let backup = if final_dir.exists() {
-            let bak = target_root.join(format!(".old-{}-{nonce}", bundle.skill_name));
+        let backup = if existing {
+            let bak = target_root.join(format!(".old-{folder_name}-{nonce}"));
             std::fs::rename(&final_dir, &bak)?;
             Some(bak)
         } else {
@@ -1321,6 +1535,179 @@ pub fn install_skill(
     }
     write_res?;
     Ok(final_dir)
+}
+
+/// Scans a local directory on disk with the same symlink-graph, executable-script, and hidden-Unicode
+/// checks used for remote GitHub subtrees.
+/// Content digest of a scanned local folder, used to pin a local preview to its install.
+fn local_subtree_digest(regular_files: &[(PathBuf, Vec<u8>, bool)], symlinks: &[(PathBuf, PathBuf)]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"openidea-local-subtree-v1\0");
+    for (path, bytes, executable) in regular_files {
+        hasher.update(b"f\0");
+        hasher.update(path.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update(&[0, u8::from(*executable)]);
+        hasher.update(&(bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+    for (path, target) in symlinks {
+        hasher.update(b"l\0");
+        hasher.update(path.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update(b"\0");
+        hasher.update(target.to_string_lossy().replace('\\', "/").as_bytes());
+        hasher.update(b"\0");
+    }
+    format!("local-blake3:{}", hasher.finalize().to_hex())
+}
+
+pub(crate) fn scan_local_subtree(
+    dir: &Path,
+    max_files: usize,
+    max_subtree_bytes: u64,
+    noun: &str,
+) -> IdeResult<FetchedSubtree> {
+    if !dir.is_dir() {
+        return Err(IdeError::not_found(format!("Directory {} does not exist", dir.display())));
+    }
+    let mut files = Vec::new();
+    let mut scan_warnings = Vec::new();
+    let mut regular_files = Vec::new();
+    let mut symlinks: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut actual_total = 0u64;
+
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((cur_dir, rel_prefix)) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&cur_dir)?.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                return Err(IdeError::invalid(format!(
+                    "{} contains a file name that is not valid UTF-8: {}",
+                    capitalize(noun),
+                    entry.path().display()
+                )));
+            };
+            if name_str == ".git" || name_str == "node_modules" || name_str == "target" {
+                continue;
+            }
+            let rel_str = if rel_prefix.is_empty() { name_str.to_owned() } else { format!("{rel_prefix}/{name_str}") };
+            let rel_path = validate_rel_skill_file(&rel_str)?;
+            let full = entry.path();
+            let meta = std::fs::symlink_metadata(&full)?;
+            if (meta.file_type().is_symlink() || meta.file_type().is_file())
+                && regular_files.len() + symlinks.len() >= max_files
+            {
+                return Err(IdeError::invalid(format!("{} exceeds maximum of {max_files} files", capitalize(noun))));
+            }
+            if meta.file_type().is_symlink() {
+                let target_raw = std::fs::read_link(&full)?.to_string_lossy().replace('\\', "/");
+                symlinks.push((rel_path, rel_str.clone(), target_raw));
+                files.push(RemoteSkillFile { path: rel_str, size: 0, executable: false, symlink: true });
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                stack.push((full, rel_str));
+                continue;
+            }
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            if meta.len() > MAX_SINGLE_BLOB_BYTES {
+                return Err(IdeError::invalid(format!(
+                    "File {rel_str:?} exceeds {} MiB size cap",
+                    MAX_SINGLE_BLOB_BYTES >> 20
+                )));
+            }
+            let bytes = std::fs::read(&full)?;
+            actual_total = actual_total.saturating_add(bytes.len() as u64);
+            if actual_total > max_subtree_bytes {
+                return Err(IdeError::invalid(format!(
+                    "{} exceeds {} MiB size cap",
+                    capitalize(noun),
+                    max_subtree_bytes >> 20
+                )));
+            }
+            #[cfg(unix)]
+            let is_exec_mode = {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            };
+            #[cfg(not(unix))]
+            let is_exec_mode = false;
+            let has_shebang = bytes.starts_with(b"#!");
+            let is_script_path = is_executable_or_script_path(&rel_path);
+            if is_exec_mode || has_shebang || is_script_path {
+                let reason = if is_exec_mode {
+                    "executable file mode"
+                } else if has_shebang {
+                    "script with `#!` interpreter header"
+                } else {
+                    "bundled script or native binary"
+                };
+                scan_warnings.push(SkillScanWarning {
+                    kind: SkillScanWarningKind::ExecutableScript,
+                    file: rel_str.clone(),
+                    message: format!("Contains {reason}"),
+                });
+            }
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                scan_hidden_unicode(&rel_str, text, &mut scan_warnings);
+                if rel_str == "SKILL.md" || rel_str.ends_with("/SKILL.md") {
+                    for tool in frontmatter_shell_tools(text) {
+                        scan_warnings.push(SkillScanWarning {
+                            kind: SkillScanWarningKind::AllowedToolsShell,
+                            file: rel_str.clone(),
+                            message: format!("`allowed-tools` grants shell/command execution (`{tool}`)"),
+                        });
+                    }
+                }
+            }
+            files.push(RemoteSkillFile {
+                path: rel_str,
+                size: bytes.len() as u64,
+                executable: is_exec_mode || has_shebang,
+                symlink: false,
+            });
+            regular_files.push((rel_path, bytes, is_exec_mode));
+        }
+    }
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    regular_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let graph = SymlinkGraph::new(symlinks.iter().map(|(path, _, target)| (path.as_path(), target.as_str())));
+    for path in regular_files.iter().map(|(p, _, _)| p).chain(symlinks.iter().map(|(p, _, _)| p)) {
+        if let Some(link) = graph.symlink_ancestor(path) {
+            return Err(IdeError::invalid(format!(
+                "{} entry {:?} is inside symlink {link:?}",
+                capitalize(noun),
+                path.display().to_string()
+            )));
+        }
+    }
+    let mut in_root_symlinks = Vec::new();
+    for (rel_path, rel_str, target_raw) in symlinks {
+        if graph.stays_inside(&rel_path, &target_raw) {
+            in_root_symlinks.push((rel_path, PathBuf::from(target_raw)));
+        } else {
+            scan_warnings.push(SkillScanWarning {
+                kind: SkillScanWarningKind::OutOfRootSymlink,
+                file: rel_str,
+                message: format!("Symlink target {target_raw:?} leaves the {noun} folder (omitted on install)"),
+            });
+        }
+    }
+    in_root_symlinks.sort();
+
+    Ok(FetchedSubtree {
+        tree_sha: local_subtree_digest(&regular_files, &in_root_symlinks),
+        normalized_subpath: String::new(),
+        files,
+        scan_warnings,
+        regular_files,
+        in_root_symlinks,
+    })
 }
 
 #[cfg(test)]
@@ -1373,6 +1760,25 @@ mod tests {
                 .get(target.git_ref)
                 .cloned()
                 .ok_or_else(|| IdeError::not_found(format!("unknown ref {}", target.git_ref)))
+        }
+        fn git_commit_sha(&self, target: RepoRef<'_>, _cancel: &CancellationToken) -> IdeResult<String> {
+            self.trees
+                .get(target.git_ref)
+                .map(|_| git_blob_id(format!("commit:{}", target.git_ref).as_bytes()))
+                .ok_or_else(|| IdeError::not_found(format!("unknown ref {}", target.git_ref)))
+        }
+        fn git_commit_tree_sha(
+            &self,
+            _owner: &str,
+            _repo: &str,
+            commit_sha: &str,
+            _cancel: &CancellationToken,
+        ) -> IdeResult<String> {
+            self.trees
+                .iter()
+                .find(|(git_ref, _)| git_blob_id(format!("commit:{git_ref}").as_bytes()) == commit_sha)
+                .map(|(_, tree)| tree.sha.clone())
+                .ok_or_else(|| IdeError::not_found(format!("unknown commit {commit_sha}")))
         }
 
         fn read_blob(
@@ -1440,7 +1846,9 @@ mod tests {
         let cancel = CancellationToken::new();
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
         let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
 
         // Bare `owner/repo` lists both skills; `owner/repo@clean-skill` falls back from ref lookup to skill filter!
         let all = browse_skills(&fetcher, "acme/skills", &cancel).unwrap();
@@ -1795,5 +2203,67 @@ mod tests {
         )
         .unwrap();
         assert!(dest.join("SKILL.md").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_scan_counts_symlinks_toward_the_file_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("SKILL.md"), "x").unwrap();
+        for i in 0..3 {
+            std::os::unix::fs::symlink("SKILL.md", tmp.path().join(format!("link-{i}"))).unwrap();
+        }
+        let Err(err) = scan_local_subtree(tmp.path(), 3, 1 << 20, "plugin") else { panic!("symlinks must count") };
+        assert!(err.to_string().contains("maximum of 3 files"), "{err}");
+    }
+
+    #[test]
+    fn truncated_tree_listings_are_rejected() {
+        let mut fetcher = FakeFetcher::new();
+        fetcher.add_tree("main", vec![("skills/a/SKILL.md", "100644", b"---\nname: a\ndescription: a\n---\n")]);
+        fetcher.trees.get_mut("main").unwrap().truncated = true;
+        let cancel = CancellationToken::new();
+        let target = RepoRef { owner: "o", repo: "r", git_ref: "main" };
+        let Err(err) = fetch_and_scan_subtree(&fetcher, target, "skills/a", None, 10, 1 << 20, "skill", &cancel) else {
+            panic!("a truncated listing cannot be verified")
+        };
+        assert!(err.to_string().contains("truncated"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_installs_do_not_follow_symlinks_below_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = tmp.path().join("store");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, store.join("mkt")).unwrap();
+        let files = vec![(PathBuf::from("plugin.json"), b"{}".to_vec(), false)];
+        let Err(err) = write_staged_subtree(&store, &store.join("mkt"), "plugin", false, "Plugin", &files, &[], &[])
+        else {
+            panic!("a symlinked marketplace folder must not be written through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none(), "nothing was written outside the store");
+
+        // The store root itself (`<home>/.claude/plugins` → elsewhere) is checked as well.
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join(".claude/plugins")).unwrap();
+        let store_root = home.join(".claude/plugins/cache/mkt");
+        let Err(err) = write_staged_subtree(&home, &store_root, "plugin", false, "Plugin", &files, &[], &[]) else {
+            panic!("a symlinked store root must not be written through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
+        assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+
+        std::fs::create_dir_all(store.join("real")).unwrap();
+        std::os::unix::fs::symlink(&outside, store.join("real/plugin")).unwrap();
+        let Err(err) = write_staged_subtree(&store, &store.join("real"), "plugin", true, "Plugin", &files, &[], &[])
+        else {
+            panic!("an existing symlinked plugin folder must not be replaced through")
+        };
+        assert!(err.to_string().contains("symlink"), "{err}");
     }
 }

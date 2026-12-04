@@ -23,12 +23,15 @@ import {
   registerOverlay,
   registerRunningAgentTasksProvider,
   registerStatusItem,
+  registerTitleItem,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
 import { AgentsStatus } from "./AgentsStatus";
+import { NewTaskTitleItem } from "./NewTaskTitleItem";
 import { activateSettingsPages } from "./settingsPages";
 import {
+  AUTOMATIONS_KIND,
   CHANGES_KIND,
   HOME_KIND,
   MCP_PAGE,
@@ -37,8 +40,14 @@ import {
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
-  providerIcon,
 } from "./model";
+import {
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  setAutomatedRunFilter,
+  useAutomations,
+} from "./automationsModel";
 import { sendPaths, sendSelection, trackEditorCopies } from "./references";
 import { copyAgentReferenceActions, registerCopyAgentReference } from "./copyReference";
 import { diagnoseTestFailure, isTestFailure } from "./testFailure";
@@ -47,6 +56,7 @@ import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
 import {
   activeAgentTasks,
+  agentIcon,
   closeActiveTask,
   closeAndNewTask,
   connect,
@@ -89,6 +99,7 @@ export function activate(): () => void {
   const sync = (root: string | null | undefined) => {
     disconnect();
     if (root) void connect().catch((e: unknown) => console.warn("agents unavailable", e));
+    void refreshAutomations();
   };
   sync(useProject.getState().project?.root);
   const disposers = [
@@ -161,6 +172,21 @@ export function activate(): () => void {
         () => import("./ImportSessionsDialog").then((m) => m.ImportSessionsOverlay),
       ),
     }),
+    registerOverlay({
+      id: "agents.automationDialog",
+      component: lazyWhen(
+        () => useAutomations((s) => s.dialog.open),
+        () => import("./AutomationDialog").then((m) => m.AutomationDialog),
+      ),
+    }),
+    registerEditorKind({
+      kind: AUTOMATIONS_KIND,
+      component: lazyComponent(() => import("./AutomationsEditor").then((m) => m.AutomationsEditor)),
+      title: () => "Agent Automations",
+      icon: () => "clock",
+      restorable: true,
+      keepAlive: true,
+    }),
     registerEditorKind({
       kind: SESSION_KIND,
       component: lazyComponent(() => import("./SessionEditor").then((m) => m.SessionEditor), { prefetch: true }),
@@ -170,7 +196,7 @@ export function activate(): () => void {
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       // Busy / done marker in the tab's trailing slot (#2233).
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
@@ -221,7 +247,7 @@ export function activate(): () => void {
       title: () => "New Agent Task",
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,
@@ -240,6 +266,13 @@ export function activate(): () => void {
       label: "Generate Commit Message with Agent",
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
+    }),
+    registerTitleItem({
+      id: "agents.newTask",
+      title: "New Agent Task",
+      align: "right",
+      priority: 10,
+      component: NewTaskTitleItem,
     }),
     registerStatusItem({ id: "agents.status", align: "right", priority: 3, title: "Agents", component: AgentsStatus }),
     registerMenuGroup({
@@ -380,6 +413,45 @@ export function activate(): () => void {
         icon: "settings",
         keywords: ["mcp", "model context protocol", "servers", "tools", "agent", "External MCP Servers"],
         run: () => void executeAction("file.settings", MCP_PAGE),
+      },
+      {
+        id: "agents.automations",
+        title: "Agent Automations",
+        description: "Open the Agent Automations dashboard to manage recurring local and remote schedules.",
+        category: "Agents",
+        icon: "clock",
+        keywords: ["automations", "cron", "schedule", "loop", "send later", "background"],
+        run: () => openAutomations(),
+      },
+      {
+        id: "agents.newAutomation",
+        title: "New Agent Automation…",
+        description: "Create a new scheduled or manual agent automation.",
+        category: "Agents",
+        icon: "plus",
+        keywords: ["automation", "cron", "schedule", "agent"],
+        run: () => openAutomationDialog(),
+      },
+      {
+        id: "agents.automatedRunsAttention",
+        title: "Show Latest & Active Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("attention"),
+      },
+      {
+        id: "agents.automatedRunsAll",
+        title: "Show All Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("all"),
+      },
+      {
+        id: "agents.automatedRunsHidden",
+        title: "Hide Automated Runs",
+        category: "Agents",
+        hidden: true,
+        run: () => setAutomatedRunFilter("hidden"),
       },
       {
         id: "agents.sendToAgent",

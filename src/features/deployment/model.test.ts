@@ -152,6 +152,16 @@ describe("servers and reports", () => {
     expect(defaultGroup({ ...DEFAULT_DEPLOYMENT, servers: [a, b], groups, defaultServer: "a" })).toBeNull();
   });
 
+  it("offers both file comparisons when a default server is available", () => {
+    const settings = { ...DEFAULT_DEPLOYMENT, servers: [a, b], defaultServer: "a" };
+    expect(
+      transferMenuEntries(settings, true)
+        .map((item) => item.action)
+        .slice(-2),
+    ).toEqual(["deployment.compareWithDefault", "deployment.compareWith"]);
+    expect(transferMenuEntries({ ...settings, defaultServer: "" }, true).at(-1)?.action).toBe("deployment.compareWith");
+  });
+
   it("summarizes transfer reports", () => {
     expect(summarizeReport({ files: 3, skipped: 1, errors: [] }, "upload", "Staging")).toEqual({
       level: "info",

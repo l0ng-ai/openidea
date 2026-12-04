@@ -1,0 +1,33 @@
+@model IReadOnlyList<Show>
+@{
+    ViewData["Title"] = "Shows";
+    var query = ViewData["Query"] as string;
+}
+
+<h1>Shows</h1>
+
+<form method="get" asp-action="Index" class="search">
+    <input type="search" name="q" value="@query" placeholder="Search shows" />
+    <button type="submit">Search</button>
+</form>
+
+@if (Model.Count == 0)
+{
+    <p>No shows match <em>@query</em>.</p>
+}
+else
+{
+    <div class="grid">
+        @foreach (var show in Model)
+        {
+            <partial name="_ShowCard" model="show" />
+        }
+    </div>
+}
+
+@section Scripts {
+    <script>
+        // Keep the cursor in the search box after searching.
+        document.querySelector(".search input")?.focus();
+    </script>
+}

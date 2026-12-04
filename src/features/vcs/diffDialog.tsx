@@ -61,6 +61,11 @@ export function openDiffDialog(data: DiffData): () => void {
   return showFront((onClose) => <DiffDialog data={data} onClose={onClose} />);
 }
 
+/** Closes the open diff dialog, if any: the diff moved to a window or an editor tab. */
+export function closeOpenDiffDialog() {
+  shown?.();
+}
+
 /** Opens a merge commit's file (parent ↔ merge result ↔ parent, a `git-merge-diff` input) in front. */
 export function openMergeDiffDialog(input: EditorInput): () => void {
   const title = (input.data as { path: string }).path;
@@ -118,6 +123,11 @@ export function DiffDialogFrame({
       <div
         ref={body}
         className="vcsDiffDialogBody"
+        // Focus the body, not the toolbar's first button: like an editor tab's host, it hands focus
+        // to the diff's text, so F7 and the other diff keys work at once.
+        data-autofocus=""
+        data-editor-focus=""
+        tabIndex={-1}
         // The dialog body is not a flex container: fill it so the editors reach the footer.
         style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}
       >

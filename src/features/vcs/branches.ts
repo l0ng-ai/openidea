@@ -1,5 +1,6 @@
 /** Branch protection and the Branches popup model. */
 import type { Branch } from "@/bindings";
+import { getAction, isActionVisible } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { wordMatch } from "@/ui/match";
@@ -175,6 +176,9 @@ export function actionRows(
   const rows: ActionRow[] = [];
   let last: string | undefined;
   for (const a of actions) {
+    // An action the root's version control system does not have (Push for Subversion).
+    const registered = getAction(a.id);
+    if (registered && !isActionVisible(registered)) continue;
     const m = match(tx(a.label));
     if (m === false) continue;
     if (separators && rows.length && a.group !== last)
@@ -417,6 +421,37 @@ export interface BranchTreeNode {
   repos?: string[];
   branchesByRoot?: ReadonlyMap<string, Branch>;
   children?: BranchTreeNode[];
+}
+
+/**
+ * The Log's Branches pane for a Subversion root: its lines of development as they are in the
+ * repository, `trunk` first, then the `branches` and `tags` folders. There is no HEAD, no
+ * Local or Remote group: a working copy is on one line, which the pane marks current.
+ */
+export function buildLineTree(lines: readonly Branch[], favorites: readonly string[] | null): BranchTreeNode[] {
+  const leaf = (b: Branch, label: string): BranchTreeNode => ({
+    key: `b:${b.name}`,
+    label,
+    kind: "branch",
+    ref: b.name,
+    branch: b,
+    favorite: isFavoriteBranch(b, favorites),
+  });
+  const folder = (name: string): BranchTreeNode[] => {
+    const inside = lines
+      .filter((b) => b.name.startsWith(`${name}/`))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (!inside.length) return [];
+    const children = inside.map((b) => leaf(b, b.name.slice(name.length + 1)));
+    return [{ key: `f:${name}`, label: name, kind: "folder", ref: null, children }];
+  };
+  const top = lines.filter((b) => !b.name.startsWith("branches/") && !b.name.startsWith("tags/"));
+  return [...top.map((b) => leaf(b, b.name)), ...folder("branches"), ...folder("tags")];
+}
+
+/** A Subversion line that is a tag (`tags/…`): shown with the tag icon. */
+export function isTagLine(name: string | null | undefined): boolean {
+  return !!name?.startsWith("tags/");
 }
 
 /**

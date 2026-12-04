@@ -66,6 +66,7 @@ fn manager(dir: &Path, runtime: Arc<Runtime>) -> AgentManager {
             store_dir: dir.join("store"),
             worktrees_dir: dir.join("worktrees"),
             models_file: dir.join("models.json"),
+            cli_dir: dir.join("agent-cli"),
             custom_agents_dir: Some(agents),
             home_dir: Some(dir.into()),
             env_secrets: None,

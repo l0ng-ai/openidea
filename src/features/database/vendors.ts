@@ -47,7 +47,7 @@ export const VENDORS: readonly DbVendor[] = [
     icon: "db-cockroach",
     scheme: "postgresql",
   },
-  { id: "jdbc", label: "Custom JDBC", driver: "jdbc", port: null, icon: "database", scheme: "" },
+  { id: "jdbc", label: "Custom JDBC", driver: "jdbc", port: null, icon: "toolwindow-database", scheme: "" },
   { id: "duckdb", label: "DuckDB", driver: "jdbc", port: null, icon: "db-duckdb", scheme: "duckdb" },
   { id: "greenplum", label: "Greenplum", driver: "postgres", port: 5432, icon: "db-greenplum", scheme: "postgresql" },
   { id: "mariadb", label: "MariaDB", driver: "mysql", port: 3306, icon: "db-mariadb", scheme: "mariadb" },
@@ -126,6 +126,7 @@ export const vendorById = (id: string): DbVendor | undefined => BY_ID.get(id);
 export function vendorPreset(v: DbVendor): Partial<DataSource> {
   const preset: Partial<DataSource> = { driver: v.driver, vendor: v.id === v.driver ? "" : v.id, port: v.port };
   if (v.ssl) preset.ssl = v.ssl;
+  if (v.id === "postgres") preset.database = "postgres";
   if (v.driver === "clickhouse") {
     preset.user = "default";
     preset.database = "default";

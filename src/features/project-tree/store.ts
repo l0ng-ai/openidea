@@ -142,7 +142,9 @@ interface ProjectTreeState {
   members: readonly string[] | null;
   projectTypes: ReadonlyMap<string, ProjectType>;
   listings: ReadonlyMap<string, readonly FileEntry[]>;
+  slowListings: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
+  individualFolders: ReadonlySet<string>;
   selected: ReadonlySet<string>;
   lead: string | null;
   options: ViewOptions;
@@ -164,7 +166,11 @@ interface ProjectTreeState {
   scopeFiles: readonly string[];
   /** Loaded document outlines per file path, for the "Show Members" rows (empty for unsupported files). */
   outlines: ReadonlyMap<string, readonly OutlineItem[]>;
+  /** Project/workspace roots whose directory cannot currently be read (unmounted volume, etc.). */
+  unavailableRoots: ReadonlySet<string>;
 }
+
+const EMPTY_UNAVAILABLE: ReadonlySet<string> = new Set();
 
 const OPTIONS_KEY = "openidea.projectTree.options";
 const MODE_KEY = "openidea.projectTree.mode";
@@ -197,7 +203,9 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   members: null,
   projectTypes: new Map(),
   listings: new Map(),
+  slowListings: new Set(),
   expanded: new Set(),
+  individualFolders: new Set(),
   selected: new Set(),
   lead: null,
   options: storedOptions(),
@@ -211,6 +219,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   scope: readJson<string>(SCOPE_KEY),
   scopeFiles: [],
   outlines: new Map(),
+  unavailableRoots: EMPTY_UNAVAILABLE,
 }));
 
 function readMode(): ViewMode {
@@ -234,6 +243,7 @@ let memo: {
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
   options: ViewOptions;
+  individualFolders: ProjectTreeState["individualFolders"];
   editing: Editing | null;
   mode: ViewMode;
   files: readonly string[] | null;
@@ -255,7 +265,7 @@ const filesOf = (s: ProjectTreeState) =>
 function treeOptions(s: ProjectTreeState): TreeOptions {
   if (s.mode === "unity" && s.unity && s.root) return { ...s.options, compact: false, unityRoot: s.root };
   if (s.mode === "unreal" && s.unreal && s.root) return { ...s.options, compact: false, unrealRoot: s.root };
-  return s.options;
+  return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
 export function selectModel(s: ProjectTreeState): TreeModel {
@@ -270,6 +280,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
     memo.options === s.options &&
+    memo.individualFolders === s.individualFolders &&
     memo.editing === s.editing &&
     memo.mode === s.mode &&
     memo.files === files &&
@@ -312,12 +323,15 @@ export function selectModel(s: ProjectTreeState): TreeModel {
         EMPTY_MODEL,
         contributed.filter((r) => r.scope === "scratches"),
         s.listings,
-        s.options,
+        options,
         placeholder,
       );
     else if (files)
       model = buildPathsModel(
-        [...(memberRoots ?? [{ path: s.root, label: s.name, icon: "" }]), ...extraFolders(contributed)],
+        [
+          ...(memberRoots ?? [{ path: s.root, label: s.name, icon: "" }]),
+          ...extraFolders(contributed).filter((r) => !r.beforeProject),
+        ],
         files,
         s.options.foldersFirst,
       );
@@ -353,6 +367,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
     projectTypes: s.projectTypes,
     listings: s.listings,
     options: s.options,
+    individualFolders: s.individualFolders,
     editing: s.editing,
     mode: s.mode,
     files,
@@ -379,10 +394,50 @@ type ListingBatch = "reload" | "visible";
 /** Listings read by a batch and not applied yet; `reload` marks folders that were loaded when read. */
 const pending = new Map<
   string,
-  { entries: readonly FileEntry[]; reload: boolean; batch: ListingBatch; expansion?: Expansion }
+  { entries: readonly FileEntry[]; reload: boolean; batch: ListingBatch; expansion?: Expansion; recovered?: boolean }
 >();
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let visibleFlush: number | undefined;
+
+function projectRootsOf(s: Pick<ProjectTreeState, "root" | "members">): readonly string[] {
+  return s.members?.length ? s.members : s.root ? [s.root] : [];
+}
+
+function isProjectRoot(path: string, s: Pick<ProjectTreeState, "root" | "members">): boolean {
+  return projectRootsOf(s).includes(path);
+}
+
+/** Whether `path` is an unavailable root or lies inside one. O(1) fast path when all roots are available. */
+export function isPathUnavailable(path: string, unavailable: ReadonlySet<string>): boolean {
+  if (unavailable.size === 0) return false;
+  for (const root of unavailable) if (isSameOrInside(path, root)) return true;
+  return false;
+}
+
+/** Whether `path` lies inside a currently unavailable project root. */
+export function isUnavailablePath(path: string): boolean {
+  return isPathUnavailable(path, get().unavailableRoots);
+}
+
+function markRootUnavailable(root: string) {
+  const { unavailableRoots } = get();
+  if (unavailableRoots.has(root)) return;
+  const next = new Set(unavailableRoots);
+  next.add(root);
+  set({ unavailableRoots: next });
+}
+
+function clearRootUnavailable(root: string) {
+  const { unavailableRoots } = get();
+  if (!unavailableRoots.has(root)) return;
+  if (unavailableRoots.size === 1) {
+    set({ unavailableRoots: EMPTY_UNAVAILABLE });
+    return;
+  }
+  const next = new Set(unavailableRoots);
+  next.delete(root);
+  set({ unavailableRoots: next });
+}
 
 /** Resets the view for a newly opened project, restoring its expansion state. */
 export function initProjectTree(
@@ -428,7 +483,9 @@ export function initProjectTree(
     members,
     projectTypes,
     listings: new Map(),
+    slowListings: new Set(),
     expanded: initialExpanded(root, mode, members),
+    individualFolders: new Set(),
     selected: new Set(),
     lead: null,
     editing: null,
@@ -436,6 +493,7 @@ export function initProjectTree(
     revealRequest: null,
     dropTarget: null,
     outlines: new Map(),
+    unavailableRoots: EMPTY_UNAVAILABLE,
   });
 }
 
@@ -543,6 +601,17 @@ export function setExpanded(expanded: ReadonlySet<string>) {
   persistExpanded();
 }
 
+export function showIndividualFolders(node: ProjectNode) {
+  const { expanded, individualFolders } = get();
+  const ancestorKeys = node.chain.slice(0, -1).map((path) => keyLike(node.key, path));
+  cancelExpansion();
+  set({
+    expanded: new Set([...expanded, ...ancestorKeys]),
+    individualFolders: new Set([...individualFolders, ...node.chain]),
+  });
+  persistExpanded();
+}
+
 /** Expands or collapses a folder node; expanding a compacted chain opens every folder in it. */
 export function toggleExpanded(node: Pick<ProjectNode, "key" | "chain">) {
   const next = new Set(get().expanded);
@@ -591,6 +660,8 @@ export async function setPreviewTabEnabled(on: boolean): Promise<void> {
 // ---------------------------------------------------------------------------
 // Loading
 
+const LISTING_LOADING_DELAY = 250;
+
 function putListing(path: string, entries: readonly FileEntry[]) {
   const { listings } = get();
   const merged = mergeListing(listings.get(path), entries);
@@ -618,6 +689,7 @@ async function withReadSlot<T>(read: () => Promise<T>): Promise<T> {
 function flushPending(batch: ListingBatch) {
   const { listings, expanded } = get();
   let next: Map<string, readonly FileEntry[]> | undefined;
+  let recovered: string[] | undefined;
   for (const [path, result] of pending) {
     if (result.batch !== batch) continue;
     pending.delete(path);
@@ -626,6 +698,7 @@ function flushPending(batch: ListingBatch) {
     if (result.reload && !listings.has(path)) continue;
     const merged = mergeListing(listings.get(path), result.entries);
     if (merged !== listings.get(path)) (next ??= new Map(listings)).set(path, merged);
+    if (result.recovered) (recovered ??= []).push(path);
   }
   let opened: Set<string> | undefined;
   if (batch === "visible" && activeExpansion) {
@@ -637,6 +710,7 @@ function flushPending(batch: ListingBatch) {
   }
   if (next || opened) set({ listings: next ?? listings, expanded: opened ?? expanded });
   if (opened) persistExpanded();
+  if (recovered) for (const root of recovered) void reloadLoadedUnder(root);
 }
 
 function scheduleVisibleListings() {
@@ -662,8 +736,11 @@ export function loadVisibleDirs(paths: readonly string[]) {
 }
 
 function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Expansion): Promise<void> {
-  const { root, listings } = get();
+  const s = get();
+  const { root, listings, unavailableRoots } = s;
   if (!root || isGroupKey(path)) return Promise.resolve();
+  if (!force && unavailableRoots.size > 0 && !isProjectRoot(path, s) && isPathUnavailable(path, unavailableRoots))
+    return Promise.resolve();
   if (!force && listings.has(path)) return Promise.resolve();
   const gen = generation;
   const running = inflight.get(path);
@@ -689,18 +766,26 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const reload = listings.has(path);
   const request = { promise: Promise.resolve(), batch, expansion };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
+  const timer = reload
+    ? undefined
+    : setTimeout(() => {
+        if (isCurrent()) set({ slowListings: new Set(get().slowListings).add(path) });
+      }, LISTING_LOADING_DELAY);
   request.promise = (async () => {
     try {
       const read = () => (isCurrent() ? projectFs(root).readDir(path) : Promise.resolve(null));
       const entries = await (batch === "reload" || expansion ? withReadSlot(read) : read());
       if (!entries || !isCurrent()) return;
+      const recovered = get().unavailableRoots.has(path);
+      if (recovered) clearRootUnavailable(path);
       if (request.batch) {
-        pending.set(path, { entries, reload, batch: request.batch, expansion: request.expansion });
+        pending.set(path, { entries, reload, batch: request.batch, expansion: request.expansion, recovered });
         // Restoring many expanded folders yields several replies in one frame
         if (request.batch === "visible") scheduleVisibleListings();
       } else {
         pending.delete(path);
         putListing(path, entries);
+        if (recovered) void reloadLoadedUnder(path);
       }
       // Compact Middle Packages needs to look one level down a single-folder chain.
       const s = get();
@@ -717,6 +802,12 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
       pending.delete(path);
       const s = get();
       if (e instanceof IpcError && (e.kind === "notFound" || e.kind === "invalidInput")) {
+        if (isProjectRoot(path, s)) {
+          markRootUnavailable(path);
+          if (!s.listings.has(path)) set({ listings: new Map(s.listings).set(path, []) });
+          return;
+        }
+        if (isPathUnavailable(path, s.unavailableRoots)) return;
         const listings = new Map(s.listings);
         dropListings(listings, [path]);
         const expanded = new Set([...s.expanded].filter((k) => !isSameOrInside(pathOfKey(k), path) || k === s.root));
@@ -727,7 +818,16 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         putListing(path, s.listings.get(path) ?? []);
       }
     } finally {
-      if (gen === generation) inflight.delete(path);
+      clearTimeout(timer);
+      if (gen === generation) {
+        inflight.delete(path);
+        const { slowListings } = get();
+        if (slowListings.has(path)) {
+          const next = new Set(slowListings);
+          next.delete(path);
+          set({ slowListings: next });
+        }
+      }
     }
   })();
   inflight.set(path, request);
@@ -738,10 +838,24 @@ function isRecursiveFolder(entry: FileEntry): boolean {
   return entry.kind === "dir" && !entry.ignored && !entry.excluded;
 }
 
-/** Re-reads `paths` as one batch: bounded concurrent reads, one update of the listings. */
+/** Re-reads `paths` as one batch: project roots first so unavailable roots protect cached children, then readable subfolders. */
 async function reloadDirs(paths: readonly string[]) {
+  if (!paths.length) return;
   const gen = generation;
-  await Promise.all(paths.map((p) => load(p, true, "reload")));
+  const projectRoots = projectRootsOf(get());
+  const roots: string[] = [];
+  const children: string[] = [];
+  for (const p of paths) {
+    if (projectRoots.includes(p)) roots.push(p);
+    else children.push(p);
+  }
+  if (roots.length) {
+    await Promise.all(roots.map((p) => load(p, true, "reload")));
+    if (gen !== generation) return;
+  }
+  const unavailable = get().unavailableRoots;
+  const readable = unavailable.size > 0 ? children.filter((p) => !isPathUnavailable(p, unavailable)) : children;
+  if (readable.length) await Promise.all(readable.map((p) => load(p, true, "reload")));
   if (gen === generation) flushPending("reload");
 }
 
@@ -756,10 +870,55 @@ export async function applyFsChange(event: {
   const s = get();
   if (!s.root) return;
   const plan = planRefresh(event, new Set(s.listings.keys()));
-  if (plan.drop.length) {
+  let drop = plan.drop;
+  let reload = plan.reload;
+  let removedEvents = event.removed;
+  let savedDropped: Map<string, readonly FileEntry[]> | undefined;
+  let prevSelected: ReadonlySet<string> | undefined;
+  let prevLead: string | null | undefined;
+
+  if (s.unavailableRoots.size > 0 || plan.drop.length > 0) {
+    let recheck: Set<string> | undefined;
+    if (s.unavailableRoots.size > 0) {
+      for (const r of s.unavailableRoots) {
+        if (event.created.some((p) => isSameOrInside(p, r)) || event.modified.some((p) => isSameOrInside(p, r))) {
+          (recheck ??= new Set()).add(r);
+          if (!reload.includes(r)) reload = reload === plan.reload ? [...reload, r] : (reload.push(r), reload);
+        }
+      }
+    }
+    if (plan.drop.length > 0) {
+      const dropSet = new Set(plan.drop);
+      let nextUnavailable: Set<string> | undefined;
+      for (const r of projectRootsOf(s)) {
+        if (dropSet.has(r) && !s.unavailableRoots.has(r)) {
+          (nextUnavailable ??= new Set(s.unavailableRoots)).add(r);
+        }
+      }
+      if (nextUnavailable) set({ unavailableRoots: nextUnavailable });
+    }
+    const unavailable = get().unavailableRoots;
+    if (unavailable.size > 0) {
+      drop = plan.drop.filter((p) => !isPathUnavailable(p, unavailable));
+      reload = reload.filter((p) => recheck?.has(p) || !isPathUnavailable(p, unavailable));
+      removedEvents = event.removed.filter((p) => !isPathUnavailable(p, unavailable));
+    }
+    const roots = projectRootsOf(s);
+    if (drop.length > 0 && reload.some((p) => roots.includes(p) && !unavailable.has(p))) {
+      savedDropped = new Map();
+      for (const k of drop) {
+        const entries = s.listings.get(k);
+        if (entries) savedDropped.set(k, entries);
+      }
+      prevSelected = s.selected;
+      prevLead = s.lead;
+    }
+  }
+
+  if (drop.length) {
     const listings = new Map(s.listings);
-    dropListings(listings, plan.drop);
-    const dropped = insideAnyOf(plan.drop);
+    dropListings(listings, drop);
+    const dropped = insideAnyOf(drop);
     const gone = (k: string) => dropped(pathOfKey(k));
     const selected = [...s.selected].filter((k) => !gone(k));
     set({
@@ -769,9 +928,9 @@ export async function applyFsChange(event: {
     });
   }
   // Removed files: drop them from the selection too.
-  if (event.removed.length) {
+  if (removedEvents.length) {
     const cur = get();
-    const removed = new Set(event.removed);
+    const removed = new Set(removedEvents);
     const isRemoved = (k: string) => removed.has(pathOfKey(k));
     if ([...cur.selected].some(isRemoved)) {
       set({
@@ -780,12 +939,41 @@ export async function applyFsChange(event: {
       });
     }
   }
-  await reloadDirs(plan.reload);
+  await reloadDirs(reload);
+  const nowUnavailable = get().unavailableRoots;
+  if (savedDropped && savedDropped.size > 0 && nowUnavailable.size > 0) {
+    const cur = get();
+    let restored: Map<string, readonly FileEntry[]> | undefined;
+    for (const [k, entries] of savedDropped) {
+      if (isPathUnavailable(k, nowUnavailable) && !cur.listings.has(k)) {
+        (restored ??= new Map(cur.listings)).set(k, entries);
+      }
+    }
+    let restoredSelected: Set<string> | undefined;
+    if (prevSelected) {
+      for (const k of prevSelected) {
+        if (!cur.selected.has(k) && isPathUnavailable(pathOfKey(k), nowUnavailable)) {
+          (restoredSelected ??= new Set(cur.selected)).add(k);
+        }
+      }
+    }
+    const restoredLead =
+      !cur.lead && prevLead && isPathUnavailable(pathOfKey(prevLead), nowUnavailable) ? prevLead : cur.lead;
+    if (restored || restoredSelected || restoredLead !== cur.lead) {
+      set({
+        ...(restored && { listings: restored }),
+        ...(restoredSelected && { selected: restoredSelected }),
+        ...(restoredLead !== cur.lead && { lead: restoredLead }),
+      });
+    }
+  }
   // Member rows go stale when the file changes on disk: drop and refetch.
   if (event.modified.length) dropOutlines(event.modified);
-  if (event.removed.length) {
+  const outlineRemoved =
+    nowUnavailable.size > 0 ? removedEvents.filter((p) => !isPathUnavailable(p, nowUnavailable)) : removedEvents;
+  if (outlineRemoved.length) {
     const outlines = new Map(get().outlines);
-    const inRemoved = insideAnyOf(event.removed);
+    const inRemoved = insideAnyOf(outlineRemoved);
     let changed = false;
     for (const key of [...outlines.keys()])
       if (inRemoved(key)) {
@@ -796,11 +984,36 @@ export async function applyFsChange(event: {
   }
 }
 
+async function reloadLoadedUnder(root: string) {
+  flushVisibleListings();
+  const { listings } = get();
+  const children = [...listings.keys()].filter((p) => p !== root && isInside(p, root));
+  if (children.length) await reloadDirs(children);
+}
+
+/** Re-reads any currently unavailable roots so a reconnected volume recovers cleanly. */
+export async function reloadUnavailableRoots() {
+  flushVisibleListings();
+  const roots = [...get().unavailableRoots];
+  if (roots.length) await reloadDirs(roots);
+}
+
 /** Re-reads the folders among `dirs` the tree has loaded; the rest stay unread. */
 export async function reloadLoadedDirs(dirs: readonly string[]) {
   flushVisibleListings();
-  const { listings } = get();
-  await reloadDirs(dirs.filter((p) => listings.has(p)));
+  const { listings, unavailableRoots } = get();
+  const targets = new Set<string>();
+  for (const p of dirs) {
+    if (listings.has(p) && (unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots))) {
+      targets.add(p);
+    }
+    if (unavailableRoots.size > 0) {
+      for (const r of unavailableRoots) {
+        if (isSameOrInside(p, r) && listings.has(r)) targets.add(r);
+      }
+    }
+  }
+  await reloadDirs([...targets]);
 }
 
 /**
@@ -817,8 +1030,14 @@ export async function reloadArchiveDirs() {
 /** Re-reads every loaded folder (View › Reload from Disk). */
 export async function reloadAll() {
   flushVisibleListings();
-  const { listings } = get();
-  await reloadDirs([...listings.keys()]);
+  const { listings, unavailableRoots } = get();
+  if (unavailableRoots.size === 0) {
+    await reloadDirs([...listings.keys()]);
+    return;
+  }
+  await reloadDirs(
+    [...listings.keys()].filter((p) => unavailableRoots.has(p) || !isPathUnavailable(p, unavailableRoots)),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -831,6 +1050,7 @@ const outlineInflight = new Map<string, { promise: Promise<void> }>();
  * support, binary, …) cache an empty list so the chevron collapses away.
  */
 export function loadOutline(path: string, force = false): Promise<void> {
+  if (isUnavailablePath(path)) return Promise.resolve();
   const { outlines } = get();
   if (!force && outlines.has(path)) return Promise.resolve();
   const running = outlineInflight.get(path);
@@ -874,24 +1094,47 @@ export function dropOutlines(paths: readonly string[]) {
 
 let revealSeq = 0;
 
-function resolveRevealTarget(requested: string): { path: string; root: string } | null {
-  const project = get().root;
+function excludedInFolder(path: string, folder: { path?: string; excludeNames?: readonly string[] }): boolean {
+  if (!folder.excludeNames?.length || !folder.path || path === folder.path) return false;
+  const first = path
+    .slice(folder.path.length + 1)
+    .split("/")[0]
+    ?.toLowerCase();
+  return !!first && folder.excludeNames.some((n) => n.toLowerCase() === first);
+}
+
+function resolveRevealTarget(requested: string): { path: string; root: string; beforeProject?: boolean } | null {
+  const state = get();
+  const project = state.root;
   if (!project) return null;
+  const folders = extraFolders(projectViewRoots(useProjectViewRoots.getState().roots));
+  const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
+  const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
   // Registered archive roots by their `/`-separated form, which candidate paths use.
   const archiveRoots = new Map(
-    extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).flatMap((r) =>
-      r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [],
-    ),
+    folders.flatMap((r) => (r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [])),
   );
   const archives = [...archiveRoots.keys()];
-  const rootOf = (p: string) => {
+  const rootOf = (p: string): { root: string; beforeProject?: boolean } | null => {
     const archive = p.indexOf("!/");
-    if (archive !== -1) return archiveRoots.get(ipcPath(p.slice(0, archive + 1))) ?? null;
-    return memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    if (archive !== -1) {
+      const root = archiveRoots.get(ipcPath(p.slice(0, archive + 1))) ?? null;
+      return root ? { root } : null;
+    }
+    let best: string | null = null;
+    for (const r of beforeFolders)
+      if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
+        best = r.path!;
+    if (best) return { root: best, beforeProject: true };
+    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
-  const path = [requested, ...libraryEntryPaths(requested, archives)].find((p) => rootOf(p) !== null);
-  return path ? { path, root: rootOf(path)! } : null;
+  for (const p of [requested, ...libraryEntryPaths(requested, archives)]) {
+    const target = rootOf(p);
+    if (target) return { path: p, ...target };
+  }
+  return null;
 }
 
 /** Whether `requested` lies inside any root the Project tree can show. */
@@ -903,12 +1146,12 @@ export function canRevealInProjectTree(requested: string): boolean {
 export function revealPath(requested: string, focus = false, explain = false, expand = false) {
   const resolved = resolveRevealTarget(requested);
   if (!resolved) return false;
-  const { path, root } = resolved;
+  const { path, root, beforeProject } = resolved;
   const { expanded } = get();
   const project = get().root!;
-  // Library folders sit below group nodes (External Libraries › SDK), keyed in their own namespace.
+  // Library folders and `beforeProject` project folders sit in their own key namespace.
   const model = currentModel();
-  const rootKey = root === project ? root : (model.keyOfPath.get(root) ?? root);
+  const rootKey = beforeProject || root !== project ? (model.keyOfPath.get(root) ?? root) : root;
   const baseFolders = ancestorsWithin(root, path);
   const folders = expand && !baseFolders.includes(path) ? [...baseFolders, path] : baseFolders;
   const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, a))];
@@ -977,9 +1220,14 @@ export function modeShows(path: string, mode = get().mode): boolean {
   }
 }
 
-/** Whether `path` lies in read-only library sources. */
+/** Whether `path` lies in read-only library sources or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isLibKey(path)) return true;
+  if (isGroupKey(path)) return true;
+  if (isLibKey(path)) {
+    const node = currentModel().byKey.get(path);
+    return node ? !!node.readOnly : true;
+  }
+  if (isPathUnavailable(path, get().unavailableRoots)) return true;
   return extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
     (r) => r.readOnly && r.path !== undefined && isSameOrInside(path, r.path),
   );

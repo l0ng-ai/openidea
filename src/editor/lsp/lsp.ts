@@ -1,7 +1,8 @@
 /** Shared plumbing: per-editor document facet, IPC wrapper and error policy. */
 import { Facet } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { whenAllSynced, type EditorDocContext } from "@/editor/api";
+import { focusedDiffPane, whenAllSynced, type EditorDocContext } from "@/editor/api";
+import type { Action } from "@/platform/actions";
 import { IpcError, call, isCancelled, isTauri, unavailableText } from "@/platform/ipc";
 import { hasInvokeRoute } from "@/platform/tauriCore";
 import { tx } from "@/platform/i18n";
@@ -15,6 +16,27 @@ export const lspDoc = Facet.define<EditorDocContext, EditorDocContext | null>({
 
 export function docOf(view: EditorView): EditorDocContext | null {
   return view.state.facet(lspDoc);
+}
+
+/**
+ * `action` also in a diff: on its focused pane, never on the text tab behind it. A revision
+ * pane has no document to navigate from, so the action stays disabled there.
+ */
+export function alsoInDiff(action: Action, run: (view: EditorView) => unknown): Action {
+  return {
+    ...action,
+    when: `(${action.when}) || diffEditorFocus`,
+    enabled: (c) => {
+      if (!c.ctx.diffEditorFocus) return action.enabled?.(c) ?? true;
+      const view = focusedDiffPane(false);
+      return !!view && !!docOf(view);
+    },
+    run: (c) => {
+      if (!c.ctx.diffEditorFocus) return action.run(c);
+      const view = focusedDiffPane(false);
+      if (view) void run(view);
+    },
+  };
 }
 
 type Result<T> = { status: "ok"; data: T } | { status: "error"; error: IdeError };

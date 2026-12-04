@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { GradleModel, MavenModel, MavenPlugin, MavenProject, RunConfig } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
+import { beforeLaunchBuildConfig } from "./runAnything";
+import { useBuild } from "./store";
 import {
   expandableKeys,
   goalCompletions,
@@ -13,11 +16,13 @@ import {
   mavenGoalConfig,
   mavenRoots,
   mavenPomAtPath,
+  nextProfileChoice,
   nodeIcon,
   nodeLabel,
   parseGoalLine,
   parseTaskLine,
   profilesArg,
+  profileState,
   splitArgs,
   taskCompletions,
   withGradleOptions,
@@ -219,6 +224,21 @@ describe("Maven runs", () => {
   it("passes goals, offline, skip tests and changed profiles", () => {
     expect(profilesArg(maven.profiles, {})).toBeNull();
     expect(profilesArg(maven.profiles, { ci: true, dev: false })).toBe("!dev,ci");
+    expect(profilesArg(maven.profiles, { dev: true, ci: true })).toBe("dev,ci");
+    expect(profilesArg(maven.profiles, { dev: true })).toBe("dev");
+
+    const def = { id: "test3", activeByDefault: true };
+    const opt = { id: "ci", activeByDefault: false };
+    expect(profileState(def, {})).toBe("default");
+    expect(nextProfileChoice(def, {})).toBe(false);
+    expect(profileState(def, { test3: false })).toBe("disabled");
+    expect(nextProfileChoice(def, { test3: false })).toBe(true);
+    expect(profileState(def, { test3: true })).toBe("enabled");
+    expect(nextProfileChoice(def, { test3: true })).toBeUndefined();
+    expect(profileState(opt, {})).toBe("unchecked");
+    expect(nextProfileChoice(opt, {})).toBe(true);
+    expect(nextProfileChoice(opt, { ci: true })).toBeUndefined();
+
     const config = mavenGoalConfig(core, ["clean", "test"], maven, {
       offline: true,
       skipTests: false,
@@ -571,6 +591,35 @@ describe("Gradle tree and runs", () => {
     expect(taskCompletions("clean wr", gradle).map((c) => c.line)).toEqual(["clean wrapper"]);
     expect(taskCompletions("wrapper wr", gradle)).toEqual([]);
     expect(taskCompletions(":app:run ", gradle).map((c) => c.label)).not.toContain(":app:run");
+  });
+
+  it("builds before-launch commands for the exact project directory without falling back", () => {
+    const project = useProject.getState().project;
+    const { model, root } = useBuild.getState();
+    const absoluteModule = { ...maven.projects[2]!, dir: "/p/app", pom: "/p/app/pom.xml" };
+    useProject.setState({ project: { root: "/p", name: "Demo", trusted: true, isGit: false, settings: {} as never } });
+    useBuild.setState({
+      model: { maven: { ...maven, projects: [...maven.projects.slice(0, 2), absoluteModule] }, gradle: [gradle] },
+      root: "/p",
+    });
+    try {
+      expect(beforeLaunchBuildConfig("maven", 'mvn verify -Dname="demo app"', "app")).toMatchObject({
+        cwd: "/p/app",
+        command: "/p/mvnw",
+        args: ["verify", "-Dname=demo app"],
+      });
+      expect(beforeLaunchBuildConfig("gradle", "./gradlew build", "app")).toMatchObject({
+        command: gradle.command,
+        args: [":app:build"],
+      });
+      for (const tool of ["maven", "gradle"] as const) {
+        expect(beforeLaunchBuildConfig(tool, "test", "removed")).toBeNull();
+        expect(beforeLaunchBuildConfig(tool, "  ", ".")).toBeNull();
+      }
+    } finally {
+      useBuild.setState({ model, root });
+      useProject.setState({ project });
+    }
   });
 });
 

@@ -24,6 +24,10 @@ pub enum Capability {
     IdeCommands,
     /// Manage only its own project database sources and write their credentials.
     DatabaseSources,
+    /// Read table metadata of connected project sources; never rows or credentials.
+    DatabaseSchema,
+    /// Execute SQL statements against connected project database sources.
+    DatabaseQuery,
     VcsRead,
     VcsWrite,
     /// The Maven / Gradle dependency graph the IDE resolved.
@@ -93,6 +97,7 @@ impl Capability {
             }
             Self::EditorWrite
             | Self::DatabaseSources
+            | Self::DatabaseSchema
             | Self::VcsWrite
             | Self::Net(_)
             | Self::NetAsk
@@ -106,6 +111,7 @@ impl Capability {
             // A trusted project's own files name the programs the IDE starts (its settings, its
             // build scripts), so writing them is running code.
             Self::ProjectWrite
+            | Self::DatabaseQuery
             | Self::IdeCommands
             | Self::Ipc(_)
             | Self::Process(_)
@@ -130,6 +136,8 @@ impl Capability {
             Self::EditorWrite => "Change text in the editor".into(),
             Self::ProjectWrite => "Create and change files in the open project".into(),
             Self::DatabaseSources => "Manage its own database sources and store their passwords in trusted projects".into(),
+            Self::DatabaseSchema => "Read table structures of connected database sources in trusted projects, without rows or passwords".into(),
+            Self::DatabaseQuery => "Execute SQL queries and statements on connected database sources in trusted projects".into(),
             Self::IdeCommands => "Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing".into(),
             Self::VcsRead => "Read version control state".into(),
             Self::VcsWrite => "Change version control state (commit, fetch, checkout)".into(),
@@ -289,6 +297,8 @@ impl fmt::Display for Capability {
             Self::ProjectWrite => f.write_str("project.write"),
             Self::IdeCommands => f.write_str("ide.commands"),
             Self::DatabaseSources => f.write_str("database.sources"),
+            Self::DatabaseSchema => f.write_str("database.schema"),
+            Self::DatabaseQuery => f.write_str("database.query"),
             Self::VcsRead => f.write_str("vcs.read"),
             Self::VcsWrite => f.write_str("vcs.write"),
             Self::BuildRead => f.write_str("build.read"),
@@ -383,6 +393,8 @@ impl FromStr for Capability {
             "project.write" => Self::ProjectWrite,
             "ide.commands" => Self::IdeCommands,
             "database.sources" => Self::DatabaseSources,
+            "database.schema" => Self::DatabaseSchema,
+            "database.query" => Self::DatabaseQuery,
             "vcs.read" => Self::VcsRead,
             "vcs.write" => Self::VcsWrite,
             "build.read" => Self::BuildRead,
@@ -676,6 +688,40 @@ mod net_setting_tests {
 #[cfg(test)]
 mod database_tests {
     use super::*;
+    #[test]
+    fn database_schema_is_a_separate_medium_risk_grant_requiring_api20() {
+        let cap: Capability = "database.schema".parse().unwrap();
+        assert_eq!(cap, Capability::DatabaseSchema);
+        assert_eq!(cap.to_string(), "database.schema");
+        assert_eq!(cap.risk(), Risk::Medium);
+        assert!(!cap.auto_migrates());
+        for other in [Capability::ProjectRead, Capability::DatabaseSources] {
+            assert!(!other.covers(&cap));
+        }
+        for (api, valid) in [("^1.19", false), ("^1.20", true)] {
+            let text = format!(
+                "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.schema']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
+    #[test]
+    fn database_query_is_a_separate_high_risk_grant_requiring_api21() {
+        let cap: Capability = "database.query".parse().unwrap();
+        assert_eq!(cap, Capability::DatabaseQuery);
+        assert_eq!(cap.to_string(), "database.query");
+        assert_eq!(cap.risk(), Risk::High);
+        assert!(!cap.auto_migrates());
+        for other in [Capability::ProjectRead, Capability::DatabaseSources, Capability::DatabaseSchema] {
+            assert!(!other.covers(&cap));
+        }
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let text = format!(
+                "id='query'\nname='Query'\nversion='1.0.0'\nengines.openidea='{api}'\n[capabilities]\nrequired=['database.query']"
+            );
+            assert_eq!(crate::Manifest::parse(&text).is_ok(), valid);
+        }
+    }
     #[test]
     fn database_sources_is_a_medium_risk_exact_grant_requiring_api4() {
         let cap: Capability = "database.sources".parse().unwrap();

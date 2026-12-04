@@ -23,7 +23,7 @@ function session(id: string, config: RunConfig, status: RunSession["status"], en
 
 describe("agent tabs", () => {
   it("run the command line on pipes, on this machine", () => {
-    const config = agentConfig("_agent_build", "cargo build", "/project", { A: "1" });
+    const config = agentConfig("_agent_build", "cargo build", "/project", { A: "1" }, { kind: "host" });
     expect(agentName(config)).toBe("_agent_build");
     expect(agentName(plain)).toBeNull();
     expect(config).toMatchObject({
@@ -38,10 +38,17 @@ describe("agent tabs", () => {
     expect(config.emulateTerminal).toBeFalsy();
     expect(config.env).toMatchObject({ A: "1" });
     expect(config.params).toHaveProperty("mcp.agentShell");
+    expect(config.params?.["mcp.agentTarget"]).toBe(JSON.stringify({ kind: "host" }));
+  });
+
+  it("stores the approved container target in the config reused by reruns", () => {
+    const target = { kind: "container", id: "a".repeat(64) } as const;
+    const config = agentConfig("_agent_build", "in dev container app: cargo build", "/project", {}, target);
+    expect(config.params?.["mcp.agentTarget"]).toBe(JSON.stringify(target));
   });
 
   it("archive the oldest finished ones beyond the limit, never a running one or another run", () => {
-    const agent = (name: string) => agentConfig(name, "true", "/p", {});
+    const agent = (name: string) => agentConfig(name, "true", "/p", {}, { kind: "host" });
     const sessions = [
       session("old", agent("_agent_old"), "finished", 1),
       session("failed", agent("_agent_failed"), "failed", 2),

@@ -1,17 +1,24 @@
 /**
  * Xcode projects (#6787): sourcekit-lsp reads an `.xcodeproj` / `.xcworkspace` only through a
- * Build Server Protocol config (`buildServer.json`, `.bsp/`). A project root with an Xcode project
- * and no config offers, once per root, to generate one with xcode-build-server or
- * sourcekit-xcode-bsp, whichever is on PATH; the backend then restarts sourcekit-lsp. With
- * neither installed it says how to install one: the IDE does not install them itself.
+ * Build Server Protocol config (`buildServer.json`, `.bsp/`). A trusted project root with an Xcode
+ * project and no config gets one, without asking, from xcode-build-server or sourcekit-xcode-bsp,
+ * whichever is on PATH; the backend keeps it out of Git (`.git/info/exclude`) and restarts
+ * sourcekit-lsp. A config that exists is never replaced. With neither tool installed it says,
+ * once per root, how to install one: the IDE does not install them itself.
+ *
+ * xcode-build-server reads compiler arguments from the project's last build, so until then
+ * cross-file code insight doesn't work. Unless Settings › Build › Compiler turns it off, the
+ * backend builds what Run builds in the background (`xcodeIndexBuild`) when there is no build yet.
  */
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
+import { workflowSettings } from "@/platform/workflowSettings";
 import { notifications } from "@/workbench/contributions";
 
-const STORE_KEY = "openidea.xcodeBsp.v1";
+// v2: v1 remembered every root it offered to generate for, which would now skip generating.
+const STORE_KEY = "openidea.xcodeBsp.v2";
 const hintKey = (root: string) => `xcode-bsp:${root}`;
 
 function hinted(): string[] {
@@ -31,9 +38,42 @@ function rememberHint(root: string) {
   }
 }
 
+/**
+ * What opening `project` does about its build server config: `generate` it with the tool on
+ * PATH, `hint` how to install one, or nothing. Untrusted projects run no tool; after a failed
+ * generation or a hint, the root is remembered so neither repeats on every open, unless `again`.
+ */
+export function bspStep(
+  trusted: boolean,
+  setup: { tool: string | null } | null,
+  remembered: boolean,
+  again: boolean,
+): "generate" | "hint" | null {
+  if (!trusted || !setup || (remembered && !again)) return null;
+  return setup.tool ? "generate" : "hint";
+}
+
+/** Builds the open project once in the background when its build server has no build to read. */
+async function indexBuild(root: string) {
+  if (!workflowSettings().build.xcodeIndexBuild) return;
+  let result;
+  try {
+    result = await call(commands.xcodeIndexBuild());
+  } catch (e) {
+    result = { kind: "failed" as const, message: e instanceof Error ? e.message : String(e) };
+  }
+  if (result.kind !== "failed" || useProject.getState().project?.root !== root) return;
+  notifications().notify({
+    group: "tools",
+    level: "warning",
+    key: hintKey(root),
+    title: "Background build for code insight failed",
+    body: `${tx("Code insight reads what it built. Run shows the whole build log.")}\n\n${result.message}`,
+  });
+}
+
 async function generate(root: string, tool: string, container: string) {
   const key = hintKey(root);
-  notifications().notify({ group: "tools", level: "info", key, title: tx`Running ${tool}…` });
   try {
     await call(commands.xcodeBspGenerate(tool, container));
     notifications().notify({
@@ -41,9 +81,13 @@ async function generate(root: string, tool: string, container: string) {
       level: "info",
       key,
       title: "Build server config generated",
-      body: tx`sourcekit-lsp now reads the build settings of ${container}.`,
+      body: workflowSettings().build.xcodeIndexBuild
+        ? tx`Code insight for ${container} reads its last build. Without one yet, it is built in the background.`
+        : tx`Code insight for ${container} reads its last build: Run, or a build in Xcode, refreshes it.`,
     });
+    await indexBuild(root);
   } catch (e) {
+    rememberHint(root);
     notifications().notify({
       group: "tools",
       level: "error",
@@ -55,36 +99,27 @@ async function generate(root: string, tool: string, container: string) {
   }
 }
 
-/** Shows the hint for the open project's root; `again`: also when it was shown before. */
+/** Generates the open project's config, or says how to install a generator ([`bspStep`]). */
 export async function checkXcodeBsp(again = false) {
   const project = useProject.getState().project;
-  if (!project?.trusted || !isTauri() || (!again && hinted().includes(project.root))) return;
+  if (!project?.trusted || !isTauri()) return;
   const setup = await call(commands.xcodeBspSetup());
-  if (!setup || useProject.getState().project?.root !== project.root) return;
-  rememberHint(project.root);
+  if (useProject.getState().project?.root !== project.root) return;
+  // Configured already (or no Xcode project: the backend does nothing then).
+  if (!setup) return indexBuild(project.root);
+  const step = bspStep(project.trusted, setup, hinted().includes(project.root), again);
+  if (!step) return;
   const { container, tool } = setup;
-  notifications().notify(
-    tool
-      ? {
-          group: "tools",
-          level: "info",
-          key: hintKey(project.root),
-          title: "Xcode project needs a build server config",
-          body:
-            tool === "xcode-build-server"
-              ? tx`Cross-file code insight for ${container} needs buildServer.json. Generate it with xcode-build-server? It reads the log of the last build, so build the scheme in Xcode once first.`
-              : tx`Cross-file code insight for ${container} needs buildServer.json. Generate it with ${tool}?`,
-          actions: [{ label: "Generate", run: () => void generate(project.root, tool, container) }],
-        }
-      : {
-          group: "tools",
-          level: "info",
-          key: hintKey(project.root),
-          title: "Xcode project needs a build server config",
-          body: tx`Cross-file code insight for ${container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.`,
-          actions: [{ label: "Check Again", run: () => void checkXcodeBsp(true).catch(() => {}) }],
-        },
-  );
+  if (step === "generate" && tool) return generate(project.root, tool, container);
+  rememberHint(project.root);
+  notifications().notify({
+    group: "tools",
+    level: "info",
+    key: hintKey(project.root),
+    title: "Xcode project needs a build server config",
+    body: tx`Cross-file code insight for ${container} needs a Build Server Protocol config. Install xcode-build-server (brew install xcode-build-server) to generate one.`,
+    actions: [{ label: "Check Again", run: () => void checkXcodeBsp(true).catch(() => {}) }],
+  });
 }
 
 export function installXcodeBspHint(): () => void {

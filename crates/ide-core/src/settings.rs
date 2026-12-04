@@ -68,6 +68,8 @@ pub struct Settings {
     /// Build, Execution, Deployment › Run Targets.
     pub run_targets: Vec<RunTarget>,
     pub cmake: CMakeSettings,
+    /// Build, Execution, Deployment › Toolchains; the first is the default.
+    pub toolchains: Vec<Toolchain>,
     /// Settings › Agents.
     pub agents: AgentSettings,
     /// Agents › MCP Server (global only).
@@ -160,6 +162,9 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = BTreeMap<String, AgentMcpServer>)]
     pub mcp_servers: BTreeMap<String, AgentMcpServer>,
+    /// Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mcp_registry_url: String,
     /// How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
     /// files on disk are never modified.
     #[serde(deserialize_with = "or_default")]
@@ -170,6 +175,15 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentMemorySettings)]
     pub memory: AgentMemorySettings,
+    /// Agent plugin bundle policies (`[agents.plugins]`): registered marketplaces and non-sensitive
+    /// config. Enablement lives in each harness's native config; capability consent is stored per machine.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPluginSettings)]
+    pub plugins: AgentPluginSettings,
+    /// Scheduled agent automations and headless scheduler host policies (`[agents.automations]`).
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentAutomationSettings)]
+    pub automations: AgentAutomationSettings,
 }
 
 impl Default for AgentSettings {
@@ -200,8 +214,11 @@ impl Default for AgentSettings {
             confirm_terminate_on_close: true,
             defaults: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
+            mcp_registry_url: String::new(),
             skills: BTreeMap::new(),
             memory: AgentMemorySettings::default(),
+            plugins: AgentPluginSettings::default(),
+            automations: AgentAutomationSettings::default(),
         }
     }
 }
@@ -240,6 +257,14 @@ pub struct AgentMcpServer {
     /// empty means enabled for all agents.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
+    /// Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_name: Option<String>,
+    /// Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub registry_url: Option<String>,
 }
 
 impl Default for AgentMcpServer {
@@ -253,6 +278,8 @@ impl Default for AgentMcpServer {
             url: None,
             headers: BTreeMap::new(),
             agents: Vec::new(),
+            registry_name: None,
+            registry_url: None,
         }
     }
 }
@@ -356,6 +383,96 @@ pub struct AgentMemorySettings {
     #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
     #[specta(type = BTreeMap<String, AgentMemoryEntryPolicy>)]
     pub entries: BTreeMap<String, AgentMemoryEntryPolicy>,
+}
+
+/// One agent plugin bundle's policy in Settings › Agents › Plugins
+/// (`[agents.plugins.entries."<harness>:<plugin>@<marketplace>"]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginEntryPolicy {
+    /// Non-sensitive `userConfig` / `variables` key-value pairs; sensitive values live in OS Keychain.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub config: BTreeMap<String, String>,
+}
+
+/// Agent plugin bundle settings (`[agents.plugins]`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPluginSettings {
+    /// Registered plugin marketplaces (`owner/repo[#ref]`, GitHub URL, or local directory/manifest path).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marketplaces: Vec<String>,
+    /// Per-plugin non-sensitive native option hints, keyed by `<harness>:<plugin>@<marketplace>`.
+    #[serde(deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    #[specta(type = BTreeMap<String, AgentPluginEntryPolicy>)]
+    pub entries: BTreeMap<String, AgentPluginEntryPolicy>,
+}
+
+/// When OpenIDEA holds an OS idle-sleep assertion during active automation turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationPreventSleep {
+    /// Prevent idle sleep while plugged into AC power.
+    #[default]
+    Ac,
+    /// Prevent idle sleep whenever an automated turn is running.
+    Always,
+    /// Never hold an idle-sleep assertion.
+    Never,
+}
+
+/// What the scheduler does when one or more scheduled occurrences fell due while asleep or offline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AutomationMisfirePolicy {
+    /// Coalesce all missed occurrences into at most one catch-up run once awake and online.
+    #[default]
+    RunOnce,
+    /// Skip missed occurrences and advance to the next future slot.
+    Skip,
+}
+
+/// Agent automation and headless scheduler settings (`[agents.automations]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentAutomationSettings {
+    /// Automatically register the headless login/boot scheduler service while at least one
+    /// automation is enabled, and unregister it when none remain enabled.
+    pub auto_start_service: bool,
+    /// Keep the local OpenIDEA host alive in the background when windows close while local
+    /// automations are enabled.
+    pub keep_alive_in_background: bool,
+    /// Prevent system idle sleep while an automated turn is running.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationPreventSleep)]
+    pub prevent_sleep: AutomationPreventSleep,
+    /// Default policy for scheduled occurrences missed during sleep, offline downtime, or reboot.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AutomationMisfirePolicy)]
+    pub misfire_policy: AutomationMisfirePolicy,
+    /// Keep `openidea-server --daemon` alive across disconnects while the remote host has
+    /// enabled scheduled automations.
+    pub keep_remote_daemon_alive: bool,
+    /// Automatically remove temporary automation worktrees when a run finishes with zero diff
+    /// and zero commits.
+    pub auto_clean_worktrees: bool,
+    /// Maximum retained non-clean automation worktrees per automation before pruning oldest
+    /// finished ones.
+    pub max_dirty_worktrees: u32,
+}
+
+impl Default for AgentAutomationSettings {
+    fn default() -> Self {
+        Self {
+            auto_start_service: false,
+            keep_alive_in_background: true,
+            prevent_sleep: AutomationPreventSleep::Ac,
+            misfire_policy: AutomationMisfirePolicy::RunOnce,
+            keep_remote_daemon_alive: true,
+            auto_clean_worktrees: true,
+            max_dirty_worktrees: 5,
+        }
+    }
 }
 
 /// A hand-edited value these settings don't know reads as the default, rather than
@@ -602,6 +719,8 @@ pub struct ToolDownloadSettings {
     /// Maven Central, dependency version completion from Maven Central, npm, PyPI and
     /// crates.io). Off by default.
     pub configured_registries_only: bool,
+    /// The managed Vue Language Server release. Empty selects it from the project's Vue dependency.
+    pub vue_language_server_version: String,
 }
 
 /// Settings › Settings Sync: the Git repository the IDE settings sync through, and what syncs.
@@ -649,9 +768,42 @@ impl Default for SettingsSyncSettings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CMakeSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Serialized as `null` when absent, so `cmake.profiles` stays a known settings key.
     #[specta(optional)]
     pub profiles: Option<Vec<CMakeProfile>>,
+    /// `true` ignores `CMakePresets.json` / `CMakeUserPresets.json`; otherwise every visible
+    /// configure preset whose condition holds is listed after the explicit profiles.
+    pub ignore_presets: bool,
+    /// Configure presets (by name) enabled as profiles. As in CLion, a preset is listed but
+    /// disabled until enabled here.
+    pub enabled_presets: Vec<String>,
+    /// The profile (by name) that build, run and debug use, as CLion's toolbar switcher;
+    /// empty or unknown = the first enabled one.
+    pub active_profile: String,
+}
+
+/// The presets a profile made from `CMakePresets.json` runs with.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CMakePresetRef {
+    pub configure: String,
+    /// The first build preset of `configure`, used by `cmake --build --preset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub build: Option<String>,
+    /// The first test preset of `configure`, used by `ctest --preset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub test: Option<String>,
+    /// Cache variables the resolved preset sets itself, read when presets are loaded (never
+    /// saved): a toolchain does not override them.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub cache_variables: Vec<String>,
+    /// The preset names a toolchain file, which picks the compilers.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub toolchain_file: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -665,6 +817,23 @@ pub struct CMakeProfile {
     pub build_dir: String,
     pub build_args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// `false` keeps the profile listed but unused (CLion's "Enable profile").
+    pub enabled: bool,
+    /// Toolchain name (Settings › Toolchains); empty = the default (first) toolchain.
+    pub toolchain: String,
+    /// Set only on the profiles made from presets: configure with `cmake --preset`, and the
+    /// generator and cache variables come from the preset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub preset: Option<CMakePresetRef>,
+    /// Resolved from the toolchain when profiles are put to use (never saved): the `cmake`
+    /// to run (`ctest` next to it) and the debugger to prefer.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub cmake_program: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    #[specta(skip)]
+    pub debugger: Option<std::path::PathBuf>,
 }
 
 impl Default for CMakeProfile {
@@ -677,8 +846,42 @@ impl Default for CMakeProfile {
             build_dir: String::new(),
             build_args: Vec::new(),
             env: BTreeMap::new(),
+            enabled: true,
+            toolchain: String::new(),
+            preset: None,
+            cmake_program: None,
+            debugger: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolchainKind {
+    /// Tools from the chosen paths, else from `PATH`.
+    #[default]
+    System,
+    /// A MinGW / MSYS2 directory: its `bin` goes first on `PATH`, with gcc, g++,
+    /// mingw32-make and gdb from there.
+    #[serde(rename = "mingw")]
+    MinGw,
+}
+
+/// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
+/// detected: from the MinGW directory, else from `PATH`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Toolchain {
+    pub name: String,
+    pub kind: ToolchainKind,
+    /// The MinGW directory (the one holding `bin`).
+    pub path: String,
+    pub cmake: String,
+    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja.
+    pub build_tool: String,
+    pub c_compiler: String,
+    pub cxx_compiler: String,
+    pub debugger: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -792,6 +995,7 @@ impl Default for Settings {
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
             cmake: CMakeSettings::default(),
+            toolchains: Vec::new(),
             agents: AgentSettings::default(),
             mcp_server: McpServerSettings::default(),
             agent_security: AgentSecuritySettings::default(),
@@ -883,6 +1087,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
+    pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
     pub default_project_directory: String,
     /// Save all files after `idle_seconds` without input.
@@ -896,6 +1102,8 @@ pub struct GeneralSettings {
     pub project_name: String,
     /// Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`.
     pub update_source: String,
+    /// `stable` | `nightly`; defaults to the running build's channel.
+    pub update_channel: String,
     pub auto_check_updates: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
@@ -911,6 +1119,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
@@ -918,6 +1127,7 @@ impl Default for GeneralSettings {
             power_save_mode: false,
             project_name: String::new(),
             update_source: "auto".into(),
+            update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
@@ -1157,6 +1367,7 @@ pub struct FileIconThemeOptions {
     pub hollow_folders: bool,
     pub hide_ui_icons: bool,
     pub hide_psi_icons: bool,
+    pub file_icons_for_code: bool,
     pub monochrome: Option<String>,
     pub saturation: Option<u8>,
     pub opacity: Option<u8>,
@@ -1240,6 +1451,10 @@ pub struct CustomColorScheme {
 pub struct EditorSettings {
     pub font_family: String,
     pub font_size: f32,
+    /// Largest document (in MiB) eligible for syntax analysis and language-server features.
+    #[serde(deserialize_with = "code_insight_limit_mb")]
+    #[specta(type = u8)]
+    pub max_code_insight_file_size_mb: u8,
     pub line_height: f32,
     pub tab_size: u32,
     pub insert_spaces: bool,
@@ -1257,6 +1472,9 @@ pub struct EditorSettings {
     /// Color Scheme › Language Defaults › Semantic highlighting: local variables and
     /// parameters get a colour derived from their name (IDEA's rainbow identifiers).
     pub semantic_highlighting: bool,
+    /// Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+    /// `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+    pub dim_inactive_code: bool,
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
@@ -1293,11 +1511,23 @@ pub struct EditorSettings {
     pub encodings: EncodingSettings,
 }
 
+pub const DEFAULT_CODE_INSIGHT_LIMIT_MB: u8 = 5;
+pub const MAX_CODE_INSIGHT_LIMIT_MB: u8 = 50;
+
+fn code_insight_limit_mb<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|n| (1..=MAX_CODE_INSIGHT_LIMIT_MB).contains(n))
+        .unwrap_or(DEFAULT_CODE_INSIGHT_LIMIT_MB))
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             font_family: "JetBrains Mono".into(),
             font_size: 13.0,
+            max_code_insight_file_size_mb: DEFAULT_CODE_INSIGHT_LIMIT_MB,
             line_height: 22.0,
             tab_size: 4,
             insert_spaces: true,
@@ -1310,6 +1540,7 @@ impl Default for EditorSettings {
             color_overrides: BTreeMap::new(),
             custom_schemes: BTreeMap::new(),
             semantic_highlighting: false,
+            dim_inactive_code: true,
             docstring_format: "rest".into(),
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
@@ -1509,6 +1740,11 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// How single newlines inside a paragraph are rendered in the Markdown preview.
+    pub soft_line_breaks: MarkdownSoftLineBreaks,
+    /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
+    /// trusted projects, or stay in static safe mode.
+    pub mdx_execution: MdxExecutionPolicy,
     /// "Detect commands that can be run right from Markdown files": gutter run icons on
     /// shell code blocks and on command lines in code blocks.
     pub run_commands: bool,
@@ -1521,10 +1757,31 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            soft_line_breaks: MarkdownSoftLineBreaks::default(),
+            mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownSoftLineBreaks {
+    /// Standard Markdown: a single newline collapses into a space.
+    #[default]
+    Standard,
+    /// Render each single newline inside a paragraph as a line break (`<br>`).
+    Break,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MdxExecutionPolicy {
+    #[default]
+    Ask,
+    Trusted,
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1935,6 +2192,8 @@ pub struct MavenSettings {
     pub active_profiles: String,
     /// Delegate IDE build/run actions to Maven: launches build with Maven (`javac`) instead of jdtls (ECJ).
     pub delegate_build: bool,
+    /// Maven goals (`groupId:artifactId:goal`) the IDE may skip in compile phases. Empty by default.
+    pub ignored_compile_goals: Vec<String>,
     /// Download `-sources.jar` of dependencies when the Java language server imports the
     /// project (jdtls `java.maven.downloadSources`). Off: sources are fetched on demand
     /// from a library class's Download Sources banner.
@@ -2341,12 +2600,16 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
+        assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
         let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked"}}}"#).unwrap();
+            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
+                .unwrap();
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
+        assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
+        assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }
 
@@ -2373,12 +2636,12 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"fileIconTheme":"p/t"}}"#).unwrap();
         assert!(old.appearance.file_icon_theme_options.is_empty());
         let json = serde_json::json!({"appearance":{"fileIconThemeOptions":{"p/t":{
-            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,
+            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,"fileIconsForCode":true,
             "monochrome":"#546e7a","saturation":5,"opacity":80,"iconSize":20,"rowHeight":30,"accent":"#009688"}}}});
         let settings: Settings = serde_json::from_value(json.clone()).unwrap();
         let options = &settings.appearance.file_icon_theme_options["p/t"];
         assert!(options.hide_files && options.hollow_folders && !options.hide_folders);
-        assert!(options.hide_ui_icons && !options.hide_psi_icons);
+        assert!(options.hide_ui_icons && !options.hide_psi_icons && options.file_icons_for_code);
         assert!(options.groups["tests"]);
         assert_eq!(options.choices["arrows"], "plusminus");
         assert_eq!(
@@ -2394,6 +2657,7 @@ mod tests {
         assert_eq!(plain["hideFiles"], false);
         assert_eq!(plain["hideUiIcons"], false);
         assert_eq!(plain["hidePsiIcons"], false);
+        assert_eq!(plain["fileIconsForCode"], false);
         assert_eq!(plain["monochrome"], serde_json::Value::Null);
         assert_eq!(plain["groups"], serde_json::json!({}));
     }
@@ -2460,6 +2724,20 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn dim_inactive_code_defaults_on_and_round_trips() {
+        let mut settings = Settings::default();
+        assert!(settings.editor.dim_inactive_code);
+        settings.editor.dim_inactive_code = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["dimInactiveCode"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.editor.dim_inactive_code);
+        // Settings written before the option existed keep clangd's inactive-code grey.
+        let old: Settings = serde_json::from_str(r#"{"editor":{"semanticHighlighting":true}}"#).unwrap();
+        assert!(old.editor.dim_inactive_code);
     }
 
     #[test]
