@@ -1142,7 +1142,7 @@
 }
 .permissionLine > svg {
   flex: none;
-  margin-top: calc(var(--space-2) / 4);
+  margin-top: calc((1.4em - 14px) / 2);
 }
 .permissionAsking > svg {
   color: var(--warning);
@@ -1157,6 +1157,8 @@
 .permissionTitle {
   color: var(--fg-strong);
   font-weight: 600;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .permissionCommand {
   min-width: 0;
@@ -1225,6 +1227,114 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.questionRecord > svg {
+  margin-top: calc(var(--space-0-5) + (1.4em - 14px) / 2);
+}
+.questionRecordBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.questionRecordInlinePrompt {
+  padding-block: var(--space-0-5);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordFold {
+  min-width: 0;
+}
+.questionRecordSummary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  margin-left: calc(var(--space-1) * -1);
+  padding: var(--space-0-5) var(--space-1);
+  border-radius: var(--radius-row);
+  color: var(--fg-muted);
+  line-height: 1.4;
+  cursor: default;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.questionRecordSummary::-webkit-details-marker {
+  display: none;
+}
+.questionRecordSummary:hover {
+  background: var(--bg-tree-hover);
+  color: var(--fg);
+}
+.questionRecordSummary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.questionRecordChevron {
+  flex: none;
+  transition: transform var(--dur-fast) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .questionRecordChevron {
+    transition: none;
+  }
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordChevron {
+  transform: rotate(90deg);
+}
+.questionRecordPreview,
+.questionRecordOpenLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.questionRecordOpenLabel {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordPreview {
+  display: none;
+}
+.questionRecordFold[open] > .questionRecordSummary > .questionRecordOpenLabel {
+  display: inline;
+}
+.questionRecordContext {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 var(--space-1) var(--space-1-5);
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--border);
+  color: var(--fg-secondary);
+  line-height: 1.4;
+}
+.questionRecordContextItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+}
+.questionRecordContextHeader {
+  color: var(--fg-muted);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.questionRecordPrompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordAnswer {
+  color: var(--fg);
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.questionRecordDismissed {
+  color: var(--fg-muted);
 }
 
 .error {
