@@ -8817,7 +8817,6 @@
   "CPU": "处理器 (CPU)",
   "Memory": "内存",
   "Network I/O": "网络 I/O",
-  "Block I/O": "磁盘 I/O",
   "PIDs": "进程数 (PIDs)",
   "Metrics unavailable": "指标不可用",
   "Port Bindings": "端口绑定",
