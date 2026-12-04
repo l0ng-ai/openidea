@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { executeAction, registerActions } from "@/platform/actions";
 import { call, callDesktop, commands, onIdeEvent, type TrustDecisions, type TrustStatus } from "@/platform/ipc";
 import { dirname, useProject } from "@/platform/project";
-import { initializeRemoteTrustMigration, isRemoteRoot } from "@/platform/remote";
+import { initializeRemoteTrustMigration, isRemoteRoot, isRemoteWindow } from "@/platform/remote";
 import { provideProjectTrustPrompt, type ProjectTrustScope } from "@/platform/projectTrust";
 import { askOverSplash } from "@/platform/splash";
 import { registerOverlay, registerSettingsPage, registerWorkbenchBanner } from "@/workbench/contributions";
@@ -248,7 +248,7 @@ async function decide(trusted: boolean) {
     await callDesktop("project_trust_set", { path, trusted, folder });
   } else {
     await call(commands.projectTrustSet(path, trusted, folder));
-    if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted));
+    if (isRemoteRoot(path)) await call(commands.remoteTrustSet(trusted, folder));
     const project = await commands.projectCurrent();
     if (project) useProject.setState({ project, settings: project.settings });
   }
@@ -348,7 +348,7 @@ export function activate(): () => void {
           const path = typeof arg === "string" ? arg : useProject.getState().project?.root;
           if (!path) return;
           await call(commands.projectTrustSet(path, false, false));
-          if (isRemoteRoot(path)) await call(commands.remoteTrustSet(false));
+          if (isRemoteRoot(path)) await call(commands.remoteTrustSet(false, false));
         },
       },
       {
@@ -357,7 +357,10 @@ export function activate(): () => void {
         category: "Project",
         hidden: true,
         run: async ({ arg }) => {
-          if (typeof arg === "string") await call(commands.projectTrustRemoveLocation(arg));
+          if (typeof arg !== "string") return;
+          await call(commands.projectTrustRemoveLocation(arg));
+          // A remote window's folder is trusted on this machine too.
+          if (isRemoteWindow()) await call(commands.remoteTrustRemoveLocation(arg));
         },
       },
     ]),

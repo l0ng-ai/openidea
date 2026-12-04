@@ -362,6 +362,10 @@ mod imp {
         e.selections().map(|s| s.into_iter().map(range_in).collect()).map_err(error)
     }
 
+    pub fn editor_visible_lines(e: &EditorRes) -> Result<Option<(u32, u32)>, Error> {
+        e.visible_lines().map_err(error)
+    }
+
     pub fn editor_apply(e: &EditorRes, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
         let edits: Vec<wit::types::TextEdit> =
             edits.iter().map(|t| wit::types::TextEdit { range: range_out(t.range), text: t.text.clone() }).collect();
@@ -1971,6 +1975,12 @@ impl TextEditor {
     /// Selections when the command was invoked. Needs `editor.read`.
     pub fn selections(&self) -> Result<Vec<Range>, Error> {
         imp::editor_selections(&self.inner)
+    }
+
+    /// First and last document line (0-based, inclusive) on screen when the command or event
+    /// was invoked; `None` when the editor is not shown. Needs `editor.read` (API 1.21).
+    pub fn visible_lines(&self) -> Result<Option<(u32, u32)>, Error> {
+        imp::editor_visible_lines(&self.inner)
     }
 
     /// Applies `edits` (in `version`'s coordinates, not overlapping) as one

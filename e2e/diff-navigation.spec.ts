@@ -1,7 +1,7 @@
 import type { EditorView } from "@codemirror/view";
 import type { Page } from "@playwright/test";
 import type { MemoryBackend } from "../src/editor/core/backend";
-import { expect, stubDesktop, test } from "./fixtures";
+import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
 
 async function openChain(page: Page) {
   await page.evaluate(async () => {
@@ -413,3 +413,64 @@ for (const reducedMotion of ["reduce", "no-preference"] as const) {
     }
   });
 }
+
+test("Go to Implementation works in the working-copy pane of a diff, by key and by Option+Command-click", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  const path = "/dev/acme-api/Billing.kt";
+  const target = "/dev/acme-api/settings.gradle.kts";
+  await page.evaluate(
+    async ({ path, target }) => {
+      const after = "val order = service.create(req)\nprintln(order)\n";
+      const handlers = window.__ipc.handlers;
+      handlers.vcs_file_at = () => "val order = service.make(req)\nprintln(order)\n";
+      handlers.vcs_diff_hunks = () => [
+        { kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: "val order = service.make(req)\n" },
+      ];
+      handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+      handlers.lsp_goto_implementation = () => [
+        { path: target, range: { start: { line: 20, col: 12 }, end: { line: 20, col: 17 } }, uri: null },
+      ];
+      const keymap = "/src/platform/keymap.ts";
+      (await import(/* @vite-ignore */ keymap)).applyKeymapSettings("intellij-macos", {});
+      const backendPath = "/src/editor/core/backend.ts";
+      const { docBackend } = await import(/* @vite-ignore */ backendPath);
+      (docBackend() as MemoryBackend).files.set(path, after);
+      const storePath = "/src/features/vcs/store.ts";
+      const { useVcs } = await import(/* @vite-ignore */ storePath);
+      const status = { path, relPath: "Billing.kt", unstaged: "modified", staged: null, renamedFrom: null };
+      useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+      const inputPath = "/src/features/vcs/diffInput.ts";
+      const { openDiff } = await import(/* @vite-ignore */ inputPath);
+      await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+    },
+    { path, target },
+  );
+
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const diffTab = tabs.getByRole("tab", { name: /Billing\.kt/ });
+  const right = page.locator(".cm-merge-b .cm-content");
+  const left = page.locator(".cm-merge-a .cm-content");
+  const targetTab = tabs.getByRole("tab", { name: "settings.gradle.kts", exact: true });
+  const requests = async () => (await ipcCalls(page, "lsp_goto_implementation")) as { doc: number; pos: unknown }[];
+  const symbol = right.locator(".cm-line").first();
+
+  await symbol.click({ position: { x: 90, y: 8 } });
+  await expect(right).toBeFocused();
+  await page.keyboard.press("Alt+Meta+b");
+  await expect(targetTab).toHaveAttribute("aria-selected", "true");
+  await expect(diffTab).toBeVisible();
+  const [first] = await requests();
+  expect(first).toMatchObject({ pos: { line: 0 } });
+
+  await diffTab.click();
+  await left.click();
+  await expect(left).toBeFocused();
+  await symbol.click({ modifiers: ["Alt", "Meta"], position: { x: 90, y: 8 } });
+  await expect(targetTab).toHaveAttribute("aria-selected", "true");
+  await expect.poll(async () => (await requests()).length).toBe(2);
+  const second = (await requests())[1]!;
+  expect(second.doc).toBe(first!.doc);
+  expect(second.pos).toEqual(first!.pos);
+});
