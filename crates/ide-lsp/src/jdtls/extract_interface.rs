@@ -4,6 +4,7 @@
 //! it and uses it where possible. The UI picks the name, package and members and applies the edit.
 use super::COMMAND_TIMEOUT;
 use super::signature::{RefactorEdit, changed};
+use crate::caps::ServerCaps;
 use crate::types::{ExtractInterfaceInfo, InterfaceMember, ProblemSeverity, RefactoringProblem, ServerRefactored};
 use crate::{LspManager, convert};
 use ide_core::{CancellationToken, DocId, IdeError, IdeResult, Pos};
@@ -11,6 +12,78 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const FEATURE: &str = "Extract Interface";
+/// java-analyzer's dialog-driven requests, advertised in `capabilities.experimental`.
+/// The JSON pointer escapes the `/` in the method name.
+const JAVA_INFO: &str = "java-analyzer/extractInterfaceInfo";
+const JAVA_EDIT: &str = "java-analyzer/extractInterface";
+
+/// A server that advertises the extract-interface pair answers it without JDT internals.
+fn java_analyzer(caps: &ServerCaps) -> bool {
+    caps.raw.pointer("/experimental/java-analyzer~1extractInterfaceInfo").and_then(Value::as_bool) == Some(true)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JavaInfo {
+    class_name: String,
+    #[serde(default)]
+    members: Vec<InterfaceMember>,
+    #[serde(default)]
+    packages: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JavaResult {
+    edit: Option<lsp_types::WorkspaceEdit>,
+    #[serde(default)]
+    problems: Vec<JavaProblem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JavaProblem {
+    severity: JavaSeverity,
+    message: String,
+}
+
+#[derive(Deserialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum JavaSeverity {
+    Error,
+    Warning,
+}
+
+/// jdtls packages are JSON-encoded destination objects; keep the same shape for the dialog.
+fn java_packages(packages: Vec<String>) -> Vec<String> {
+    packages
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| {
+            json!({
+                "displayName": name,
+                "isParentOfSelectedFile": i == 0,
+            })
+            .to_string()
+        })
+        .collect()
+}
+
+/// The dialog sends back the same JSON string it was given; recover the package name.
+fn java_package(pkg: &Value) -> IdeResult<String> {
+    if let Some(text) = pkg.as_str() {
+        let value: Value = serde_json::from_str(text).map_err(|e| IdeError::invalid(e.to_string()))?;
+        return value
+            .get("displayName")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| IdeError::invalid("No package selected"));
+    }
+    pkg.get("displayName")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| IdeError::invalid("No package selected"))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +122,22 @@ impl LspManager {
         pos: Pos,
         cancel: CancellationToken,
     ) -> IdeResult<ExtractInterfaceInfo> {
+        let snap = self.snapshot(doc)?;
+        if let Some(t) = self.ready_targets(&snap.servers, java_analyzer).await.into_iter().next() {
+            let params = json!({
+                "textDocument": { "uri": snap.uri },
+                "position": snap.position(&t, pos),
+            });
+            let info: JavaInfo = self.call(&t, JAVA_INFO, params, Some(&cancel), COMMAND_TIMEOUT).await?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            return Ok(ExtractInterfaceInfo {
+                class_name: info.class_name,
+                members: info.members,
+                packages: java_packages(info.packages),
+            });
+        }
         let (snap, t) = self.jdtls_target(doc, FEATURE).await?;
         let params = Self::signature_context(&snap, &t, pos);
         let status: Option<Status> =
@@ -72,6 +161,38 @@ impl LspManager {
         confirmation: Option<String>,
         cancel: CancellationToken,
     ) -> IdeResult<ServerRefactored> {
+        let snap = self.snapshot(doc)?;
+        if let Some(t) = self.ready_targets(&snap.servers, java_analyzer).await.into_iter().next() {
+            let package = java_package(&package)?;
+            let params = json!({
+                "textDocument": { "uri": snap.uri },
+                "position": snap.position(&t, pos),
+                "name": name,
+                "package": package,
+                "members": members,
+            });
+            let answer: JavaResult = self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let problems = answer
+                .problems
+                .into_iter()
+                .map(|p| RefactoringProblem {
+                    severity: match p.severity {
+                        JavaSeverity::Error => ProblemSeverity::Error,
+                        JavaSeverity::Warning => ProblemSeverity::Warning,
+                    },
+                    message: p.message,
+                })
+                .collect();
+            // java-analyzer is stateless: no confirmation token, the client applies what it got.
+            let edit = match answer.edit {
+                Some(edit) => Some(convert::workspace_edit(&self.conv(t.enc()), edit)),
+                None => None,
+            };
+            return Ok(ServerRefactored { problems, edit, confirmation: None });
+        }
         let (snap, t) = self.jdtls_target(doc, FEATURE).await?;
         let mut params = json!({
             "command": "extractInterface",
@@ -124,5 +245,35 @@ mod tests {
         assert_eq!(info.members[1].parameters, None);
         assert_eq!(serde_json::from_str::<Value>(&info.packages[0]).unwrap()["displayName"], "a");
         assert!(info_of(None).is_err());
+    }
+
+    #[test]
+    fn finds_the_server_by_its_capability() {
+        let caps = ServerCaps::parse(json!({
+            "experimental": { "java-analyzer/extractInterfaceInfo": true, "java-analyzer/extractInterface": true },
+        }));
+        assert!(java_analyzer(&caps));
+        assert!(!java_analyzer(&ServerCaps::parse(json!({}))));
+    }
+
+    #[test]
+    fn java_analysis_packages_round_trip_through_the_dialog() {
+        let packages = java_packages(vec!["app".to_owned(), "".to_owned()]);
+        assert_eq!(serde_json::from_str::<Value>(&packages[0]).unwrap()["displayName"], "app");
+        assert_eq!(java_package(&json!(packages[0])).unwrap(), "app");
+        assert_eq!(java_package(&json!(packages[1])).unwrap(), "");
+        assert!(java_package(&json!({})).is_err());
+    }
+
+    #[test]
+    fn maps_java_analysis_problems_to_the_refactoring_ui() {
+        let result: JavaResult = serde_json::from_value(json!({
+            "edit": null,
+            "problems": [{ "severity": "error", "message": "Interface already exists" }],
+        }))
+        .unwrap();
+        assert!(result.edit.is_none());
+        assert_eq!(result.problems.len(), 1);
+        assert_eq!(result.problems[0].severity, JavaSeverity::Error);
     }
 }
