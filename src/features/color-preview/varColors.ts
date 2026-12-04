@@ -119,6 +119,11 @@ function substituted(
   return failed ? null : out;
 }
 
+/** `value` with its `var()` references replaced by the project's values, when that is a color. */
+export function substitutedColor(value: string, byName: ReadonlyMap<string, string>): string | null {
+  return swatchColor(substituted(value, byName, new Set(), 0));
+}
+
 export interface VarSwatch {
   /** UTF-16 offsets of the `var(--name)` call in the line. */
   from: number;

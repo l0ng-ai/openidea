@@ -311,3 +311,23 @@ it("keeps the picker on literals next to resolved variables", async () => {
   expect(screen.getByRole("dialog", { name: "Color picker" })).toBeInTheDocument();
   expect(screen.getByRole("textbox", { name: "Hexadecimal" })).toHaveValue("EEEEEEFF");
 });
+
+it("fills a color function with var() inside from the project's values, never the IDE's own", async () => {
+  vi.useFakeTimers();
+  ipc.isTauri.mockReturnValue(true);
+  ipc.webCssVariables.mockResolvedValue({ status: "ok", data: [variable("--accent", "#ff0000")] });
+  view = new EditorView({
+    state: EditorState.create({
+      doc: [
+        "a { color: color-mix(in srgb, var(--accent) 50%, blue); }",
+        "b { color: color-mix(in srgb, var(--border) 50%, blue); }",
+      ].join("\n"),
+      extensions: colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false }),
+    }),
+    parent: document.body,
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(titles(view!)).toEqual([
+    "color-mix(in srgb, var(--accent) 50%, blue) = color-mix(in srgb, #ff0000 50%, blue)",
+  ]);
+});

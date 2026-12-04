@@ -19,7 +19,7 @@ import {
   type Rgba,
 } from "./colors";
 import { openColorPicker } from "./ColorPicker";
-import { cssVars, setVars, varSwatches, varVariables, varsOf, type VarSwatch } from "./varColors";
+import { cssVars, setVars, substitutedColor, varSwatches, varVariables, varsOf, type VarSwatch } from "./varColors";
 import styles from "./ColorPreview.module.css";
 
 /** Longer lines (minified style sheets) are not scanned. */
@@ -60,13 +60,18 @@ interface SwatchSpec {
   color?: ColorMatch;
 }
 
-const specOf = (color: ColorMatch): SwatchSpec => ({
-  from: color.from,
-  to: color.to,
-  title: color.text,
-  fill: cssColor(color),
-  ...(color.format === "function" ? {} : { color }),
-});
+/**
+ * A literal's swatch. A function syntax with `var()` inside (`color-mix(in srgb, var(--a) 50%, red)`)
+ * takes the project's values: painted as written, the IDE's own custom properties would fill it.
+ * Unresolvable, it shows no swatch and the `var()` swatches inside it show instead.
+ */
+function specOf(color: ColorMatch, byName: ReadonlyMap<string, string> | undefined): SwatchSpec | null {
+  if (color.format !== "function")
+    return { from: color.from, to: color.to, title: color.text, fill: cssColor(color), color };
+  if (!/\bvar\(/i.test(color.text)) return { from: color.from, to: color.to, title: color.text, fill: color.text };
+  const fill = byName && substitutedColor(color.text, byName);
+  return fill ? { from: color.from, to: color.to, title: `${color.text} = ${fill}`, fill } : null;
+}
 
 class Swatch extends GutterMarker {
   constructor(
@@ -123,9 +128,14 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
   const line = state.doc.lineAt(pos);
   if (line.length > MAX_LINE) return [];
   const matches = findColors(line.text, language, isColorName);
+  const byName = varsOf(state);
   const specs: SwatchSpec[] = [];
+  const add = (color: ColorMatch) => {
+    const spec = specOf(color, byName);
+    if (spec) specs.push(spec);
+  };
   if (!isMarkupLanguage(language)) {
-    for (const color of matches) specs.push(specOf(color));
+    for (const color of matches) add(color);
   } else {
     const tree = syntaxTree(state);
     let script: ColorMatch[] | undefined;
@@ -143,10 +153,9 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
           break;
         }
       }
-      if (shown) specs.push(specOf(color));
+      if (shown) add(color);
     }
   }
-  const byName = varsOf(state);
   if (byName)
     for (const s of varSwatches(line.text, byName))
       specs.push({ from: s.from, to: s.to, title: s.title, fill: s.fill } satisfies SwatchSpec & VarSwatch);
