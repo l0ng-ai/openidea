@@ -12291,6 +12291,8 @@
   "Peak {peak}": "峰值 {peak}",
   "Total {total}": "累计 {total}",
   "PIDs {pids}": "进程数 {pids}",
+  "Project Resource Usage": "项目资源使用情况",
+  "Snapshot {clock}": "快照 {clock}",
   "{memoryBytes} RAM": "{memoryBytes} 内存",
   "{storageBytes} storage": "{storageBytes} 存储",
   "OOM killed": "OOM 终止",
