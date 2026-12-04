@@ -4286,6 +4286,8 @@
   "Cannot read the whole values": "Cannot read the whole values",
   "The result changed since this page was read. Run the query again.": "The result changed since this page was read. Run the query again.",
   "View Options": "View Options",
+  "Branches pane": "Branches pane",
+  "Update branch filter on single click": "Update branch filter on single click",
   "Visible columns": "Visible columns",
   "Install Ruff to optimize imports in Python files": "Install Ruff to optimize imports in Python files",
   "Optimize Imports (Ruff)": "Optimize Imports (Ruff)",
