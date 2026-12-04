@@ -563,9 +563,11 @@ function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
 /**
  * Selects the configuration for a gutter / context run: a saved or detected
  * configuration with the same id is reused, otherwise `config` becomes a
- * temporary one (the oldest idle temporary is dropped beyond five).
+ * temporary one (the oldest idle temporary is dropped beyond five). A `select`
+ * of false (a Maven / Gradle tool-window goal run, like IDEA) adopts the temporary
+ * configuration without changing which configuration is selected.
  */
-export function adoptTemporary(config: RunConfig): RunConfig {
+export function adoptTemporary(config: RunConfig, select = true): RunConfig {
   const state = useRun.getState();
   // IDEA's `findExistingConfiguration`: a configuration the user keeps for this context wins.
   const existing =
@@ -574,7 +576,7 @@ export function adoptTemporary(config: RunConfig): RunConfig {
       (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config)),
     );
   if (existing && !state.temporary.includes(config.id)) {
-    selectConfig(existing.id);
+    if (select) selectConfig(existing.id);
     return existing;
   }
   // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
@@ -595,7 +597,7 @@ export function adoptTemporary(config: RunConfig): RunConfig {
   ];
   useRun.setState({ configs, temporary });
   persistTemporary();
-  selectConfig(config.id);
+  if (select) selectConfig(config.id);
   return config;
 }
 

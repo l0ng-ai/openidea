@@ -124,15 +124,17 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
 ///
 /// Inside an archive (`<archive>!/<entry>`, or the archive file itself) lists its entries.
 pub fn read_dir(dir: &Path, excludes: &[String]) -> IdeResult<Vec<FileEntry>> {
-    read_dir_with(dir, excludes, None)
+    read_dir_with(dir, excludes, None, None)
 }
 
 /// [`read_dir`] matching `.gitignore` / `.ignore` with `shared` rules (a watcher's, kept current by its
 /// events) instead of rules looked up afresh: on a network share each lookup is several round trips.
+/// When the directory has no enclosing repository, `exclude_base` anchors root-relative excludes.
 pub(crate) fn read_dir_with(
     dir: &Path,
     excludes: &[String],
     shared: Option<&rules::GitignoreStack>,
+    exclude_base: Option<&Path>,
 ) -> IdeResult<Vec<FileEntry>> {
     if let Some((archive, entry)) = split_archive_path(dir) {
         return read_archive_dir(&archive, &entry);
@@ -151,7 +153,7 @@ pub(crate) fn read_dir_with(
             &fresh
         }
     };
-    let base = gitignore.repo_root().unwrap_or(dir).to_path_buf();
+    let base = gitignore.repo_root().or(exclude_base).unwrap_or(dir).to_path_buf();
     let excludes = ExcludeMatcher::new(excludes);
 
     let listed: Vec<fs::DirEntry> = fs::read_dir(dir)?
