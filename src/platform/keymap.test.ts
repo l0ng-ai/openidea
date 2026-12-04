@@ -10,6 +10,7 @@ import {
   isAltGrTyping,
   isValidBinding,
   letterOf,
+  limitKeyActions,
   normalizeBinding,
   parseDoubleModifier,
   PRESETS,
@@ -393,20 +394,29 @@ describe("keymap", () => {
       }
     });
 
-    it("prefers a preset's matching keyWhen over a context-free user binding sharing the stroke", async () => {
-      const specific = vi.fn();
-      const general = vi.fn();
-      registerAction({ id: "t.presetKeyWhenMatch", title: "preset specific", keyWhen: "terminalFocus", run: specific });
-      registerAction({ id: "t.userKeyWhenless", title: "general", run: general });
-      PRESETS["__test-keymap-7889"] = { "t.presetKeyWhenMatch": ["Ctrl+Shift+T"] };
-      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.userKeyWhenless": ["Ctrl+Shift+T"] } });
+    it("runs only the actions a component limits a keystroke to (#7889)", async () => {
+      const terminalNew = vi.fn();
+      const reopen = vi.fn();
+      registerAction({ id: "t.terminalNewTab", title: "new tab", keyWhen: "terminalFocus", run: terminalNew });
+      registerAction({ id: "t.reopenClosedTab", title: "reopen", run: reopen });
+      PRESETS["__test-keymap-7889"] = { "t.terminalNewTab": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.reopenClosedTab": ["Ctrl+Shift+T"] } });
       setContext("terminalFocus", true);
       uninstall = installKeyboardDispatcher(window);
+      const press = (limited: boolean) => {
+        const e = new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true });
+        if (limited) limitKeyActions(e, (id) => id === "t.terminalNewTab");
+        window.dispatchEvent(e);
+      };
       try {
-        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        press(true);
         await Promise.resolve();
-        expect(specific).toHaveBeenCalledOnce();
-        expect(general).not.toHaveBeenCalled();
+        expect(terminalNew).toHaveBeenCalledOnce();
+        expect(reopen).not.toHaveBeenCalled();
+        // Without a limit the user's binding wins, as everywhere else.
+        press(false);
+        await Promise.resolve();
+        expect(reopen).toHaveBeenCalledOnce();
       } finally {
         clearContext("terminalFocus");
         delete PRESETS["__test-keymap-7889"];
