@@ -430,6 +430,9 @@ impl Manifest {
             if matches!(cap, Capability::DatabaseSchema) {
                 self.needs_api(&format!("capability `{cap}`"), 20)?;
             }
+            if matches!(cap, Capability::DatabaseQuery) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
+            }
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
