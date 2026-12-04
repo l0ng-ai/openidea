@@ -8639,7 +8639,6 @@
   "Couldn't apply the suggested change": "Önerilen değişiklik uygulanamadı",
   "Couldn't resolve the thread": "Yorum dizisi çözülemedi",
   "Could not close comparison": "Karşılaştırma kapatılamadı",
-  "Could not open comparison": "Karşılaştırma açılamadı",
   "Back to Changed Files": "Değiştirilen Dosyalara Dön",
   "Default (the module's JDK)": "Varsayılan (modülün JDK'sı)",
   "Use classpath of module": "Modülün sınıf yolunu kullan",
