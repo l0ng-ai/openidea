@@ -9,12 +9,14 @@
  * and `.refresh` are the Git › GitHub menu's.
  */
 import "./ui/palette.css";
+import { ISSUE_KIND, issueData } from "./issues/input";
 import { registerActions, type Action } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { whileGitEnabled } from "@/platform/gitEnabled";
 import { lazyComponent } from "@/ui";
 import { githubCloneSource } from "./clone/source";
 import {
+  maybeEditorService,
   registerCloneSource,
   registerEditorKind,
   registerGitLogChecks,
@@ -58,6 +60,23 @@ type ActionSpec = Omit<Action, "run"> & { run?: Action["run"] };
 
 function actions(): ActionSpec[] {
   return [
+    {
+      id: "github.issue.create",
+      title: "New Issue on GitHub…",
+      category: "GitHub",
+      icon: "plus",
+      when: CONNECTED,
+      run: async () => (await import("./issues/actions")).newIssue(),
+    },
+    {
+      id: "github.issue.createBranch",
+      title: "Create Branch from Issue…",
+      category: "GitHub",
+      icon: "branch",
+      when: CONNECTED,
+      enabled: ({ arg }) => Boolean(arg) || maybeEditorService()?.activeInput?.()?.kind === ISSUE_KIND,
+      run: async ({ arg }) => (await import("./issues/actions")).createIssueBranch(arg),
+    },
     // Git › GitHub
     {
       // Github.View.Pull.Request
@@ -349,6 +368,25 @@ export function activate(): () => void {
           component: lazyView("PullRequestsToolWindow"),
           headerContent: lazyView("PullRequestsTabs"),
           headerActions: lazyView("PullRequestsHeaderActions"),
+          headerMenu: useHeaderMenu,
+        }),
+        registerEditorKind({
+          kind: ISSUE_KIND,
+          component: lazyComponent(() => import("./issues/IssueEditor").then((m) => m.IssueEditor)),
+          title: (input) => {
+            const d = issueData(input);
+            return d ? `${d.title} #${d.number}` : "GitHub Issues";
+          },
+          icon: (input) => (issueData(input)?.state === "CLOSED" ? "issue-closed" : "issue-open"),
+        }),
+        registerToolWindow({
+          id: "githubIssues",
+          title: "GitHub Issues",
+          icon: "toolwindow-github-issues",
+          anchor: "left",
+          order: 3,
+          stripe: "onUse",
+          component: lazyComponent(() => import("./issues/IssuesToolWindow").then((m) => m.IssuesToolWindow)),
           headerMenu: useHeaderMenu,
         }),
         registerToolWindow({

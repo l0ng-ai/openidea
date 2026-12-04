@@ -416,6 +416,18 @@ describe("Commit… from a Project view directory", () => {
     expect(useCommit.getState().checks.get("/p/module/sub/b.ts")).toBe("all");
     expect(useCommit.getState().checks.get("/p/module-old/a.ts")).toBe("none");
   });
+
+  it("gives the Commit tool window's focus to the message only for Commit…", () => {
+    const show = vi.fn();
+    provideToolWindowService({ show } as unknown as ToolWindowService);
+    useProject.setState({ settings: { vcs: { commit: { nonModal: true } } } as Settings });
+    useCommit.setState({ messageFocus: false });
+
+    commitFromContext({});
+
+    expect(show).toHaveBeenCalledWith("commit", true);
+    expect(useCommit.getState().messageFocus).toBe(true);
+  });
 });
 
 describe("log tabs of their own", () => {
