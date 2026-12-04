@@ -5653,5 +5653,8 @@
   "<no parameters>": "<no parameters>",
   "Question": "Question",
   "{count} questions": "{count} questions",
-  "{count} fields": "{count} fields"
+  "{count} fields": "{count} fields",
+  "Included changes": "Included changes",
+  "Changelist": "Changelist",
+  "Changelist:": "Changelist:"
 }

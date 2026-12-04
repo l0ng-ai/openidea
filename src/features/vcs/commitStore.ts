@@ -66,6 +66,8 @@ interface CommitState extends CommitAuthorDetails {
   checks: Map<string, CheckState>;
   /** Staged repositories the user unchecked for this commit. */
   excludedStagedRepos: ReadonlySet<string>;
+  /** The changelist the Commit Changes dialog shows and commits (its Changelist chooser); null outside it. */
+  dialogList: string | null;
   /** Changed blocks left out of the commit (absolute path → `hunkKeys`) of `hunks` files. */
   excludedHunks: Map<string, Set<string>>;
   /** Excluded offsets in partially included blocks (path, hunk key, side). */
@@ -117,6 +119,7 @@ export const useCommit = create<CommitState>(() => ({
   commitDiffPreview: readBool("openidea.vcs.commitDiffPreview", false),
   checks: new Map(),
   excludedStagedRepos: new Set(),
+  dialogList: null,
   excludedHunks: new Map(),
   excludedHunkLines: new Map(),
   selection: [],

@@ -524,6 +524,33 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
 }
 
 #[test]
+fn watcher_read_dir_anchors_excludes_at_root_outside_git_repo() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("repo.worktrees/task-1")).unwrap();
+    fs::create_dir_all(r.join("repo.worktrees/keep")).unwrap();
+    let watcher =
+        Watcher::start(&r, vec!["/repo.worktrees/task-1".into()], Arc::new(ide_core::NullSink), Box::new(|_| {}))
+            .unwrap();
+    let entries = watcher.read_dir(&r.join("repo.worktrees"), &["/repo.worktrees/task-1".into()]).unwrap();
+    assert!(entries.iter().find(|e| e.name == "task-1").unwrap().excluded);
+    assert!(!entries.iter().find(|e| e.name == "keep").unwrap().excluded);
+}
+
+#[test]
+fn per_directory_set_excludes_unwatches_newly_excluded_dirs() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::create_dir_all(r.join("wt/sub")).unwrap();
+    let watcher =
+        Watcher::start_with(&r, vec![], Arc::new(ide_core::NullSink), Box::new(|_| {}), WatchMode::PerDirectory)
+            .unwrap();
+    assert!(watcher.watch_count() >= 4, "expected root, src, wt, wt/sub watched: {}", watcher.watch_count());
+    let before = watcher.watch_count();
+    watcher.set_excludes(&["/wt".into()]);
+    assert!(watcher.watch_count() < before, "newly excluded subtree should be unwatched");
+}
+
+#[test]
 fn create_file_bytes_is_exclusive() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("image.png");
