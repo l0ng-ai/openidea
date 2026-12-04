@@ -24,7 +24,7 @@ export function NewTaskTitleItem() {
       id: p.id,
       label: p.name,
       verbatim: true,
-      icon: providerIcon(p.id),
+      icon: providerIcon(p.id, p.base),
       checked: p.id === selected?.id,
       run: () => {
         if (p.id !== selected?.id) updateDraft({ provider: p.id, config: {} });
@@ -44,7 +44,7 @@ export function NewTaskTitleItem() {
         shortcut={shortcutLabel("agents.newTask")}
         onClick={() => void executeAction("agents.newTask")}
       >
-        <Icon name={selected ? providerIcon(selected.id) : "toolwindow-agents"} size={iconSize} />
+        <Icon name={selected ? providerIcon(selected.id, selected.base) : "toolwindow-agents"} size={iconSize} />
         <span className={styles.label} data-toolbar-label="">
           {tx("New Task")}
         </span>

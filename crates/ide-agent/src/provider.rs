@@ -43,6 +43,8 @@ pub(crate) struct ProviderSpec {
     /// How to sign in when the agent reports it needs authentication.
     pub login_hint: String,
     pub source: AgentSource,
+    /// The built-in agent an instance copies (its identity); `None` for every other agent.
+    pub base: Option<String>,
 }
 
 /// `(id, name, driver, command line, sign-in hint)`. npm adapters are pinned so a
@@ -108,11 +110,17 @@ fn builtins() -> Vec<ProviderSpec> {
             env: Vec::new(),
             login_hint: (*hint).into(),
             source: AgentSource::Builtin,
+            base: None,
         })
         .collect()
 }
 
 impl ProviderSpec {
+    /// The built-in id this agent is an instance of, or else its own id.
+    pub(crate) fn base_id(&self) -> &str {
+        self.base.as_deref().unwrap_or(&self.id)
+    }
+
     pub(crate) fn executable(&self) -> &str {
         self.managed_cli.as_deref().unwrap_or(&self.command)
     }
@@ -122,7 +130,7 @@ impl ProviderSpec {
             return self.login_hint.clone();
         }
         let search = ide_core::tool_path::search_path();
-        let builtin = builtin_spec(&self.id);
+        let builtin = builtin_spec(self.base_id());
         let on_path = builtin.as_ref().and_then(|b| ide_core::process::find_executable(&b.command, &search));
         render_login_hint(self, program, on_path.as_deref(), cfg!(windows))
     }
@@ -161,7 +169,7 @@ impl ProviderSpec {
         cwd: &Path,
         strip_ambient_tokens: bool,
     ) -> Result<Self, String> {
-        let is_copilot = is_copilot_provider(&self.id);
+        let is_copilot = is_copilot_provider(self.base_id());
         let account = is_copilot.then(|| copilot_github_account(&self.env)).flatten();
         let explicit_copilot_token =
             self.env.iter().any(|(name, value)| name == "COPILOT_GITHUB_TOKEN" && !value.is_empty());
@@ -191,7 +199,7 @@ impl ProviderSpec {
         } else if self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
-        if is_copilot_provider(&self.id) {
+        if is_copilot_provider(self.base_id()) {
             self.env = sanitized_copilot_env(&self.env, cwd, strip_ambient_tokens);
             self.env.retain(|(name, _)| name != COPILOT_GITHUB_ACCOUNT_ENV);
         }
@@ -217,7 +225,7 @@ impl ProviderSpec {
             ide_core::tool_path::find_command(&candidate.to_string_lossy(), &search, cwd)
         };
 
-        if let Some((separate_cmd, separate_args)) = match self.id.as_str() {
+        if let Some((separate_cmd, separate_args)) = match self.base_id() {
             "claude-acp" => Some(("claude", &[][..])),
             "codex-acp" => Some(("codex", &["login"][..])),
             "vibe" => Some(("vibe", &[][..])),
@@ -231,7 +239,7 @@ impl ProviderSpec {
             });
         }
 
-        if let Some(builtin) = builtin_spec(&self.id)
+        if let Some(builtin) = builtin_spec(self.base_id())
             && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&self.id))
         {
             let args = terminal_auth_args
@@ -241,7 +249,7 @@ impl ProviderSpec {
             let resolved = self.clone().resolve_for_launch_base(cwd, true);
             let program = resolve_exe(&resolved.command, &resolved.env)?;
             let mut env: BTreeMap<String, String> = resolved.env.into_iter().collect();
-            if is_copilot_provider(&self.id) {
+            if is_copilot_provider(self.base_id()) {
                 for key in AMBIENT_COPILOT_AUTH_VARS {
                     env.insert(key.to_owned(), String::new());
                 }
@@ -532,7 +540,7 @@ pub(crate) fn sanitize_copilot_env_with(
 }
 
 fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>, windows: bool) -> String {
-    let Some(builtin) = builtin_spec(&spec.id) else { return spec.login_hint.clone() };
+    let Some(builtin) = builtin_spec(spec.base_id()) else { return spec.login_hint.clone() };
     let prefix = format!("Run `{}", builtin.command);
     let Some(rest) = spec.login_hint.strip_prefix(&prefix).filter(|rest| rest.starts_with([' ', '`'])) else {
         return spec.login_hint.clone();
@@ -620,6 +628,8 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
     let builtin = builtin_spec(&spec.id);
     let reason = if matches!(spec.source, AgentSource::Registry { .. }) {
         Some(AgentCommandReadOnlyReason::Registry)
+    } else if spec.base.is_some() {
+        Some(AgentCommandReadOnlyReason::CustomAgent)
     } else if let Some(default) = &builtin {
         uses_package_runner(&default.command).then_some(AgentCommandReadOnlyReason::PackageRunner)
     } else {
@@ -649,6 +659,8 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
         cli_install_command: None,
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
+        base: spec.base.clone(),
+        can_duplicate: builtin.is_some(),
         env: spec.env.iter().cloned().collect(),
         config: vec![],
         thought_levels: BTreeMap::new(),
@@ -687,13 +699,17 @@ pub(crate) fn set_builtin_additional_args(
     })
 }
 
-/// The environment built-in `id` starts with, through its agent file (empty clears it).
+/// The environment built-in `id` (or an instance of one) starts with, through its agent file
+/// (empty clears it).
 pub(crate) fn set_builtin_env(
     custom_dir: &Path,
     secrets: Option<&dyn EnvSecrets>,
     id: &str,
     env: BTreeMap<String, String>,
 ) -> IdeResult<()> {
+    if builtin_spec(id).is_none() {
+        return set_instance_env(custom_dir, secrets, id, env);
+    }
     if id == "copilot" {
         let file = custom_dir.join("copilot.toml");
         if file.try_exists()?
@@ -725,6 +741,26 @@ pub(crate) fn set_builtin_env(
     })
 }
 
+/// An instance's environment is all its own: never merged with its base's.
+fn set_instance_env(
+    custom_dir: &Path,
+    secrets: Option<&dyn EnvSecrets>,
+    id: &str,
+    env: BTreeMap<String, String>,
+) -> IdeResult<()> {
+    let id = validated_custom_id(id)?;
+    let _lock = lock_custom_agents(custom_dir)?;
+    let file = custom_dir.join(format!("{id}.toml"));
+    let mut agent = match CustomAgent::read_with(&file, &id, secrets) {
+        Ok(agent) if agent.registry.is_none() && agent.base.as_deref().is_some_and(|b| builtin_spec(b).is_some()) => {
+            agent
+        }
+        _ => return Err(IdeError::invalid(format!("{id} is not a built-in agent or an instance of one"))),
+    };
+    agent.env = env;
+    agent.write_with(&file, &id, secrets)
+}
+
 /// Changes built-in `id`'s agent file; a file left with only the built-in's values is removed.
 fn update_builtin(
     custom_dir: &Path,
@@ -741,6 +777,7 @@ fn update_builtin(
     } else {
         CustomAgent {
             name: Some(builtin.name.clone()),
+            base: None,
             driver: builtin.driver,
             command: builtin.command.clone(),
             args: builtin.args.clone(),
@@ -786,7 +823,8 @@ fn lock_custom_agents(custom_dir: &Path) -> std::io::Result<std::fs::File> {
 
 /// Saves a new custom agent; refuses built-in and ACP Registry ids, taken ids
 /// and an empty command. The id is also the agent file's name, so it must be
-/// a safe file stem.
+/// a safe file stem. An instance of a built-in (`base`) may leave the command
+/// empty to launch as its base does.
 pub(crate) fn save_custom(
     custom_dir: &Path,
     secrets: Option<&dyn EnvSecrets>,
@@ -796,8 +834,18 @@ pub(crate) fn save_custom(
     if builtin_spec(&id).is_some() {
         return Err(IdeError::invalid(format!("{id} is a built-in agent; change its command instead")));
     }
-    if input.command.trim().is_empty() {
+    let base = match input.base.as_deref() {
+        Some(base) => {
+            Some(builtin_spec(base).ok_or_else(|| IdeError::invalid(format!("{base} is not a built-in agent")))?)
+        }
+        None => None,
+    };
+    let inherits = input.command.trim().is_empty();
+    if inherits && base.is_none() {
         return Err(IdeError::invalid("the agent command must not be empty"));
+    }
+    if inherits && !input.args.is_empty() {
+        return Err(IdeError::invalid("an agent without its own command takes no arguments"));
     }
     let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
@@ -811,8 +859,9 @@ pub(crate) fn save_custom(
     }
     CustomAgent {
         name: Some(input.name.clone()),
-        driver: Driver::Acp,
-        command: input.command.clone(),
+        driver: base.as_ref().filter(|_| !inherits).map_or(Driver::Acp, |b| b.driver),
+        command: if inherits { String::new() } else { input.command.clone() },
+        base: base.map(|b| b.id),
         args: input.args.clone(),
         additional_args: Vec::new(),
         env: input.env.clone(),
@@ -884,6 +933,7 @@ pub(crate) fn import_acp(
         } else {
             CustomAgent {
                 name: Some(outcome.name.clone()),
+                base: None,
                 driver: Driver::Acp,
                 command: server.command,
                 args: server.args,
@@ -926,8 +976,12 @@ pub(crate) fn slugify_id(name: &str) -> String {
 pub(crate) struct CustomAgent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The built-in agent this one is an instance of; without a `command` it launches as the base does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     #[serde(default, skip_serializing_if = "Driver::is_acp")]
     pub driver: Driver,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -956,9 +1010,13 @@ impl Driver {
 
 impl CustomAgent {
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
-        std::fs::read_to_string(path)
+        let agent = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
-            .and_then(|t| toml::from_str::<CustomAgent>(&t).map_err(|e| e.to_string()))
+            .and_then(|t| toml::from_str::<CustomAgent>(&t).map_err(|e| e.to_string()))?;
+        if agent.command.is_empty() && agent.base.is_none() {
+            return Err("missing field `command`".into());
+        }
+        Ok(agent)
     }
 
     /// Writes the file atomically (a reader never sees half of it).
@@ -1030,7 +1088,8 @@ fn forget_env(secrets: Option<&dyn EnvSecrets>, id: &str, keep: &[String]) {
 }
 
 /// Built-in agents, then the `*.toml` agents of `custom_dir`; a custom agent with a
-/// built-in id replaces it.
+/// built-in id replaces it. Instances of a built-in (`base`) are resolved last, against
+/// the built-in as its own file left it, so file order does not matter.
 pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) -> Vec<ProviderSpec> {
     let mut specs = builtins();
     let mut files: Vec<PathBuf> = custom_dir
@@ -1042,6 +1101,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
         .filter(|p| p.extension().is_some_and(|e| e == "toml"))
         .collect();
     files.sort();
+    let mut instances = Vec::new();
     for path in files {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
         let explicit_driver = std::fs::read_to_string(&path)
@@ -1055,6 +1115,18 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
                 continue;
             }
         };
+        if let Some(base) = agent.base.clone() {
+            if builtin_spec(&id).is_some() {
+                tracing::warn!("skipping agent {}: a built-in agent cannot have a base", path.display());
+            } else if agent.registry.is_some() {
+                tracing::warn!("skipping agent {}: an ACP Registry install cannot have a base", path.display());
+            } else if builtin_spec(&base).is_none() {
+                tracing::warn!("skipping agent {}: {base} is not a built-in agent", path.display());
+            } else {
+                instances.push((id, agent));
+            }
+            continue;
+        }
         let env: Vec<(String, String)> = agent.env.into_iter().collect();
         let source = match agent.registry {
             Some(r) => AgentSource::Registry { version: r.version, update: None },
@@ -1070,6 +1142,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             env,
             login_hint: "Sign in with the agent's own command line first.".into(),
             source,
+            base: None,
             id,
         };
         match specs.iter_mut().find(|s| s.id == spec.id) {
@@ -1096,6 +1169,34 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             }
             None => specs.push(spec),
         }
+    }
+    for (id, agent) in instances {
+        let base = agent.base.expect("instances have a base");
+        let Some(base_spec) = specs.iter().find(|s| s.id == base && s.base.is_none()) else { continue };
+        let (driver, command, args) = if agent.command.is_empty() {
+            (base_spec.driver, base_spec.command.clone(), base_spec.args.clone())
+        } else {
+            (agent.driver, agent.command, agent.args)
+        };
+        let login_hint = base_spec.login_hint.clone();
+        // Copies of one agent follow it, in the order of their file names.
+        let at = specs.iter().rposition(|s| s.base_id() == base).map_or(specs.len(), |i| i + 1);
+        specs.insert(
+            at,
+            ProviderSpec {
+                name: agent.name.unwrap_or_else(|| id.clone()),
+                driver,
+                command,
+                managed_cli: None,
+                args,
+                additional_args_len: 0,
+                env: agent.env.into_iter().collect(),
+                login_hint,
+                source: AgentSource::Custom,
+                base: Some(base),
+                id,
+            },
+        );
     }
     specs
 }
@@ -1169,6 +1270,7 @@ mod tests {
         }
         CustomAgent {
             name: Some("Google Antigravity".into()),
+            base: None,
             driver: Driver::Acp,
             command: bin.to_string_lossy().into_owned(),
             args: Vec::new(),
@@ -1509,6 +1611,7 @@ mod tests {
         let file = dir.path().join("copilot.toml");
         CustomAgent {
             name: Some("GitHub Copilot".into()),
+            base: None,
             driver: Driver::Acp,
             command: "/tools/copilot".into(),
             args: vec!["--acp".into()],
@@ -1566,6 +1669,7 @@ mod tests {
         let path = dir.path().join("codex.toml");
         CustomAgent {
             name: None,
+            base: None,
             driver: Driver::Acp,
             command: "amp".into(),
             args: vec![],
@@ -1592,6 +1696,7 @@ mod tests {
         for field in ["name", "driver", "args", "env", "unnamed"] {
             let mut agent = CustomAgent {
                 name: Some("Claude Code".into()),
+                base: None,
                 driver: Driver::Claude,
                 command: "/old/claude".into(),
                 args: vec![],
@@ -1646,6 +1751,7 @@ mod tests {
         let path = dir.path().join("agents").join("amp-acp.toml");
         let agent = CustomAgent {
             name: Some("Amp".into()),
+            base: None,
             driver: Driver::Acp,
             command: "/data/agents/tools/amp-acp/0.10.0/amp-acp".into(),
             args: vec!["acp".into()],
@@ -1666,6 +1772,7 @@ mod tests {
         CustomAgentInput {
             id: id.into(),
             name: "Mine".into(),
+            base: None,
             command: "/opt/mine".into(),
             args: vec!["acp".into()],
             env: BTreeMap::from([("K".to_owned(), "v".to_owned())]),
@@ -1886,5 +1993,189 @@ github.com
         assert_eq!(launch.env.get("GITHUB_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("GH_TOKEN").map(String::as_str), Some(""));
         assert_eq!(launch.env.get("COPILOT_GITHUB_TOKEN").map(String::as_str), Some(""));
+    }
+
+    fn write_agent(dir: &Path, id: &str, text: &str) {
+        std::fs::write(dir.join(format!("{id}.toml")), text).unwrap();
+    }
+
+    fn spec_of(dir: &Path, id: &str) -> Option<ProviderSpec> {
+        load(Some(dir), None).into_iter().find(|s| s.id == id)
+    }
+
+    #[test]
+    fn instances_inherit_the_base_launch_whatever_the_file_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance =
+            "base = \"claude\"\nname = \"Claude Work\"\n[env]\nCLAUDE_CONFIG_DIR = \"/home/me/.claude-work\"\n";
+        // `a-claude` sorts before the base's own file, `z-claude` after it.
+        write_agent(dir.path(), "a-claude", instance);
+        write_agent(dir.path(), "z-claude", instance);
+        write_agent(
+            dir.path(),
+            "claude",
+            "name = \"Claude Code\"\ndriver = \"claude\"\ncommand = \"/opt/claude\"\n[env]\nB = \"1\"\n",
+        );
+        let builtin = builtin_spec("claude").unwrap();
+        for id in ["a-claude", "z-claude"] {
+            let spec = spec_of(dir.path(), id).unwrap();
+            assert_eq!((spec.driver, spec.command.as_str()), (Driver::Claude, "/opt/claude"), "{id}");
+            assert_eq!(spec.args, builtin.args);
+            assert_eq!(spec.env, [("CLAUDE_CONFIG_DIR".to_owned(), "/home/me/.claude-work".to_owned())]);
+            assert_eq!(spec.login_hint, builtin.login_hint);
+            assert_eq!(
+                (&spec.source, spec.base.as_deref(), spec.base_id()),
+                (&AgentSource::Custom, Some("claude"), "claude")
+            );
+            assert_eq!(spec.name, "Claude Work");
+        }
+        std::fs::remove_file(dir.path().join("claude.toml")).unwrap();
+        assert_eq!(spec_of(dir.path(), "a-claude").unwrap().command, "claude");
+    }
+
+    #[test]
+    fn instances_follow_their_base_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        write_agent(dir.path(), "z-claude", "base = \"claude\"\n");
+        write_agent(dir.path(), "a-claude", "base = \"claude\"\n");
+        write_agent(dir.path(), "codex-2", "base = \"codex\"\n");
+        write_agent(dir.path(), "mine", "command = \"/opt/mine\"\n");
+        let ids: Vec<String> = load(Some(dir.path()), None).into_iter().map(|s| s.id).collect();
+        let at = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        assert_eq!((at("a-claude"), at("z-claude")), (at("claude") + 1, at("claude") + 2));
+        assert_eq!(at("codex-2"), at("codex") + 1);
+        assert_eq!(at("mine"), ids.len() - 1);
+    }
+
+    #[test]
+    fn an_instance_with_its_own_command_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        write_agent(
+            dir.path(),
+            "codex-2",
+            "base = \"codex\"\ndriver = \"codex\"\ncommand = \"/opt/codex2\"\nargs = [\"app-server\", \"-v\"]\n",
+        );
+        write_agent(dir.path(), "codex", "driver = \"codex\"\ncommand = \"/opt/codex\"\nargs = [\"app-server\"]\n");
+        let spec = spec_of(dir.path(), "codex-2").unwrap();
+        assert_eq!((spec.driver, spec.command.as_str()), (Driver::Codex, "/opt/codex2"));
+        assert_eq!(spec.args, ["app-server", "-v"]);
+        assert_eq!(spec.base.as_deref(), Some("codex"));
+        assert_eq!(spec.login_hint, builtin_spec("codex").unwrap().login_hint);
+    }
+
+    #[test]
+    fn invalid_instances_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        write_agent(dir.path(), "unknown-base", "base = \"nope\"\n");
+        write_agent(dir.path(), "first", "base = \"claude\"\n");
+        write_agent(dir.path(), "chained", "base = \"first\"\n");
+        write_agent(dir.path(), "codex", "base = \"claude\"\n");
+        write_agent(dir.path(), "no-command", "name = \"Nothing\"\n");
+        let specs = load(Some(dir.path()), None);
+        let ids: Vec<&str> = specs.iter().filter(|s| s.source != AgentSource::Builtin).map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["first"]);
+        assert_eq!(specs.iter().find(|s| s.id == "codex").unwrap(), &builtin_spec("codex").unwrap());
+    }
+
+    #[test]
+    fn save_custom_writes_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        let instance = |id: &str, base: &str| CustomAgentInput {
+            base: Some(base.into()),
+            command: String::new(),
+            args: Vec::new(),
+            ..custom_input(id)
+        };
+        save_custom(dir.path(), None, &instance("work", "claude")).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("work.toml")).unwrap();
+        assert!(text.contains("base = \"claude\"") && !text.contains("command") && !text.contains("driver"), "{text}");
+        let spec = spec_of(dir.path(), "work").unwrap();
+        assert_eq!(
+            (spec.driver, spec.command.as_str(), spec.base.as_deref()),
+            (Driver::Claude, "claude", Some("claude"))
+        );
+
+        save_custom(dir.path(), None, &CustomAgentInput { command: "/opt/codex".into(), ..instance("own", "codex") })
+            .unwrap();
+        let own = spec_of(dir.path(), "own").unwrap();
+        assert_eq!((own.driver, own.command.as_str()), (Driver::Codex, "/opt/codex"));
+
+        save_custom(dir.path(), None, &instance("work", "claude")).unwrap_err();
+        save_custom(dir.path(), None, &instance("other", "nope")).unwrap_err();
+        save_custom(dir.path(), None, &instance("other", "work")).unwrap_err();
+        save_custom(dir.path(), None, &instance("codex", "claude")).unwrap_err();
+        save_custom(dir.path(), None, &CustomAgentInput { args: vec!["x".into()], ..instance("other", "claude") })
+            .unwrap_err();
+        assert!(!dir.path().join("other.toml").exists());
+    }
+
+    #[test]
+    fn instances_describe_their_base() {
+        let dir = tempfile::tempdir().unwrap();
+        write_agent(dir.path(), "work", "base = \"claude\"\n");
+        save_custom(dir.path(), None, &custom_input("mine")).unwrap();
+        let info = |id: &str| describe(&spec_of(dir.path(), id).unwrap());
+        let work = info("work");
+        assert_eq!(work.base.as_deref(), Some("claude"));
+        assert!(!work.can_duplicate && !work.can_check_cli_update && !work.command_editable);
+        assert_eq!(work.command_read_only_reason, Some(AgentCommandReadOnlyReason::CustomAgent));
+        assert_eq!(work.login_hint.as_deref(), Some("Run `claude` in a terminal and sign in."));
+        let claude = info("claude");
+        assert!(claude.can_duplicate && claude.base.is_none());
+        let mine = info("mine");
+        assert!(!mine.can_duplicate && mine.base.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn instances_sign_in_with_their_own_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("claude");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_agent(dir.path(), "claude", &format!("driver = \"claude\"\ncommand = {:?}\n", bin.to_string_lossy()));
+        write_agent(dir.path(), "work", "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"/home/me/.claude-work\"\n");
+        let spec = spec_of(dir.path(), "work").unwrap();
+        assert!(spec.can_sign_in(dir.path(), None));
+        let launch = spec.login_launch(dir.path(), None).unwrap();
+        assert_eq!(launch.program, bin);
+        assert!(launch.args.is_empty());
+        assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
+    }
+
+    #[test]
+    fn instance_environment_is_set_and_forgotten_through_the_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = MemorySecrets::default();
+        let s = Some(&secrets as &dyn EnvSecrets);
+        let instance = CustomAgentInput {
+            base: Some("copilot".into()),
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            ..custom_input("copilot-work")
+        };
+        save_custom(dir.path(), s, &instance).unwrap();
+        let env = BTreeMap::from([
+            (COPILOT_GITHUB_ACCOUNT_ENV.to_owned(), "octo-work".to_owned()),
+            ("COPILOT_HOME".to_owned(), "/home/me/.copilot-work".to_owned()),
+        ]);
+        set_builtin_env(dir.path(), s, "copilot-work", env.clone()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("copilot-work.toml")).unwrap();
+        assert!(text.contains("base = \"copilot\"") && !text.contains("octo-work"), "{text}");
+        let spec = load(Some(dir.path()), s).into_iter().find(|p| p.id == "copilot-work").unwrap();
+        assert_eq!(describe(&spec).env, env);
+        assert_eq!(copilot_github_account(&spec.env).as_deref(), Some("octo-work"));
+        assert!(load(Some(dir.path()), s).iter().find(|p| p.id == "copilot").unwrap().env.is_empty());
+
+        save_custom(dir.path(), s, &custom_input("mine")).unwrap();
+        set_builtin_env(dir.path(), s, "mine", env.clone()).unwrap_err();
+        write_agent(dir.path(), "bad-base", "base = \"nope\"\n");
+        set_builtin_env(dir.path(), s, "bad-base", env).unwrap_err();
+        assert!(secrets.keys("agent/bad-base/").is_empty());
+        remove_custom(dir.path(), s, "copilot-work").unwrap();
+        assert!(!dir.path().join("copilot-work.toml").exists());
+        assert!(secrets.keys("agent/copilot-work/").is_empty());
     }
 }
