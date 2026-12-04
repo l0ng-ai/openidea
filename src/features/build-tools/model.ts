@@ -108,7 +108,7 @@ export function profileKey(profile: MavenProfile): string {
   return profile.projectRoot ? JSON.stringify([profile.projectRoot, profile.id]) : profile.id;
 }
 
-/** Tri-state display for a Maven profile: default-active (grey check), explicitly enabled, or unchecked. */
+/** How a Maven profile shows: active by default (grey check), explicitly enabled or disabled, or off. */
 type MavenProfileState = "default" | "enabled" | "disabled" | "unchecked";
 
 export function profileState(profile: MavenProfile, choices: Record<string, boolean>): MavenProfileState {
@@ -118,15 +118,15 @@ export function profileState(profile: MavenProfile, choices: Record<string, bool
   return profile.activeByDefault ? "default" : "unchecked";
 }
 
-/** Next stored choice when clicking a profile: default-active cycles default (grey) → enabled (-Pid) → disabled (-P!id) → default. */
+/**
+ * The choice a click stores: explicitly disabled → enabled → default, as IDEA's Toggle Profile. From
+ * the default, an active profile becomes explicitly disabled and an inactive one explicitly enabled.
+ */
 export function nextProfileChoice(profile: MavenProfile, choices: Record<string, boolean>): boolean | undefined {
-  const state = profileState(profile, choices);
-  if (profile.activeByDefault) {
-    if (state === "default") return true;
-    if (state === "enabled") return false;
-    return undefined;
-  }
-  return state === "enabled" ? undefined : true;
+  const choice = choices[profileKey(profile)];
+  if (choice === false) return true;
+  if (choice === true) return undefined;
+  return !profile.activeByDefault;
 }
 
 /** `-P` value for explicit profile choices (`a,!b`), or null. Explicitly enabled default profiles are included so `-P` does not deactivate them. */

@@ -230,11 +230,11 @@ describe("Maven runs", () => {
     const def = { id: "test3", activeByDefault: true };
     const opt = { id: "ci", activeByDefault: false };
     expect(profileState(def, {})).toBe("default");
-    expect(nextProfileChoice(def, {})).toBe(true);
-    expect(profileState(def, { test3: true })).toBe("enabled");
-    expect(nextProfileChoice(def, { test3: true })).toBe(false);
+    expect(nextProfileChoice(def, {})).toBe(false);
     expect(profileState(def, { test3: false })).toBe("disabled");
-    expect(nextProfileChoice(def, { test3: false })).toBeUndefined();
+    expect(nextProfileChoice(def, { test3: false })).toBe(true);
+    expect(profileState(def, { test3: true })).toBe("enabled");
+    expect(nextProfileChoice(def, { test3: true })).toBeUndefined();
     expect(profileState(opt, {})).toBe("unchecked");
     expect(nextProfileChoice(opt, {})).toBe(true);
     expect(nextProfileChoice(opt, { ci: true })).toBeUndefined();
