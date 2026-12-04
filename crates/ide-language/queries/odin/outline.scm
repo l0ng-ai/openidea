@@ -13,7 +13,9 @@
 (enum_declaration . (attributes) . (identifier) @name) @def.enum
 (enum_declaration "{" . (identifier) @name @def.enum_member)
 (enum_declaration "," . (identifier) @name @def.enum_member)
-(field . (identifier) @name) @def.field
+(field . (identifier) @name @def.field)
+; `x, y: f32` declares two fields.
+(field "," . (identifier) @name @def.field)
 (source_file (const_declaration . (identifier) @name) @def.constant)
 (source_file (const_declaration . (attributes) . (identifier) @name) @def.constant)
 (source_file (const_type_declaration . (identifier) @name) @def.constant)

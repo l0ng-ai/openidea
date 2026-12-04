@@ -949,6 +949,7 @@ fn outline_more_languages() {
         "
         Struct Vec
           Field x
+          Field y
         Enum Shape
           EnumMember Circle
           EnumMember Square
