@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FileStatus } from "@/bindings";
 import { getFileDecoration, setFileDecorations } from "@/workbench/contributions";
 import { effectiveKind, stashLabel, statusDecorations } from "../model";
+import { useVcs } from "../store";
 
 const fs = (
   rel: string,
@@ -21,6 +22,12 @@ describe("effectiveKind", () => {
     expect(effectiveKind(fs("a", null, "modified"))).toBe("modified");
     expect(effectiveKind(fs("a", "modified", null))).toBe("modified");
     expect(effectiveKind(fs("a", "added", "modified"))).toBe("added");
+    // Git's intent-to-add (added with nothing staged) is a modification, as before (PR review);
+    // the same shape in a root without an index is a working copy's scheduled file (Review #3 High 2).
+    expect(effectiveKind(fs("a", null, "added"))).toBe("modified");
+    useVcs.setState({ roots: ["/repo"], kinds: { "/repo": "subversion" } });
+    expect(effectiveKind(fs("a", null, "added"))).toBe("added");
+    useVcs.setState({ roots: [], kinds: {} });
     expect(effectiveKind(fs("a", null, "untracked"))).toBe("untracked");
     expect(effectiveKind(fs("a", null, "deleted"))).toBe("deleted");
     expect(effectiveKind(fs("a", "deleted", null))).toBe("deleted");

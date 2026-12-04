@@ -58,7 +58,7 @@ pub(crate) fn connect(
     on_stderr: Box<dyn Fn(String) + Send + Sync>,
 ) -> std::io::Result<Peer> {
     let config = Config {
-        program: super::newest_install(&spec.command),
+        program: super::newest_install(spec.executable()),
         args: spec.args.clone(),
         env: spec.env.clone(),
         config_dir: cli::config_dir(&spec.env),
@@ -347,6 +347,24 @@ impl Shim {
     }
 
     /// The conversation a session started with `start` begins with.
+    /// `start` (a fork's) cut after the source's first `turns` turns; `None` when the
+    /// transcript can't be read or has fewer turns.
+    fn pin_fork(&self, cwd: &Path, start: &Start, id: &str, turns: usize) -> Option<Start> {
+        let chain = match self.base_chain(cwd, start) {
+            Ok(chain) => chain,
+            Err(e) => {
+                tracing::debug!("Claude Code fork {id}: can't read the source transcript: {e}");
+                return None;
+            }
+        };
+        let refs: Vec<&Value> = chain.iter().collect();
+        Some(match (start, history::keep(&refs, turns)?) {
+            (_, None) => Start::New { id: id.to_owned() },
+            (Start::Fork { from, .. }, Some(at)) => Start::Fork { from: from.clone(), id: id.to_owned(), at: Some(at) },
+            _ => return None,
+        })
+    }
+
     fn base_chain(&self, cwd: &Path, start: &Start) -> Result<Vec<Value>, String> {
         let (id, at) = match start {
             Start::New { .. } => return Ok(Vec::new()),
@@ -509,11 +527,28 @@ impl Shim {
                     // from its transcript on disk when the task's first prompt starts it.
                     None => (Start::Fork { from: source_id.to_owned(), id: id.clone(), at: None }, Settings::default()),
                 };
+                // Pinned now: the source may go on (or be running a turn) before the fork starts.
+                let wanted = params.pointer("/_meta/openidea/forkTurns").and_then(Value::as_u64);
+                let mut kept = None;
+                let start = match wanted {
+                    Some(turns) => match self.pin_fork(&cwd, &start, &id, turns as usize) {
+                        Some(pinned) => {
+                            kept = Some(turns);
+                            pinned
+                        }
+                        None => start,
+                    },
+                    None => start,
+                };
                 self.save_pending(&id, Some(&start));
                 let session = self.add_session(&id, cwd, start, true, &params);
                 session.st.lock().settings = settings;
                 let options = session.st.lock().settings.options();
-                Ok(json!({ "sessionId": id, "configOptions": options }))
+                let mut reply = json!({ "sessionId": id, "configOptions": options });
+                if let Some(turns) = kept {
+                    reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+                }
+                Ok(reply)
             }
             "session/set_config_option" | "session/set_mode" => {
                 let session = self.session(&params)?;
@@ -947,7 +982,7 @@ impl Session {
     fn steer(&self, prompt: Value) -> Result<(), String> {
         let uuid = new_uuid(true);
         let mut message = user_message(&prompt, &uuid, true);
-        message["priority"] = json!("now");
+        message["priority"] = json!("next");
         let mut st = self.st.lock();
         let proc = st.proc.clone().ok_or("Claude Code is not running")?;
         let turn = st.turn.as_mut().filter(|t| !t.cancelled).ok_or("no turn is running")?;

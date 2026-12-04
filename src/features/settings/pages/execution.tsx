@@ -19,6 +19,7 @@ import { ToggleNumber } from "./workflowControls";
 import dataViewStyles from "./DebuggerDataViews.module.css";
 
 const CMakeProfiles = lazyPage("build.cmake", () => import("./cmake").then((m) => m.CMakeProfiles));
+const Toolchains = lazyPage("build.toolchains", () => import("./toolchains").then((m) => m.Toolchains));
 const GradlePage = lazyPage("build.gradle", () => import("../languages/LanguagePages").then((m) => m.GradlePage));
 const MavenPage = lazyPage("build.maven", () => import("../languages/LanguagePages").then((m) => m.MavenPage));
 
@@ -203,6 +204,8 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Focus Build tool window",
       "automatic build",
       "before launch",
+      "Xcode",
+      "code insight",
     ],
     sections: [
       {
@@ -220,6 +223,12 @@ export const EXECUTION_PAGES: PageSpec[] = [
             label: "Focus Build tool window",
             options: BUILD_WINDOW_WHEN,
             hint: "When Build opens, whether it takes keyboard focus from the editor.",
+          },
+          {
+            kind: "toggle",
+            key: "build.xcodeIndexBuild",
+            label: "Build Xcode projects in the background for code insight",
+            hint: "Until an Xcode project's first build, sourcekit-lsp can't resolve types from its other targets. Builds what Run builds, at low priority, once.",
           },
         ],
       },
@@ -239,10 +248,22 @@ export const EXECUTION_PAGES: PageSpec[] = [
       "Build type",
       "CMake arguments",
       "Build directory",
-      "Build arguments",
-      "Environment variables",
+      "CMake options",
+      "Build options",
+      "Enable profile",
+      "Toolchain",
+      "Presets",
+      "Environment",
     ],
     component: CMakeProfiles,
+  },
+  {
+    id: "build.toolchains",
+    title: "Toolchains",
+    group: BUILD_GROUP,
+    order: 356.5,
+    keywords: ["MinGW", "MSYS2", "compiler", "gcc", "clang", "make", "ninja", "gdb", "debugger", "CMake", "C++"],
+    component: Toolchains,
   },
   {
     id: "build.gradle",
@@ -349,7 +370,17 @@ export const EXECUTION_PAGES: PageSpec[] = [
     group: BUILD_GROUP,
     order: 361,
     projectScope: true,
-    keywords: ["debug", "breakpoint", "hotswap", "hot swap", "reload classes", "recompile"],
+    keywords: [
+      "debug",
+      "breakpoint",
+      "hotswap",
+      "hot swap",
+      "reload classes",
+      "recompile",
+      "built-in server",
+      "port",
+      "http",
+    ],
     sections: [
       {
         options: [
@@ -409,6 +440,19 @@ export const EXECUTION_PAGES: PageSpec[] = [
             kind: "toggle",
             key: "debugger.runToCursorInlay",
             label: "Show inlay Run to Cursor popup",
+          },
+        ],
+      },
+      {
+        title: "Built-in Server",
+        options: [
+          {
+            kind: "number",
+            key: "debugger.builtInServerPort",
+            label: "Port",
+            min: 1024,
+            max: 65535,
+            hint: "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).",
           },
         ],
       },

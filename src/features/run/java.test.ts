@@ -69,6 +69,16 @@ describe("scanJvmTargets (Java)", () => {
     expect(pick("class B {\n  void main() {}\n}", "B.java")).toEqual([[1, "main", "B", null, false]]);
   });
 
+  it("a Java 25 compact source file's top-level main runs the file's implicit class", () => {
+    const src = "// Run: java Hi.java\nenum Day { MONDAY }\n\nvoid main() {\n  IO.println(Day.MONDAY);\n}\n";
+    expect(pick(src, "examples/Hi.java")).toEqual([[3, "main", "Hi", null, false]]);
+    expect(scanJvmTargets(src, "examples/Hi.java", false)[0]).toMatchObject({ instance: true, compact: true });
+    expect(pick("static void main(String[] args) {}\nvoid helper() {}", "Tool.java")).toEqual([
+      [0, "main", "Tool", null, false],
+    ]);
+    expect(pick("void helper() {}\nint main(String[] a) { return 0; }", "Tool.java")).toEqual([]);
+  });
+
   it("finds JUnit tests, nested @Nested classes and multi-line annotations", () => {
     const src = [
       "package a.b;", // 0

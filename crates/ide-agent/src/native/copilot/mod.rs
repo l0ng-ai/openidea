@@ -68,7 +68,7 @@ pub(crate) fn connect(
 ) -> std::io::Result<Peer> {
     let launch_args = spec.args.clone();
     attach_with_args(client, launch_args, |events| {
-        let command = super::newest_install(&spec.command);
+        let command = super::newest_install(spec.executable());
         let args = headless_args(&spec.args);
         Peer::spawn_framed(&command, &args, cwd, &spec.env, events, on_stderr, Framing::ContentLength)
     })
@@ -1372,6 +1372,10 @@ fn build_prompt_payload(session_id: &str, blocks: &[Value]) -> (String, Vec<Valu
                 {
                     let path_str = saved.to_string_lossy().into_owned();
                     let name = saved.file_name().and_then(|n| n.to_str()).unwrap_or("image").to_owned();
+                    // Copilot takes one text prompt and a separate attachments array.
+                    if let Some(number) = block.pointer("/_meta/openideaImageNumber").and_then(Value::as_u64) {
+                        text_parts.push(format!("[Image #{number}: {name}]"));
+                    }
                     attachments.push(json!({ "type": "file", "path": path_str, "displayName": name }));
                     temp_files.push(saved);
                 }

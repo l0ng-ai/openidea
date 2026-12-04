@@ -513,6 +513,17 @@ fn outline_c() {
 }
 
 #[test]
+fn c_tags_distinguish_prototypes_from_definitions() {
+    let src = "int add(int a, int b);\nint add(int a, int b) { return a + b; }\n\
+               #ifndef MIN_H\n#define MIN_H\nstatic inline int min(int a, int b) { return a < b ? a : b; }\n#endif\n";
+    let t = syntax().tags(&lang("c"), src);
+    let definitions: Vec<bool> = t.iter().filter(|t| t.name == "add").map(|t| t.definition).collect();
+    assert_eq!(definitions, [false, true]);
+    let min = t.iter().find(|t| t.name == "min").expect("static inline min");
+    assert!(min.definition, "a static inline function carries its body");
+}
+
+#[test]
 fn outline_cpp() {
     let src = r#"#include <vector>
 namespace app {
@@ -2109,4 +2120,309 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(updated, syntax().outline(&language, &edited));
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
+}
+
+fn rust_impl_traits(src: &str) -> Vec<(String, Option<Range>)> {
+    syntax().outline(&lang("rust"), src).into_iter().map(|i| (i.name, i.implements)).collect()
+}
+
+#[test]
+fn outline_rust_impl_names_the_trait_in_the_header() {
+    let at = |l, a, b| Some(Range::new(Pos::new(l, a), Pos::new(l, b)));
+    assert_eq!(rust_impl_traits("impl<T> fmt::Display for Foo<T> {}\n")[0].1, at(0, 13, 20));
+    assert_eq!(rust_impl_traits("impl<T: Clone> Shape<T> for\n    Holder<T>\nwhere T: Copy\n{}\n")[0].1, at(0, 15, 20));
+    assert_eq!(rust_impl_traits("impl Trait<{ N }> for Arr {}\n")[0].1, at(0, 5, 10));
+    assert_eq!(rust_impl_traits("impl Foo {}\n")[0].1, None);
+}
+
+#[test]
+fn outline_rust_impl_names_the_self_type_in_the_header() {
+    let text_of = |src: &str| {
+        let item = syntax().outline(&lang("rust"), src).remove(0);
+        let at = |r: Option<Range>| {
+            r.map(|r| {
+                src.lines().nth(r.start.line as usize).unwrap()[r.start.col as usize..r.end.col as usize].to_owned()
+            })
+        };
+        (at(item.implements), at(item.self_type))
+    };
+    let some = |a: &str, b: &str| (Some(a.to_owned()), Some(b.to_owned()));
+    assert_eq!(text_of("impl Trait<{ 2 > 1 }> for Holder {}\n"), some("Trait", "Holder"));
+    let bounds = (0..12).map(|i| format!("    T: B{i},\n")).collect::<String>();
+    assert_eq!(text_of(&format!("impl<T> Shape<T> for Holder<T>\nwhere\n{bounds}{{}}\n")), some("Shape", "Holder"));
+    assert_eq!(text_of("impl<'a> Tr for &'a mut Foo<u8> {}\n"), some("Tr", "Foo"));
+    assert_eq!(text_of("impl a::Foo<u8> {}\n"), (None, Some("Foo".to_owned())));
+}
+
+#[test]
+fn merge_impl_traits_marks_server_impls_by_their_self_type() {
+    let src = "trait Shape {}\nimpl<T> Shape for\n    Holder<T> {\n    fn area(&self) {}\n}\n";
+    let ts = syntax().outline(&lang("rust"), src);
+    let ts_impl = ts.iter().find(|i| i.implements.is_some()).unwrap();
+    let mut server = ts_impl.clone();
+    server.name = "impl Shape for Holder<T>".into();
+    server.kind = SymbolKind::Variable;
+    server.implements = None;
+    server.self_type = None;
+    server.selection_range = Range::new(Pos::new(2, 4), Pos::new(2, 13));
+    let mut lsp = vec![server];
+    crate::merge_impl_traits(&mut lsp, &ts);
+    assert_eq!(lsp[0].implements, ts_impl.implements);
+    assert_eq!(lsp[0].implements.unwrap().start, Pos::new(1, 8));
+    assert_eq!(lsp[0].self_type, ts_impl.self_type);
+    assert_eq!(lsp[0].self_type.unwrap().start, Pos::new(2, 4));
+}
+
+// ---- F# ----
+
+const FSHARP: &str = r#"namespace Company.Product
+
+open System
+open System.IO
+
+module Math =
+    /// Shapes.
+    type Shape =
+        | Circle of radius: float
+        | Square of float
+
+    type Point = { X: int; Y: int }
+
+    let (|Even|Odd|) n = if n % 2 = 0 then Even else Odd
+
+    let (|Positive|_|) n = if n > 0 then Some n else None
+
+    let add x y =
+        let sum = x + y
+        sum
+
+    let fetch url =
+        async {
+            let! data = download url
+            do! Async.Sleep 10
+            return! parse data
+        }
+
+    let squares =
+        seq {
+            for i in 1 .. 10 do
+                yield i * 2
+        }
+
+    type Calc(seed: int) =
+        let mutable total = seed
+        member this.Add(n) = total <- total + n
+        member _.Total = total
+        static member Zero = Calc 0
+        interface IDisposable with
+            member this.Dispose() = ()
+
+    type IShape =
+        abstract Area: unit -> float
+
+    exception Bad of string
+
+    module Inner =
+        let (+++) a b = a + b
+
+        [<Literal>]
+        let Max = 10
+"#;
+
+#[test]
+fn fsharp_outline_follows_namespaces_modules_and_types() {
+    check_outline(
+        "fsharp",
+        FSHARP,
+        "
+        Namespace Company.Product
+          Module Math
+            Enum Shape
+              EnumMember Circle
+              EnumMember Square
+            Struct Point
+              Field X
+              Field Y
+            Function (|Even|Odd|)
+            Function (|Positive|_|)
+            Function add
+            Function fetch
+            Variable squares
+            Class Calc
+              Variable total
+              Method Add
+              Property Total
+              Property Zero
+              Method Dispose
+            Class IShape
+              Method Area
+            Class Bad
+            Module Inner
+              Function (+++)
+              Variable Max
+        ",
+    );
+}
+
+#[test]
+fn fsharp_outline_of_a_top_level_module_and_other_type_forms() {
+    check_outline(
+        "fsharp",
+        "module Top\n\nlet mutable count = 0\n\ntype Color =\n    | Red = 0\n    | Green = 1\n\ntype Alias = int list\n\n\
+         [<Struct>]\ntype V =\n    val X: int\n    new(x) = { X = x }\n\ntype Builder() =\n    member val Auto = 1 with get, set\n\
+         \nand Other = { Z: int }\n\ntype String with\n    member this.Shout() = this.ToUpper()\n\nlet main () =\n    let local = 1\n    local\n",
+        "
+        Module Top
+          Variable count
+          Enum Color
+            EnumMember Red
+            EnumMember Green
+          TypeAlias Alias
+          Class V
+            Field X
+            Constructor new
+          Class Builder
+            Property Auto
+          Struct Other
+            Field Z
+          Namespace String
+            Method Shout
+          Function main
+        ",
+    );
+}
+
+const FSHARP_SIGNATURE: &str = r#"namespace Company.Product
+
+module Math =
+    /// Adds.
+    val add: x: int -> y: int -> int
+    val mutable counter: int
+
+    type Shape =
+        | Circle of radius: float
+        | Square of float
+
+    type Point = { X: int; Y: int }
+
+    [<Sealed>]
+    type Calc =
+        new: seed: int -> Calc
+        member Add: int -> int
+        member Total: int
+        static member Zero: Calc
+
+    exception Bad of string
+
+    module Inner =
+        val pi: float
+"#;
+
+#[test]
+fn fsharp_signature_files_use_the_signature_grammar() {
+    check_outline(
+        "fsharp.signature",
+        FSHARP_SIGNATURE,
+        "
+        Namespace Company.Product
+          Module Math
+            Function add
+            Variable counter
+            Enum Shape
+              EnumMember Circle
+              EnumMember Square
+            Struct Point
+              Field X
+              Field Y
+            Class Calc
+              Constructor new
+              Method Add
+              Property Total
+              Property Zero
+            Class Bad
+            Module Inner
+              Variable pi
+        ",
+    );
+    let g = syntax().grammar(&lang("fsharp.signature")).unwrap();
+    assert!(!parse(&g.language, FSHARP_SIGNATURE, None).unwrap().root_node().has_error());
+}
+
+#[test]
+fn fsharp_scripts_with_directives_parse_cleanly() {
+    let src = "#r \"nuget: Newtonsoft.Json, 13.0.3\"\n#load \"helpers.fsx\"\n#I \"lib\"\n\nopen Newtonsoft.Json\n\n\
+               let greet name = printfn \"Hello %s\" name\n\ngreet \"world\"\n";
+    let g = syntax().grammar(&lang("fsharp")).unwrap();
+    assert!(!parse(&g.language, src, None).unwrap().root_node().has_error());
+    check_outline("fsharp", src, "Function greet");
+}
+
+#[test]
+fn fsharp_symbols_carry_their_container() {
+    let t = tags("fsharp", FSHARP);
+    assert!(has_tag(&t, "Math", SymbolKind::Module, Some("Company.Product")), "{t:?}");
+    assert!(has_tag(&t, "add", SymbolKind::Function, Some("Math")), "{t:?}");
+    assert!(has_tag(&t, "(|Even|Odd|)", SymbolKind::Function, Some("Math")), "{t:?}");
+    assert!(has_tag(&t, "Add", SymbolKind::Method, Some("Calc")), "{t:?}");
+    assert!(has_tag(&t, "Circle", SymbolKind::EnumMember, Some("Shape")), "{t:?}");
+    // Locals are not symbols.
+    assert!(!t.iter().any(|(n, ..)| n == "sum" || n == "data"), "{t:?}");
+    let t = tags("fsharp.signature", FSHARP_SIGNATURE);
+    assert!(has_tag(&t, "add", SymbolKind::Function, Some("Math")), "{t:?}");
+}
+
+#[test]
+fn fsharp_folds_layout_blocks_computation_expressions_and_comments() {
+    let src = "open System\nopen System.IO\n\n(*\n  header\n*)\nmodule M =\n    type R =\n        { X: int\n          Y: int }\n\n    \
+               let fetch url =\n        async {\n            let! d = download url\n            return d\n        }\n\n    \
+               let pick x =\n        match x with\n        | 1 -> \"a\"\n        | _ -> \"b\"\n";
+    let f = folds("fsharp", src);
+    assert!(f.contains(&(0, 1, FoldKind::Imports)), "{f:?}");
+    assert!(f.contains(&(3, 5, FoldKind::Comment)), "{f:?}");
+    for start in [6, 7, 11, 12, 17, 18] {
+        assert!(f.iter().any(|(s, ..)| *s == start), "no fold at line {start}: {f:?}");
+    }
+    let f = folds("fsharp.signature", FSHARP_SIGNATURE);
+    for start in [2, 7, 13] {
+        assert!(f.iter().any(|(s, ..)| *s == start), "no fold at line {start}: {f:?}");
+    }
+}
+
+#[test]
+fn fsharp_highlights_declarations_in_sources_and_signatures() {
+    for (id, src) in [("fsharp", FSHARP), ("fsharp.signature", FSHARP_SIGNATURE)] {
+        let h = syntax().highlights(&lang(id), src).unwrap_or_else(|| panic!("no highlights for {id}"));
+        assert!(!h.data.is_empty(), "{id}");
+    }
+}
+
+#[test]
+fn fsharp_incomplete_and_unicode_code_stays_usable() {
+    // While typing: an unfinished binding must not lose the declarations before it.
+    let outline = render(&syntax().outline(&lang("fsharp"), "module M\n\nlet done_ x = x\n\nlet unfinished =\n"));
+    assert!(outline.contains("Function done_"), "{outline}");
+    // UTF-16 columns after a surrogate pair, CRLF line endings, backticked names.
+    let items =
+        syntax().outline(&lang("fsharp"), "module M\r\n\r\nlet (* 😀 *) after x = x\r\nlet ``has spaces`` () = 1\r\n");
+    let module = &items[0];
+    assert_eq!(module.children[0].name, "after");
+    assert_eq!(module.children[0].selection_range.start, Pos::new(2, 13));
+    assert_eq!(module.children[1].name, "has spaces");
+}
+
+#[test]
+fn fsharp_large_file_stays_responsive() {
+    let mut src = String::from("module Big\n\n");
+    for i in 0..4000 {
+        src.push_str(&format!("let f{i} x =\n    match x with\n    | 0 -> {i}\n    | n -> n + 1\n\n"));
+    }
+    let started = std::time::Instant::now();
+    let outline = syntax().outline(&lang("fsharp"), &src);
+    let folds = folds("fsharp", &src);
+    let elapsed = started.elapsed();
+    assert_eq!(outline[0].children.len(), 4000);
+    assert!(folds.len() >= 4000);
+    println!("fsharp large file: {} bytes, outline + folding in {elapsed:?}", src.len());
+    // Debug builds on a loaded CI machine; the point is that it is not quadratic.
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
 }

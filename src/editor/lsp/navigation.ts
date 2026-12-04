@@ -40,8 +40,10 @@ import {
   type GotoKind,
   type Highlight,
   type Location,
+  type OutlineItem,
   type Pos,
   type RequestId,
+  type SymbolKind,
   type WebReferenceKind,
 } from "@/platform/ipc";
 import {
@@ -94,7 +96,12 @@ import { editorPrefs } from "@/platform/editorSettings";
 import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 import { isAddCaretGesture, isRectangularSelectionGesture } from "@/editor/core/cm/multiCaret";
 import { dispatchMouseShortcut, shortcutLabel } from "@/platform/keymap";
-import { isNavigationGesture, onNavigationModifier, navigationModifierHeld } from "@/platform/navigationModifier";
+import {
+  isNavigationGesture,
+  isNavigationHoverGesture,
+  onNavigationModifier,
+  navigationModifierHeld,
+} from "@/platform/navigationModifier";
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
 import { cssVariableAt, STYLESHEETS } from "./cssVariables";
@@ -133,6 +140,57 @@ function counterpartSources(header: string, sources: readonly DeclarationTarget[
   const stem = fileStem(header);
   const own = sources.filter((l) => fileStem(l.path) === stem);
   return own.length ? own : sources;
+}
+
+/**
+ * Header definitions that implement the name for the caret. A `static inline` function is
+ * implemented in a header, and same-named inline functions live in unrelated headers: the
+ * server's target header, the caret's own file and their stems name the right one.
+ */
+function relatedHeaderDefinitions(
+  path: string,
+  targets: readonly DeclarationTarget[],
+  headers: readonly DeclarationTarget[],
+): readonly DeclarationTarget[] {
+  const paths = new Set([path, ...targets.map((l) => l.path)]);
+  const exact = headers.filter((l) => paths.has(l.path));
+  if (exact.length) return exact;
+  const stems = new Set([...paths].filter((p) => C_HEADER.test(p)).map(fileStem));
+  return headers.filter((l) => stems.has(fileStem(l.path)));
+}
+
+const IMPLEMENTATION_KINDS = new Set(["function", "method", "constructor"]);
+
+/** Function definitions first; macros only when the name has no function implementation. */
+function implementationDefinitions(definitions: readonly DeclarationTarget[]): readonly DeclarationTarget[] {
+  const functions = definitions.filter((l) => l.kind === undefined || IMPLEMENTATION_KINDS.has(l.kind));
+  return functions.length ? functions : definitions;
+}
+
+/** One target per file: conditional branches (`#ifdef` / `#else`) define the same function twice. */
+function onePerFile(locs: readonly DeclarationTarget[]): DeclarationTarget[] {
+  const seen = new Set<string>();
+  return locs.filter((l) => {
+    if (seen.has(l.path)) return false;
+    seen.add(l.path);
+    return true;
+  });
+}
+
+/** `#include` names written in `text`. */
+function includeNames(text: Text): string[] {
+  const out: string[] = [];
+  for (let line = 1; line <= text.lines; line++) {
+    const name = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/.exec(text.line(line).text)?.[1];
+    if (name) out.push(name.replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+/** Whether `path` is a header the current file includes (`<linux/compat.h>` -> `.../include/linux/compat.h`). */
+function fromIncludedHeader(path: string, includes: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return includes.some((include) => normalized.endsWith(`/${include}`) || normalized === include);
 }
 
 const NOT_FOUND: Record<GotoKind, string> = {
@@ -211,31 +269,91 @@ async function indexContainers(
 
 const SYMBOL_LIMIT = 500;
 
-/** Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows). */
-export async function locationItems(locs: readonly DeclarationTarget[]): Promise<ListPopupItem[]> {
+const INTERFACE_KINDS = new Set<SymbolKind>(["interface", "trait"]);
+/** Most target files whose outline is read for the interface markers. */
+const MAX_OUTLINE_FILES = 8;
+
+/**
+ * Which targets are an interface / trait or a method declared in one. LSP implementation
+ * answers carry no symbol kind, so the target document's outline supplies it: the symbol
+ * itself for types, its parent for methods. Unresolvable targets (outline missing, a server
+ * without document symbols, a file outside the project) simply get no marker.
+ */
+async function interfaceFlags(locs: readonly DeclarationTarget[]): Promise<boolean[]> {
+  const outlines = new Map<string, OutlineItem[]>();
+  const paths = [...new Set(locs.map((l) => l.path))];
+  // Reading an outline opens the file in the language server: past a few files the chooser
+  // would wait for the server to analyse each one, so it opens with the kinds already known.
+  if (paths.length > MAX_OUTLINE_FILES) return locs.map((l) => !!l.kind && INTERFACE_KINDS.has(l.kind));
+  await Promise.all(
+    paths.map(async (path) => {
+      try {
+        outlines.set(path, await withDocument(path, (doc) => lspRequest(() => commands.docOutline(doc))));
+      } catch {
+        outlines.set(path, []);
+      }
+    }),
+  );
+  return locs.map((l) => {
+    if (l.kind && INTERFACE_KINDS.has(l.kind)) return true;
+    const line = l.range.start.line;
+    const col = l.range.start.col;
+    let found = false;
+    const walk = (items: readonly OutlineItem[], parent: SymbolKind | null) => {
+      for (const it of items) {
+        const s = it.selection_range.start;
+        const r = it.range.start;
+        if (s.line === line && (s.col === col || (r.line === line && col >= r.col && col <= it.range.end.col))) {
+          found = INTERFACE_KINDS.has(it.kind) || (parent !== null && INTERFACE_KINDS.has(parent));
+          return;
+        }
+        walk(it.children, it.kind);
+      }
+    };
+    walk(outlines.get(l.path) ?? [], null);
+    return found;
+  });
+}
+
+/**
+ * Popup items for locations: icon + name, the container, and `path:line` (IDEA's chooser rows).
+ * `markInterfaces` shows the editor's interface / trait badge in place of the file icon for a
+ * target that is one, so it is told apart from the implementations beside it.
+ */
+export async function locationItems(
+  locs: readonly DeclarationTarget[],
+  markInterfaces = false,
+): Promise<ListPopupItem[]> {
   const files = await readManyFileLines(locs.map((l) => l.path));
   const root = useProject.getState().project?.root ?? "";
   const names = locs.map((l) => targetLabel(files.get(l.path)?.[l.range.start.line] ?? "", l.range.start.col));
-  const indexed = await indexContainers(locs, names);
+  const [indexed, interfaces] = await Promise.all([
+    indexContainers(locs, names),
+    markInterfaces ? interfaceFlags(locs) : Promise.resolve([] as boolean[]),
+  ]);
   const rows = locs.map((l, i) => {
     const where = chooserWhere(root, l.path, l.range.start.line + 1);
     // Index symbols carry their container; server targets take the index's answer or the enclosing type.
     const indexSymbol = !!(l.kind && l.name);
     const label = indexSymbol ? l.name! : (l.name ?? names[i] ?? basename(l.path));
     const container = indexSymbol ? l.container : (indexed.get(i) ?? enclosingType(files.get(l.path), l));
-    return { l, where, label, container: container || null, indexSymbol };
+    return { l, where, label, container: container || null, indexSymbol, isInterface: interfaces[i] ?? false };
   });
   // Targets that all share one name (the implementations of a method) are told apart, and
   // speed-searched, by their containers, which become the rows' text.
   const byContainer = rows.length > 1 && rows.every((r) => r.container && r.label === rows[0]!.label);
-  return rows.map(({ l, where, label, container, indexSymbol }, i) => ({
-    id: `${i}`,
-    label: byContainer ? container! : label,
-    target: { container: byContainer ? null : container, path: where },
-    ...(indexSymbol ? { symbol: l.kind! } : { icon: fileIconName(basename(l.path), l.path) }),
-    location: { path: l.path, line: l.range.start.line },
-    run: () => navigateTo(l),
-  }));
+  return rows.map(({ l, where, label, container, indexSymbol, isInterface }, i) => {
+    // The outline is what knows an implementation answer points at an interface.
+    const symbol = isInterface ? "interface" : indexSymbol ? l.kind! : undefined;
+    return {
+      id: `${i}`,
+      label: byContainer ? container! : label,
+      target: { container: byContainer ? null : container, path: where },
+      ...(symbol ? { symbol } : { icon: fileIconName(basename(l.path), l.path) }),
+      location: { path: l.path, line: l.range.start.line },
+      run: () => navigateTo(l),
+    };
+  });
 }
 
 /** "Choose Implementation of foo (3 found)". */
@@ -279,7 +397,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
         if (finished || opened || current !== request || !locs.length || superseded()) return;
         opened = true;
         first = dedupeLocations(locs);
-        showing = locationItems(first).then((items) => {
+        showing = locationItems(first, true).then((items) => {
           // All of them arrived meanwhile: shown as usual.
           if (finished || superseded()) {
             opened = false;
@@ -313,7 +431,7 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
     async complete(locs: readonly DeclarationTarget[]) {
       if (closed || superseded()) return;
       const all = dedupeLocations([...first, ...locs]);
-      const items = await locationItems(all);
+      const items = await locationItems(all, true);
       if (closed || superseded()) return;
       updatePopup("list", {
         title: chooserTitle("implementation", name, all.length),
@@ -326,10 +444,10 @@ function streamedImplementations(view: EditorView, offset: number, onOpen: () =>
 }
 
 /** Pin button of the targets chooser: the targets as a Find tool window tab (code-insight). */
-export function pinToFind(symbol: string, locations: readonly Location[]) {
+export function pinToFind(symbol: string, locations: readonly Location[], note?: string) {
   return {
     label: "Open in Find Tool Window",
-    run: () => void executeAction("find.showUsageResults", { symbol, locations }),
+    run: () => void executeAction("find.showUsageResults", note ? { symbol, locations, note } : { symbol, locations }),
   };
 }
 
@@ -387,6 +505,12 @@ export async function gotoTargets(view: EditorView, kind: GotoKind, at?: number)
   }
 }
 
+/** Hands a gesture on a declaration to Show Usages, whose own hint and popup report its search. */
+function showUsagesInstead(done: () => void) {
+  done();
+  return executeAction("find.showUsages");
+}
+
 /** Whether the caret is on the name of a declaration, by the syntax tree (no language server wait). */
 async function onDeclarationName(view: EditorView, offset: number): Promise<boolean> {
   const doc = docOf(view);
@@ -400,6 +524,42 @@ async function onDeclarationName(view: EditorView, offset: number): Promise<bool
 async function onCallName(doc: EditorDocContext, pos: Pos): Promise<boolean> {
   const at = await structure.nodeAt(doc.doc, { start: pos, end: pos }).catch(() => null);
   return usageRole(at) === "call";
+}
+
+/**
+ * Java: a call whose arguments don't fit any method — one still being typed, a stray comma —
+ * resolves to nothing in jdtls, while IDEA offers the methods of that name. The candidates of
+ * an unqualified call are this file's own methods (its outline); a qualified one needs the
+ * receiver's type and stays unanswered.
+ */
+async function unqualifiedCallTargets(view: EditorView, doc: EditorDocContext, offset: number) {
+  if (doc.language !== "java") return [];
+  const word = navigationWord(view, offset);
+  if (!word) return [];
+  const text = view.state.doc;
+  const before = text.sliceString(Math.max(0, word.from - 64), word.from).trimEnd();
+  const after = text.sliceString(word.to, Math.min(text.length, word.to + 8)).trimStart();
+  if (!after.startsWith("(") || /(\.|::|->|\bnew)$/.test(before)) return [];
+  const outline = await lspRequest(() => commands.docOutline(doc.doc)).catch(() => []);
+  return outlineMethods(outline, text.sliceString(word.from, word.to)).map((it): DeclarationTarget => ({
+    path: doc.path,
+    range: it.selection_range,
+    name: it.name,
+    kind: it.kind,
+  }));
+}
+
+/** Methods named `name` anywhere in `items`; jdtls names them with their parameters (`run(String)`). */
+export function outlineMethods(items: readonly OutlineItem[], name: string): OutlineItem[] {
+  const out: OutlineItem[] = [];
+  const walk = (list: readonly OutlineItem[]) => {
+    for (const it of list) {
+      if (it.kind === "method" && it.name.split("(")[0]!.trim() === name) out.push(it);
+      walk(it.children);
+    }
+  };
+  walk(items);
+  return out;
 }
 
 /** A C-family member must come from its receiver's type, not a project-wide bare-name lookup. */
@@ -436,19 +596,39 @@ async function implementationFallbackTargets(
 ): Promise<readonly DeclarationTarget[]> {
   const declaration = await requestNavigation(view, offset, "definition").catch(() => []);
   const targets = declaration.filter((l) => !isSelfTarget([l], path, pos));
-  if (targets.length) return targets;
   const doc = docOf(view);
   if (!doc || !CLANGD_LANGUAGES.has(doc.language)) return targets;
+  // A header target can be a declaration, not an implementation: a `static inline`
+  // function is implemented in a header, and clangd may answer its prototype anyway.
+  const headerTargets = targets.length > 0 && targets.every((l) => C_HEADER.test(l.path));
+  if (targets.length && !headerTargets) return targets;
   // Without a compilation database clangd only sees this header. Look the name up in the
-  // project index for a source definition; never offer another header declaration.
+  // project index for a definition; never offer another header declaration.
   const name = nameAt(view, offset) ?? (offset > 0 ? nameAt(view, offset - 1) : null);
   if (!name) return targets;
-  const indexed = await projectIndexDefinitions(path, name, "call").catch(() => []);
-  const sources = indexed.filter((l) => !isSelfTarget([l], path, pos) && !C_HEADER.test(l.path));
-  if (!sources.length) return targets;
+  const indexed = await projectIndexDefinitions(path, name, "call", true).catch(() => []);
+  const definitions = implementationDefinitions(indexed.filter((l) => !isSelfTarget([l], path, pos)));
+  // The server's own target already carries a body (a static inline definition): keep it.
+  const targetDefinitions = definitions.filter((l) =>
+    targets.some((t) => t.path === l.path && t.range.start.line === l.range.start.line),
+  );
+  if (targetDefinitions.length) return targetDefinitions;
+  // A `static inline` function is implemented by the header itself, which wins over a
+  // same-named function in a source file.
+  const headers = definitions.filter((l) => C_HEADER.test(l.path));
+  const related = onePerFile(relatedHeaderDefinitions(path, targets, headers));
+  if (related.length) return related;
+  // No server answer and no stem counterpart: the header the file includes is the one the
+  // compiler sees (`<linux/compat.h>` for `net/core/sock.c`), not an arch's copy.
+  const includes = includeNames(view.state.doc);
+  const included = onePerFile(headers.filter((l) => fromIncludedHeader(l.path, includes)));
+  if (included.length) return included;
   // The caret's own header names the source that implements it: its stem picks that source
   // among same-name definitions elsewhere instead of turning the jump into a chooser.
-  return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const sources = definitions.filter((l) => !C_HEADER.test(l.path));
+  if (sources.length) return C_HEADER.test(path) ? counterpartSources(path, sources) : sources;
+  const others = onePerFile(headers);
+  return others.length ? others : targets;
 }
 
 /** Whether `line` (0-based) of `text` is an import statement. */
@@ -677,7 +857,7 @@ async function gotoResolved(
     // there instead of answering the declaration itself (kotlin-language-server).
     if (kind === "definition" && !fromSyntax && (await onDeclarationName(view, offset))) {
       if (superseded()) return;
-      if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+      if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
       return;
     }
     // The server only resolves what it sees: answer from the project index, which also
@@ -689,10 +869,12 @@ async function gotoResolved(
     if (superseded()) return;
     if (declaration && !fromSyntax && !moduleName && !clangMember) {
       const name = nameAt(view, offset);
-      const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
+      let targets = await unqualifiedCallTargets(view, doc, offset);
+      if (superseded()) return;
+      if (!targets.length && name) targets = await indexDefinitions(doc.path, name).catch(() => []);
       if (targets.length) {
         if (isSelfTarget(targets, doc.path, pos)) {
-          if (!(await executeAction("find.showUsages"))) showHint(view, "No usages found");
+          if (!(await showUsagesInstead(done))) showHint(view, "No usages found");
           return;
         }
         if (targets.length === 1) {
@@ -763,7 +945,7 @@ async function gotoResolved(
       });
       return;
     }
-    if (!(await executeAction("find.showUsages")) && !superseded()) showHint(view, "No usages found");
+    if (!(await showUsagesInstead(done)) && !superseded()) showHint(view, "No usages found");
     return;
   }
   if (locs.length === 1) {
@@ -778,7 +960,7 @@ async function gotoResolved(
     return;
   }
   const name = nameAt(view, offset);
-  const items = await locationItems(locs);
+  const items = await locationItems(locs, kind === "implementation");
   if (superseded()) return;
   openPopup({
     kind: "list",
@@ -789,7 +971,7 @@ async function gotoResolved(
   });
 }
 
-const WEB_LANGUAGES = new Set(["html", "css", "scss", "less", "vue", "svelte"]);
+const WEB_LANGUAGES = new Set(["html", "jinja-html", "css", "scss", "less", "vue", "svelte"]);
 
 const WEB_SIGIL: Record<WebReferenceKind, string> = { class: ".", id: "#", anchor: "#", cssVariable: "" };
 
@@ -1041,7 +1223,7 @@ async function probeNavigation(
         const word = navigationWord(view, offset);
         const name = word ? view.state.sliceDoc(word.from, word.to) : null;
         const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
-        navigable = targets.length > 0;
+        navigable = targets.length > 0 || (await unqualifiedCallTargets(view, doc, offset)).length > 0;
       }
     }
   }
@@ -1309,7 +1491,7 @@ const linkPlugin = ViewPlugin.fromClass(
         // Not through a popup or an inlay hint (which navigates on its own ⌘-click) to the text under it.
         const over = e.target instanceof Element ? e.target : null;
         this.last = over?.closest(".cm-tooltip, .cm-lsp-inlay") ? null : { x: e.clientX, y: e.clientY };
-        this.show(isNavigationGesture(e));
+        this.show(isNavigationHoverGesture(e));
       },
       mouseleave() {
         this.last = null;

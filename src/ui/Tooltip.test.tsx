@@ -218,3 +218,49 @@ it("respects data-no-tooltip on a tooltip owner so truncated children show only 
   cleanup();
   vi.useRealTimers();
 });
+
+describe("rows cut off by their panel", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function row(contentRight: number) {
+    vi.spyOn(Range.prototype, "getBoundingClientRect").mockReturnValue(
+      DOMRect.fromRect({ x: 10, y: 0, width: contentRight - 10, height: 20 }),
+    );
+    render(
+      <div>
+        <TooltipHost />
+        <div data-testid="panel" style={{ overflowX: "auto" }}>
+          <span data-tooltip-clipped="src/views/Orders/index.vue">
+            <span {...tooltipAttrs("Modified")}>index.vue</span>
+            <span>src/views/Orders</span>
+          </span>
+        </div>
+      </div>,
+    );
+    const panel = screen.getByTestId("panel");
+    vi.spyOn(panel, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 400 }));
+    Object.defineProperty(panel, "clientWidth", { value: 200 });
+  }
+
+  it("shows the row's whole text over any part of a cut-off row", () => {
+    row(320);
+    fireEvent.pointerOver(screen.getByText("src/views/Orders"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("src/views/Orders/index.vue");
+  });
+
+  it("keeps a part's own tooltip while the row fits", () => {
+    row(180);
+    fireEvent.pointerOver(screen.getByText("src/views/Orders"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerOver(screen.getByText("index.vue"));
+    act(() => void vi.advanceTimersByTime(TOOLTIP_DELAY));
+    expect(screen.getByRole("tooltip").textContent).toBe("Modified");
+  });
+});

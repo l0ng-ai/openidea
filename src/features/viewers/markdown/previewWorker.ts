@@ -4,12 +4,13 @@ import { changedPreviewBlock, MERMAID_BLOCK, type MarkdownEdit, type RenderedMar
 import type { PreviewParseRequest, PreviewParseResult } from "./preview.worker";
 
 type HoldMermaid = (source: Text, block: { line: number; endLine: number }) => boolean;
-type PreviewJob = { source: Text; edit: MarkdownEdit | null; holdMermaid?: HoldMermaid };
+type PreviewJob = { source: Text; edit: MarkdownEdit | null; holdMermaid?: HoldMermaid; force?: boolean };
 
 export function createPreviewWorker(
   render: ReturnType<typeof createMarkdownMarkupRenderer>,
   publish: (preview: RenderedMarkdown) => void,
   initial: RenderedMarkdown,
+  breaks = false,
 ) {
   let parser: Worker | null = null;
   let active: {
@@ -34,8 +35,8 @@ export function createPreviewWorker(
   };
   const send = () => {
     if (active || !pending) return;
-    const { source, edit, holdMermaid } = pending;
-    if (source === displayed.source) {
+    const { source, edit, holdMermaid, force } = pending;
+    if (!force && source === displayed.source) {
       pending = null;
       return;
     }
@@ -53,6 +54,7 @@ export function createPreviewWorker(
         id,
         source: replacement?.text ?? source.toString(),
         fenceMarker: markdownFenceMarker,
+        ...(breaks ? { breaks: true } : {}),
       } satisfies PreviewParseRequest);
     } catch {
       failed();
@@ -94,16 +96,18 @@ export function createPreviewWorker(
     parser = null;
   }
   return {
-    queue(source: Text, edit: MarkdownEdit | null = null, holdMermaid?: HoldMermaid) {
-      if (source === active?.source) {
+    queue(source: Text, edit: MarkdownEdit | null = null, holdMermaid?: HoldMermaid, force = false) {
+      if (!force && source === active?.source) {
         pending = null;
-      } else if (source !== pending?.source) {
-        const previous = pending?.edit;
+      } else if (force || source !== pending?.source) {
+        const previous = force ? null : pending?.edit;
         const combined =
           previous && edit && previous.after === edit.before
             ? { before: previous.before, after: edit.after, changes: previous.changes.compose(edit.changes) }
-            : edit;
-        pending = { source, edit: combined, holdMermaid };
+            : force
+              ? null
+              : edit;
+        pending = { source, edit: combined, holdMermaid, force };
       } else {
         pending.holdMermaid = holdMermaid;
       }

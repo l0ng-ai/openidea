@@ -15,6 +15,7 @@ pub(crate) fn project_path() -> Value {
 
 pub struct Call {
     pub client: String,
+    pub caller_session: Option<ide_agent::McpCallerSession>,
     pub tool: String,
     pub host: Arc<Host>,
     pub project: Arc<Project>,
@@ -92,6 +93,13 @@ impl Call {
         if self.host.global_settings.effective().mcp_server.run_without_confirmation {
             return self.project.require_trust();
         }
+        self.confirm_always(subject, detail).await
+    }
+    /// Always asks the user in an open trusted project window, even when brave mode
+    /// (`mcpServer.runWithoutConfirmation`) is enabled. Used for persistent schedule mutations
+    /// and unattended-automation actions so prompt injection cannot silently install schedules.
+    pub async fn confirm_always(&self, subject: &str, detail: Option<String>) -> IdeResult<()> {
+        self.project.require_trust()?;
         self.ask(ide_core::event::McpUiRequest::Confirm {
             client: self.client.clone(),
             tool: self.tool.clone(),
@@ -283,6 +291,13 @@ impl Tool {
         self.metadata.input_schema["properties"][param.name] = schema;
         if param.required {
             self.metadata.input_schema["required"].as_array_mut().unwrap().push(param.name.into());
+        }
+        self
+    }
+    pub fn schema_param(mut self, name: &'static str, required: bool, schema: Value) -> Self {
+        self.metadata.input_schema["properties"][name] = schema;
+        if required {
+            self.metadata.input_schema["required"].as_array_mut().unwrap().push(name.into());
         }
         self
     }

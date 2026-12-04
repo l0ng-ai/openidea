@@ -9,8 +9,9 @@ import { tx } from "@/platform/i18n";
 import { basename, isTypeKind, relDir, symbolDisplayName } from "../common/open";
 import { byScore, matchText } from "../common/rank";
 import { wordMatch } from "@/ui";
+import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
-export type SeTab = "all" | "classes" | "files" | "symbols" | "actions" | "text" | SearchCategoryId;
+export type SeTab = "all" | "classes" | "files" | "symbols" | "endpoints" | "actions" | "text" | SearchCategoryId;
 export const isCustomTab = (tab: string): tab is SearchCategoryId => tab.startsWith("plugin:");
 export function searchTabs(): ReadonlyArray<{ id: SeTab; label: string }> {
   return [...TABS, ...searchCategories().map((c) => ({ id: c.id, label: c.title }))];
@@ -34,6 +35,7 @@ export const TABS: ReadonlyArray<{ id: SeTab; label: string }> = [
   { id: "classes", label: "Classes" },
   { id: "files", label: "Files" },
   { id: "symbols", label: "Symbols" },
+  { id: "endpoints", label: "Endpoints" },
   { id: "actions", label: "Actions" },
   { id: "text", label: "Text" },
 ];
@@ -294,6 +296,11 @@ const dedupeKey = (path: string, line: number, name: string) => `${path}\u0000${
  * index doesn't know are scored locally and appended (or interleaved when they
  * clearly match better, e.g. an exact name hit).
  */
+/** A library class (`jdt://`, `jar:`) by its archive or JDK module, e.g. `spring-boot-4.1.1.jar`. */
+function libraryLocation(path: string): string {
+  return isVirtualUri(path) ? (virtualContainer(path).split(" › ")[0] ?? path) : path;
+}
+
 export function mergeSymbols(
   index: readonly SymbolMatch[],
   lsp: readonly WorkspaceSymbol[],
@@ -324,7 +331,7 @@ export function mergeSymbols(
     if (!hit) continue;
     if (qualified.container && !(s.container && matchText(containerTail(s.container), qualified.container))) continue;
     seen.add(k);
-    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : path;
+    const rel = opts.root && inProject ? path.slice(opts.root.length + 1) : libraryLocation(path);
     scored.push({
       item: {
         kind: "symbol",

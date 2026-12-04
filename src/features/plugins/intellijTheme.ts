@@ -26,6 +26,7 @@ export const UI_KEYS: Record<string, string[]> = {
   "--bg-selected-strong": ["List.selectionBackground"],
   "--bg-tree-selected": ["Tree.selectionBackground", "List.selectionBackground"],
   "--bg-tree-selected-inactive": ["Tree.selectionInactiveBackground", "List.selectionInactiveBackground"],
+  "--bg-log-current-branch": ["VersionControl.Log.Commit.currentBranchBackground"],
   "--bg-input": ["TextField.background"],
   "--bg-field": ["TextField.background"],
   "--bg-dialog": ["Dialog.background", "Panel.background"],

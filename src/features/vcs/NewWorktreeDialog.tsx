@@ -233,6 +233,7 @@ function WorktreeForm({
         level: "warning",
         title: tx("Some worktree configuration could not be copied"),
         body: result.copyWarning,
+        userInitiated: true,
       });
     }
     if (result.setupWarning) {
@@ -246,7 +247,7 @@ function WorktreeForm({
     }
     void loadBranches().catch(() => undefined);
     onCreated?.(target);
-    if (openAfter) await openWorktree(target, true);
+    if (openAfter) await openWorktree(target);
   };
 
   const editInclude = async () => {

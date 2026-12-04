@@ -15,7 +15,7 @@ export function activate(): () => void {
     registerToolWindow({
       id: ID,
       title: "Python Console",
-      icon: "file-python",
+      icon: "toolwindow-python-console",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects are not Python ones.
       stripe: "onUse",

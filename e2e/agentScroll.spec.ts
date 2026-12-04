@@ -70,6 +70,19 @@ async function openHistory(page: Page) {
   return stream;
 }
 
+// Selecting words in a long conversation must not move the reader away from the clicked text.
+test("keeps the conversation position on double-click", async ({ page }) => {
+  const stream = await openHistory(page);
+  await stream.evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2;
+  });
+  const target = stream.locator("[class*='_conversationRow_']").filter({ hasText: "Reply 40" }).last();
+  await target.scrollIntoViewIfNeeded();
+  const before = await stream.evaluate((el) => el.scrollTop);
+  await target.getByText("Reply 40", { exact: true }).dblclick();
+  await expect.poll(() => stream.evaluate((el, top) => Math.abs(el.scrollTop - top), before)).toBeLessThanOrEqual(1);
+});
+
 for (const placement of ["editor", "toolWindow"] as const) {
   test(`lets small upward wheel steps leave the end while replies stream in the ${placement}`, async ({ page }) => {
     // Streams into an 80-turn conversation for several seconds: close to 30 s on CI runners.

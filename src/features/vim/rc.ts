@@ -116,6 +116,10 @@ const SUPPORTED_OPTIONS = new Set([
   "lmap",
   "clipboard",
   "cb",
+  "number",
+  "nu",
+  "relativenumber",
+  "rnu",
 ]);
 const MAP_FLAGS = /^<(silent|unique|nowait|buffer|expr|script)>$/i;
 

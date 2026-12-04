@@ -24,7 +24,11 @@ import { evaluateWhen, getContext, useContextKeys } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
-import { addContributedFileTemplate } from "@/workbench/contributions";
+import {
+  addContributedFileTemplate,
+  registerDatabaseTableMenuProvider,
+  type DatabaseTableContext,
+} from "@/workbench/contributions";
 import {
   addContributedSnippets,
   registerEditorKind,
@@ -64,6 +68,7 @@ import { layoutActions, layoutWrapper } from "./views/editorLayout";
 import { editorPanelUpdates, projectEditorPanel, type EditorPanelDecl } from "./views/editorPanel";
 import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
+import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
 import { registerContentActions } from "./views/contentActions";
 import {
@@ -96,7 +101,9 @@ interface MenuDecl {
     | "commit.message"
     | "services.context"
     | "services.toolbar"
-    | "openIn";
+    | "database.table.context"
+    | "openIn"
+    | "runConsole.toolbar";
   view?: string | null;
   command: string;
   when?: string | null;
@@ -187,6 +194,45 @@ export function pluginViewItemMenuItems(pluginId: string, view: string, key: str
   return flattenSingleGroups(out);
 }
 
+/** Database table menu commands (API 1.20); the right-clicked table is included in selection by the Database tree. */
+export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableContext[]): MenuItem[] {
+  if (!tables.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  // Explicitly pick non-secret fields; never forward a DataSource or DbNode.
+  const arg = JSON.stringify({
+    tables: tables.map(({ sourceId, catalog, schema, table, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      table,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.table.context") continue;
+    if (
+      !tables.every((table) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: table.driver,
+          databaseObjectKind: table.kind,
+          databaseSchema: table.schema,
+          databaseTable: table.table,
+          databaseSelectionCount: tables.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
+
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
   return {
@@ -253,7 +299,12 @@ function projectMenu(pluginId: string, decl: MenuDecl, plugin: PluginInfo): () =
     const title = decl.commandTitle ?? getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem("pluginTools", { action, label: title, verbatim: true });
   }
-  if (decl.menu === "commit.message" || decl.menu === "editor.title" || decl.menu === "mainToolbar") {
+  if (
+    decl.menu === "commit.message" ||
+    decl.menu === "editor.title" ||
+    decl.menu === "mainToolbar" ||
+    decl.menu === "runConsole.toolbar"
+  ) {
     const action = pluginActionId(pluginId, decl.command);
     const label = getAction(action)?.title ?? `${plugin.name}: ${decl.command}`;
     return registerMenuSlotItem(decl.menu === "commit.message" ? "commitMessage" : decl.menu, {
@@ -343,11 +394,45 @@ interface KeymapDecl {
 
 interface StatusDecl {
   id: string;
-  text: string;
+  text?: string;
+  icon?: string | null;
+  iconDark?: string | null;
   tooltip?: string | null;
   command?: string | null;
   align: "left" | "right";
   priority: number;
+}
+
+function projectStatusBar(pluginId: string, decl: StatusDecl, plugin: PluginInfo | undefined): () => void {
+  let disposed = false;
+  const initialIcon = decl.icon
+    ? decl.icon.endsWith(".svg")
+      ? pluginIconName(pluginId, plugin?.icon ?? null)
+      : decl.icon
+    : undefined;
+  const reg = declareStatusItem(pluginId, decl.id, {
+    item: { text: decl.text ?? "", tooltip: decl.tooltip ?? null, command: decl.command ?? null },
+    icon: initialIcon,
+    align: decl.align,
+    priority: decl.priority,
+  });
+  if (decl.icon?.endsWith(".svg")) {
+    const prefix = `statusBarIcon/${decl.id}/`;
+    void pluginsBackend()
+      .assets(pluginId, prefix)
+      .then((assets) => {
+        if (disposed) return;
+        const light = assets.find(([id]) => id === `${prefix}light`)?.[1];
+        if (!light) return;
+        const dark = assets.find(([id]) => id === `${prefix}dark`)?.[1];
+        reg.setIcon(pluginIconName(pluginId, { light, dark: dark ?? null }));
+      })
+      .catch((e: unknown) => console.warn(`plugin ${pluginId}: statusBar icon ${decl.id}`, e));
+  }
+  return () => {
+    disposed = true;
+    reg.dispose();
+  };
 }
 
 // --- settings ---------------------------------------------------------------------
@@ -528,12 +613,7 @@ export function defineViewUiPoints(): () => void {
     }),
     defineUiPoint<StatusDecl>("statusBar", {
       title: "Status Bar Items",
-      project: ({ pluginId, decl }) =>
-        declareStatusItem(pluginId, decl.id, {
-          item: { text: decl.text, tooltip: decl.tooltip ?? null, command: decl.command ?? null },
-          align: decl.align,
-          priority: decl.priority,
-        }),
+      project: ({ pluginId, decl }, { plugin }) => projectStatusBar(pluginId, decl, plugin),
     }),
     defineUiPoint<SettingsDecl>("settings", {
       title: "Settings",
@@ -590,6 +670,10 @@ export function defineViewUiPoints(): () => void {
     defineUiPoint<DialogDecl>("dialogs", {
       title: "Dialogs",
       project: ({ pluginId, decl }) => projectDialog(pluginId, decl),
+    }),
+    defineUiPoint<RunConfigTypeDecl>("runConfigTypes", {
+      title: "Run Configuration Types",
+      project: ({ pluginId, decl }) => projectRunConfigType(pluginId, decl),
     }),
     defineUiPoint<RunAnythingDecl>("runAnything", {
       title: "Run Anything",

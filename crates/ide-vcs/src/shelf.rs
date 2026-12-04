@@ -221,6 +221,96 @@ pub fn save_combined(shelf: &Path, base: &Path, name: &str, captures: &[ShelfCap
     write_entry(shelf, info, &patch, None)
 }
 
+/// Saves `patch` (Git form, paths relative to `repo`) of a working copy that is not Git's as a
+/// shelved change list; reverting the files is the caller's.
+pub fn save(
+    shelf: &Path,
+    name: &str,
+    repo: &Path,
+    branch: Option<String>,
+    patch: &str,
+) -> IdeResult<ShelvedChangeList> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(IdeError::invalid("name must not be empty"));
+    }
+    let files = changed_files(patch);
+    if files.is_empty() {
+        return Err(IdeError::invalid("no changes to shelve"));
+    }
+    crate::changelists::ensure_ignored(shelf, &["*"])?;
+    let info = Info {
+        name: name.to_owned(),
+        time_ms: now_ms(),
+        branch,
+        repo: Some(repo.into()),
+        files,
+        repositories: Vec::new(),
+        group: None,
+    };
+    write_entry(shelf, info, patch, None)
+}
+
+/// `before` with the text hunks (`@@`) of the unified diff `section` applied, each where it
+/// says; `None` when a hunk's old lines are not there. Property changes (`##`) are not text.
+fn apply_hunks(before: &str, section: &str) -> Option<String> {
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let same = |a: &str, b: &str| a.strip_suffix('\n').unwrap_or(a) == b.strip_suffix('\n').unwrap_or(b);
+    let mut out = String::with_capacity(before.len());
+    let mut at = 0;
+    let mut lines = section.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let Some(range) = line.strip_prefix("@@ -") else { continue };
+        let mut parts = range.split(' ');
+        let span = |part: Option<&str>| -> Option<(usize, usize)> {
+            let part = part?.trim_start_matches(['-', '+']);
+            Some(match part.split_once(',') {
+                Some((start, count)) => (start.parse().ok()?, count.parse().ok()?),
+                None => (part.parse().ok()?, 1),
+            })
+        };
+        let (start, mut removed) = span(parts.next())?;
+        let (_, mut added) = span(parts.next())?;
+        // `-0,0` (nothing before) is the place before the first line.
+        let first = if removed == 0 { start } else { start.checked_sub(1)? };
+        if first < at || first > old.len() {
+            return None;
+        }
+        out.extend(old[at..first].iter().copied());
+        at = first;
+        let mut previous = "";
+        while removed > 0 || added > 0 || lines.peek().is_some_and(|l| l.starts_with('\\')) {
+            let line = lines.next()?;
+            let (kind, text) = line.split_at_checked(1)?;
+            match kind {
+                " " | "-" if removed > 0 && old.get(at).is_some_and(|o| same(o, text)) => {
+                    if kind == " " {
+                        out.push_str(old[at]);
+                        added = added.checked_sub(1)?;
+                    }
+                    at += 1;
+                    removed -= 1;
+                }
+                "+" if added > 0 => {
+                    out.push_str(text);
+                    added -= 1;
+                }
+                // `\ No newline at end of file`: the added line before it ends without one (an
+                // old line, kept or removed, is copied or dropped as it is).
+                "\\" => {
+                    if previous == "+" && out.ends_with('\n') {
+                        out.pop();
+                    }
+                }
+                _ => return None,
+            }
+            previous = kind;
+        }
+    }
+    out.extend(old[at..].iter().copied());
+    Some(out)
+}
+
 /// A patch selection with its original repository and the common path prefix to strip when applying it.
 pub struct ShelfSelection {
     pub repo: Option<ide_core::IpcPath>,
@@ -240,6 +330,37 @@ impl ShelfSelection {
 
     pub fn diff_files(&self, r: &Repo) -> IdeResult<Vec<ShelfDiffFile>> {
         diff_from_patch(r, &self.patch, &self.prefix)
+    }
+
+    /// The patch text of the selection, its paths relative to [`Self::repo`] after the prefix.
+    pub fn patch(&self) -> &str {
+        &self.patch
+    }
+
+    /// [`Self::diff_files`] for a working copy that is not Git's: the before side is `base` of a
+    /// path (its text in the version the change was made on; `None` when it cannot be read), the
+    /// after side that text with the section's hunks applied. Neither side when a hunk does not
+    /// match it, or for a binary file.
+    pub fn diff_files_on(&self, base: impl Fn(&str) -> IdeResult<Option<Vec<u8>>>) -> Vec<ShelfDiffFile> {
+        let mut out = Vec::new();
+        for (section, file) in crate::patch::sections(&self.patch) {
+            let mut item =
+                ShelfDiffFile { path: file.path.clone(), patch: section.to_string(), before: None, after: None };
+            if !file.binary {
+                let before = match file.kind {
+                    ChangeKind::Added => Some(String::new()),
+                    _ => base(&file.path).ok().flatten().and_then(|bytes| String::from_utf8(bytes).ok()),
+                };
+                if let Some(before) = before
+                    && let Some(after) = apply_hunks(&before, section)
+                {
+                    item.before = Some(before);
+                    item.after = Some(after);
+                }
+            }
+            out.push(item);
+        }
+        out
     }
 
     pub fn export(&self, fallback_root: &Path, base: &Path) -> IdeResult<String> {
@@ -698,19 +819,25 @@ fn revert_files(r: &Repo, files: &[crate::ChangedFile]) -> IdeResult<()> {
     let has_head = r.has_head()?;
     let (in_head, new): (Vec<_>, Vec<_>) = files.iter().partition(|f| has_head && f.kind != ChangeKind::Added);
     let paths = |files: &[&crate::ChangedFile]| -> Vec<String> { files.iter().map(|f| f.path.clone()).collect() };
-    if !in_head.is_empty() {
-        let args = ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"];
-        run_paths(r.root(), &args, &paths(&in_head))?;
-    }
+    // Removed first: the new name of a case-only rename is the same file as the one to restore.
     if !new.is_empty() {
-        let args = ["--literal-pathspecs", "rm", "--cached", "-q", "-r", "--ignore-unmatch", "--"];
+        // Forced: the staged content may differ from the file's, which is on the shelf.
+        let args = ["--literal-pathspecs", "rm", "--cached", "-f", "-q", "-r", "--ignore-unmatch", "--"];
         run_paths(r.root(), &args, &paths(&new))?;
+        let renames = crate::case_rename::among(r, files.iter().map(|f| (f.path.as_str(), f.kind)))?;
         for f in new {
             let abs = r.abs_path(&f.path);
             if abs.is_file() || abs.is_symlink() {
-                std::fs::remove_file(&abs)?;
+                match renames.iter().find(|rename| rename.new == f.path) {
+                    Some(rename) => rename.remove_file(r)?,
+                    None => std::fs::remove_file(&abs)?,
+                }
             }
         }
+    }
+    if !in_head.is_empty() {
+        let args = ["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--"];
+        run_paths(r.root(), &args, &paths(&in_head))?;
     }
     Ok(())
 }
@@ -802,7 +929,7 @@ pub fn diff_files(r: &Repo, shelf: &Path, id: &str) -> IdeResult<Vec<ShelfDiffFi
 fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDiffFile>> {
     let _scope = r.execution_scope();
     let strip = crate::patch::strip_option(prefix);
-    let mut apply = vec!["apply"];
+    let mut apply = crate::patch::APPLY.to_vec();
     apply.extend(strip.as_deref());
     let mut out = Vec::new();
     for (section, file) in crate::patch::sections(patch) {
@@ -833,12 +960,7 @@ fn diff_from_patch(r: &Repo, patch: &str, prefix: &str) -> IdeResult<Vec<ShelfDi
                 } else {
                     read(file.old_path.as_deref().unwrap_or(&file.path))?
                 };
-                run_env(
-                    r.root(),
-                    &[apply.as_slice(), &["--cached", "--binary", "--whitespace=nowarn", "-"]].concat(),
-                    Some(section.as_bytes()),
-                    &env,
-                )?;
+                run_env(r.root(), &[apply.as_slice(), &["--cached", "-"]].concat(), Some(section.as_bytes()), &env)?;
                 let after = if file.kind == ChangeKind::Deleted { String::new() } else { read(&file.path)? };
                 Ok((before, after))
             };
@@ -884,7 +1006,19 @@ pub fn import_patch(shelf: &Path, name: &str, patch: &str, repo: Option<&Path>) 
 
 #[cfg(test)]
 mod tests {
-    use super::slug;
+    use super::{apply_hunks, slug};
+
+    #[test]
+    fn applies_hunks_where_they_say() {
+        let section = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n one\n-two\n+2\n@@ -4 +4,2 @@\n-four\n\\ No newline at end of file\n+4\n+five\n\\ No newline at end of file\n";
+        assert_eq!(apply_hunks("one\ntwo\nthree\nfour", section).as_deref(), Some("one\n2\nthree\n4\nfive"));
+        assert_eq!(apply_hunks("one\nTWO\nthree\nfour", section), None);
+        let added = "--- a/n\t(nonexistent)\n+++ b/n\t(working copy)\n@@ -0,0 +1 @@\n+new\n";
+        assert_eq!(apply_hunks("", added).as_deref(), Some("new\n"));
+        // Property changes are not the text's.
+        let property = "--- a/p\n+++ b/p\n\nProperty changes on: p\n___\nAdded: x\n## -0,0 +1 ##\n+v\n";
+        assert_eq!(apply_hunks("text\n", property).as_deref(), Some("text\n"));
+    }
 
     #[test]
     fn slugs() {

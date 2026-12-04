@@ -50,6 +50,7 @@ describe("Git and Commit tool window tabs", () => {
   it("puts Local Changes, Shelf and Stash into the Git window only with the modal commit interface", () => {
     expect(ids(gitTabs({ ...base, modal: false }))).toEqual(["log", "console", "worktrees"]);
     expect(ids(gitTabs({ ...base, modal: true }))).toEqual(["changes", "stashes", "log", "console", "worktrees"]);
+    expect(ids(gitTabs({ ...base, modal: false, noGit: true, hasSvn: true }))).toEqual(["log", "incoming", "console"]);
     expect(ids(gitTabs({ ...base, modal: true, shelfCount: 2 }))).toEqual([
       "changes",
       "shelf",

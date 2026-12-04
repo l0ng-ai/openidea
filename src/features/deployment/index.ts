@@ -20,13 +20,14 @@ import { installDeploymentEditorHost } from "./windowBridge";
 /** Deployed URL of the path the last menu was prepared for. */
 let webUrlFor: { path: string; url: string | null } | null = null;
 
-function deploymentMenu(paths: string[]): MenuItem[] {
+function deploymentMenu(paths: string[], dirs?: boolean[]): MenuItem[] {
   const root = useProject.getState().project?.root;
   const { servers } = workflowSettings().deployment;
   if (!root || !servers.length || !paths.length) return [];
   if (!paths.every((p) => p === root || p.startsWith(`${root}/`))) return [];
   const arg = { paths };
   const single = paths.length === 1 ? paths[0]! : null;
+  const singleFile = single !== null && single !== root && dirs?.[0] !== true;
   const webUrl = single && webUrlFor?.path === single ? webUrlFor.url : null;
   return [
     {
@@ -34,7 +35,7 @@ function deploymentMenu(paths: string[]): MenuItem[] {
       label: "Deployment",
       icon: "web",
       submenu: [
-        ...transferMenuEntries(workflowSettings().deployment).map(({ action, label }): MenuItem => ({
+        ...transferMenuEntries(workflowSettings().deployment, singleFile).map(({ action, label }): MenuItem => ({
           kind: "action",
           action,
           arg,
@@ -87,7 +88,7 @@ export function activate(): () => void {
       id: "deployment",
       menus: ["projectView", "editor", "editorTab", "changes"],
       order: 60,
-      items: (_menu, { paths }) => deploymentMenu(paths),
+      items: (_menu, { paths, dirs }) => deploymentMenu(paths, dirs),
       prepare: async (_menu, { paths }) => {
         const single = paths.length === 1 ? paths[0]! : null;
         if (!single || !workflowSettings().deployment.servers.length) return;

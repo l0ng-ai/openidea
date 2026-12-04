@@ -5,8 +5,9 @@
  * them. Entries remember the source line they were created on for the gutter icon.
  */
 import { create } from "zustand";
+import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
-import { call, commands, isTauri, type DataBreakpoint, type FunctionBreakpoint } from "@/platform/ipc";
+import { call, commands, isTauri, type DataBreakpoint, type FileMove, type FunctionBreakpoint } from "@/platform/ipc";
 import { newBreakpointId, type BreakpointStatus } from "./model";
 import { useBreakpoints } from "./store";
 
@@ -226,6 +227,25 @@ export function removeSpecialIn(path: string) {
   const { methods, fields } = useSpecialBreakpoints.getState();
   if (![...methods, ...fields].some((b) => b.path === path)) return;
   setLists({ methods: methods.filter((m) => m.path !== path), fields: fields.filter((f) => f.path !== path) });
+}
+
+/**
+ * Files were renamed or moved: the source lines follow. One that was on the same line of the new
+ * path keeps working without a source line, as after an edit that merges two lines.
+ */
+export function moveSpecial(moves: readonly FileMove[]) {
+  const { methods, fields } = useSpecialBreakpoints.getState();
+  const follow = <T extends SpecialBreakpoint>(list: T[]): T[] => {
+    const next = list.map((b) => (b.path === null ? b : { ...b, path: movedPath(b.path, moves) }));
+    const moved = next.filter((b, i) => b.path !== list[i]!.path);
+    return next.map((b) =>
+      !moved.includes(b) && moved.some((m) => m.path === b.path && m.line === b.line)
+        ? { ...b, path: null, line: null }
+        : b,
+    );
+  };
+  if (![...methods, ...fields].some((b) => b.path !== null && movedPath(b.path, moves) !== b.path)) return;
+  setLists({ methods: follow(methods), fields: follow(fields) });
 }
 
 /** Method breakpoints / watchpoints whose gutter icon is in `path`. */

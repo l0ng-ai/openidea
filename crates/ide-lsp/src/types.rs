@@ -716,3 +716,39 @@ pub enum ArgumentValue {
     Double(f64),
     Text(String),
 }
+
+/// A Spring bean navigation marker on a name in a Java document: an injection point
+/// (`ToBean`) or a bean declaration (`ToInjectionPoint`), whichever server found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringBeanMarker {
+    /// The name the marker is on.
+    pub range: Range,
+    pub name: String,
+    pub direction: SpringBeanDirection,
+    /// Never empty.
+    pub targets: Vec<SpringBeanTarget>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringBeanDirection {
+    ToBean,
+    ToInjectionPoint,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpringBeanTarget {
+    pub location: Location,
+    pub label: String,
+    pub resolution: SpringBeanResolution,
+}
+
+/// `Candidate`: one of several beans the injection point could receive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SpringBeanResolution {
+    Resolved,
+    Candidate,
+}

@@ -59,8 +59,10 @@ it.each(["windows", "linux"])("imports a native Dockerfile configuration on %s",
   expect(c.command).toContain("docker build");
   expect(c.command).toContain(os === "windows" ? '"docker files/Dockerfile"' : "'docker files/Dockerfile'");
   expect(c.command).toContain(os === "windows" ? ">nul 2>&1 &" : ">/dev/null 2>&1;");
-  expect(c.command).toContain("docker run --name sample-container sample/app:latest");
-  expect(c.stopCommand).toBe("docker stop sample-container");
+  expect(c.command).toContain("docker run -d --name sample-container sample/app:latest");
+  // Started in the background, so the container outlives the Run window: no stop command.
+  expect(c.params?.detach).toBe("true");
+  expect(c.stopCommand).toBeUndefined();
   expect(c.local).toBe(true);
   expect(backend.dockerRunEnv).not.toHaveBeenCalled();
 });

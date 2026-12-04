@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FileStatus } from "@/bindings";
 
 const mocks = vi.hoisted(() => ({
   scope: vi.fn(),
@@ -91,6 +92,23 @@ describe("comparison flow", () => {
     });
     mocks.entries.mockResolvedValue({ status: "ok", data: [{ mode: "160000", gitlink: null }, null, null] });
     expect(await showDirectoryWorkingDiff([path])).toBe(false);
+    expect(mocks.show).not.toHaveBeenCalled();
+  });
+
+  it("opens changed files as the file diff chain instead of a comparison window", async () => {
+    const files = ["/server/a.ts", "/server/b.ts"].map((path) => ({
+      path,
+      relPath: path.slice("/server/".length),
+      unstaged: "modified",
+      staged: null,
+      renamedFrom: null,
+    })) as FileStatus[];
+    useVcs.setState({ status: files, byPath: new Map(files.map((f) => [f.path, f])) });
+    mocks.scope.mockResolvedValue({
+      status: "ok",
+      data: { repositories: ["/server"], singleFile: false, skippedPaths: [] },
+    });
+    expect(await showDirectoryWorkingDiff(["/server/a.ts", "/server/b.ts"])).toBe(false);
     expect(mocks.show).not.toHaveBeenCalled();
   });
 });

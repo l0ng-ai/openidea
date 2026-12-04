@@ -386,6 +386,39 @@ describe("inline Interrupted banner, Waiting for network banner, and RecoveryTur
     await vi.waitFor(() => expect(backend.cancel).toHaveBeenCalledWith("n1"));
   });
 
+  it("shows the retry number during backoff and offers Retry once Cursor is still at capacity", async () => {
+    const task = makeTask("cursor-retry", {
+      provider: "cursor",
+      status: "running",
+      retry: { attempt: 2, maxRetries: 3, retryAtMs: Date.now() + 15_000, error: null },
+    });
+    const view = render(<WorkingRow task={task} entries={[]} subagent={null} />);
+    expect(screen.getByText(/retrying in .*s \(attempt 2\/3\)/)).toBeVisible();
+    const paused = {
+      ...task,
+      status: "ready" as const,
+      retry: null,
+      interrupted: { reason: "cursorCapacity" as const, atMs: Date.now() },
+    };
+    useAgents.setState({ tasks: new Map([[paused.id, paused]]) });
+    view.rerender(
+      <SessionComposer
+        task={paused}
+        focusRequest={0}
+        focusRoot={{ current: null }}
+        entries={[]}
+        head={null}
+        changes={null}
+        commits={[]}
+        onOpenChanges={() => {}}
+        onOpenSubagent={() => {}}
+      />,
+    );
+    expect(screen.getByText("Cursor is still at capacity. Automatic retries have stopped.")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await vi.waitFor(() => expect(backend.resumeTask).toHaveBeenCalledWith(paused.id));
+  });
+
   it("renders synthetic recovery User entries as a compact separator pill instead of a chat bubble", () => {
     const t = makeTask("m1");
     const drafts = { current: new Map() };

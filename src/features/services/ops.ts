@@ -8,7 +8,17 @@ import { confirm, confirmChecked } from "@/workbench/messages";
 import { promptText } from "./dialogs";
 import { openContainerLogInEditor } from "./logEditor";
 import { hasComposeSource, jumpToComposeProjectSource, jumpToContainerComposeSource } from "./composeSource";
-import { isRunning, nodeContainers, nodeLabel, shortId, type DockerTarget, type ServiceNode } from "./model";
+import { devContainerConfigOf, devContainerFolderOf } from "./containerResources";
+import {
+  isDevContainer,
+  isRunning,
+  nodeContainers,
+  nodeLabel,
+  shortId,
+  type DockerTarget,
+  type ServiceNode,
+} from "./model";
+import { openDevContainerConfig } from "@/workbench/devcontainerResources";
 import {
   busyOp,
   composeOp,
@@ -267,6 +277,19 @@ export function nodeMenu(t: DockerTarget): MenuItem[] {
               icon: "autoscroll-to-source",
               shortcut: "F4",
               run: () => void jumpToContainerComposeSource(n.container),
+            },
+          ]
+        : []),
+      ...(isDevContainer(n.container) && (devContainerConfigOf(n.container) || devContainerFolderOf(n.container))
+        ? [
+            {
+              label: "Open Dev Container Configuration",
+              icon: "autoscroll-to-source",
+              run: () => {
+                const folder = devContainerFolderOf(n.container);
+                const cfg = devContainerConfigOf(n.container) || `${folder}/.devcontainer/devcontainer.json`;
+                void openDevContainerConfig(cfg, folder);
+              },
             },
           ]
         : []),

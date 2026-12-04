@@ -28,6 +28,9 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "run_import_sources",
     "run_import_configs",
     "run_env_files",
+    "agent_custom_import",
+    "agent_custom_remove",
+    "agent_custom_save",
     "agent_entries",
     "agent_providers",
     "agent_memory_list",
@@ -58,6 +61,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "plugin_set_secret",
     "spring_route_sources",
     "python_route_sources",
+    "php_route_sources",
 ];
 
 #[test]

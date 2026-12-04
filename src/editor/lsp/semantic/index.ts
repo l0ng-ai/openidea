@@ -16,12 +16,14 @@ import { syntaxTree } from "@codemirror/language";
 import type { Tree } from "@lezer/common";
 import { Prec, StateEffect, StateField, type EditorState, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import type { EditorDocContext } from "@/editor/api";
 import { commands, type SemanticTokens } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { debounce, docOf, isUnavailable, lspRequest } from "../lsp";
 import { featureBackoff, onLspRefresh } from "../availability";
 import { languageSemantics, type SemanticRange } from "./languages";
 import { previewHighlights } from "@/editor/core/cm/renderLineContent";
+import { highlightingLevelOf, setHighlightingLevel } from "@/editor/core/cm/localAppearance";
 
 // Language folders register their semantics by importing this module; lookups
 // elsewhere go through the re-exported `languageSemantics`.
@@ -34,6 +36,7 @@ import "./go";
 import "./java";
 import "./javascript";
 import "./cpp";
+import "./razor";
 
 const semanticBackoff = featureBackoff();
 
@@ -59,6 +62,13 @@ const TYPE_CLASS: Record<string, string> = {
   record: "type",
   recordComponent: "property",
   attribute: "annotation",
+  // Roslyn extensions
+  recordClass: "type",
+  recordStruct: "type",
+  delegate: "type",
+  extensionMethod: "function",
+  field: "property",
+  constant: "constant",
   enumMember: "constant",
   property: "property",
   parameter: "parameter",
@@ -223,6 +233,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     private refresh = debounce(() => void this.run(), 600);
     private offReady: () => void;
     private rainbow = editorPrefs().semanticHighlighting;
+    private dimInactive = editorPrefs().dimInactiveCode;
     private docstringFormat = editorPrefs().docstringFormat;
     /** Last answer, re-decorated without a request when Semantic highlighting is toggled. */
     private last: { doc: Text; tokens: SemanticTokens | null } | null = null;
@@ -248,9 +259,23 @@ const semanticPlugin = ViewPlugin.fromClass(
         });
       }
       const rainbow = editorPrefs().semanticHighlighting;
+      const dimInactive = editorPrefs().dimInactiveCode;
       const docstringFormat = editorPrefs().docstringFormat;
-      if (rainbow === this.rainbow && docstringFormat === this.docstringFormat) return;
+      // The None highlighting level takes the semantic colouring out too; coming back
+      // re-decorates from the cached answer without a new request.
+      if (u.transactions.some((tr) => tr.effects.some((e) => e.is(setHighlightingLevel)))) {
+        const last = this.last;
+        queueMicrotask(() => {
+          if (this.destroyed) return;
+          if (last && last.doc === this.view.state.doc) this.decorate(last.doc, last.tokens);
+          else this.refresh();
+        });
+        return;
+      }
+      if (rainbow === this.rainbow && dimInactive === this.dimInactive && docstringFormat === this.docstringFormat)
+        return;
       this.rainbow = rainbow;
+      this.dimInactive = dimInactive;
       this.docstringFormat = docstringFormat;
       const last = this.last;
       // Settings arrive as a compartment reconfiguration; no dispatching inside an update.
@@ -261,6 +286,10 @@ const semanticPlugin = ViewPlugin.fromClass(
       else this.refresh();
     }
     refreshSyntax(doc: Text) {
+      if (highlightingLevelOf(this.view.state) === "none") {
+        this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
+        return;
+      }
       const tree = syntaxTree(this.view.state);
       const semantics = languageSemantics(docOf(this.view)?.language);
       const symbols = semantics?.symbolKinds ? semantics.symbolKinds(tree, doc) : undefined;
@@ -295,6 +324,10 @@ const semanticPlugin = ViewPlugin.fromClass(
     }
     decorate(doc: Text, tokens: SemanticTokens | null) {
       this.last = { doc, tokens };
+      if (highlightingLevelOf(this.view.state) === "none") {
+        this.view.dispatch({ effects: setSemantic.of(Decoration.none) });
+        return;
+      }
       const ranges = semanticRanges(
         doc,
         tokens ?? { data: [], tokenTypes: [], tokenModifiers: [] },
@@ -334,7 +367,8 @@ const semanticPlugin = ViewPlugin.fromClass(
   },
 );
 
-export function semanticExtension(): Extension {
+export function semanticExtension(ctx?: Pick<EditorDocContext, "large">): Extension {
+  if (ctx?.large) return [];
   // Higher-precedence decoration sources create the *inner* DOM nodes, so this
   // must outrank Lezer's highlighter for Color Scheme attributes to win.
   // `Prec.highest`, not `Prec.high`: the

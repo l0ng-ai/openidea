@@ -314,3 +314,13 @@ a:hover {
 :root[data-aa-editor="none"] .cm-editor {
   -webkit-font-smoothing: none;
 }
+
+/* Plugin foreground pairs. The mark sets only these two variables; this rule
+   is the only place that turns them into a colour. Light uses the light pair.
+   Dark and high-contrast dark use the dark pair. */
+.cm-plugin-fg {
+  color: var(--plugin-fg-dark);
+}
+:root[data-theme="light"] .cm-plugin-fg {
+  color: var(--plugin-fg-light);
+}

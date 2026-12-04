@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub mod container_php;
 pub mod container_python;
+pub use container_php::{ContainerPhp, sdk_container_php};
 pub use container_python::{ContainerPython, sdk_container_python, sdk_container_python_refresh, sdk_wsl_pythons};
 
 /// Executables found for "run this file", and where single files are compiled to.
@@ -20,6 +22,8 @@ pub use container_python::{ContainerPython, sdk_container_python, sdk_container_
 pub struct LocatedTools {
     pub tools: Vec<ide_sdk::locate::LocatedTool>,
     pub compile_dir: ide_core::IpcPath,
+    /// macOS SDK for `clang -isysroot`; absent off macOS or when no SDK is installed.
+    pub macos_sysroot: Option<ide_core::IpcPath>,
 }
 
 /// An interpreter another project uses: the project root and the SDK itself.
@@ -204,15 +208,15 @@ pub fn sdk_php_effective(host: &Host, window: &str) -> IdeResult<Option<ide_core
 }
 
 /// The version of the PHP interpreter `php` and of the Xdebug it loads, run in `cwd` (default: the
-/// project root).
-#[command(trust = trusted)]
+/// project root). Also from Settings on the Welcome screen.
+#[command(trust = outside_restricted)]
 pub async fn sdk_php_xdebug(
     host: &Host,
     window: &str,
     php: PathBuf,
     cwd: Option<PathBuf>,
 ) -> IdeResult<ide_sdk::php::PhpXdebug> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     let cwd = cwd.or_else(|| host.project(window).ok().map(|p| p.root.clone()));
     blocking(move || ide_sdk::php::xdebug(&php, cwd.as_deref())).await
 }
@@ -349,17 +353,19 @@ pub async fn sdk_project_libraries(
 }
 
 /// Looks up `names` (bare command names): `node_modules/.bin` above `near`, then the search path.
-#[command(trust = trusted)]
+/// Also from Settings on the Welcome screen (the PHP interpreter).
+#[command(trust = outside_restricted)]
 pub async fn sdk_locate_tools(
     host: &Host,
     window: &str,
     names: Vec<String>,
     near: Option<PathBuf>,
 ) -> IdeResult<LocatedTools> {
-    host.require_trust(window)?;
+    host.require_trust_if_project(window)?;
     blocking_value(move || LocatedTools {
         tools: ide_sdk::locate::locate_tools(&names, near.as_deref()),
         compile_dir: ide_sdk::locate::compile_dir().into(),
+        macos_sysroot: ide_sdk::locate::macos_sysroot().map(Into::into),
     })
     .await
 }
@@ -475,16 +481,18 @@ pub async fn sdk_python_pip(
     result
 }
 
-/// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home.
-#[command(trust = trusted)]
+/// The JDK whose home is `path`, as the SDK list shows it; `None` when it is no JDK home. SDKs
+/// are IDE-wide, so Add JDK from Disk works from the Welcome screen as well (#7361).
+#[command(trust = outside_restricted)]
 pub async fn sdk_jdk_at(path: String) -> IdeResult<Option<Sdk>> {
     // A macOS bundle too (Add JDK from Disk…).
     blocking_value(move || ide_sdk::java::jdk_at(std::path::Path::new(&path)).map(|j| ide_sdk::jdk_sdk(&j))).await
 }
 
 /// `flutter --version --machine` of the Flutter SDK at `path`, or of the `flutter` on the
-/// search path when `path` is empty; `None` when there is no Flutter SDK.
-#[command(trust = trusted)]
+/// search path when `path` is empty; `None` when there is no Flutter SDK. Also from Settings on
+/// the Welcome screen, as the SDK list.
+#[command(trust = outside_restricted)]
 pub async fn sdk_flutter_at(
     host: &Host,
     window: &str,

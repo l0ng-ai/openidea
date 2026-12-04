@@ -1,6 +1,5 @@
-import { useMemo, useRef, type KeyboardEvent } from "react";
+import { useMemo, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
@@ -19,15 +18,17 @@ import {
   showContextMenu,
   type MenuItem,
 } from "@/ui";
-import { basename, loadJson, openLocation, relPath, saveJson } from "../common/open";
+import { basename, openLocation, relPath, saveJson } from "../common/open";
 import { CodePreview } from "../find/parts";
 import {
+  BOOKMARK_PREVIEW_KEY,
   bookmarkLabel,
   deleteList,
   moveBookmarks,
   setDefaultList,
   updateBookmarkData,
   useBookmarkPopups,
+  useBookmarkTreeState,
   useBookmarks,
   type Bookmark,
   type BookmarkData,
@@ -53,14 +54,7 @@ type Node =
   | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string }
   | { kind: "mark"; key: string; bookmark: Bookmark };
 
-const PREVIEW_KEY = "openidea.bookmarks.previewEnabled.v1";
-
-/** The tree's selection and expansion, shared with the toolbar; Editor Preview is remembered. */
-const useBookmarksViewState = create<{
-  selected: ReadonlySet<string>;
-  collapsed: ReadonlySet<string>;
-  showPreview: boolean;
-}>(() => ({ selected: new Set(), collapsed: new Set(), showPreview: loadJson(PREVIEW_KEY, false) }));
+const markKey = (b: Bookmark) => `b:${b.path}:${b.line}`;
 
 /** The bookmark tree, its nodes by key, and the keys of the nodes that expand. */
 function useBookmarkNodes() {
@@ -88,8 +82,6 @@ function useBookmarkNodes() {
   );
   return { roots, byKey, allKeys };
 }
-
-const markKey = (b: Bookmark) => `b:${b.path}:${b.line}`;
 
 function location(path: string): { name: string; dir: string } {
   const rel = relPath(path);
@@ -228,12 +220,10 @@ export function BookmarksView() {
   const items = useBookmarks((s) => s.items);
   const paths = useBookmarks((s) => s.paths);
   const lists = useBookmarks((s) => s.lists);
-  const { roots, byKey, allKeys } = useBookmarkNodes();
-  const collapsed = useBookmarksViewState((s) => s.collapsed);
-  const selected = useBookmarksViewState((s) => s.selected);
-  const showPreview = useBookmarksViewState((s) => s.showPreview);
-  const expanded = useMemo(() => new Set(allKeys.filter((k) => !collapsed.has(k))), [allKeys, collapsed]);
-  const selection = useRef<Set<string>>(new Set());
+  const { roots, byKey } = useBookmarkNodes();
+  const expanded = useBookmarkTreeState((s) => s.expanded);
+  const selected = useBookmarkTreeState((s) => s.selected);
+  const showPreview = useBookmarkTreeState((s) => s.showPreview);
   const previewTarget = useMemo(() => {
     if (selected.size !== 1) return null;
     const node = byKey.get([...selected][0]!);
@@ -265,7 +255,7 @@ export function BookmarksView() {
   const renameList = (l: BookmarkList) => useBookmarkPopups.setState({ naming: { listId: l.id } });
 
   const onKeyDown = (e: KeyboardEvent) => {
-    const nodes = [...selection.current].map((k) => byKey.get(k)).filter((n): n is Node => !!n);
+    const nodes = [...useBookmarkTreeState.getState().selected].map((k) => byKey.get(k)).filter((n): n is Node => !!n);
     if (e.key === "F2" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       const only = nodes.length === 1 ? nodes[0]! : null;
       if (only?.kind === "mark") rename(only.bookmark);
@@ -320,13 +310,8 @@ export function BookmarksView() {
             isExpandable={(n) => n.kind === "list" || (n.kind === "file" && n.children.length > 0)}
             expanded={expanded}
             selected={selected}
-            onExpandedChange={(next) =>
-              useBookmarksViewState.setState({ collapsed: new Set(allKeys.filter((k) => !next.has(k))) })
-            }
-            onSelectionChange={(next) => {
-              selection.current = next;
-              useBookmarksViewState.setState({ selected: new Set(next) });
-            }}
+            onExpandedChange={(next) => useBookmarkTreeState.setState({ expanded: new Set(next) })}
+            onSelectionChange={(next) => useBookmarkTreeState.setState({ selected: new Set(next) })}
             onActivate={open}
             onContextMenu={(node, sel, e) => {
               const targets = sel.size
@@ -452,8 +437,8 @@ export function BookmarksView() {
 
 export function BookmarksActions() {
   const count = useBookmarks((s) => s.items.length + s.paths.length);
-  const selected = useBookmarksViewState((s) => s.selected);
-  const showPreview = useBookmarksViewState((s) => s.showPreview);
+  const selected = useBookmarkTreeState((s) => s.selected);
+  const showPreview = useBookmarkTreeState((s) => s.showPreview);
   const { byKey, allKeys } = useBookmarkNodes();
   const targets = [...selected].map((key) => byKey.get(key)).filter((n): n is Node => !!n);
   const only = targets.length === 1 ? targets[0] : null;
@@ -479,13 +464,13 @@ export function BookmarksActions() {
         icon="expand-all"
         title="Expand All"
         size="small"
-        onClick={() => useBookmarksViewState.setState({ collapsed: new Set() })}
+        onClick={() => useBookmarkTreeState.setState({ expanded: new Set(allKeys) })}
       />
       <IconButton
         icon="collapse-all"
         title="Collapse All"
         size="small"
-        onClick={() => useBookmarksViewState.setState({ collapsed: new Set(allKeys) })}
+        onClick={() => useBookmarkTreeState.setState({ expanded: new Set() })}
       />
       <IconButton
         icon="editor-preview"
@@ -494,8 +479,8 @@ export function BookmarksActions() {
         pressed={showPreview}
         onClick={() => {
           const enabled = !showPreview;
-          useBookmarksViewState.setState({ showPreview: enabled });
-          saveJson(PREVIEW_KEY, enabled);
+          useBookmarkTreeState.setState({ showPreview: enabled });
+          saveJson(BOOKMARK_PREVIEW_KEY, enabled);
         }}
       />
       {count > 0 && (

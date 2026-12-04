@@ -1,7 +1,8 @@
-import type { AgentEntry, AgentTask } from "@/bindings";
+import type { AgentEntry } from "@/bindings";
 import { useTx } from "@/platform/i18n";
 import { basename } from "@/platform/project";
 import { Icon, IconButton, Spinner, T } from "@/ui";
+import { AnsiStream, spanStyle } from "@/ui/ansi";
 import clsx from "clsx";
 import { memo, useLayoutEffect } from "react";
 import { AgentReply } from "../AgentReply";
@@ -16,7 +17,7 @@ import { cancelTask } from "../store";
 import { openChangeDiff } from "./ChangesTab";
 import { Fold } from "./Folds";
 import { liveTool } from "./conversationRows";
-import { commandTitle, shortTitle, useNow } from "./shared";
+import { commandTitle, type RowTask, shortTitle, useNow } from "./shared";
 
 /** A location as the agent reported it: absolute on any platform, or relative to the task's folder. */
 const isAbsolute = (path: string) => path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
@@ -49,7 +50,7 @@ export function ThoughtEntry({
   working,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   text: string;
   /** How long the finished thought took, when its times are known. */
   took: number | null;
@@ -108,11 +109,21 @@ export function pathInTitle(title: string, path: string): { from: number; to: nu
   return { from, to: at + name.length + (end < 0 ? rest.length : end) };
 }
 
+function ToolOutput({ text }: { text: string }) {
+  if (!text.includes("\x1b")) return text;
+  return new AnsiStream().parse(text).map((span, index) => (
+    // oxlint-disable-next-line react/no-array-index-key -- ANSI spans follow their order in the output.
+    <span key={index} style={spanStyle(span)}>
+      {span.text}
+    </span>
+  ));
+}
+
 export const ToolEntry = memo(function ToolEntry({
   task,
   entry,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: Extract<AgentEntry, { type: "tool" }>;
 }) {
   const { expandToolOutput } = useAgentSettings();
@@ -240,10 +251,16 @@ export const ToolEntry = memo(function ToolEntry({
             <pre className={styles.terminalCommand}>
               <span className={styles.prompt}>$</span> {commandText}
             </pre>
-            {run?.output && <pre className={styles.terminalOutput}>{run.output}</pre>}
+            {run?.output && (
+              <pre className={styles.terminalOutput}>
+                <ToolOutput text={run.output} />
+              </pre>
+            )}
           </div>
         ) : (
-          <pre className={styles.output}>{entry.output}</pre>
+          <pre className={styles.output}>
+            <ToolOutput text={entry.output} />
+          </pre>
         )}
       </Fold>
     </div>
@@ -272,7 +289,7 @@ export function SubagentCard({
   onOpen,
   onDiagramDrawn,
 }: {
-  task: AgentTask;
+  task: RowTask;
   entry: SubagentEntry;
   onOpen: () => void;
   onDiagramDrawn: () => void;

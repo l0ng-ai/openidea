@@ -9,12 +9,14 @@ import { setContext } from "@/platform/context";
 import { isGradleBuildInput } from "@/platform/buildFiles";
 import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { onIdeEvent, type BuildModel, type BuildTool } from "@/platform/ipc";
+import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import {
   registerEditorKind,
   registerMenuGroup,
   registerOverlay,
   registerRunAnythingProvider,
+  notifications,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
@@ -26,6 +28,7 @@ import { pomCompletionExtension } from "./pomCompletion";
 import { pomNavigationExtension } from "./pomNavigation";
 import { beforeLaunchBuildConfig, buildToolsRunAnything } from "./runAnything";
 import { versionCatalogExtension } from "./versionCatalog";
+import { registerBuildReloadBanner } from "./reloadBanner";
 import { registerUnlinkedPom } from "./unlinkedPom";
 import {
   expandableKeys,
@@ -40,6 +43,7 @@ import {
   ANALYZER_KIND,
   addProjects,
   importModuleFromExistingSources,
+  linkedByUser,
   linkGradleProjects,
   unlinkGradleProjects,
   requestSync,
@@ -128,6 +132,10 @@ function analyzerGradle(arg: unknown): string | null {
 
 const synced = new Set<string>();
 
+function listed(paths: string[]): string {
+  return paths.length > 3 ? `${paths.slice(0, 3).join(", ")}, …` : paths.join(", ");
+}
+
 /** Registers / unregisters the tool windows to match the model; first sync of a never-synced build. */
 type Registered = Partial<Record<BuildTool | "sbt", () => void>>;
 
@@ -177,21 +185,57 @@ function apply(model: BuildModel | null, registered: Registered) {
     delete registered.sbt;
   }
   // Import each independent build once; linking another build must not be hidden by the first sync.
+  // Like IDEA, only a build at the project root or one the user linked loads on its own; builds found
+  // in subfolders (samples, fixtures) are offered instead, so opening a folder never starts a build
+  // tool nobody asked for.
   const root = useBuild.getState().root;
+  const { settings, project } = useProject.getState();
+  const { maven, gradle } = validateLanguages(settings?.languages).java;
+  // In a workspace each member folder is a project root; its builds carry absolute paths.
+  const members = new Set(project?.workspace?.projects ?? []);
+  const offered = { maven: [] as Array<string | null>, gradle: [] as string[] };
   for (const member of new Set(model?.maven?.projects.map((p) => p.projectRoot ?? null))) {
     const key = JSON.stringify(["maven", root, member]);
     if (model?.maven?.syncedAt == null && !synced.has(key)) {
       synced.add(key);
-      requestSync("maven", member);
+      const atRoot = model?.maven?.projects.some(
+        (p) => (p.projectRoot ?? null) === member && (p.dir === "" || p.dir === member),
+      );
+      if (atRoot || maven.linkedProjects.length > 0 || linkedByUser.has("maven")) requestSync("maven", member);
+      else offered.maven.push(member);
     }
   }
   for (const build of model?.gradle ?? []) {
     const key = JSON.stringify([root, build.dir]);
     if (build.syncedAt == null && !synced.has(key)) {
       synced.add(key);
-      requestSync("gradle", build.dir);
+      const linked = gradle.linkedProjects?.includes(build.dir) || linkedByUser.has(`gradle:${build.dir}`);
+      if (build.dir === "" || members.has(build.dir) || linked) requestSync("gradle", build.dir);
+      else offered.gradle.push(build.dir);
     }
   }
+  if (offered.maven.length)
+    notifications().notify({
+      group: "tools",
+      level: "info",
+      title: "Maven build scripts found",
+      body: listed(
+        (model?.maven?.projects ?? [])
+          .filter((p) => !p.aggregated && offered.maven.includes(p.projectRoot ?? null))
+          .map((p) => p.pom),
+      ),
+      actions: [{ label: "Load Maven Project", run: () => offered.maven.forEach((m) => requestSync("maven", m)) }],
+      key: "build-found-maven",
+    });
+  if (offered.gradle.length)
+    notifications().notify({
+      group: "tools",
+      level: "info",
+      title: "Gradle build scripts found",
+      body: listed(offered.gradle),
+      actions: [{ label: "Load Gradle Project", run: () => offered.gradle.forEach((d) => requestSync("gradle", d)) }],
+      key: "build-found-gradle",
+    });
 }
 
 export function activate(): () => void {
@@ -220,6 +264,7 @@ export function activate(): () => void {
     registerRunAnythingProvider(buildToolsRunAnything),
     registerBuildToolLaunch(beforeLaunchBuildConfig),
     registerUnlinkedPom(),
+    registerBuildReloadBanner(),
     registerEditorKind({
       kind: ANALYZER_KIND,
       component: lazyComponent(() => import("./DependencyAnalyzer").then((m) => m.DependencyAnalyzer)),

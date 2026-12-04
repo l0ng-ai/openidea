@@ -15,6 +15,7 @@ export interface CheckboxProps {
   /** `-1` keeps it out of the Tab order, e.g. inside a grid that moves between cells itself. */
   tabIndex?: number;
   "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
 export function Checkbox({
@@ -41,6 +42,7 @@ export function Checkbox({
           tabIndex={tabIndex}
           aria-checked={indeterminate ? "mixed" : checked}
           aria-label={tx(aria["aria-label"])}
+          aria-describedby={aria["aria-describedby"]}
           onChange={(e) => onChange(e.target.checked)}
           ref={(el) => {
             if (el) el.indeterminate = !!indeterminate;
@@ -64,6 +66,7 @@ export interface RadioProps {
   disabled?: boolean;
   className?: string;
   "aria-label"?: string;
+  "aria-describedby"?: string;
 }
 
 /** Radio button, drawn like the checkbox with a round box and a dot. */
@@ -81,6 +84,7 @@ export function Radio({ checked, onChange, name, label, disabled, className, ...
           checked={checked}
           disabled={disabled}
           aria-label={tx(aria["aria-label"])}
+          aria-describedby={aria["aria-describedby"]}
           onChange={onChange}
         />
         <span className={clsx(styles.box, styles.radio, checked && styles.on)} aria-hidden />

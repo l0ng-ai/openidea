@@ -3,7 +3,7 @@
  * no language server checks: none is configured for the language, or it is not installed,
  * stopped or crashed. A running server reports syntax errors itself, so none are added then.
  */
-import type { Extension } from "@codemirror/state";
+import type { Extension, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import type { Diagnostic, ServerStatus, SyntaxError } from "@/bindings";
 import { whenSynced } from "@/editor/api";
@@ -13,19 +13,21 @@ import { SYNTAX_ERRORS_PRODUCER } from "@/platform/inspections";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
+import { rangeToOffsets } from "./positions";
 
 const INSPECT_DELAY = 500;
 /**
- * Dialects the grammar doesn't follow: the database support checks SQL, and Django and Jinja templates
- * borrow the HTML grammar, which reads `{% if a > b %}` as broken markup. The Objective-C grammar
- * misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef NS_ENUM(...)`) and, for Objective-C++,
- * all C++.
+ * Dialects the grammar doesn't follow: the database support checks SQL, and Django, Jinja and Razor
+ * templates borrow the HTML grammar, which reads `{% if a > b %}` or `@if (a > b) { … }` as broken
+ * markup. The Objective-C grammar misreads Apple's macros (`NS_ASSUME_NONNULL_BEGIN`, `typedef
+ * NS_ENUM(...)`) and, for Objective-C++, all C++.
  */
 const SKIPPED = new Set([
   "sql",
   "plaintext",
   "django-html",
   "jinja-html",
+  "razor",
   "helm-template",
   "objective-c",
   "objective-cpp",
@@ -64,6 +66,43 @@ function syntaxErrorDiagnostic(e: SyntaxError): Diagnostic {
   };
 }
 
+const DIRECTIVE_NODES = new Set(["Tag", "OpenTag", "MidTag", "EndTag", "StrayEndTag", "RawTag"]);
+
+async function withoutFreeMarkerErrors(doc: Text, errors: SyntaxError[]): Promise<SyntaxError[]> {
+  if (!errors.length) return errors;
+  const text = doc.toString();
+  if (!text.includes("<#") && !text.includes("</#")) return errors;
+  const [{ parser }, { DIRECTIVES }] = await Promise.all([
+    import("@/editor/core/cm/freemarker/parser"),
+    import("@/editor/core/cm/freemarker/tokens"),
+  ]);
+  const directives: Array<{ from: number; to: number }> = [];
+  parser.parse(text).iterate({
+    enter({ name, node, from, to }) {
+      if (!DIRECTIVE_NODES.has(name) || text.charAt(from) !== "<") return;
+      const end = node.lastChild;
+      const directive = node.getChild("DirectiveName");
+      if (
+        end &&
+        end.from < end.to &&
+        (end.name === "TagEnd" || end.name === "SelfCloseEnd") &&
+        directive &&
+        DIRECTIVES.includes(text.slice(directive.from, directive.to))
+      ) {
+        const previous = directives.at(-1);
+        // The HTML parser can report consecutive directives as one unexpected token.
+        if (previous && !text.slice(previous.to, from).trim()) previous.to = to;
+        else directives.push({ from, to });
+      }
+      return false;
+    },
+  });
+  return errors.filter((error) => {
+    const { from, to } = rangeToOffsets(doc, error.range);
+    return !directives.some((directive) => directive.from <= from && to <= directive.to);
+  });
+}
+
 /** Checks the file after edits (debounced) and when a language server starts or stops. */
 export function syntaxErrorsExtension(): Extension {
   return ViewPlugin.define((view: EditorView) => {
@@ -79,9 +118,11 @@ export function syntaxErrorsExtension(): Extension {
           return;
         }
         await whenSynced(view);
+        const text = view.state.doc;
         const { errors } = await structure.syntaxErrors(doc.doc);
+        const visible = doc.language === "html" ? await withoutFreeMarkerErrors(text, errors) : errors;
         if (mine !== seq) return;
-        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, errors.map(syntaxErrorDiagnostic));
+        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, visible.map(syntaxErrorDiagnostic));
       } catch (e) {
         console.debug("[syntax errors]", e);
       }

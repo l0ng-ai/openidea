@@ -319,9 +319,9 @@ describe("docker run targets", () => {
     );
     expect(run!.title).toBe("Run 'Dockerfile'");
     expect(run!.config.command).toBe(
-      "docker build -f Dockerfile -t app:latest . && (docker rm -f app >/dev/null 2>&1; docker run --name app app:latest)",
+      "docker build -f Dockerfile -t app:latest . && (docker rm -f app >/dev/null 2>&1; docker run -d --name app app:latest)",
     );
-    expect(run!.config.stopCommand).toBe("docker stop app");
+    expect(run!.config.stopCommand).toBeUndefined();
     expect(buildOnly!.title).toBe("Build Image 'app:latest'");
 
     const [up] = gutterActions(
@@ -346,6 +346,7 @@ describe("docker run targets", () => {
       containerEnv: "POSTGRES_PASSWORD=it's; A=b",
       runOptions: "--network host",
       command: "postgres -c fsync=off",
+      detach: "false",
     })!;
     expect(image.command).toBe(
       "(docker rm -f postgres >/dev/null 2>&1; docker run --name postgres --pull always -p 5432:5432 -p 9187:9187 " +

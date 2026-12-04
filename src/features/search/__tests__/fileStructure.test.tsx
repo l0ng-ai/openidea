@@ -88,13 +88,32 @@ afterEach(() => {
 });
 
 describe("File Structure popup", () => {
-  it("shows the outline as an expanded tree; ←/→ collapse and expand", () => {
+  it("shows the outline as an expanded tree; ←/→ collapse and expand until a query is typed", () => {
     const input = open();
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
     // The first symbol is preselected; ← collapses it, → expands it again.
     fireEvent.keyDown(input, { key: "ArrowLeft" });
     expect(rows()).toEqual(["OrderController", "helper"]);
     fireEvent.keyDown(input, { key: "ArrowRight" });
+    expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
+  });
+
+  it("leaves ←/→ to the query's caret once something is typed", () => {
+    const input = open();
+    fireEvent.change(input, { target: { value: "order" } });
+    const shown = rows();
+    expect(fireEvent.keyDown(input, { key: "ArrowLeft" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "ArrowRight" })).toBe(true);
+    expect(rows()).toEqual(shown);
+    expect(input).toHaveValue("order");
+  });
+
+  it("collapses and expands from the tree itself", () => {
+    open();
+    const tree = screen.getAllByRole("tree")[0]!;
+    fireEvent.keyDown(tree, { key: "ArrowLeft" });
+    expect(rows()).toEqual(["OrderController", "helper"]);
+    fireEvent.keyDown(tree, { key: "ArrowRight" });
     expect(rows()).toEqual(["OrderController", "list", "create", "helper"]);
   });
 

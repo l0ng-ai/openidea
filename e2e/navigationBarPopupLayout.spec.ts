@@ -156,6 +156,16 @@ test("the floating navigation list speed-searches children and clears a miss bef
   await expect(page.locator(".cm-content")).toContainText("settlement");
   await expect(list).toBeHidden();
   await expect(bar).toBeHidden();
+
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(/* @vite-ignore */ actions)).executeAction("navigate.navigationBar");
+  });
+  await bar.getByRole("button", { name: "src", exact: true }).dblclick();
+  await expect(bar).toBeHidden();
+  const tree = page.getByRole("tree", { name: "Project" });
+  await expect(tree.getByRole("treeitem", { name: "src", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(tree).toBeFocused();
 });
 
 test("the status-bar navigation list resets speed search across folders and activates a filtered child", async ({
@@ -293,5 +303,25 @@ for (const position of ["top", "statusBar"] as const) {
     await page.keyboard.press("Escape");
     await expect(list).toBeHidden();
     await expect(anchor).toBeFocused();
+
+    await anchor.click();
+    await archive.click();
+    await expect(nested.getByRole("option", { name: "Previous.ts" })).toBeVisible();
+    await page.keyboard.press("ArrowLeft");
+    await archive.dblclick();
+    await expect(list).toBeHidden();
+    await expect(nested).toBeHidden();
+    const tree = page.getByRole("tree", { name: "Project" });
+    const revealed = tree.getByRole("treeitem", { name: "archive", exact: true });
+    await expect(revealed).toHaveAttribute("aria-selected", "true");
+    await expect(revealed).toBeInViewport();
+    await expect(tree).toBeFocused();
+
+    await anchor.dblclick();
+    await expect(list).toBeHidden();
+    const folder = tree.getByRole("treeitem", { name: "src", exact: true });
+    await expect(folder).toHaveAttribute("aria-selected", "true");
+    await expect(folder).toBeInViewport();
+    await expect(tree).toBeFocused();
   });
 }

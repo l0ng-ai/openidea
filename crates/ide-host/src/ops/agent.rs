@@ -5,17 +5,17 @@ use crate::Host;
 use crate::agent_secrets::{AgentSecrets, Kept};
 use ide_agent::registry::{AgentRegistry, RegistryPaths};
 use ide_agent::{
-    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView, AgentCliOffer,
-    AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry, AgentEvent, AgentLoginEvent,
-    AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemoryOverrides,
-    AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe,
-    AgentPrompt, AgentProvider, AgentProviderMemoryPolicy, AgentQueued, AgentRecoveryReport, AgentSkillMode,
-    AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus, CreateAgentMemoryInput,
-    CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult, McpScope,
-    McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput, RemoteSkillBrowseResult,
-    RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
+    AcpImportOutcome, AgentAcceptOutcome, AgentAutomation, AgentChange, AgentChanges, AgentChangesView,
+    AgentCliInstallResult, AgentCliOffer, AgentCliUpdateResult, AgentCommand, AgentContextUsage, AgentEntry,
+    AgentEvent, AgentLoginEvent, AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryEntryPolicy,
+    AgentMemoryMode, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog, AgentPluginCatalog,
+    AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider, AgentProviderMemoryPolicy,
+    AgentQueued, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy, AgentSkillState, AgentTask, AutoMemoryMode,
+    AutomationRun, AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, CopilotAuthStatus,
+    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
+    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
+    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentTask, PromoteAgentMemoryInput,
+    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionSchedule, SkillsPolicy,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -201,6 +201,14 @@ fn prepare_login_launch_env(
     }
 }
 
+/// `codex login` waits for the browser redirect on a loopback port of this host, which a browser on
+/// the user's machine can't reach, and ignores the remote markers above.
+fn use_device_auth(is_remote: bool, id: &str, args: &mut Vec<String>) {
+    if is_remote && matches!(id, "codex" | "codex-acp") && *args == ["login"] {
+        args.push("--device-auth".into());
+    }
+}
+
 fn apply_remote_login_env(host: &Host, cwd: &std::path::Path, target_is_gh: bool, launch: &mut LoginLaunch) {
     let cwd = if cwd.is_dir() { cwd.to_path_buf() } else { dirs::home_dir().unwrap_or_else(std::env::temp_dir) };
     prepare_login_launch_env(host.environment.is_remote(), target_is_gh, &mut launch.env, |key| {
@@ -253,11 +261,12 @@ pub async fn agent_login_spawn(
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
+    let agent = id.clone();
     let (cwd, mut launch) = match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
-            let launch = host.blocking(move || agents.login_launch(&id)).await?;
+            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
             (root, launch)
         }
         Err(_) => {
@@ -266,13 +275,14 @@ pub async fn agent_login_spawn(
             let cwd_for_lookup = cwd.clone();
             let launch = host
                 .blocking(move || {
-                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &id)
+                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &agent)
                 })
                 .await?;
             (cwd, launch)
         }
     };
     apply_remote_login_env(host, &cwd, false, &mut launch);
+    use_device_auth(host.environment.is_remote(), &id, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
@@ -296,22 +306,29 @@ pub async fn agent_gh_login_spawn(
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
-/// Saves a new custom ACP agent through its agent file.
-pub fn save_custom_agent(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
+/// Saves a new custom ACP agent through its agent file; refuses built-in and
+/// ACP Registry ids and taken ids.
+#[command(trust = trusted)]
+pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.save_custom_agent(input)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.save_custom_agent(input)).await
 }
 
-/// Removes a custom agent's file (registry installs go through `registry_remove`).
-pub fn remove_custom_agent(host: &Host, window: &str, id: String) -> IdeResult<()> {
+/// Removes a custom agent's file (registry installs go through `agent_registry_remove`).
+#[command(trust = trusted)]
+pub async fn agent_custom_remove(host: &Host, window: &str, id: String) -> IdeResult<()> {
     host.require_trust(window)?;
-    host.project(window)?.agents.remove_custom_agent(&id)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.remove_custom_agent(&id)).await
 }
 
 /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
-pub fn import_acp_agents(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
+#[command(trust = trusted)]
+pub async fn agent_custom_import(host: &Host, window: &str, text: String) -> IdeResult<Vec<AcpImportOutcome>> {
     host.require_trust(window)?;
-    host.project(window)?.agents.import_acp_agents(&text)
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.import_acp_agents(&text)).await
 }
 
 /// Where ACP Registry agents are saved (`<config>/agents`, like the user's own) and installed.
@@ -594,6 +611,35 @@ pub async fn agent_cli_update_check(
     request: RequestId,
 ) -> IdeResult<AgentCliUpdateResult> {
     cli_update(host, window, provider, None, request).await
+}
+
+/// Installs a missing built-in CLI on the project host using the command shown in Agent Setup.
+#[command(trust = trusted)]
+pub async fn agent_cli_install(
+    host: &Host,
+    window: &str,
+    provider: String,
+    approved_command: String,
+    request: RequestId,
+) -> IdeResult<AgentCliInstallResult> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let installing = Installing::begin(&provider)?;
+    let cancel = host.begin_project_request(window, request);
+    let projects = host.projects();
+    let result = blocking(move || {
+        let _installing = installing;
+        let result = project.agents.cli_install(&provider, &approved_command, &cancel)?;
+        if result == AgentCliInstallResult::Installed {
+            for project in projects {
+                project.agents.reload_providers();
+            }
+        }
+        Ok(result)
+    })
+    .await;
+    host.end_request(request);
+    result
 }
 
 /// Installs the exact version offered if the selected installation still matches.
@@ -1159,6 +1205,42 @@ pub async fn agent_mcp_import_selected(
     })
 }
 
+/// Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
+/// When `registry_url` is omitted or blank, uses `agents.mcpRegistryUrl` or GitHub's MCP Registry.
+#[command(trust = always)]
+pub async fn agent_mcp_registry_search(
+    host: &Host,
+    registry_url: Option<String>,
+    query: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+    request: RequestId,
+) -> IdeResult<McpRegistryPage> {
+    let effective_url =
+        registry_url.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| {
+            let configured = host.global_settings.effective().agents.mcp_registry_url;
+            let trimmed = configured.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+    let cancel = host.begin_request(request);
+    let search_path = ide_core::tool_path::search_path();
+    let res = blocking(move || {
+        let fetcher = ide_agent::mcp_registry::HttpMcpRegistryFetcher::new(&search_path)?;
+        ide_agent::mcp_registry::search_registry(
+            &fetcher,
+            effective_url.as_deref(),
+            query.as_deref(),
+            cursor.as_deref(),
+            limit,
+            &search_path,
+            &cancel,
+        )
+    })
+    .await;
+    host.end_request(request);
+    res
+}
+
 /// Tests an MCP server by connecting (`initialize`) and listing its tools (`tools/list`).
 #[command(trust = trusted)]
 pub async fn agent_mcp_test(host: &Host, window: &str, id: String) -> IdeResult<McpProbeResult> {
@@ -1394,11 +1476,12 @@ fn resolve_skills_with_host_plugins(
     );
     let projected = ide_agent::plugins::projected_skill_roots(&plug_states, None);
     ide_agent::skills::resolve(
-        ide_agent::skills::discover_skills_with_agent_plugins(
+        ide_agent::skills::discover_skills_with_indexed_files(
             &policy.workspace_roots,
             home,
             &policy.plugin_dirs,
             &projected,
+            &policy.indexed_skill_files,
         ),
         None,
         &policy.workspace,
@@ -1618,6 +1701,13 @@ pub(crate) fn workspace_skill_roots(root: &std::path::Path) -> Vec<std::path::Pa
     roots
 }
 
+/// Non-ignored `SKILL.md` files currently known to `index`, used to discover deeply nested
+/// workspace skills without walking the filesystem again.
+pub(crate) fn indexed_skill_files(index: &ide_index::ProjectIndex) -> Vec<std::path::PathBuf> {
+    let names = std::collections::HashSet::from([std::ffi::OsStr::new("SKILL.md")]);
+    index.files_with_names(&names)
+}
+
 /// The skill policies a session of `project` (or global Settings without a project) resolves against.
 fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPolicy {
     match project {
@@ -1638,6 +1728,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted,
                 workspace_roots: workspace_skill_roots(&project.root),
                 plugin_dirs,
+                indexed_skill_files: indexed_skill_files(&project.index),
             }
         }
         None => {
@@ -1648,6 +1739,7 @@ fn host_skills_policy(host: &Host, project: Option<&crate::Project>) -> SkillsPo
                 workspace_trusted: true,
                 workspace_roots: Vec::new(),
                 plugin_dirs,
+                indexed_skill_files: Vec::new(),
             }
         }
     }
@@ -2750,6 +2842,19 @@ mod tests {
     }
 
     #[test]
+    fn codex_signs_in_with_a_device_code_only_on_a_remote_host() {
+        let args = |is_remote, id, args: &[&str]| {
+            let mut args = args.iter().map(|a| (*a).to_owned()).collect();
+            use_device_auth(is_remote, id, &mut args);
+            args
+        };
+        assert_eq!(args(true, "codex", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(true, "codex-acp", &["login"]), ["login", "--device-auth"]);
+        assert_eq!(args(false, "codex", &["login"]), ["login"]);
+        assert_eq!(args(true, "copilot", &["login"]), ["login"]);
+    }
+
+    #[test]
     fn prepare_login_launch_env_marks_remote_sessions_for_device_code_auth() {
         let mut desktop_agent_env = std::collections::BTreeMap::new();
         prepare_login_launch_env(false, false, &mut desktop_agent_env, |_| false);
@@ -2793,6 +2898,7 @@ ide_command::domain!(
     agent_cancel,
     agent_context_usage,
     agent_changes,
+    agent_cli_install,
     agent_cli_update,
     agent_automation_delete,
     agent_automation_export_markdown,
@@ -2809,6 +2915,9 @@ ide_command::domain!(
     agent_commands,
     agent_copilot_auth_status,
     agent_create,
+    agent_custom_import,
+    agent_custom_remove,
+    agent_custom_save,
     agent_delete,
     agent_dismiss_interrupted,
     agent_entries,
@@ -2825,6 +2934,7 @@ ide_command::domain!(
     agent_mcp_import,
     agent_mcp_import_selected,
     agent_mcp_list,
+    agent_mcp_registry_search,
     agent_mcp_remove,
     agent_mcp_save,
     agent_mcp_save_json,

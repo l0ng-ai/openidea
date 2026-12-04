@@ -80,6 +80,8 @@ type Settle = (server: number, spellStart: number, loading: boolean) => void;
 
 /** Servers starting (`-Infinity`) or busy since when. */
 const spells = new Map<number, number>();
+/** Each server's name (`clangd`, `jdtls`…), as its events report it. */
+const serverNames = new Map<number, string>();
 /** When servers became ready after starting, until their next spell ends. */
 const readyAfterStart = new Map<number, number>();
 const settles = new Set<Settle>();
@@ -93,6 +95,7 @@ function trackSpells() {
   if (tracking || !isTauri()) return;
   tracking = true;
   onIdeEvent("languageServer", (e) => {
+    serverNames.set(e.server, e.name);
     if (e.status === "starting") {
       spells.set(e.server, -Infinity);
       readyAfterStart.delete(e.server);
@@ -122,6 +125,13 @@ function trackSpells() {
 export function anyServerBusy(): boolean {
   trackSpells();
   return spells.size > 0;
+}
+
+/** Whether one of the servers named `names` is mid-spell (starting or busy), like {@link anyServerBusy} for them only. */
+export function serverBusy(names: readonly string[]): boolean {
+  trackSpells();
+  for (const server of spells.keys()) if (names.includes(serverNames.get(server) ?? "")) return true;
+  return false;
 }
 
 /**

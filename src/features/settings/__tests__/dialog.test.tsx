@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
 
@@ -85,6 +85,27 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("applies a whole-number code insight file size limit from Editor General", async () => {
+    const dialog = await openDialog("editor.general");
+    const limit = within(dialog).getByLabelText("Maximum file size for code insight");
+    const apply = within(dialog).getByRole("button", { name: "Apply" });
+    expect(limit).toHaveValue("5");
+    expect(within(dialog).getByText("Reopen files to apply the new limit.")).toBeInTheDocument();
+
+    for (const invalid of ["0", "51", "2.5"]) {
+      fireEvent.change(limit, { target: { value: invalid } });
+      expect(limit).toHaveAttribute("aria-invalid", "true");
+      fireEvent.blur(limit);
+      expect(limit).toHaveValue("5");
+      expect(apply).toBeDisabled();
+    }
+    fireEvent.change(limit, { target: { value: "10" } });
+    expect(settingsSet).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(apply));
+    expect(settingsSet).toHaveBeenCalledWith("global", "editor.maxCodeInsightFileSizeMb", "10");
+    expect(validateSettings(useProject.getState().settings).editor.maxCodeInsightFileSizeMb).toBe(10);
+  });
+
   it("copies the current Settings page path through the IDEA action", async () => {
     expect(getAction("settings.copyPath")).toMatchObject({
       title: "Copy Settings Path",
@@ -154,7 +175,7 @@ describe("Settings dialog", () => {
     fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Build type"), { target: { value: "Release" } });
     fireEvent.change(within(dialog).getByLabelText("Generator"), { target: { value: "Ninja" } });
-    fireEvent.change(within(dialog).getByLabelText("Build arguments"), { target: { value: "-j 8" } });
+    fireEvent.change(within(dialog).getByLabelText("Build options"), { target: { value: "-j 8" } });
     expect(settingsSet).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     const write = settingsSet.mock.calls.find((c) => c[1] === "cmake.profiles")!;
@@ -213,7 +234,8 @@ describe("Settings dialog", () => {
   it("finds the Maven toolchains setting", async () => {
     useProject.setState({ project: { root: "/project" } as never });
     const dialog = await openDialog("build.maven");
-    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains" } });
+    // "Toolchains" alone names the Build › Toolchains page.
+    fireEvent.change(within(dialog).getByLabelText("Search settings"), { target: { value: "Toolchains file" } });
     expect(within(dialog).getByLabelText("Toolchains file")).toBeInTheDocument();
   });
 
@@ -280,6 +302,38 @@ describe("Settings dialog", () => {
     expect(format).not.toBeChecked();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply" })));
     expect(settingsSet).toHaveBeenCalledExactlyOnceWith("project", "languages.ruff.fixOnSave", "true");
+  });
+
+  it("notes on both pages that a selected Black wins when Ruff is selected too", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    // The Ruff page names Black as the winner and the way out.
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).getByRole("note")).toHaveTextContent(
+      /Black is selected on its page too\. When both are selected, Black formats Python; switch/,
+    );
+    // The Black page states the same outcome without the switch instruction.
+    cleanup();
+    const black = await openDialog("python.black");
+    expect(within(black).getByRole("note")).toHaveTextContent(
+      /Black is selected here and Ruff is selected on its page too\. When both are selected, Black formats Python\./,
+    );
+  });
+
+  it("shows no overlap note while only one of the tools is selected", async () => {
+    useProject.setState({ project: { root: "/project" } as never });
+    useProject.setState({ settings: setAt(current, "languages.ruff.prefer", true) });
+    const ruff = await openDialog("python.ruff");
+    expect(within(ruff).queryByRole("note")).not.toBeInTheDocument();
+    // An unrelated formatter page never grows the note, even with both Python tools selected.
+    useProject.setState({
+      settings: setAt(setAt(current, "languages.ruff.prefer", true), "languages.black.prefer", true),
+    });
+    cleanup();
+    const prettier = await openDialog("languages.prettier");
+    expect(within(prettier).queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("offers Ruff safe fixes as a distinct before-commit modification", async () => {

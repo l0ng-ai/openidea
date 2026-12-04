@@ -89,6 +89,25 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.rowActions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  flex: none;
+  opacity: 0;
+  transition: opacity 80ms ease;
+}
+:global([role="treeitem"]):hover .rowActions,
+.row:hover .rowActions,
+.rowSelected .rowActions,
+.row:focus-within .rowActions {
+  opacity: 1;
+}
+.rowActionBtn {
+  width: 20px;
+  height: 20px;
+}
 .hint {
   margin-top: 6px;
   color: var(--fg-subtle);
@@ -149,8 +168,8 @@
   border: 0;
   background: transparent;
   color: inherit;
-  width: 14px;
-  height: 14px;
+  width: var(--openidea-gutter-icon-size, 14px);
+  height: var(--openidea-gutter-icon-size, 14px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -644,4 +663,37 @@ button.entityChip:not(:disabled):hover {
 .volumeChipMeta {
   flex: none;
   white-space: nowrap;
+}
+.oomBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 8px 12px 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+.oomBannerIcon {
+  flex: none;
+}
+.oomBannerText {
+  flex: 1;
+  min-width: 0;
+}
+.limitActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.requirementsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
+.shortfallWarn {
+  color: var(--warning);
+  font-size: var(--fs-small);
 }

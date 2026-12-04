@@ -23,11 +23,13 @@ import { SMART_TYPE_LANGUAGES } from "./smartCompletion";
 import { triggerSignatureHelp } from "./signature";
 import { quickDefinition, quickDocumentation } from "./hover";
 import { expressionTypeInfo } from "./typeInfo";
+import { showMacroExpansion } from "./macroExpansion";
 import { gotoHighlightedUsage, gotoTargets, highlightUsages } from "./navigation";
 import { gotoDiagnostic, showErrorDescription } from "./diagnostics";
 import { applyKindSilently, applyQuickFix, runKindAction, showIntentions } from "./intentions";
 import { docOf, reportLspError } from "./lsp";
 import { languageSemantics } from "./semantic";
+import type { GenerateEntry } from "./semantic/languages";
 import { caretAnchor, openPopup } from "./popupStore";
 import { workflowSettings, type ActionsOnSaveValid } from "@/platform/workflowSettings";
 import { startRename } from "./rename";
@@ -160,22 +162,39 @@ const optimizeImports = async (v: EditorView) => {
   });
 };
 
-/** Rearrange Code: class members in arrangement order (Python), as one undo step. */
-async function rearrange(view: EditorView) {
+/** Languages Rearrange Code arranges (backend `doc_rearrange`). */
+export const REARRANGE_LANGUAGES: readonly string[] = [
+  "python",
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+];
+
+/**
+ * Rearrange Code: class members in arrangement order (Python, TypeScript, JavaScript), as one
+ * undo step. `quiet` (Reformat File, Actions on Save) leaves out the hints.
+ */
+async function rearrange(view: EditorView, quiet = false) {
   const doc = docOf(view);
-  if (!doc || doc.readOnly) return;
+  if (!doc || doc.readOnly || !REARRANGE_LANGUAGES.includes(doc.language)) return;
   await whenSynced(view);
   const state = view.state;
   let edits;
   try {
     edits = await call(commands.docRearrange(doc.doc));
   } catch (e) {
-    reportLspError(view, e, true);
+    reportLspError(view, e, !quiet);
     return;
   }
-  if (view.state.doc !== state.doc) return showHint(view, "The file changed while rearranging; try again");
-  if (!edits.length)
-    return showHint(view, "Nothing to rearrange: members are in order, or moving them could change the class");
+  if (view.state.doc !== state.doc) {
+    if (!quiet) showHint(view, "The file changed while rearranging; try again");
+    return;
+  }
+  if (!edits.length) {
+    if (!quiet) showHint(view, "Nothing to rearrange: members are in order, or moving them could change the class");
+    return;
+  }
   view.dispatch({
     changes: textEditsToChanges(state.doc, edits),
     userEvent: "format.rearrange",
@@ -239,6 +258,14 @@ export async function cleanupFile(path: string, o: CleanupOptions): Promise<Form
   }
 }
 
+const generateItem = (e: GenerateEntry) => ({
+  id: e.id,
+  label: tx(e.label),
+  icon: e.icon,
+  disabled: e.disabled ? tx(e.disabled) : null,
+  run: () => void e.run(),
+});
+
 /** Code action titles of Implement Methods (⌃I) and Override Methods (⌃O). */
 export const IMPLEMENT_TITLE =
   /\bimplement\b|\b(add|generate) (missing|unimplemented|all missing)\b|missing (members|methods|trait items)/i;
@@ -291,7 +318,7 @@ export function registerFormatOnSave(): () => void {
   });
 }
 
-/** Settings › Tools › Actions on Save: optimize imports / code cleanup, before reformatting. */
+/** Settings › Tools › Actions on Save: optimize imports / rearrange / code cleanup, before reformatting. */
 export function registerActionsOnSave(): () => void {
   const participant = (id: string, order: number, kind: string, enabled: (s: ActionsOnSaveValid) => boolean) =>
     registerSaveParticipant({
@@ -304,6 +331,14 @@ export function registerActionsOnSave(): () => void {
     });
   const disposers = [
     participant("lsp.organizeImportsOnSave", 40, "source.organizeImports", (s) => s.optimizeImports),
+    registerSaveParticipant({
+      id: "lsp.rearrangeOnSave",
+      order: 42,
+      beforeSave: async (ctx, handle) => {
+        if (!handle || ctx.readOnly || !workflowSettings().actionsOnSave.rearrange) return;
+        await rearrange(handle.view, true);
+      },
+    }),
     participant("lsp.cleanupOnSave", 45, "source.fixAll", (s) => s.cleanup),
   ];
   return () => disposers.forEach((d) => d());
@@ -385,7 +420,10 @@ export function registerLspActions(): () => void {
       { keywords: ["format", "black", "python"] },
     ),
     editorAction("code.reformatDialog", "Reformat File…", "Code", (v) =>
-      reformatDialog(v, (view) => applyKindSilently(view, "source.organizeImports")),
+      reformatDialog(v, {
+        optimizeImports: (view) => applyKindSilently(view, "source.organizeImports"),
+        rearrange: REARRANGE_LANGUAGES.includes(docOf(v)?.language ?? "") ? (view) => rearrange(view, true) : undefined,
+      }),
     ),
     editorAction("code.fixEslintProblems", "Fix ESLint Problems", "Code", fixEslintProblems, {
       keywords: ["eslint", "lint", "fix all"],
@@ -393,8 +431,8 @@ export function registerLspActions(): () => void {
     editorAction("code.fixStylelintProblems", "Fix Stylelint Problems", "Code", fixStylelintProblems, {
       keywords: ["stylelint", "lint", "css", "fix all"],
     }),
-    editorAction("code.rearrange", "Rearrange Code", "Code", rearrange, {
-      when: `${EDITOR_WHEN} && editorLangId == python`,
+    editorAction("code.rearrange", "Rearrange Code", "Code", (v) => rearrange(v), {
+      when: `${EDITOR_WHEN} && (${REARRANGE_LANGUAGES.map((id) => `editorLangId == ${id}`).join(" || ")})`,
       keywords: ["arrange", "sort", "members", "methods", "order"],
     }),
     editorAction("code.optimizeImports", "Optimize Imports", "Code", optimizeImports, {
@@ -535,9 +573,13 @@ export function registerLspActions(): () => void {
               anchor: caretAnchor(v, v.state.selection.main.head),
               title: tx("Generate"),
               compact: true,
-              items: entries.map((e) => ({ id: e.id, label: tx(e.label), icon: e.icon, run: () => void e.run() })),
+              items: entries.map(generateItem),
             });
             return true;
+          },
+          extraItems: () => {
+            const semantics = languageSemantics(docOf(v)?.language);
+            return semantics?.generateWithServer ? (semantics.generate?.(v) ?? []).map(generateItem) : [];
           },
         }),
       { keyWhen: GENERATE_KEY_WHEN },
@@ -569,6 +611,9 @@ export function registerLspActions(): () => void {
     ),
     editorAction("code.expressionTypeInfo", "Expression Type Info", "View", expressionTypeInfo, {
       keywords: ["type of expression", "show type"],
+    }),
+    editorAction("code.showMacroExpansion", "Show Macro Expansion", "View", showMacroExpansion, {
+      keywords: ["macro", "preprocessor", "#define", "expand"],
     }),
     {
       id: "editor.showHint",

@@ -7,6 +7,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { create } from "zustand";
+import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type OutlineItem } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { useProjectViewLead } from "@/workbench/contributions";
@@ -35,6 +36,12 @@ export function openNavBarPopup() {
 }
 
 const close = () => useNavBarPopup.setState({ open: false });
+
+export function revealNavFolder(path: string, closePopup: () => void) {
+  closePopup();
+  // Let the popup restore focus before the Project view takes it.
+  setTimeout(() => void executeAction("navigate.selectInProjectView", path), 0);
+}
 
 export function NavBarPopup() {
   const open = useNavBarPopup((s) => s.open);
@@ -70,6 +77,8 @@ function isPrintableKey(e: KeyboardEvent): boolean {
   return e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey;
 }
 
+const FOLDER_CLICK_DELAY_MS = 500;
+
 function NavChildList({
   label,
   id,
@@ -77,6 +86,7 @@ function NavChildList({
   active,
   onSelect,
   onChoose,
+  onRevealFolder,
   onKeyDown,
   query = "",
 }: {
@@ -88,9 +98,12 @@ function NavChildList({
   active: number;
   onSelect: (index: number) => void;
   onChoose: (child: NavChild) => void;
+  onRevealFolder: (path: string) => void;
   onKeyDown?: (e: KeyboardEvent) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const folderClick = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(folderClick.current), []);
   useLayoutEffect(() => {
     const scroller = ref.current;
     const row = scroller?.querySelector<HTMLElement>('[aria-selected="true"]');
@@ -120,7 +133,10 @@ function NavChildList({
         aria-activedescendant={items?.[active] ? `${id}-${active}` : undefined}
         tabIndex={0}
         data-autofocus
-        onKeyDown={onKeyDown}
+        onKeyDown={(e) => {
+          clearTimeout(folderClick.current);
+          onKeyDown?.(e);
+        }}
       >
         {items?.length === 0 && (
           <div className={styles.empty}>
@@ -135,7 +151,22 @@ function NavChildList({
             aria-selected={i === active}
             className={clsx(styles.row, i === active && styles.rowActive)}
             onMouseEnter={() => onSelect(i)}
-            onClick={() => onChoose(child)}
+            onClick={(e) => {
+              clearTimeout(folderClick.current);
+              if (child.kind !== "dir" || e.detail === 0) onChoose(child);
+              // Keep the row mounted long enough for a second click on the folder.
+              else if (e.detail % 2 === 1) {
+                const row = e.currentTarget;
+                folderClick.current = setTimeout(() => {
+                  if (row.isConnected) onChoose(child);
+                }, FOLDER_CLICK_DELAY_MS);
+              }
+            }}
+            onDoubleClick={() => {
+              if (child.kind !== "dir") return;
+              clearTimeout(folderClick.current);
+              onRevealFolder(child.path);
+            }}
           >
             <Icon name={iconOf(child)} size={16} className={styles.rowIcon} />
             <span className={styles.rowLabel} title={child.label}>
@@ -293,10 +324,12 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
                 aria-expanded={i === listSegment}
                 aria-controls={i === listSegment ? listId : undefined}
                 title={s.label}
-                onClick={() => {
+                onClick={(e) => {
+                  if (s.kind === "dir" && e.detail > 1) return;
                   setActive(i);
                   void openList(i);
                 }}
+                onDoubleClick={s.kind === "dir" ? () => revealNavFolder(s.path, close) : undefined}
               >
                 <Icon name={iconOf(s)} size={14} className={styles.rowIcon} />
                 <span className={styles.rowLabel}>{s.label}</span>
@@ -321,6 +354,7 @@ function NavBar({ path, line, col, directory }: { path: string; line: number; co
               active={listActive}
               onSelect={(i) => setList((current) => (current ? { ...current, active: i } : current))}
               onChoose={choose}
+              onRevealFolder={(path) => revealNavFolder(path, close)}
             />
           </Popup>
         )}
@@ -438,6 +472,7 @@ export function NavChildrenPopup({
         active={activeIndex}
         onSelect={setActive}
         onChoose={choose}
+        onRevealFolder={(path) => revealNavFolder(path, onClose)}
         onKeyDown={onKeyDown}
       />
     </Popup>

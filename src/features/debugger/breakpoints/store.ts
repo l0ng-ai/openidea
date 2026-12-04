@@ -4,8 +4,9 @@
  * The backend keeps them across sessions and returns verification states.
  */
 import { create } from "zustand";
+import { movedPath } from "@/platform/fileOps";
 import { useProject } from "@/platform/project";
-import { call, commands, isTauri } from "@/platform/ipc";
+import { call, commands, isTauri, type FileMove } from "@/platform/ipc";
 import {
   makeBreakpoint,
   sameEntries,
@@ -251,6 +252,24 @@ export function removeFileBreakpoints(path: string) {
 /** Replaces a file's list after its lines moved with an edit (from the editor gutter). */
 export function setFileBreakpoints(path: string, list: BreakpointEntry[]) {
   setFile(path, list);
+}
+
+/** Files were renamed or moved: their breakpoints follow. On a line both paths had one, the moved file's stays. */
+export function moveBreakpoints(moves: readonly FileMove[]) {
+  const { byFile } = useBreakpoints.getState();
+  const paths = Object.keys(byFile);
+  const moved = paths.filter((path) => movedPath(path, moves) !== path);
+  if (!moved.length) return;
+  const next = Object.fromEntries(paths.filter((p) => !moved.includes(p)).map((p) => [p, byFile[p]!]));
+  for (const from of moved) {
+    const to = movedPath(from, moves);
+    const list = byFile[from]!;
+    const kept = (next[to] ?? []).filter((b) => !list.some((m) => m.line === b.line));
+    next[to] = sortByLine([...kept, ...list]);
+  }
+  useBreakpoints.setState({ byFile: next });
+  persist();
+  for (const path of new Set([...moved, ...moved.map((p) => movedPath(p, moves))])) scheduleSync(path);
 }
 
 /**
