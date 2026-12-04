@@ -70,6 +70,8 @@ ide-docker = { path = "../crates/ide-docker" }
 ide-android = { path = "../crates/ide-android" }
 
 [dev-dependencies]
+# The updater's version order (tauri-plugin-updater compares with semver).
+semver = "1"
 tempfile.workspace = true
 
 [[test]]
