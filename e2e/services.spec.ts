@@ -1275,3 +1275,219 @@ test("Docker container dashboard renders synchronized 2x2 metrics charts and col
   expect(Math.abs(narrowCpu.x - narrowMem.x)).toBeLessThan(2);
   expect(narrowMem.y).toBeGreaterThan(narrowCpu.y + narrowCpu.height - 2);
 });
+
+test("Compose Project dashboard renders Services table above aggregate Project Resource Usage charts with synchronized scrub attribution", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const makeContainer = (idx: number) => ({
+      id: `runner-${idx}`,
+      name: `selfhost-runner-github-runner-${idx}`,
+      image: "selfhost-runner-github-runner",
+      command: "/entrypoint.sh",
+      state: "running",
+      status: "Up 4 minutes",
+      ports: "",
+      createdAt: "2026-12-04T18:12:06Z",
+      composeProject: "selfhost-runner",
+      composeService: "github-runner",
+      composeWorkingDir: "/Users/dev/openidea/scripts/selfhost-runner",
+      composeFiles: ["/Users/dev/openidea/scripts/selfhost-runner/docker-compose.yml"],
+      mounts: ["selfhost-runner_runner-persist"],
+      networks: ["selfhost-runner_default"],
+      labels: {},
+    });
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "desktop-linux" },
+      executable: "/usr/local/bin/docker",
+      containers: [makeContainer(1), makeContainer(2), makeContainer(3), makeContainer(4)],
+      images: [],
+      volumes: [
+        {
+          name: "selfhost-runner_runner-persist",
+          driver: "local",
+          mountpoint: "/var/lib/docker/volumes/selfhost-runner_runner-persist/_data",
+          composeProject: "selfhost-runner",
+          scope: "local",
+          labels: { "com.docker.compose.project": "selfhost-runner", "com.docker.compose.volume": "runner-persist" },
+        },
+      ],
+      networks: [],
+      errors: [],
+    };
+    const liveStats: Record<string, Record<string, string>> = {
+      "runner-1": {
+        cpuPerc: "0.20%",
+        memUsage: "71.46MiB / 114.3GiB",
+        memPerc: "0.06%",
+        netIo: "200kB / 18kB",
+        blockIo: "36MB / 1.2MB",
+        pids: "17",
+      },
+      "runner-2": {
+        cpuPerc: "0.15%",
+        memUsage: "38.18MiB / 114.3GiB",
+        memPerc: "0.03%",
+        netIo: "190kB / 16kB",
+        blockIo: "300kB / 560kB",
+        pids: "17",
+      },
+      "runner-3": {
+        cpuPerc: "2.10%",
+        memUsage: "117.2MiB / 114.3GiB",
+        memPerc: "0.10%",
+        netIo: "210kB / 20kB",
+        blockIo: "90MB / 1.4MB",
+        pids: "16",
+      },
+      "runner-4": {
+        cpuPerc: "0.05%",
+        memUsage: "38.5MiB / 114.3GiB",
+        memPerc: "0.03%",
+        netIo: "180kB / 15kB",
+        blockIo: "280kB / 540kB",
+        pids: "18",
+      },
+    };
+
+    window.__ipc.handlers.docker_settings = () => ({
+      connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }],
+      registries: [],
+    });
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_volume_sizes = () => ({ "selfhost-runner_runner-persist": "1.269MB" });
+    window.__ipc.handlers.docker_container_stats = ({ id }) => liveStats[String(id)];
+    window.__ipc.handlers.cancel_request = () => null;
+
+    const storeMod = "/src/features/services/store.ts";
+    const treeMod = "/src/features/services/tree.ts";
+    const composeMod = "/src/features/services/composeStats.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeMod);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeMod);
+    const { composeStatsScope, pushComposeStatsTick } = await import(/* @vite-ignore */ composeMod);
+
+    const scope = composeStatsScope("local", "selfhost-runner");
+    const t0 = Date.now() - 30_000;
+    // Seed an earlier CPU spike on runner-3 (92.40%) so scrubbing attributes it in the Services table.
+    pushComposeStatsTick(
+      scope,
+      {
+        "runner-1": {
+          cpuPerc: "0.02%",
+          memUsage: "70MiB / 114.3GiB",
+          memPerc: "0.06%",
+          netIo: "170kB / 14kB",
+          blockIo: "34MB / 1MB",
+          pids: "17",
+        },
+        "runner-2": {
+          cpuPerc: "0.11%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "172kB / 15kB",
+          blockIo: "260kB / 520kB",
+          pids: "17",
+        },
+        "runner-3": {
+          cpuPerc: "92.40%",
+          memUsage: "115MiB / 114.3GiB",
+          memPerc: "0.10%",
+          netIo: "176kB / 14kB",
+          blockIo: "85MB / 1.1MB",
+          pids: "16",
+        },
+        "runner-4": {
+          cpuPerc: "0.02%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "175kB / 15kB",
+          blockIo: "266kB / 528kB",
+          pids: "18",
+        },
+      },
+      t0,
+    );
+    pushComposeStatsTick(
+      scope,
+      {
+        "runner-1": {
+          cpuPerc: "0.10%",
+          memUsage: "71MiB / 114.3GiB",
+          memPerc: "0.06%",
+          netIo: "185kB / 16kB",
+          blockIo: "35MB / 1.1MB",
+          pids: "17",
+        },
+        "runner-2": {
+          cpuPerc: "0.12%",
+          memUsage: "38MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "180kB / 15.5kB",
+          blockIo: "280kB / 540kB",
+          pids: "17",
+        },
+        "runner-3": {
+          cpuPerc: "44.00%",
+          memUsage: "116MiB / 114.3GiB",
+          memPerc: "0.10%",
+          netIo: "195kB / 18kB",
+          blockIo: "88MB / 1.3MB",
+          pids: "16",
+        },
+        "runner-4": {
+          cpuPerc: "0.03%",
+          memUsage: "38.2MiB / 114.3GiB",
+          memPerc: "0.03%",
+          netIo: "178kB / 15kB",
+          blockIo: "272kB / 535kB",
+          pids: "18",
+        },
+      },
+      t0 + 3000,
+    );
+
+    useServices.setState({
+      settings: { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] },
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({
+      expanded: new Set(["docker:local", "docker:local:compose:selfhost-runner"]),
+      selectedKey: "docker:local:compose:selfhost-runner",
+      selectedKeys: new Set(["docker:local:compose:selfhost-runner"]),
+    });
+  });
+
+  await page.keyboard.press("Meta+8");
+  const services = page.getByRole("region", { name: "Services", exact: true });
+  const detail = services.locator("[data-panel][id=services-detail]");
+
+  const table = detail.locator("table");
+  const cpuCard = detail.getByRole("group", { name: "CPU" });
+  const memCard = detail.getByRole("group", { name: "Memory" });
+  await expect(table).toBeVisible();
+  await expect(detail.getByText("Project Resource Usage")).toBeVisible();
+  await cpuCard.scrollIntoViewIfNeeded();
+  await expect(cpuCard).toBeVisible();
+  await expect(memCard).toBeVisible();
+
+  // Services table stays above the 2x2 Project Resource Usage charts.
+  const tableBox = (await table.boundingBox())!;
+  const cpuBox = (await cpuCard.boundingBox())!;
+  const memBox = (await memCard.boundingBox())!;
+  expect(cpuBox.y).toBeGreaterThan(tableBox.y + tableBox.height - 2);
+  expect(Math.abs(cpuBox.y - memBox.y)).toBeLessThan(2);
+  expect(memBox.x).toBeGreaterThan(cpuBox.x + cpuBox.width - 2);
+
+  // Keyboard scrubbing to the first tick attributes the 92.40% CPU spike to runner-3 in the Services table.
+  const metricsRegion = detail.getByRole("region", { name: "Container resource metrics" });
+  await metricsRegion.focus();
+  await page.keyboard.press("Home");
+  await expect(detail.getByText(/^Snapshot /)).toBeVisible();
+  await expect(detail.locator("tr", { hasText: "selfhost-runner-github-runner-3" })).toContainText("92.40%");
+  await page.keyboard.press("Escape");
+  await expect(detail.getByText(/^Snapshot /)).toHaveCount(0);
+  await expect(detail.locator("tr", { hasText: "selfhost-runner-github-runner-3" })).toContainText("2.10%");
+});
