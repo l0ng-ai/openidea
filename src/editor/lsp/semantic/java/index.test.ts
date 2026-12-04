@@ -40,6 +40,7 @@ describe("Java semantic tokens", () => {
 
   it("keeps the other modifiers of JDK symbols", () => {
     expect(token("property", ["static", "defaultLibrary"], "java")?.sort()).toEqual([
+      "cm-sem-java-static-field",
       "cm-sem-property",
       "cm-sem-static",
     ]);
@@ -49,11 +50,19 @@ describe("Java semantic tokens", () => {
     expect(token(type, ["static"], "java")).not.toContain("cm-sem-static");
   });
 
+  it("keeps static methods italic", () => {
+    expect(token("method", ["static"], "java")?.sort()).toEqual(["cm-sem-function", "cm-sem-static"]);
+  });
+
   it.each([
-    ["property", "cm-sem-property"],
-    ["method", "cm-sem-function"],
-  ])("keeps static %s italic", (type, cls) => {
-    expect(token(type, ["static"], "java")?.sort()).toEqual([cls, "cm-sem-static"]);
+    [[], "cm-sem-java-instance-field"],
+    [["readonly"], "cm-sem-java-instance-final-field"],
+    [["static"], "cm-sem-java-static-field"],
+    [["static", "readonly"], "cm-sem-java-constant"],
+  ])("gives a %j field its Class Fields kind (#7643)", (modifiers, kind) => {
+    const classes = token("property", modifiers, "java");
+    expect(classes).toContain(kind);
+    expect(classes?.includes("cm-sem-static")).toBe(modifiers.includes("static"));
   });
 
   it("keeps static types italic in other languages", () => {

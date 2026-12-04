@@ -1,7 +1,7 @@
 import type { Tree } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
-import { javaDeclarationRanges } from "./declarations";
+import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { isReassignedAt } from "./reassigned";
 import { javaUnterminatedLiteralRanges } from "./unterminated";
@@ -82,6 +82,7 @@ const javaSemantics: LanguageSemantics = {
       const s = classes.indexOf("cm-sem-static");
       if (s >= 0) classes.splice(s, 1);
     }
+    if (type === "property") classes.push(javaFieldClass(modifiers.includes("static"), modifiers.includes("readonly")));
     if (Object.hasOwn(TYPE_KIND_CLASS, type)) classes.push(TYPE_KIND_CLASS[type]!);
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
     if (tree && isReassignedAt(tree, doc, from)) classes.push("cm-sem-mutable");
