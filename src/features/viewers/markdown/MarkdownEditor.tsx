@@ -740,6 +740,7 @@ export function MarkdownPreview({
   overrideSource,
   onContentReady,
   onSettled,
+  findRequest,
 }: {
   path: string;
   filePath?: string;
@@ -748,6 +749,7 @@ export function MarkdownPreview({
   overrideSource?: Text;
   onContentReady?: (text: Text) => void;
   onSettled?: (text: Text, preview: HTMLElement) => void;
+  findRequest?: number;
 }) {
   const shown = useEditorShown();
   const project = useProject((s) => s.project);
@@ -1626,7 +1628,7 @@ export function MarkdownPreview({
 
   return (
     <div className={styles.previewStack}>
-      <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
+      <PreviewFind root={ref} shown={shown} native={!!onSettled} previewOnly={!sync} request={findRequest} />
       <div className={styles.previewPane}>
         <div
           ref={ref}

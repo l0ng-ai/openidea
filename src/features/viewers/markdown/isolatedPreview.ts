@@ -32,6 +32,7 @@ export type PreviewUpdate =
       changes?: ReturnType<ChangeSet["toJSON"]>;
     }
   | { type: "position"; sync: boolean; position: PreviewPosition }
+  | { type: "find" }
   | { type: "dropHighlight"; rect: { top: number; left: number; width: number; height: number } | null }
   | { type: "image"; request: number; data: string | null }
   | { type: "theme"; dataset: Record<string, string | undefined>; style: string; settings: Settings | null };

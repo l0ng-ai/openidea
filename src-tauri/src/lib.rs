@@ -486,6 +486,12 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
             let mut return_to = None;
             let label = match windows::menu_destination(w.label(), &route.action) {
                 windows::MenuDestination::Own => w.label(),
+                windows::MenuDestination::PreviewFind => {
+                    if let Err(error) = w.eval("globalThis.openideaReceiveMarkdownPreview?.({type:'find'})") {
+                        tracing::warn!("failed to open Find in Markdown preview: {error}");
+                    }
+                    return;
+                }
                 windows::MenuDestination::Parent { label, raise } => {
                     if raise && let Some(parent) = app.get_webview_window(label) {
                         windows::focus(&parent);

@@ -3,6 +3,7 @@ import { Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import editorStyles from "@/editor/core/view/EditorArea.module.css";
 import { useProject } from "@/platform/project";
+import { applyKeymapSettings } from "@/platform/keymap";
 import { finishSplash } from "@/platform/splash";
 import { MarkdownPreview } from "./MarkdownEditor";
 import { useLiveMarkdown } from "./live";
@@ -15,6 +16,7 @@ export function bootMarkdownPreview(): void {
   let path: string | undefined;
   let text = Text.empty;
   let revision = 0;
+  let findRequest = 0;
   let sync = false;
   let needsContent = true;
   const dropHighlight = document.createElement("div");
@@ -41,6 +43,13 @@ export function bootMarkdownPreview(): void {
   };
 
   globalThis.openideaReceiveMarkdownPreview = (update: PreviewUpdate) => {
+    if (update.type === "find") {
+      if (path) {
+        findRequest++;
+        renderPreview(path);
+      }
+      return;
+    }
     if (update.type === "dropHighlight") {
       if (!update.rect) {
         dropHighlight.remove();
@@ -65,7 +74,9 @@ export function bootMarkdownPreview(): void {
       for (const key of Object.keys(html.dataset)) if (!(key in update.dataset)) delete html.dataset[key];
       Object.assign(html.dataset, update.dataset);
       html.style.cssText = update.style;
-      useProject.setState({ settings: update.settings });
+      const { settings } = update;
+      useProject.setState({ settings });
+      applyKeymapSettings(settings?.keymap, settings?.keymapOverrides, settings?.customKeymaps);
       return;
     }
     if (update.type === "position") {
@@ -107,6 +118,7 @@ export function bootMarkdownPreview(): void {
             path={path}
             tabId="isolated"
             sync={sync}
+            findRequest={findRequest}
             onContentReady={onContentReady}
             onSettled={onSettled}
           />

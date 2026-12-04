@@ -700,7 +700,7 @@ impl AuxKind {
         !self.dialog()
     }
 
-    /// Has no actions of its own: menu items run in its project window, which owns the menu.
+    /// Runs workbench menu actions in the owning project window.
     pub fn runs_menu_in_parent(self) -> bool {
         self.dialog()
     }
@@ -771,6 +771,8 @@ pub fn auxiliary(label: &str) -> Option<(AuxKind, &str)> {
 pub enum MenuDestination<'a> {
     /// The window's own frontend.
     Own,
+    /// Find in the rendered document of the focused Markdown preview.
+    PreviewFind,
     /// The project window `label`; `raise` brings it to the front so what the action shows is seen.
     Parent { label: &'a str, raise: bool },
     /// The window itself is the tab: Close Tab closes it.
@@ -785,6 +787,7 @@ const PARENT_ACTIONS: [&str; 4] = ["app.quit", "file.settings", "file.projectStr
 pub fn menu_destination<'a>(label: &'a str, action: &str) -> MenuDestination<'a> {
     match auxiliary(label) {
         None => MenuDestination::Own,
+        Some((AuxKind::MarkdownPreview, _)) if action == "find.inFile" => MenuDestination::PreviewFind,
         Some((_, parent)) if PARENT_ACTIONS.contains(&action) => {
             MenuDestination::Parent { label: parent, raise: false }
         }
@@ -3789,6 +3792,17 @@ mod tests {
         ] {
             assert_eq!(menu_destination(label, action), expected, "{label} {action}");
         }
+    }
+
+    #[test]
+    fn markdown_preview_keeps_find_and_routes_workbench_menu_items_to_its_editor() {
+        use MenuDestination::*;
+        let preview = "markdown-preview-editor-project-2-1-0123456789abcdef0123456789abcdef";
+        assert_eq!(menu_destination(preview, "find.inFile"), PreviewFind);
+        let parent = Parent { label: "editor-project-2-1", raise: true };
+        assert_eq!(menu_destination(preview, "find.inPath"), parent);
+        assert_eq!(menu_destination(preview, "editor.closeTab"), parent);
+        assert_eq!(menu_destination(preview, "app.quit"), Parent { label: "editor-project-2-1", raise: false });
     }
 
     #[test]
