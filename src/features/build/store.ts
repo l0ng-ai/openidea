@@ -22,6 +22,7 @@ import {
   type BuildMessage,
   type BuildResult,
   type BuildSystem,
+  type DotnetCommand,
   type RequestId,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -85,6 +86,21 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  dotnetPublish(
+    file: string,
+    options: string[],
+    request: RequestId,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ): Promise<BuildResult>;
+  dotnetCommand(
+    file: string,
+    command: DotnetCommand,
+    options: string[],
+    request: RequestId,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ): Promise<BuildResult>;
   cancel(request: RequestId): void;
 }
 
@@ -103,6 +119,16 @@ const tauriBackend: BuildBackend = {
     const channel = new Channel<BuildEvent>();
     channel.onmessage = onEvent;
     return call(commands.buildDotnetFormat(file, verify, request, clear, channel));
+  },
+  dotnetPublish(file, options, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetPublish(file, options, request, clear, channel));
+  },
+  dotnetCommand(file, command, options, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetCommand(file, command, options, request, clear, channel));
   },
   cancel(request) {
     void commands.cancelRequest(request);
@@ -124,6 +150,10 @@ export interface BuildState {
   cmake: string | null;
   /** Set when the window shows `dotnet format` of `file`: whether it only verifies. */
   formatVerify: boolean | null;
+  /** Set when the window shows `dotnet publish` of `file`: what followed the project, for Rerun. */
+  publishOptions: string[] | null;
+  /** Set when the window shows `dotnet build` / `clean` / `restore` of `file`, for Rerun. */
+  dotnetCommand: { command: DotnetCommand; options: string[] } | null;
   title: string;
   system: BuildSystem | null;
   status: BuildStatus | null;
@@ -147,6 +177,8 @@ const INITIAL: BuildState = {
   file: null,
   cmake: null,
   formatVerify: null,
+  publishOptions: null,
+  dotnetCommand: null,
   title: "",
   system: null,
   status: null,
@@ -252,22 +284,19 @@ export async function startCompileFile(file: string, activate = true): Promise<B
   );
 }
 
-/** Run dotnet format on a solution or project, shown as a build. */
-export async function startDotnetFormat(file: string, verify: boolean): Promise<BuildResult | null> {
+/** A `dotnet` command on one solution or project file, shown as a build. */
+async function startDotnetTask(
+  kind: DotnetTask,
+  taskTitle: string,
+  file: string,
+  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand">,
+  invoke: (request: RequestId, previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
+): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
   const request = nextRequestId();
-  const taskTitle = "dotnet format";
   const cancel = () => backend.cancel(request);
   const previous = useBuildRun.getState().files;
-  useBuildRun.setState({
-    ...INITIAL,
-    request,
-    file,
-    formatVerify: verify,
-    title: taskTitle,
-    status: "running",
-    files: previous,
-  });
+  useBuildRun.setState({ ...INITIAL, request, file, ...state, title: taskTitle, status: "running", files: previous });
   setContext(BUILD_LAST_STATUS, null);
   setContext(BUILD_RUNNING, true);
   showBuildWindow("start", true);
@@ -275,11 +304,55 @@ export async function startDotnetFormat(file: string, verify: boolean): Promise<
   return executeBuild(
     request,
     taskTitle,
-    { kind: "dotnetFormat", file, userInitiated: true },
-    (files, onEvent) => backend.dotnetFormat(file, verify, request, files, onEvent),
+    { kind, file, userInitiated: true },
+    (files, onEvent) => invoke(request, files, onEvent),
     cancel,
   );
 }
+
+/** Run dotnet format on a solution or project. */
+export function startDotnetFormat(file: string, verify: boolean): Promise<BuildResult | null> {
+  return startDotnetTask("dotnetFormat", "dotnet format", file, { formatVerify: verify }, (request, files, onEvent) =>
+    backend.dotnetFormat(file, verify, request, files, onEvent),
+  );
+}
+
+/** Run dotnet publish on a project. */
+export function startDotnetPublish(file: string, options: string[]): Promise<BuildResult | null> {
+  return startDotnetTask(
+    "dotnetPublish",
+    "dotnet publish",
+    file,
+    { publishOptions: options },
+    (request, files, onEvent) => backend.dotnetPublish(file, options, request, files, onEvent),
+  );
+}
+
+/** Run dotnet build, clean or restore on a solution or project. */
+export function startDotnetCommand(
+  file: string,
+  command: DotnetCommand,
+  options: string[],
+): Promise<BuildResult | null> {
+  return startDotnetTask(
+    command === "build" ? "dotnetBuild" : command === "clean" ? "dotnetClean" : "dotnetRestore",
+    `dotnet ${command}`,
+    file,
+    { dotnetCommand: { command, options } },
+    (request, files, onEvent) => backend.dotnetCommand(file, command, options, request, files, onEvent),
+  );
+}
+
+/** Notification titles of the dotnet tasks; `null` reports errors and warnings like a build. */
+const DOTNET_SUMMARIES = {
+  dotnetFormat: ["dotnet format completed", "dotnet format failed"],
+  dotnetPublish: ["dotnet publish completed", "dotnet publish failed"],
+  dotnetBuild: null,
+  dotnetClean: ["dotnet clean completed", "dotnet clean failed"],
+  dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
+} as const;
+type DotnetTask = keyof typeof DOTNET_SUMMARIES;
+const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;
 
 /** The latest build: its channel may still deliver output after its result (see `executeBuild`). */
 let currentBuild: RequestId | null = null;
@@ -288,7 +361,7 @@ let currentBuild: RequestId | null = null;
 async function executeBuild(
   request: RequestId,
   taskTitle: string,
-  meta: { kind: "compileFile" | "dotnetFormat" | BuildKind; file: string | null; userInitiated: boolean },
+  meta: { kind: "compileFile" | DotnetTask | BuildKind; file: string | null; userInitiated: boolean },
   invoke: (previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
   cancel: () => void,
 ): Promise<BuildResult | null> {
@@ -343,12 +416,8 @@ async function executeBuild(
       files: messageFiles(result.messages),
       message: null,
     });
-    const summary =
-      meta.kind !== "dotnetFormat"
-        ? finishSummary(result)
-        : result.success
-          ? "dotnet format completed"
-          : "dotnet format failed";
+    const fixed = isDotnetTask(meta.kind) ? DOTNET_SUMMARIES[meta.kind] : null;
+    const summary = fixed ? fixed[result.success ? 0 : 1] : finishSummary(result);
     notifications().notify({
       group: "run",
       level: result.success ? (result.warnings ? "warning" : "info") : "error",
@@ -361,8 +430,8 @@ async function executeBuild(
           : [{ label: "Show Build", run: () => toolWindowService().show("build", true) }],
     });
     if (result.success) {
-      // Formatting builds nothing: HotSwap and deployment have nothing to pick up.
-      if (meta.kind !== "dotnetFormat")
+      // The .NET tool window's commands leave nothing for HotSwap and deployment to pick up.
+      if (!isDotnetTask(meta.kind))
         notifyBuildCompleted({
           kind: meta.kind,
           file: meta.file,
@@ -518,8 +587,10 @@ export function stopBuild() {
 
 /** Runs the last build again (the tool window's rerun button). */
 export function rerunBuild() {
-  const { kind, file, cmake, formatVerify } = useBuildRun.getState();
+  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand } = useBuildRun.getState();
   if (formatVerify !== null && file) return startDotnetFormat(file, formatVerify);
+  if (publishOptions && file) return startDotnetPublish(file, publishOptions);
+  if (dotnetCommand && file) return startDotnetCommand(file, dotnetCommand.command, dotnetCommand.options);
   if (!kind) return file ? startCompileFile(file) : startBuild("build", null);
   return startBuild(kind, file, true, cmake);
 }

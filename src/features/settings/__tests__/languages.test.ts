@@ -260,6 +260,12 @@ describe("languages settings", () => {
     expect(validateLanguages({ markdown: { previewLayout: "other" } }).markdown.previewLayout).toBe("sideBySide");
   });
 
+  it("defaults Markdown soft line breaks to standard and accepts break", () => {
+    expect(validateLanguages({}).markdown.softLineBreaks).toBe("standard");
+    expect(validateLanguages({ markdown: { softLineBreaks: "break" } }).markdown.softLineBreaks).toBe("break");
+    expect(validateLanguages({ markdown: { softLineBreaks: "other" } }).markdown.softLineBreaks).toBe("standard");
+  });
+
   it("detects Markdown commands by default and asks for their folder until one is chosen", () => {
     expect(validateLanguages({}).markdown).toMatchObject({ runCommands: true, commandDirectory: null });
     expect(validateLanguages({ markdown: { runCommands: false, commandDirectory: "file" } }).markdown).toMatchObject({
