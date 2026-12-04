@@ -6104,7 +6104,6 @@
   "Couldn't apply the suggested change": "제안된 변경 사항을 적용할 수 없습니다",
   "Couldn't resolve the thread": "스레드를 해결할 수 없습니다",
   "Could not close comparison": "비교를 닫을 수 없습니다",
-  "Could not open comparison": "비교를 열 수 없습니다",
   "Could not show diff": "Diff를 표시할 수 없습니다",
   "Back to Changed Files": "변경된 파일로 돌아가기",
   "Default (the module's JDK)": "기본값(모듈의 JDK)",

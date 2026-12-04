@@ -228,9 +228,11 @@ function UsagesPopupInner() {
         <div className={styles.header} data-popup-drag>
           <span className={styles.title}>
             <span className={styles.titleLabel}>{symbol ? tx`Usages of ${symbol}` : tx("Usages")}</span>{" "}
-            <span className={styles.count}>
-              {filter || items.length !== total ? tx`${items.length} of ${total} found` : tx`${total} found`}
-            </span>
+            {(total > 0 || !loading) && (
+              <span className={styles.count}>
+                {filter || items.length !== total ? tx`${items.length} of ${total} found` : tx`${total} found`}
+              </span>
+            )}
           </span>
           <div className={styles.actions}>
             <UsageAccessFilter items={all} />
