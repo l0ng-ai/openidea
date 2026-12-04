@@ -25,7 +25,7 @@ import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
 import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { focusedCellEditor } from "@/editor/api";
+import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
@@ -204,16 +204,6 @@ const canCycleTabs = () => {
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
-}
-
-/**
- * The text pane that has focus in a diff or merge editor (`editable`: only a side that can be
- * edited). Text actions that need nothing but the view run there, as in a file editor.
- */
-function focusedDiffPane(editable: boolean): EditorView | null {
-  const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
-  return view && !(editable && view.state.readOnly) ? view : null;
 }
 
 /** `run` on the focused diff pane while a diff has focus, otherwise on the active editor. */

@@ -1,0 +1,155 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { commands } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
+import { resetNavigationModifier } from "@/platform/navigationModifier";
+import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { executeAction } from "@/platform/actions";
+import { setContext } from "@/platform/context";
+
+const lspGoto = vi.hoisted(() => vi.fn<typeof commands.lspGoto>());
+const docOutline = vi.hoisted(() => vi.fn<typeof commands.docOutline>());
+vi.mock("@/platform/ipc", async (orig) => {
+  const real = await orig<typeof import("@/platform/ipc")>();
+  const lspGotoImplementation: typeof commands.lspGotoImplementation = (_request, doc, pos) =>
+    lspGoto(doc, pos, "implementation");
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: {
+      ...real.commands,
+      lspGoto,
+      lspGotoImplementation,
+      docOutline,
+      lspHighlights: vi.fn(async () => ({ status: "ok", data: [] })),
+    },
+  };
+});
+vi.mock("@tauri-apps/api/core", async (orig) => ({
+  ...(await orig<object>()),
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
+
+const { navigationExtension } = await import("./navigation");
+const { lspDoc } = await import("./lsp");
+const { registerLspActions } = await import("./actions");
+const { registerNavigationActions } = await import("@/editor/navigation");
+const { provideEditorService } = await import("@/workbench/contributions");
+const openFile = vi.fn(async () => {});
+provideEditorService({ openFile } as never);
+
+const DOC = { doc: 7, path: "/p/Main.java", language: "java", uiMode: "Java", readOnly: false };
+let uninstall: () => void;
+let unregister: () => void;
+let unregisterNav: () => void;
+let wrapper: HTMLElement;
+
+beforeEach(() => {
+  usePlatform.setState({ os: "macos" });
+  resetNavigationModifier();
+  vi.clearAllMocks();
+  useKeymap.setState({ preset: "intellij-macos", overrides: {} });
+  unregister = registerLspActions();
+  unregisterNav = registerNavigationActions();
+  uninstall = installKeyboardDispatcher(window);
+  lspGoto.mockResolvedValue({
+    status: "ok",
+    data: [{ path: "/p/Target.java", range: { start: { line: 4, col: 2 }, end: { line: 4, col: 5 } }, uri: null }],
+  });
+  docOutline.mockResolvedValue({ status: "ok", data: [] });
+  wrapper = document.createElement("div");
+  wrapper.addEventListener("focusin", () => setContext("diffEditorFocus", true));
+  wrapper.addEventListener("focusout", (e) => {
+    if (!wrapper.contains(e.relatedTarget as Node | null)) setContext("diffEditorFocus", false);
+  });
+  document.body.append(wrapper);
+});
+afterEach(() => {
+  uninstall();
+  unregister();
+  unregisterNav();
+  setContext("diffEditorFocus", false);
+  setContext("textEditorActive", false);
+  wrapper.remove();
+  resetNavigationModifier();
+  vi.restoreAllMocks();
+});
+
+function pane(withDoc: boolean, head = 9): EditorView {
+  const view = new EditorView({
+    parent: wrapper,
+    state: EditorState.create({
+      doc: "service.run()",
+      selection: { anchor: head },
+      extensions: withDoc ? [lspDoc.of(DOC), navigationExtension()] : [],
+    }),
+  });
+  return view;
+}
+
+const keyBinding = () =>
+  window.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      code: "KeyB",
+      key: "b",
+      metaKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+
+describe("navigation in a focused diff pane", () => {
+  it.each([
+    ["navigate.declaration", "definition"],
+    ["navigate.typeDeclaration", "typeDefinition"],
+  ])("%s goes from the caret of the pane's document", async (id, kind) => {
+    const view = pane(true);
+    view.contentDOM.focus();
+    await executeAction(id);
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, kind);
+  });
+
+  it("opens the implementation with the real Option+Command+B key", async () => {
+    pane(true).contentDOM.focus();
+    keyBinding();
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation");
+  });
+
+  it("asks for the structure of the pane's document for Super Method", async () => {
+    pane(true).contentDOM.focus();
+    await executeAction("navigate.superMethod");
+    await vi.waitFor(() => expect(docOutline).toHaveBeenCalledExactlyOnceWith(7));
+  });
+
+  it.each(["navigate.declaration", "navigate.implementation", "navigate.typeDeclaration", "navigate.superMethod"])(
+    "%s does nothing in a revision pane, even with a text editor active",
+    async (id) => {
+      setContext("textEditorActive", true);
+      pane(false).contentDOM.focus();
+      expect(await executeAction(id)).toBe(false);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(lspGoto).not.toHaveBeenCalled();
+      expect(docOutline).not.toHaveBeenCalled();
+      expect(openFile).not.toHaveBeenCalled();
+    },
+  );
+
+  it("navigates from the clicked position with Option+Command-click on an unfocused pane", async () => {
+    const view = pane(true, 0);
+    vi.spyOn(view, "posAtCoords").mockReturnValue(9);
+    expect(view.hasFocus).toBe(false);
+    view.contentDOM.dispatchEvent(
+      new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, metaKey: true, altKey: true }),
+    );
+    await vi.waitFor(() => expect(openFile).toHaveBeenCalledOnce());
+    expect(lspGoto).toHaveBeenCalledExactlyOnceWith(7, { line: 0, col: 9 }, "implementation");
+    expect(view.state.selection.main.head).toBe(9);
+    expect(view.hasFocus).toBe(true);
+  });
+});
