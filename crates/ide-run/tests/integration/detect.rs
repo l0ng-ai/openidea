@@ -1253,8 +1253,12 @@ fn php_phpunit_project() {
         ("vendor/bin/phpunit.bat", ""),
     ]);
     let c = detect(dir.path());
-    // PHPUnit comes before the generic `composer test` so it is the default test runner.
-    assert_eq!(ids(&c), ["composer:lint", "phpunit", "composer:test"]);
+    // The exact order of the composer entries follows serde_json's map iteration
+    // order, so only check the set, and that PHPUnit precedes the generic
+    // `composer test` so it is the default test runner.
+    let ids = ids(&c);
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>(), ["phpunit", "composer:test", "composer:lint"].iter().collect());
+    assert!(ids.iter().position(|i| *i == "phpunit") < ids.iter().position(|i| *i == "composer:test"));
     let phpunit = find(&c, "phpunit");
     // Windows runs the `.bat` launcher; the extensionless file is a shebang script.
     assert_eq!(cmdline(phpunit), if cfg!(windows) { "vendor/bin/phpunit.bat" } else { "vendor/bin/phpunit" });

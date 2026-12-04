@@ -5455,10 +5455,16 @@ mod tests {
         )
         .unwrap();
         set_json_plugin_enabled(&path, "p@m", true).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "{\n  \"extraKnownMarketplaces\": {\n    \"m\": {\n      \"source\": {\n        \"path\": \"/x\",\n        \"source\": \"directory\"\n      }\n    }\n  },\n  \"enabledPlugins\": {\n    \"p@m\": true\n  }\n}\n"
+            value,
+            json!({
+                "extraKnownMarketplaces": { "m": { "source": { "source": "directory", "path": "/x" } } },
+                "enabledPlugins": { "p@m": true }
+            })
         );
+        assert!(written.contains("\n  \""), "file is indented JSON: {written}");
     }
 
     #[test]

@@ -323,9 +323,15 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
         Some("resolved")
     );
     let opened = fake.docs.lock().clone();
-    assert_eq!(opened.len(), 1);
-    assert_eq!(opened.values().next().unwrap(), "    sql       ");
-    let virtual_uri = opened.keys().next().unwrap().clone();
+    // `q.sql` from the earlier steps also lands on this server: the hook serves every
+    // sql document. The injection's own doc is the one whose URI is virtual.
+    let injected: Vec<_> = opened
+        .iter()
+        .filter(|(uri, _)| ide_lsp::uri_to_path(uri).map(|p| !p.exists()).unwrap_or(true))
+        .collect();
+    assert_eq!(injected.len(), 1, "{opened:?}");
+    assert_eq!(injected[0].1, "    sql       ");
+    let virtual_uri = injected[0].0.clone();
     assert!(!ide_lsp::uri_to_path(&virtual_uri).unwrap().exists());
     let before = fake.requests.lock().iter().filter(|(m, _)| m == "textDocument/completion").count();
     ops::lsp::lsp_completion(host, "main", RequestId(92), doc.id, Pos::new(0, 2), None).await.unwrap();
@@ -362,7 +368,9 @@ async fn injected_lsp(host: &Host, plugins: &PluginHost, root: &Path, remote: &i
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     plugins.set_enabled(ID, false).unwrap();
-    while !fake.docs.lock().is_empty() {
+    // `q.sql` stays open on the server: the hook still serves it, only the injected
+    // virtual document closes with the plugin.
+    while fake.docs.lock().contains_key(&virtual_uri) {
         assert!(tokio::time::Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

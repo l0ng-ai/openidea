@@ -1208,7 +1208,13 @@ mod tests {
             .unwrap();
         assert_eq!(s.language_servers["ruff"].command, "ruff");
         let text = std::fs::read_to_string(added.join("settings.toml")).unwrap();
-        assert_eq!(text, "[languageServers.ruff]\nargs = [\"server\"]\ncommand = \"ruff\"\nlanguages = [\"python\"]\n");
+        // TOML table key order follows serde_json's map iteration order and carries
+        // no meaning, so compare the parsed table, not the raw text.
+        let table: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(
+            table,
+            toml::from_str::<toml::Table>("[languageServers.ruff]\ncommand = \"ruff\"\nargs = [\"server\"]\nlanguages = [\"python\"]\n").unwrap()
+        );
 
         let s =
             store.set(SettingsScope::Global, "languages.ruff.configurationDirectory", json!("shared/ruff")).unwrap();

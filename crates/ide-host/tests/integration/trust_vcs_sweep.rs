@@ -12,10 +12,11 @@ use std::pin::Pin;
 use std::process::{Command, Stdio};
 
 /// Allowed in Restricted Mode and not swept: none of them starts git for the project.
-const NOT_THE_PROJECT_REPOSITORY: [&str; 10] = [
+const NOT_THE_PROJECT_REPOSITORY: [&str; 11] = [
     "vcs_clone",        // clones a URL the user gives into a new folder
     "svn_checkout",     // checks a URL the user gives out into a new folder
     "svn_version",      // the version of svn on PATH, run in a temporary folder
+    "svn_repository_file_at", // contacts the repository URL; svn config lives in the user's home, the working copy names no program
     "vcs_diff_hunks",   // compares two texts
     "vcs_detected_git", // looks for the git executable
     "vcs_shelves",      // the shelf and the changelists are files of the IDE

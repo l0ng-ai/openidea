@@ -264,7 +264,7 @@ impl Document {
             return self.text();
         }
         let sep = self.line_ending.as_str();
-        let mut out = String::with_capacity(self.rope.len_bytes() + self.rope.len_lines());
+        let mut out = String::with_capacity(self.rope.len_bytes() + self.lf_breaks());
         for chunk in self.rope.chunks() {
             let mut rest = chunk;
             while let Some(i) = rest.find('\n') {
@@ -287,13 +287,18 @@ impl Document {
     }
 
     pub fn line_count(&self) -> u32 {
-        self.rope.len_lines() as u32
+        self.lf_breaks() as u32 + 1
     }
 
     /// Line text without the trailing newline.
     pub fn line(&self, line: u32) -> Option<String> {
-        let slice = self.rope.get_line(line as usize)?;
-        let mut s = slice.to_string();
+        let breaks = self.lf_breaks();
+        let row = line as usize;
+        if row > breaks {
+            return None;
+        }
+        let start = self.lf_row_start_byte(row);
+        let mut s = self.rope.byte_slice(start..self.lf_next_break_byte(start)).to_string();
         if s.ends_with('\n') {
             s.pop();
         }
@@ -544,25 +549,27 @@ impl Document {
 
     fn char_to_byte_point(&self, ch: usize) -> (usize, BytePoint) {
         let byte = self.rope.char_to_byte(ch);
-        let row = self.rope.char_to_line(ch);
-        (byte, BytePoint { row, col: byte - self.rope.line_to_byte(row) })
+        let (row, start) = self.lf_row_of_byte(byte);
+        (byte, BytePoint { row, col: byte - start })
     }
 
     fn char_to_pos(&self, ch: usize) -> Pos {
-        let line = self.rope.char_to_line(ch);
-        let line_start = self.rope.line_to_char(line);
-        let col = self.rope.char_to_utf16_cu(ch) - self.rope.char_to_utf16_cu(line_start);
+        let byte = self.rope.char_to_byte(ch);
+        let (line, start) = self.lf_row_of_byte(byte);
+        let start16 = self.rope.char_to_utf16_cu(self.rope.byte_to_char(start));
+        let col = self.rope.char_to_utf16_cu(ch) - start16;
         Pos::new(line as u32, col as u32)
     }
 
     fn pos_to_char(&self, pos: Pos) -> usize {
         let line = pos.line as usize;
-        if line >= self.rope.len_lines() {
+        let breaks = self.lf_breaks();
+        if line >= breaks + 1 {
             return self.rope.len_chars();
         }
-        let start = self.rope.line_to_char(line);
-        let end = if line + 1 < self.rope.len_lines() {
-            self.rope.line_to_char(line + 1) - 1 // exclude the `\n`
+        let start = self.rope.byte_to_char(self.lf_row_start_byte(line));
+        let end = if line < breaks {
+            self.rope.byte_to_char(self.lf_row_start_byte(line + 1)) - 1 // exclude the `\n`
         } else {
             self.rope.len_chars()
         };
@@ -570,6 +577,80 @@ impl Document {
         let end16 = self.rope.char_to_utf16_cu(end);
         let target = (start16 + pos.col as usize).min(end16);
         self.rope.utf16_cu_to_char(target)
+    }
+}
+
+/// `\n`-only line geometry. Ropey's own line APIs follow its `unicode_lines` and
+/// `cr_lines` features, which other workspace members can enable through feature
+/// unification; the document counts `\n` alone so line numbers stay in sync with
+/// the editor in every build. The scans below are linear in the text; the rope's
+/// O(log n) line index cannot be used without depending on those same features.
+impl Document {
+    /// Number of `\n` breaks in the rope.
+    fn lf_breaks(&self) -> usize {
+        self.rope.chunks().map(|c| c.matches('\n').count()).sum()
+    }
+
+    /// Byte offset where the `\n`-only `row` starts, the end of the rope when
+    /// `row` runs past the last break.
+    fn lf_row_start_byte(&self, row: usize) -> usize {
+        if row == 0 {
+            return 0;
+        }
+        let mut seen = 0usize;
+        let mut off = 0usize;
+        for chunk in self.rope.chunks() {
+            for (i, _) in chunk.match_indices('\n') {
+                seen += 1;
+                if seen == row {
+                    return off + i + 1;
+                }
+            }
+            off += chunk.len();
+        }
+        self.rope.len_bytes()
+    }
+
+    /// Byte offset just past the next `\n` at or after `from`, the end of the
+    /// rope when none follows.
+    fn lf_next_break_byte(&self, from: usize) -> usize {
+        let mut off = 0usize;
+        for chunk in self.rope.chunks() {
+            if off + chunk.len() <= from {
+                off += chunk.len();
+                continue;
+            }
+            for (i, _) in chunk.match_indices('\n') {
+                if off + i >= from {
+                    return off + i + 1;
+                }
+            }
+            off += chunk.len();
+        }
+        self.rope.len_bytes()
+    }
+
+    /// The `\n`-only row containing `byte` and the byte where that row starts.
+    fn lf_row_of_byte(&self, byte: usize) -> (usize, usize) {
+        let byte = byte.min(self.rope.len_bytes());
+        let mut row = 0usize;
+        let mut start = 0usize;
+        let mut off = 0usize;
+        'chunks: for chunk in self.rope.chunks() {
+            for (i, _) in chunk.match_indices('\n') {
+                let at = off + i;
+                if at >= byte {
+                    break 'chunks;
+                }
+                row += 1;
+                start = at + 1;
+            }
+            off += chunk.len();
+            if off >= byte {
+                break;
+            }
+        }
+        (row, start)
     }
 }
 
