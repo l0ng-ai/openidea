@@ -20,7 +20,7 @@ import { setContext } from "@/platform/context";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { IconButton, T } from "@/ui";
 import { formatSize, isSvgPath } from "./fileKinds";
-import { clampZoom, fitZoom, initialZoom, stepZoom, zoomAt, zoomLabel, type View } from "./imageZoom";
+import { clampZoom, fitZoom, initialZoom, stepZoom, wheelZoomFactor, zoomAt, zoomLabel, type View } from "./imageZoom";
 import { useForwardFocus } from "./forwardFocus";
 import styles from "./Viewers.module.css";
 import { tx } from "@/platform/i18n";
@@ -184,7 +184,7 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       if (e.metaKey || e.ctrlKey) {
-        const factor = Math.exp(-e.deltaY * (e.deltaMode === 0 ? 0.01 : 0.33));
+        const factor = wheelZoomFactor(e.deltaY, e.deltaMode);
         setView((v) => v && zoomAt(v, clampZoom(v.z * factor), e.clientX - rect.left, e.clientY - rect.top));
       } else {
         setView((v) => v && { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY });

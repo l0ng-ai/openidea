@@ -259,6 +259,7 @@ const ICONS = {
   "toolwindow-notifications": "toolwindows/notifications",
   "toolwindow-services": "toolwindows/services",
   "toolwindow-pull-requests": "toolwindows/pullRequests",
+  "toolwindow-github-issues": "openidea/toolwindows/githubIssues",
   "toolwindow-github-actions": "openidea/toolwindows/githubActions",
   "toolwindow-inspection": "toolwindows/toolWindowInspection",
   "toolwindow-duplicates": "toolwindows/toolWindowDuplicates",
