@@ -4559,6 +4559,7 @@ dependencies = [
  "hyper-util",
  "ide-core",
  "ide-vfs",
+ "libc",
  "objc2-cf-network",
  "objc2-core-foundation",
  "parking_lot 0.12.5",

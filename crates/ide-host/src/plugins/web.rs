@@ -269,7 +269,7 @@ impl PluginHost {
         &self,
         plugin_id: &str,
         window: &str,
-        command: WebPtyCommand,
+        mut command: WebPtyCommand,
     ) -> IdeResult<ide_terminal::TerminalOptions> {
         let plugin = self.get(plugin_id)?;
         let cap = ide_extension::Capability::Process(command.program.clone());
@@ -289,6 +289,18 @@ impl PluginHost {
             || !(1..=500).contains(&command.rows)
         {
             return Err(IdeError::invalid("invalid PTY program, arguments or dimensions"));
+        }
+        let mut blocked = Vec::new();
+        command.env.retain(|name, _| {
+            if ide_extension::is_code_injection_env(name) {
+                blocked.push(name.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !blocked.is_empty() {
+            tracing::warn!(plugin = %plugin_id, variables = ?blocked, "dropping code-injection environment variables from a plugin PTY");
         }
         if command.env.len() > 64
             || command.env.iter().any(|(k, v)| {

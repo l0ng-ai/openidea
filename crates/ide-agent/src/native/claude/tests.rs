@@ -1624,3 +1624,16 @@ async fn session_merges_memory_settings_without_plugin_dir_or_plugin_config_inje
     );
     assert!(parsed["pluginConfigs"]["azure"].is_null());
 }
+
+#[test]
+fn pending_file_names_are_lossless_ascii_and_bounded() {
+    assert_eq!(pending_file_name("abc-DEF_123"), "abc-DEF_123");
+    assert_eq!(pending_file_name("a/b"), "a%2Fb");
+    assert_eq!(pending_file_name(""), "%");
+    assert_ne!(pending_file_name("a/b"), pending_file_name("a_b"));
+    assert_ne!(pending_file_name("é"), pending_file_name("è"));
+    let long = "x".repeat(400);
+    let name = pending_file_name(&long);
+    assert!(name.len() <= 96, "{name}");
+    assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '%')));
+}

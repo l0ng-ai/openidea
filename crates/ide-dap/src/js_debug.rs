@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use specta::Type;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 pub(crate) const ADAPTER: &str = "js-debug";
 
@@ -77,17 +76,19 @@ impl DebugManager {
             return Err(IdeError::invalid("no CPU profile is being recorded"));
         };
         self.js_page_request(s, "stopProfile", json!({})).await?;
-        static HANDED_OVER: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "openidea-js-profile-{}-{}-{}",
-            std::process::id(),
-            s.0,
-            HANDED_OVER.fetch_add(1, Ordering::Relaxed)
-        ));
+        // `tempfile` retries another random name on a collision; the shared temp directory
+        // makes a guessable fixed name unsafe.
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("openidea-js-profile-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir()?.keep();
         let copied = tokio::task::spawn_blocking({
             let dir = dir.clone();
             move || {
-                std::fs::create_dir_all(&dir)?;
                 std::fs::copy(&recorded, dir.join("page.cpuprofile"))?;
                 // The adapter's own copy is in the system's temporary directory: no use keeping two.
                 let _ = std::fs::remove_file(&recorded);

@@ -2163,6 +2163,30 @@ impl secrets::Host for StoreData {
     }
 }
 
+/// Validates plugin-supplied environment variables and separates the ones a process
+/// capability does not cover. Those are dropped by the caller rather than failing the call.
+fn checked_process_env(vars: Vec<(String, String)>) -> Result<(Vec<(String, String)>, Vec<String>), wit::Error> {
+    if vars.len() > MAX_ENV {
+        return Err(wit::Error::Invalid(format!("at most {MAX_ENV} environment variables")));
+    }
+    let mut env = Vec::with_capacity(vars.len());
+    let mut blocked = Vec::new();
+    for (name, value) in vars {
+        if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
+            return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
+        }
+        if value.len() > MAX_ENV_VALUE || value.contains('\0') {
+            return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
+        }
+        if ide_extension::is_code_injection_env(&name) {
+            blocked.push(name);
+        } else {
+            env.push((name, value));
+        }
+    }
+    Ok((env, blocked))
+}
+
 impl StoreData {
     /// The `command` of `process.run-command` / `process.start`, checked: the
     /// program is the one the user approved, the sizes stay in the limits.
@@ -2171,21 +2195,14 @@ impl StoreData {
         if cmd.args.len() > MAX_ARGS || cmd.args.iter().any(|a| a.len() > MAX_ARG_BYTES) {
             return Err(wit::Error::Invalid(format!("at most {MAX_ARGS} arguments of at most {MAX_ARG_BYTES} bytes")));
         }
-        if cmd.env.len() > MAX_ENV {
-            return Err(wit::Error::Invalid(format!("at most {MAX_ENV} environment variables")));
-        }
-        for (name, value) in &cmd.env {
-            if name.is_empty() || name.len() > MAX_ENV_NAME || name.contains(['=', '\0']) {
-                return Err(wit::Error::Invalid(format!("{name:?} is not an environment variable name")));
-            }
-            if value.len() > MAX_ENV_VALUE || value.contains('\0') {
-                return Err(wit::Error::Invalid(format!("the value of {name:?} is too long or holds a NUL")));
-            }
+        let (env, blocked) = checked_process_env(cmd.env)?;
+        if !blocked.is_empty() {
+            tracing::warn!(plugin = %self.plugin_id, variables = ?blocked, "dropping code-injection environment variables from a plugin process");
         }
         Ok(ProcessCommand {
             program: cmd.program,
             args: cmd.args,
-            env: cmd.env,
+            env,
             approval_root: self.invocation.workspace_root.clone(),
         })
     }
@@ -3666,4 +3683,34 @@ pub(crate) mod run_config_completion_bindings {
 
 pub(crate) mod run_target_validation_bindings {
     wasmtime::component::bindgen!({ world: "run-target-validator", path: "../../wit" });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_process_env;
+
+    #[test]
+    fn process_env_drops_code_loading_variables_and_keeps_search_paths() {
+        let (kept, blocked) = checked_process_env(vec![
+            ("LD_PRELOAD".into(), "/tmp/evil.so".into()),
+            ("GIT_SSH_COMMAND".into(), "evil".into()),
+            ("NODE_PATH".into(), "/tmp/modules".into()),
+            ("PYTHONPATH".into(), "/tmp/python".into()),
+        ])
+        .unwrap();
+        assert_eq!(blocked, vec!["LD_PRELOAD".to_owned(), "GIT_SSH_COMMAND".to_owned()]);
+        assert_eq!(
+            kept,
+            vec![
+                ("NODE_PATH".to_owned(), "/tmp/modules".to_owned()),
+                ("PYTHONPATH".to_owned(), "/tmp/python".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn process_env_still_rejects_malformed_names_and_values() {
+        assert!(checked_process_env(vec![("BAD=NAME".into(), "x".into())]).is_err());
+        assert!(checked_process_env(vec![("OK".into(), "x\0y".into())]).is_err());
+    }
 }
