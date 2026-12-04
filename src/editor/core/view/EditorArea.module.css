@@ -74,6 +74,11 @@
   will-change: transform;
   transform: translateZ(0);
 }
+/* WebKitGTK's DMA-BUF renderer leaves text on such a layer blurry after scrolling (AMD, KWin Wayland). */
+html[data-os="linux"] .keptText:not(.keptHidden) {
+  will-change: auto;
+  transform: none;
+}
 .keptText.keptHidden {
   content-visibility: visible;
   transform: translate3d(-100vw, 0, 0);
