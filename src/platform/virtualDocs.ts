@@ -6,6 +6,7 @@
  */
 import { isClassFile } from "./classFiles";
 import { call, commands, type VirtualDocument } from "./ipc";
+import { ipcPath } from "./paths";
 
 /** Server document URIs, including decompiled disk classes; drive letters remain paths. */
 export function isVirtualUri(s: string | null | undefined): boolean {
@@ -153,6 +154,26 @@ const jarCandidates = (jar: string, stem: string, archives: readonly string[]) =
   return candidates;
 };
 
+const archiveEntryPaths = (jar: string, entry: string, archives: readonly string[], binary?: string | null) => {
+  const exact = `${jar}!/${entry}`;
+  const stem = entry.replace(/\.[^./]*$/, "");
+  const known = binary && /\.jar$/i.test(binary) ? [`${binary}!/${stem}.class`] : [];
+  return [...new Set([exact, ...known, ...jarCandidates(jar, stem, archives)])];
+};
+
+/**
+ * Where a file in java-analyzer's cache lies in External Libraries, from its `sourceOrigin`:
+ * the entry itself, then the class in the binary jar of a sources jar. The JDK's binary
+ * archive (`lib/modules`, `ct.sym`) is not a listed root.
+ */
+export function sourceOriginEntryPaths(
+  origin: { archive: string; entry: string; binaryArchive: string | null },
+  archives: readonly string[] = [],
+): string[] {
+  const binary = origin.binaryArchive && ipcPath(origin.binaryArchive);
+  return archiveEntryPaths(ipcPath(origin.archive), origin.entry, archives, binary);
+}
+
 /**
  * Where a library document URI lies in the Project view's External Libraries,
  * as `<archive>!/<entry>` paths, most specific first: jdtls' `jdt://contents/…`
@@ -167,11 +188,7 @@ export function libraryEntryPaths(uri: string, archives: readonly string[] = [])
   if (scheme === "jar") {
     const m = /^jar:(?:file:)?(?:\/\/)?(.*?)!\/(.*)$/.exec(base);
     if (!m) return [];
-    const jar = uriFsPath(decode(m[1]!));
-    const entry = decode(m[2]!);
-    const exact = `${jar}!/${entry}`;
-    const stem = entry.replace(/\.[^./]*$/, "");
-    return [exact, ...jarCandidates(jar, stem, archives).filter((p) => p !== exact)];
+    return archiveEntryPaths(uriFsPath(decode(m[1]!)), decode(m[2]!), archives);
   }
   if (scheme !== "jdt") return [];
   // jdt://contents/<jar or module>/<package>/<Class.class>?=<project>/<escaped jar path><package(Class.class

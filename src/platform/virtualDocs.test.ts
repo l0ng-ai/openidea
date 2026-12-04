@@ -4,6 +4,7 @@ import {
   isVirtualUri,
   libraryArchiveRoot,
   libraryEntryPaths,
+  sourceOriginEntryPaths,
   virtualContainer,
   virtualName,
   virtualDocument,
@@ -137,6 +138,49 @@ describe("libraryEntryPaths", () => {
   it("names the archive that contains a library document", () => {
     expect(libraryArchiveRoot(JDT)).toBe("/m2/spring-boot-4.1.1.jar!");
     expect(libraryArchiveRoot("untitled:Untitled-1")).toBeNull();
+  });
+});
+
+describe("sourceOriginEntryPaths", () => {
+  const origin = (archive: string, entry: string, binaryArchive: string | null = null) => ({
+    archive,
+    entry,
+    binaryArchive,
+  });
+
+  it("keeps a JDK 9+ module entry in its own JDK's src.zip, not the binary image", () => {
+    expect(
+      sourceOriginEntryPaths(origin("/jdk21/lib/src.zip", "java.base/java/util/List.java", "/jdk21/lib/modules")),
+    ).toEqual([
+      "/jdk21/lib/src.zip!/java.base/java/util/List.java",
+      "/jdk21/lib/src.zip!/java.base/java/util/List.class",
+    ]);
+  });
+
+  it("goes from a sources jar to its binary jar, the reported one first", () => {
+    const gradle = "/g/caches/modules-2/files-2.1/org.example/a/1.0";
+    expect(
+      sourceOriginEntryPaths(origin(`${gradle}/s1/a-1.0-sources.jar`, "org/x/Y.java", `${gradle}/b2/a-1.0.jar`), [
+        `${gradle}/b1/a-1.0.jar!`,
+        `${gradle}/b2/a-1.0.jar!`,
+      ]),
+    ).toEqual([
+      `${gradle}/s1/a-1.0-sources.jar!/org/x/Y.java`,
+      `${gradle}/b2/a-1.0.jar!/org/x/Y.class`,
+      `${gradle}/s1/a-1.0.jar!/org/x/Y.class`,
+      `${gradle}/b1/a-1.0.jar!/org/x/Y.class`,
+    ]);
+  });
+
+  it("names a generated stub's class entry in its jar", () => {
+    expect(sourceOriginEntryPaths(origin("/m2/a-1.0.jar", "org/x/Y.class"))).toEqual(["/m2/a-1.0.jar!/org/x/Y.class"]);
+  });
+
+  it("uses the UI's form of Windows paths", () => {
+    expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
+      "C:/m2/a-sources.jar!/x/Y.java",
+      "C:/m2/a.jar!/x/Y.class",
+    ]);
   });
 });
 
