@@ -46,6 +46,7 @@ import {
   type OrganizeGroup,
 } from "./organize";
 import {
+  agentIcon,
   externalKey,
   forkExternalSession,
   importExternalSession,
@@ -705,7 +706,7 @@ export function AgentsView() {
               const tooltip = tooltipParts.join(" · ");
               return (
                 <span className={styles.row} title={tooltip}>
-                  <Icon name={providerIcon(n.task.provider)} size={16} label={providerName(n.task.provider)} />
+                  <Icon name={agentIcon(n.task.provider, providers)} size={16} label={providerName(n.task.provider)} />
                   <span className={styles.title} data-unread={unread.has(n.task.id) || undefined}>
                     {matches?.get(n.task.id)?.length ? (
                       <HighlightedText text={displayTitle} indices={matches.get(n.task.id)!} />

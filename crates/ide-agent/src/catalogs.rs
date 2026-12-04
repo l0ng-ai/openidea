@@ -680,7 +680,7 @@ async fn discover(
             Ok(Discovered {
                 commands: Some(config::commands_of(
                     &serde_json::json!({ "availableCommands": found.commands }),
-                    &spec.id,
+                    spec.base_id(),
                 )),
                 config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                 levels: found
@@ -704,7 +704,7 @@ async fn discover(
                 Ok(found) => Ok(Discovered {
                     commands: Some(config::commands_of(
                         &serde_json::json!({ "availableCommands": found.commands }),
-                        &spec.id,
+                        spec.base_id(),
                     )),
                     config: config::options_of(&serde_json::json!({ "configOptions": found.options })),
                     levels: found

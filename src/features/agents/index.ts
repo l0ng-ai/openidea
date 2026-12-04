@@ -40,7 +40,6 @@ import {
   TASK_DRAG,
   TOOL_WINDOW,
   isInterrupted,
-  providerIcon,
 } from "./model";
 import {
   openAutomationDialog,
@@ -57,6 +56,7 @@ import { cycleFocusedEffort } from "./effortFocus";
 import { clearAgentTabFontZoom } from "./fontZoom";
 import {
   activeAgentTasks,
+  agentIcon,
   closeActiveTask,
   closeAndNewTask,
   connect,
@@ -196,7 +196,7 @@ export function activate(): () => void {
       },
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       // Busy / done marker in the tab's trailing slot (#2233).
       trailing: (input) => createElement(TaskStatusMark, { task: (input.data as { task: string }).task }),
@@ -247,7 +247,7 @@ export function activate(): () => void {
       title: () => "New Agent Task",
       icon: (input) => {
         const task = useAgents.getState().tasks.get((input.data as { task: string }).task);
-        return task ? providerIcon(task.provider) : "toolwindow-agents";
+        return task ? agentIcon(task.provider) : "toolwindow-agents";
       },
       onTabClose: (tabId) => clearAgentTabFontZoom(tabId),
       restorable: true,

@@ -309,7 +309,7 @@ pub(crate) fn reopen_saved_window(app: &AppHandle, path: &Path) -> IdeResult<Opt
             .next()
             .filter(|n| !n.is_empty() && *n != "~")
             .map(str::to_owned);
-        return Ok(Some(create_window_for(app, title, launch, true)?));
+        return Ok(Some(create_window_for(app, title, launch, true, None)?));
     }
     if let Some(w) = find_project_window(app, path) {
         return Ok(Some(w));
@@ -832,8 +832,14 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => drop(window.destroy()),
-            Some((_, p)) if p == parent => drop(window.close()),
+            Some((kind, p)) if p == parent && kind.shares_documents() => {
+                tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
+                drop(window.destroy());
+            }
+            Some((kind, p)) if p == parent => {
+                tracing::debug!(label, parent, kind = kind.name(), "closing auxiliary window");
+                drop(window.close());
+            }
             _ => {}
         }
     }
@@ -1204,7 +1210,7 @@ pub fn create_main_window(app: &AppHandle) -> IdeResult<WebviewWindow> {
 
 /// Creates a new project window; `project` is opened by its frontend on load.
 pub fn create_window(app: &AppHandle, project: Option<PathBuf>) -> IdeResult<WebviewWindow> {
-    create_window_with(app, project, Vec::new(), false)
+    create_window_with(app, project, Vec::new(), false, None)
 }
 
 /// [`create_window`] that also opens `files` (without `project`: in LightEdit).
@@ -1213,26 +1219,43 @@ fn create_window_with(
     project: Option<PathBuf>,
     files: Vec<PathBuf>,
     restoring: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
     let title = project.as_deref().or(files.first().map(PathBuf::as_path)).and_then(Path::file_name);
     let title = title.map(|n| n.to_string_lossy().into_owned());
     let files = files.into_iter().map(Into::into).collect();
-    create_window_for(app, title, Launch { project: project.map(Into::into), files, ..Default::default() }, restoring)
+    create_window_for(
+        app,
+        title,
+        Launch { project: project.map(Into::into), files, ..Default::default() },
+        restoring,
+        tab_anchor,
+    )
 }
 
 /// Restoring a saved group preserves its membership and selected tab.
 pub fn create_restored_window(app: &AppHandle, project: PathBuf) -> IdeResult<WebviewWindow> {
-    create_window_with(app, Some(project), Vec::new(), true)
+    create_window_with(app, Some(project), Vec::new(), true, None)
 }
 
 fn create_window_for(
     app: &AppHandle,
     title: Option<String>,
     launch: Launch,
-    _restoring: bool,
+    restoring: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<WebviewWindow> {
+    let explicit_tab = if restoring { None } else { tab_anchor.and_then(|label| app.get_webview_window(label)) };
     #[cfg(target_os = "macos")]
-    let tab_target = if _restoring { None } else { crate::macos::new_project_tab_target(app, &launch)? };
+    let tab_target = if restoring {
+        None
+    } else if explicit_tab.is_some() {
+        explicit_tab
+    } else {
+        crate::macos::new_project_tab_target(app, &launch)?
+    };
+    #[cfg(not(target_os = "macos"))]
+    let tab_target = explicit_tab;
     // The label is free only until the window exists, so concurrent opens take turns.
     let creating = CREATING.lock();
     let windows = app.webview_windows();
@@ -1253,11 +1276,12 @@ fn create_window_for(
         config.center = false;
     }
     app.state::<WindowsState>().set_launch(&label, launch);
-    #[cfg(target_os = "macos")]
     if tab_target.is_some() {
+        #[cfg(target_os = "macos")]
         JOINING_GROUP.lock().push(label.clone());
         // Selecting it in the group shows it; shown before, a window opened over a fullscreen
-        // group lands on the desktop and takes the screen there.
+        // group lands on the desktop and takes the screen there, and an explicit New Tab would
+        // briefly flash as a standalone window before joining the group.
         config.visible = false;
     }
     let window = build_project_window(app, config);
@@ -1269,10 +1293,29 @@ fn create_window_for(
         let _ = app.run_on_main_thread(move || JOINING_GROUP.lock().retain(|l| *l != joined));
     }
     let window = window?;
-    #[cfg(target_os = "macos")]
     if let Some(target) = tab_target {
-        crate::window_groups::join(app, target.label(), window.label())?;
-        return Ok(window);
+        match crate::window_groups::join(app, target.label(), window.label()) {
+            Ok(()) => {
+                tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+                return Ok(window);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target = target.label(),
+                    label = window.label(),
+                    error = %error.message,
+                    "cannot join window group"
+                );
+                // The window was created hidden for tabbing; show it standalone unless it is gone too.
+                if window.show().is_err() {
+                    return Err(error);
+                }
+                if tab_anchor.is_some() {
+                    focus(&window);
+                    return Err(error);
+                }
+            }
+        }
     }
     focus(&window);
     Ok(window)
@@ -1292,11 +1335,11 @@ fn spawn_window_with(app: &AppHandle, project: Option<PathBuf>, files: Vec<PathB
 
 fn open_launch_window(app: &AppHandle, title: Option<String>, launch: Launch, wait: bool) -> IdeResult<()> {
     if wait {
-        return create_window_for(app, title, launch, false).map(|_| ());
+        return create_window_for(app, title, launch, false, None).map(|_| ());
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = create_window_for(&app, title, launch, false) {
+        if let Err(e) = create_window_for(&app, title, launch, false, None) {
             tracing::warn!("cannot open window: {}", e.message);
         }
     });
@@ -1316,21 +1359,30 @@ pub enum OpenOutcome {
 }
 
 /// Opens folder `path` as a project and then `files` in its editor; see [`OpenOutcome`]
-/// (`Current`: the caller opens both itself).
+/// (`Current`: the caller opens both itself). When `tab_anchor` is set, the opened or
+/// already-open project window joins that window's tab group before it is shown.
 pub fn open_project_window(
     app: &AppHandle,
     path: &Path,
     new_window: bool,
     files: Vec<PathBuf>,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<OpenOutcome> {
     // Before touching the share: a stat on `\\wsl.localhost` is what makes it slow.
     if let Some(remote) = wsl_launch(path) {
-        return open_remote_window(app, &remote.target, &remote.path, new_window);
+        return open_remote_window(app, &remote.target, &remote.path, new_window, tab_anchor);
     }
     let root = dunce::canonicalize(path).map_err(|e| IdeError::not_found(format!("{}: {e}", path.display())))?;
-    tracing::info!("open_project_window {} new_window={new_window}", root.display());
+    tracing::info!("open_project_window {} new_window={new_window} tab_anchor={tab_anchor:?}", root.display());
     if let Some(w) = find_project_window(app, &root) {
-        if files.is_empty() {
+        if let Some(anchor) = tab_anchor
+            && w.label() != anchor
+        {
+            crate::window_groups::join(app, anchor, w.label())?;
+            if !files.is_empty() {
+                send_files(app, &w, files);
+            }
+        } else if files.is_empty() {
             focus(&w);
         } else {
             send_files(app, &w, files);
@@ -1340,7 +1392,7 @@ pub fn open_project_window(
     if !new_window {
         return Ok(OpenOutcome::Current);
     }
-    let window = create_window_with(app, Some(root), files, false)?;
+    let window = create_window_with(app, Some(root), files, false, tab_anchor)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
@@ -1350,7 +1402,7 @@ pub fn open_project_window(
 /// detach an editor tab out of its window.
 pub fn open_file_in_new_window(app: &AppHandle, project: Option<PathBuf>, file: PathBuf) -> IdeResult<OpenOutcome> {
     tracing::info!("open_file_in_new_window {} project={:?}", file.display(), project);
-    let window = create_window_with(app, project, vec![file], false)?;
+    let window = create_window_with(app, project, vec![file], false, None)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 
@@ -1369,12 +1421,19 @@ pub fn open_remote_window(
     target: &RemoteTarget,
     path: &str,
     new_window: bool,
+    tab_anchor: Option<&str>,
 ) -> IdeResult<OpenOutcome> {
-    tracing::info!("open_remote_window {target:?}:{path} new_window={new_window}");
+    tracing::info!("open_remote_window {target:?}:{path} new_window={new_window} tab_anchor={tab_anchor:?}");
     let windows = app.webview_windows();
     let open = app.try_state::<AppState>().and_then(|s| s.remote_dev.window_of(target, path));
     if let Some(w) = open.and_then(|label| windows.get(&label)) {
-        focus(w);
+        if let Some(anchor) = tab_anchor
+            && w.label() != anchor
+        {
+            crate::window_groups::join(app, anchor, w.label())?;
+        } else {
+            focus(w);
+        }
         return Ok(OpenOutcome::Focused { label: w.label().to_owned() });
     }
     if !new_window {
@@ -1382,7 +1441,8 @@ pub fn open_remote_window(
     }
     let title = path.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty() && *n != "~").map(str::to_owned);
     let remote = RemoteLaunch { target: target.clone(), path: path.to_owned() };
-    let window = create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, false)?;
+    let window =
+        create_window_for(app, title, Launch { remote: Some(remote), ..Default::default() }, false, tab_anchor)?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 

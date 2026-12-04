@@ -5,6 +5,7 @@
  */
 import type { FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
+import { useProject } from "@/platform/project";
 import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
 
 export interface TreeOptions {
@@ -21,6 +22,8 @@ export interface TreeOptions {
   showExcluded: boolean;
   /** Merge single-child folder chains (`com/acme/orders` → `com.acme.orders`). */
   compact: boolean;
+  /** Folders explicitly shown as separate rows for the current project session. */
+  individualFolders?: ReadonlySet<string>;
   foldersFirst: boolean;
   /** Order within a folder: name, file type (extension), or newest modification first. */
   sortBy: SortKey;
@@ -207,32 +210,20 @@ export function buildModel(
 
   const makeNode = (entry: FileEntry): ProjectNode => {
     const dir = isDirEntry(entry);
-    if (!dir) {
-      return {
-        key: entry.path,
-        path: entry.path,
-        chain: [entry.path],
-        label: entry.name,
-        dir: false,
-        root: false,
-        entry,
-        ignored: entry.ignored,
-        excluded: entry.excluded,
-        symlink: entry.kind === "symlink",
-      };
-    }
+    if (!dir) return fileNode(entry);
     const chain = [entry.path];
     const names = [entry.name];
     let end = entry;
     if (opts.compact && !(placeholder && placeholder.parent === entry.path)) {
       for (;;) {
-        if (SOURCE_ROOT.test(relativeTo(root.path, end.path))) break;
+        if (opts.individualFolders?.has(end.path) || SOURCE_ROOT.test(relativeTo(root.path, end.path))) break;
         const listing = listings.get(end.path);
         if (!listing) break;
         const visible = visibleEntries(listing, opts);
         if (visible.length !== 1) break;
         const only = visible[0]!;
         if (only.kind !== "dir" || only.ignored !== entry.ignored || only.excluded !== entry.excluded) break;
+        if (opts.individualFolders?.has(only.path)) break;
         if (placeholder && placeholder.parent === only.path) break;
         end = only;
         chain.push(only.path);
@@ -261,20 +252,30 @@ export function buildModel(
       excludeRootNames && node === rootNode
         ? listing.filter((e) => !excludeRootNames.has(e.name.toLowerCase()))
         : listing;
+    const creating = placeholder?.parent === node.path ? placeholder : null;
+    const files = entries === listing && !creating ? fileChildren(listing, opts) : undefined;
+    if (files) {
+      children.set(node.key, files);
+      for (const file of files) {
+        byKey.set(file.key, file);
+        keyOfPath.set(file.path, file.key);
+      }
+      return;
+    }
     const kids = visibleEntries(entries, opts).map(makeNode);
-    if (placeholder && placeholder.parent === node.path) {
+    if (creating) {
       const ph: ProjectNode = {
         key: node.path + PLACEHOLDER_SUFFIX,
         path: node.path,
         chain: [],
         label: "",
-        dir: placeholder.kind === "dir",
+        dir: creating.kind === "dir",
         root: false,
         entry: null,
         ignored: false,
         excluded: false,
         symlink: false,
-        placeholder: placeholder.kind,
+        placeholder: creating.kind,
       };
       kids.unshift(ph);
     }
@@ -289,6 +290,39 @@ export function buildModel(
   fill(rootNode);
 
   return { roots: [rootNode], children, byKey, keyOfPath };
+}
+
+interface FileChildren {
+  options: TreeOptions;
+  ignoredNames: readonly string[] | undefined;
+  nodes: ProjectNode[] | undefined;
+}
+
+const filesByListing = new WeakMap<readonly FileEntry[], FileChildren>();
+
+function fileChildren(listing: readonly FileEntry[], options: TreeOptions): ProjectNode[] | undefined {
+  const ignoredNames = useProject.getState().settings?.files?.ignoredNames;
+  const cached = filesByListing.get(listing);
+  if (cached?.options === options && cached.ignoredNames === ignoredNames) return cached.nodes;
+  // Folder rows can depend on another listing through compacted chains. File rows depend only here.
+  const nodes = listing.some(isDirEntry) ? undefined : visibleEntries(listing, options).map(fileNode);
+  filesByListing.set(listing, { options, ignoredNames, nodes });
+  return nodes;
+}
+
+function fileNode(entry: FileEntry): ProjectNode {
+  return {
+    key: entry.path,
+    path: entry.path,
+    chain: [entry.path],
+    label: entry.name,
+    dir: false,
+    root: false,
+    entry,
+    ignored: entry.ignored,
+    excluded: entry.excluded,
+    symlink: entry.kind === "symlink",
+  };
 }
 
 /** A contributed root (scratches, External Libraries) or one of its child entries. */

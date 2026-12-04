@@ -86,6 +86,8 @@ pub struct EditorAppearanceSettings {
     pub indent_guides: bool,
     /// Colour indent guides by depth (`--syn-rainbow-*`), while `indent_guides` is on.
     pub rainbow_indent_guides: bool,
+    /// Also tint each indent level's whitespace in its rainbow colour, while `rainbow_indent_guides` is on.
+    pub rainbow_indent_guides_fill: bool,
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
@@ -114,6 +116,7 @@ impl Default for EditorAppearanceSettings {
             whitespace_trailing: true,
             indent_guides: true,
             rainbow_indent_guides: false,
+            rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
             render_doc_comments: false,

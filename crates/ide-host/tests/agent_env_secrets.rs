@@ -40,6 +40,7 @@ async fn agent_environment_values_stay_out_of_agent_files() {
         ide_agent::CustomAgentInput {
             id: "mine".into(),
             name: "Mine".into(),
+            base: None,
             command: "/opt/mine".into(),
             args: vec![],
             env: env.clone(),

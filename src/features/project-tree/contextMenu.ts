@@ -251,6 +251,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
 
   push(
     { id: "new", label: "New", submenu: newMenuItems(folder) },
+    single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
   );

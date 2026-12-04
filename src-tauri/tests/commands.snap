@@ -632,9 +632,9 @@ plugin_terminal_session_spawn                trusted            project_host bin
 plugin_uninstall                             outside_restricted desktop      bindings async
 plugin_unlink                                trusted            desktop      bindings async
 plugin_unpack_package                        always             desktop      bindings async
-plugin_view_event                            trusted            project_host bindings async
+plugin_view_event                            outside_restricted project_host bindings async
 plugin_view_render                           trusted            project_host bindings async
-plugin_web_page                              trusted            desktop      bindings sync
+plugin_web_page                              outside_restricted desktop      bindings sync
 plugin_web_pty_spawn                         trusted            desktop      bindings async
 plugin_web_read_file                         trusted            desktop      bindings async
 plugin_web_save_file                         trusted            desktop      bindings async
@@ -669,6 +669,7 @@ refactor_move_files                          always             project_host bin
 refactor_python_mention_edits                always             project_host bindings async
 refactor_undo_file_move                      always             project_host bindings async
 remote_bootstrap_list                        always             desktop      bindings async
+remote_cancel_connect                        always             desktop      bindings sync
 remote_connect                               always             desktop      bindings async
 remote_current                               always             desktop      bindings sync
 remote_delete                                trusted            project_host bindings async
@@ -933,6 +934,7 @@ vcs_invalidate_log_signatures                always             project_host bin
 vcs_keep_amend_commit                        trusted            project_host bindings async
 vcs_lfs_status                               trusted            project_host bindings async
 vcs_line_hunks                               always             project_host bindings async
+vcs_linked_file_has_history                  always             project_host bindings async
 vcs_log                                      always             project_host bindings async
 vcs_log_details                              always             project_host bindings async
 vcs_log_details_batch                        always             project_host bindings async

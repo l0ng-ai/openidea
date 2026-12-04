@@ -3491,6 +3491,114 @@ impl bindings::openidea::plugin::database::Host for StoreData {
             })
             .map_err(to_wit))
     }
+    fn connected_sources(
+        &mut self,
+        project: Resource<ProjectRes>,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::ConnectedSource>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_connected_sources(&root, self.client());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|sources| {
+                sources
+                    .into_iter()
+                    .map(|s| db::ConnectedSource {
+                        source_id: s.source_id,
+                        name: s.name,
+                        driver: s.driver,
+                        database: s.database,
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn list_schemas(&mut self, project: Resource<ProjectRes>, source_id: String) -> Fallible<Vec<String>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result =
+            self.host.database_list_schemas(&root, self.client(), &source_id, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn list_tables(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        schema: String,
+    ) -> Fallible<Vec<bindings::openidea::plugin::database::TableSummary>> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_list_tables(
+            &root,
+            self.client(),
+            &source_id,
+            &schema,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|tables| {
+                tables
+                    .into_iter()
+                    .map(|t| db::TableSummary { name: t.name, kind: t.kind, comment: t.comment })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn execute_query(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: String,
+        max_rows: Option<u32>,
+    ) -> Fallible<bindings::openidea::plugin::database::QueryResult> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.database_execute_query(
+            &root,
+            self.client(),
+            &source_id,
+            &sql,
+            max_rows,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        use bindings::openidea::plugin::database as db;
+        Ok(result
+            .map(|r| db::QueryResult {
+                columns: r
+                    .columns
+                    .into_iter()
+                    .map(|c| db::QueryColumn { name: c.name, type_name: c.type_name })
+                    .collect(),
+                rows: r.rows,
+                affected: r.affected,
+                has_more: r.has_more,
+                elapsed_ms: r.elapsed_ms,
+            })
+            .map_err(to_wit))
+    }
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,

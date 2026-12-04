@@ -123,6 +123,70 @@ test("follows explicit Markdown anchors before generated heading IDs", async ({ 
   await expect(heading).toBeInViewport();
 });
 
+test("finds rendered text in Markdown Preview Only", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/preview-find.md";
+    docBackend().files.set(
+      path,
+      [
+        "# Search",
+        "A **blue** foxglove.",
+        ...Array.from({ length: 40 }, (_, index) => `Paragraph ${index + 1}`),
+        "A second Blue foxglove.",
+        "[Reference](#hidden-target)",
+      ].join("\n\n"),
+    );
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await page.keyboard.press("Meta+F");
+  const find = page.getByRole("search", { name: "Find in Preview" });
+  const field = find.getByRole("textbox", { name: "Find in Preview" });
+  const count = find.locator("[aria-live]");
+  await expect(field).toBeFocused();
+  await field.fill("blue foxglove");
+  await expect(count).toHaveText("1/2");
+  const second = preview.getByText("A second Blue foxglove.", { exact: true });
+  await expect(second).not.toBeInViewport();
+  await field.press("Enter");
+  await expect(count).toHaveText("2/2");
+  await expect(second).toBeInViewport();
+  await field.press("Shift+Enter");
+  await expect(count).toHaveText("1/2");
+  await field.press("Meta+g");
+  await expect(count).toHaveText("2/2");
+  await preview.focus();
+  await page.keyboard.press("Meta+Shift+g");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await expect(count).toHaveText("1/1");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("blue fox(glove");
+  await expect(count).toHaveText("Bad regex");
+  await field.fill("blue fox\\w+");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("hidden-target");
+  await expect(count).toHaveText("0 results");
+  await field.press("Escape");
+  await expect(find).toBeHidden();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+F");
+  await expect(field).toBeFocused();
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+F");
+  await expect(page.getByRole("search", { name: "Find in file" })).toBeVisible();
+});
+
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
   const path = "/dev/acme-api/incremental-markdown.md";
   const workerCounts = await page.evaluateHandle(() => {

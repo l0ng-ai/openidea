@@ -110,8 +110,11 @@ pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
+/// Entries of the Clone Repository dialog's source list, each a web page.
+pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 6] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES];
+pub const WEB_POINTS: [&str; 7] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -1345,6 +1348,10 @@ struct DialogDecl {
     web: String,
     width: u32,
     height: u32,
+    /// API 1.21: a lightweight popup (the title in its header, no title bar) that closes when
+    /// the user clicks outside it or switches to another window, as Search Everywhere does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    popup: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1359,6 +1366,9 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     pkg.manifest.needs_api(&format!("contributes.{DIALOGS}"), 18)?;
     validate_item_id(&d.id, "dialog id")?;
     let what = format!("dialog {:?}", d.id);
+    if d.popup {
+        pkg.manifest.needs_api(&format!("{what}: `popup`"), 21)?;
+    }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
     if pkg.manifest.declarations(VIEWS).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
         return Err(format!("{what}: a view has the same id"));
@@ -1528,6 +1538,48 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     out.files = files;
     out.assets = assets;
     Ok(out)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSourceDecl {
+    id: String,
+    label: String,
+    /// An IDE icon name (`branch`, `git-pull`) or a package SVG (`icons/gitee.svg`),
+    /// as on a view: the pane lists the service's own logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    /// The page that lists repositories and posts the chosen clone URL.
+    /// Required: the dialog has nothing else to show for a source.
+    web: String,
+}
+
+pub(super) fn clone_source(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: CloneSourceDecl = decode(CLONE_SOURCES, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{CLONE_SOURCES}"), 21)?;
+    validate_item_id(&d.id, "clone source id")?;
+    title(CLONE_SOURCES, &d.label)?;
+    let what = format!("clone source {:?}", d.id);
+    if d.icon.as_ref().is_some_and(|i| i.len() > 64) {
+        return Err(format!("clone source {:?}: icon names are up to 64 bytes", d.id));
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    // The key is namespaced with the point: a source's page is served, messaged
+    // and sent view events under it, and it cannot collide with a view's id.
+    let mut out = UiDecl::new(format!("{CLONE_SOURCES}/{}", d.id), d.label.clone(), json(&d)?);
+    out.files = files;
+    if let Some(icon) = d.icon.as_deref().filter(|i| i.ends_with(".svg")) {
+        let path = std::path::PathBuf::from(icon);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        out.assets.push((clone_source_icon_asset(&d.id), svg));
+        out.files.push(path);
+    }
+    Ok(out)
+}
+
+/// Asset id of a clone source's SVG icon, fetched by the workbench for the dialog.
+pub fn clone_source_icon_asset(id: &str) -> String {
+    format!("cloneSourceIcon/{id}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -2615,7 +2667,11 @@ height = 600
             serde_json::json!({"id": "preview", "title": "SQL Preview", "web": "web/preview.html", "width": 900, "height": 600})
         );
         assert_eq!(valid.files, [PathBuf::from("web/preview.html")]);
+        // API 1.21: a popup dialog.
+        let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
+        assert_eq!(check(&popup).unwrap().json["popup"], true);
         for (bad, error) in [
+            (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),
