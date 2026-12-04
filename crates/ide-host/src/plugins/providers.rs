@@ -299,8 +299,8 @@ use std::time::{Duration, Instant};
 pub(crate) struct EditorCompletion {
     /// Some plugin completes in the document, so an empty answer still asks again on typing.
     pub covered: bool,
-    /// Items with the id of the plugin that gave them.
-    pub items: Vec<(String, CompletionItem)>,
+    /// Items with the id of the plugin that gave them and optional resolve token (API 1.21).
+    pub items: Vec<(String, CompletionItem, Option<String>)>,
     /// Plugins that marked their items incomplete (API 1.16 `completion-list-provider`).
     pub incomplete: BTreeSet<String>,
 }
@@ -492,7 +492,11 @@ impl PluginHost {
         at: ide_core::Pos,
         trigger: Option<&str>,
     ) -> Vec<(String, CompletionItem)> {
-        self.provide_completion_for_editor(doc, at, trigger, None).items
+        self.provide_completion_for_editor(doc, at, trigger, None)
+            .items
+            .into_iter()
+            .map(|(plugin, item, _)| (plugin, item))
+            .collect()
     }
 
     /// Completion from the plugins for the editor; with `only`, from those plugins alone (the ones
@@ -518,22 +522,37 @@ impl PluginHost {
                 ProviderKind::Completion,
                 &doc,
                 |id| only.is_none_or(|ids| ids.contains(id)),
-                move |rt, timeout| rt.provide_completion_list(&d, at, t.as_deref(), timeout),
+                move |rt, timeout| rt.provide_completion_resolve_list(&d, at, t.as_deref(), timeout),
             );
-            for (p, (list, more)) in answers {
-                if more {
+            for (p, list) in answers {
+                if list.incomplete {
                     incomplete.insert(p.id().to_owned());
                 }
-                items.extend(list.into_iter().filter_map(|mut i| {
-                    if i.replace.is_some_and(|r| !bounds.contains(r)) {
+                items.extend(list.items.into_iter().filter_map(|mut entry| {
+                    if entry.item.replace.is_some_and(|r| !bounds.contains(r)) {
                         return None;
                     }
-                    i.additional_edits.retain(|e| bounds.contains(e.range));
-                    Some((p.id().to_owned(), i))
+                    entry.item.additional_edits.retain(|e| bounds.contains(e.range));
+                    Some((p.id().to_owned(), entry.item, entry.data))
                 }));
             }
         }
         EditorCompletion { covered, items, incomplete }
+    }
+
+    /// Resolves details/edits of a completion item `plugin_id` returned with `data` (API 1.21).
+    pub fn resolve_completion_item(
+        &self,
+        plugin_id: &str,
+        doc: &ProviderDocument,
+        item_ref: ide_plugin::PluginCompletionItemRef,
+        invocation: ide_plugin::Invocation,
+    ) -> ide_core::IdeResult<CompletionItem> {
+        let d = Arc::new(doc.clone());
+        let timeout = self.limits.timeout;
+        self.code_call(plugin_id, invocation, "resolving the completion item", move |rt, inv| {
+            rt.resolve_completion_item(&d, &item_ref, inv, timeout)
+        })
     }
 
     pub fn provide_code_actions(

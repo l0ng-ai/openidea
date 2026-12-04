@@ -451,6 +451,10 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused.
 
 ### API 1.19
 
