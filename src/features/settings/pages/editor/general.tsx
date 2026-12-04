@@ -352,7 +352,14 @@ const APPEARANCE = editorPage({
           t: "check",
           key: `${P}.appearance.indentGuides`,
           label: "Show indent guides",
-          children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuides`, label: "Rainbow indent guides" }],
+          children: [
+            {
+              t: "check",
+              key: `${P}.appearance.rainbowIndentGuides`,
+              label: "Rainbow indent guides",
+              children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuidesFill`, label: "Fill indent levels" }],
+            },
+          ],
         },
       ],
     },
