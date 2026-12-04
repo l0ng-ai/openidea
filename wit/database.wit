@@ -114,4 +114,19 @@ interface database {
         sql: string,
         max-rows: option<u32>,
     ) -> result<query-result, error>;
+    /// Opens the IDE's native Query Console for `source-id` in the invoking window,
+    /// optionally prefilling `sql` and switching to `schema` (API 1.21).
+    /// Requires `database.schema`, a trusted project, and an interactive window call.
+    open-console: func(
+        project: borrow<project>,
+        source-id: string,
+        sql: option<string>,
+        schema: option<string>,
+    ) -> result<_, error>;
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    /// Requires `database.query`, a trusted project, and an interactive window call.
+    open-table-data: func(
+        project: borrow<project>,
+        table: table-ref,
+    ) -> result<_, error>;
 }

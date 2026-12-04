@@ -191,6 +191,23 @@ mod imp {
         wit::ui::set_console_rules(&rules).map_err(error)
     }
 
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleLinkRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+                tooltip: r.tooltip.clone(),
+                foreground: r.foreground.clone(),
+                styles: r.styles.clone(),
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_links(&rules).map_err(error)
+    }
+
     pub fn set_context(key: &str, value: ContextValue) -> Result<(), Error> {
         let value = match value {
             ContextValue::Flag(b) => wit::ui::ContextValue::Flag(b),
@@ -1056,6 +1073,26 @@ mod imp {
     pub fn database_connect(project: &ProjectRes, id: &str) -> Result<(), Error> {
         wit::database::connect(project, id).map_err(error)
     }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        wit::database::open_console(project, source_id, sql, schema).map_err(error)
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        wit::database::open_table_data(
+            project,
+            &wit::database::TableRef {
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        )
+        .map_err(error)
+    }
     pub fn lsp_request(
         project: &ProjectRes,
         server: &str,
@@ -1550,6 +1587,14 @@ impl Project {
     /// Normal Database connection/introspection in this project's invoking command/event window.
     pub fn connect_data_source(&self, id: &str) -> Result<(), Error> {
         imp::database_connect(&self.inner, id)
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    pub fn database_open_console(&self, source_id: &str, sql: Option<&str>, schema: Option<&str>) -> Result<(), Error> {
+        imp::database_open_console(&self.inner, source_id, sql, schema)
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    pub fn database_open_table_data(&self, table: &DatabaseTableRef) -> Result<(), Error> {
+        imp::database_open_table_data(&self.inner, table)
     }
 
     /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).
@@ -2220,6 +2265,11 @@ pub fn remove_status_item(id: &str) {
 /// and keeps the previous rules. They go away when the plugin stops. Needs no capability.
 pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
     imp::set_console_rules(rules)
+}
+
+/// Replaces the plugin's clickable console link rules for Run and Debug consoles (API 1.21).
+pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+    imp::set_console_links(rules)
 }
 
 /// Sets the plugin's context key that `when` clauses test as `plugin.<id>.<key>`, in

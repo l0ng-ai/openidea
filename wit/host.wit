@@ -80,6 +80,20 @@ interface ui {
         enabled: bool,
     }
 
+    /// A clickable link rule for Run and Debug console output (API 1.21): matches
+    /// trigger one of the plugin's declared commands with `{ text, line, argument }`.
+    record console-link-rule {
+        pattern: string,
+        ignore-case: bool,
+        /// The id of a command the plugin declares under `[[contributes.commands]]`.
+        command: string,
+        argument: option<string>,
+        tooltip: option<string>,
+        foreground: option<string>,
+        styles: list<string>,
+        enabled: bool,
+    }
+
     /// A notification button that runs one of the plugin's commands.
     record notification-action {
         /// Up to 256 bytes, one line.
@@ -130,6 +144,9 @@ interface ui {
     /// invalid one fails the call and keeps the previous rules. They go
     /// away when the plugin stops. Needs no capability.
     set-console-rules: func(rules: list<console-rule>) -> result<_, error>;
+    /// Replaces the plugin's clickable console link rules (API 1.21); an empty
+    /// list removes them. Each enabled rule must name a command the plugin declares.
+    set-console-links: func(rules: list<console-link-rule>) -> result<_, error>;
     /// Sets the plugin's context key `key`, which `when` clauses test as
     /// `plugin.<id>.<key>`, in the window the current command or event came
     /// from (every window when there is none). A window's value takes

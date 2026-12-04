@@ -126,6 +126,7 @@ struct State {
     window_status: BTreeMap<String, StatusItem>,
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
+    console_links: Vec<ConsoleLinkRule>,
     ipc: BTreeMap<u64, VecDeque<u8>>,
     next_ipc: u64,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
@@ -209,6 +210,8 @@ struct State {
     database_schema_names: BTreeMap<(String, String), Vec<String>>,
     database_tables: BTreeMap<(String, String, String), Vec<DatabaseTableSummary>>,
     database_query_results: BTreeMap<(String, String, String), DatabaseQueryResult>,
+    opened_db_consoles: Vec<(String, String, Option<String>, Option<String>)>,
+    opened_db_tables: Vec<(String, DatabaseTableRef)>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -299,6 +302,7 @@ const ALL: &[&str] = &[
     "clipboard.read",
     "java.agent",
     "agents",
+    "run.output",
     "code.semantics",
 ];
 
@@ -582,6 +586,19 @@ impl MockHost {
     /// The rules of the last successful [`crate::host::set_console_rules`].
     pub fn console_rules(&self) -> Vec<ConsoleRule> {
         self.state.borrow().console_rules.clone()
+    }
+
+    pub fn opened_db_consoles(&self) -> Vec<(String, String, Option<String>, Option<String>)> {
+        self.state.borrow().opened_db_consoles.clone()
+    }
+
+    pub fn opened_db_tables(&self) -> Vec<(String, DatabaseTableRef)> {
+        self.state.borrow().opened_db_tables.clone()
+    }
+
+    /// The clickable link rules of the last successful [`crate::host::set_console_links`] (API 1.21).
+    pub fn console_links(&self) -> Vec<ConsoleLinkRule> {
+        self.state.borrow().console_links.clone()
     }
 
     pub fn set_lsp_definition(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
@@ -1314,6 +1331,29 @@ pub mod current {
         }
         with(|s| s.console_rules = rules.to_vec());
         Ok(())
+    }
+
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        if rules.len() > 100 {
+            return Err(Error::Invalid("at most 100 console link rules".into()));
+        }
+        if let Some(i) = rules.iter().position(|r| r.pattern.is_empty() || r.pattern.len() > 512) {
+            return Err(Error::Invalid(format!("console link rule {i}: a pattern is 1-512 bytes")));
+        }
+        with(|s| {
+            for r in rules {
+                if r.command.is_empty() {
+                    return Err(Error::Invalid("console link rule: command must be non-empty".into()));
+                }
+                let declared = s.owned_commands.contains(&r.command)
+                    || s.owned_commands.contains(&format!("plugin.mock.{}", r.command));
+                if !declared {
+                    return Err(Error::Invalid(format!("undeclared command `{}`", r.command)));
+                }
+            }
+            s.console_links = rules.to_vec();
+            Ok(())
+        })
     }
 
     pub fn set_window_status_item(id: &str, item: &StatusItem) -> Result<(), Error> {
@@ -2479,6 +2519,7 @@ pub mod current {
         with(|s| {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::RunOutput => Some("run.output"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
@@ -2950,6 +2991,36 @@ pub mod current {
                 return Err(Error::NotFound("no owned data source with this id".into()));
             }
             s.database_connections.push(key);
+            Ok(())
+        })
+    }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_consoles.push((
+                project.root.clone(),
+                source_id.into(),
+                sql.map(str::to_owned),
+                schema.map(str::to_owned),
+            ));
+            Ok(())
+        })
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.query")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_tables.push((project.root.clone(), table.clone()));
             Ok(())
         })
     }
