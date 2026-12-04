@@ -405,8 +405,9 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
     kinds.await.unwrap_or_default()
 }
 
-/// The page of a plugin's web view or custom editor (`web = …`).
-#[desktop_command(trust = trusted)]
+/// The page of a plugin's web view or custom editor (`web = …`). Projectless
+/// Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(

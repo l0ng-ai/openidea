@@ -19,7 +19,7 @@ import {
 } from "@/workbench/contributions";
 import { commitRepos, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
-import { useChangelists } from "./changelists";
+import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
@@ -183,11 +183,14 @@ export function commitTargetsGit(): boolean {
 /** The included changes and their target repositories from a single status snapshot. */
 export function currentPlan(): PlannedCommit {
   const { status, root, roots, unavailableRoots } = useVcs.getState();
-  const { amend, checks: overrides, groupByRepo, excludedStagedRepos } = useCommit.getState();
+  const { amend, checks: overrides, groupByRepo, excludedStagedRepos, dialogList } = useCommit.getState();
   const staging = stagingAreaOn();
   const scope = stagedRepositoryScope(status, roots, staging && groupByRepo);
   const files = statusForCommit(status, roots, scope, excludedStagedRepos);
-  const checks = inclusionChecks(files, root ?? "", useChangelists.getState().state, overrides, staging);
+  const lists = useChangelists.getState().state;
+  const checks = dialogList
+    ? dialogListChecks(files, root ?? "", lists, overrides, dialogList)
+    : inclusionChecks(files, root ?? "", lists, overrides, staging);
   const plan = planCommit(files, checks, workflowSettings().vcs.commit.includeChangesByDefault);
   const repositories =
     (scope && !plan.included.length) || (roots.length === 0 && unavailableRoots.length > 0)
