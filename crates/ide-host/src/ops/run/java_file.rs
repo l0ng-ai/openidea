@@ -21,10 +21,10 @@ use std::time::Duration;
 /// A large project can take a while to compile; the run is cancelled with the request.
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// What the project around the file declares: Eclipse `.classpath`, else its `src` folder.
+/// What the Eclipse project around the file declares in its `.classpath`.
 #[derive(Debug)]
 struct JavaFileModule {
-    /// Directory of the Eclipse project (holds `.classpath`), or the folder above `src`.
+    /// Directory of the Eclipse project (holds `.classpath`).
     dir: PathBuf,
     sources: Vec<PathBuf>,
     libraries: Vec<PathBuf>,
@@ -33,24 +33,11 @@ struct JavaFileModule {
 }
 
 impl JavaFileModule {
-    /// The innermost Eclipse project above `file` (within `boundary`), else a `src` root.
+    /// The innermost Eclipse project above `file` (within `boundary`).
     fn of(file: &Path, boundary: &Path) -> Option<Self> {
         let mut ancestors = file.parent()?.ancestors().take_while(|dir| dir.starts_with(boundary));
-        if let Some((dir, cp)) = ancestors.find_map(|dir| eclipse::classpath(dir).map(|cp| (dir, cp))) {
-            return Self::at(dir, &cp, boundary);
-        }
-        // No `.classpath`: a conventional `src` root still names the package of the file.
-        let src = file
-            .parent()?
-            .ancestors()
-            .take_while(|dir| dir.starts_with(boundary))
-            .find(|dir| dir.file_name().is_some_and(|name| name == "src"))?;
-        Some(Self {
-            dir: src.parent()?.to_path_buf(),
-            sources: vec![src.to_path_buf()],
-            libraries: Vec::new(),
-            encoding: None,
-        })
+        let (dir, cp) = ancestors.find_map(|dir| eclipse::classpath(dir).map(|cp| (dir, cp)))?;
+        Self::at(dir, &cp, boundary)
     }
 
     /// The module `dir` itself declares, if it has a `.classpath`, and its Eclipse project
@@ -168,27 +155,26 @@ fn join_paths(paths: &[PathBuf]) -> String {
     std::env::join_paths(paths).map(|paths| paths.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// `com.example.Hi` for `…/src/com/example/Hi.java`, else the package declaration and the
-/// file stem (a file outside the declared source folders).
-fn class_name(file: &Path, sources: &[PathBuf]) -> String {
+/// The class javac writes for the file: its package declaration and the file stem.
+fn class_name(file: &Path, package: Option<&str>) -> String {
     let stem = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    for source in sources {
-        let Ok(relative) = file.strip_prefix(source) else { continue };
-        let mut name = String::new();
-        for part in relative.with_extension("").components() {
-            if !name.is_empty() {
-                name.push('.');
-            }
-            name.push_str(&part.as_os_str().to_string_lossy());
-        }
-        if !name.is_empty() {
-            return name;
-        }
-    }
-    match package_name(file) {
+    match package {
         Some(package) => format!("{package}.{stem}"),
         None => stem,
     }
+}
+
+/// The source root the package declaration implies (`…/src/main/java` for
+/// `…/src/main/java/com/example/Hi.java` in `com.example`), else the file's folder.
+fn package_root(file: &Path, package: Option<&str>) -> Option<PathBuf> {
+    let mut dir = file.parent()?;
+    for part in package.unwrap_or_default().split('.').filter(|part| !part.is_empty()).rev() {
+        if dir.file_name().is_none_or(|name| name != part) {
+            return file.parent().map(Path::to_path_buf);
+        }
+        dir = dir.parent()?;
+    }
+    Some(dir.to_path_buf())
 }
 
 /// The package declaration sits at the top; no need to read a large source file whole.
@@ -254,8 +240,19 @@ pub(super) async fn prepare(
         // The launcher reports the missing file with its own message.
         return Ok(());
     }
-    let module = JavaFileModule::of(&file, project_root);
-    let Some(jdk) = java_jdk(root, module.as_ref().map(|m| m.dir.as_path()), settings) else {
+    // Reading `.classpath` files and the first scan for installed JDKs touch the disk.
+    let (module, jdk) = {
+        let (file, project_root, root, settings) =
+            (file.clone(), project_root.to_path_buf(), root.to_path_buf(), settings.clone());
+        tokio::task::spawn_blocking(move || {
+            let module = JavaFileModule::of(&file, &project_root);
+            let jdk = java_jdk(&root, module.as_ref().map(|m| m.dir.as_path()), &settings);
+            (module, jdk)
+        })
+        .await
+        .map_err(|e| IdeError::internal(e.to_string()))?
+    };
+    let Some(jdk) = jdk else {
         // No JDK resolved: keep the bare `java` of the configuration.
         return Ok(());
     };
@@ -285,8 +282,9 @@ pub(super) async fn prepare(
     }
     // Sources outside the file's own file are compiled on demand (`-implicit`), so a
     // reference to another class of the project ends up in the same output directory.
+    let package = package_name(&file);
     let source_path = if sources.is_empty() {
-        file.parent().map(|parent| vec![parent.to_path_buf()]).unwrap_or_default()
+        package_root(&file, package.as_deref()).into_iter().collect()
     } else {
         sources.to_vec()
     };
@@ -298,7 +296,7 @@ pub(super) async fn prepare(
     }
     args.push(file.to_string_lossy().into_owned());
 
-    let class = class_name(&file, sources);
+    let class = class_name(&file, package.as_deref());
     let cwd = file.parent().map(Path::to_path_buf).unwrap_or(cwd);
     let javac_args = args;
     let javac_program = javac.clone();
@@ -404,12 +402,22 @@ mod tests {
         let src = dir.path().join("src");
         let file = src.join("com/example/Hi.java");
         write(&file, "package com.example;\nclass Hi {}\n");
-        assert_eq!(class_name(&file, &[src.clone()]), "com.example.Hi");
-        // Outside any declared source root: the package declaration still names it.
+        let package = package_name(&file);
+        assert_eq!(class_name(&file, package.as_deref()), "com.example.Hi");
+        assert_eq!(package_root(&file, package.as_deref()), Some(src));
+        // A Maven layout: the root is where the package path starts, not the `src` folder.
+        let maven = dir.path().join("app/src/main/java/a/b/Hi.java");
+        write(&maven, "package a.b;\npublic class Hi {}\n");
+        let package = package_name(&maven);
+        assert_eq!(class_name(&maven, package.as_deref()), "a.b.Hi");
+        assert_eq!(package_root(&maven, package.as_deref()), Some(dir.path().join("app/src/main/java")));
+        // A folder that does not match the package: javac still finds the file itself.
         let loose = dir.path().join("other/Hi.java");
         write(&loose, "package a.b;\npublic class Hi {}\n");
-        assert_eq!(class_name(&loose, &[src]), "a.b.Hi");
-        assert_eq!(package_name(&loose).as_deref(), Some("a.b"));
+        let package = package_name(&loose);
+        assert_eq!(class_name(&loose, package.as_deref()), "a.b.Hi");
+        assert_eq!(package_root(&loose, package.as_deref()), Some(dir.path().join("other")));
+        assert_eq!(package_root(&loose, None), Some(dir.path().join("other")));
     }
 
     #[test]
