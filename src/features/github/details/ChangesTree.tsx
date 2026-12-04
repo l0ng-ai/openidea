@@ -30,6 +30,7 @@ import {
   selectedFiles,
   unresolvedThreadsByPath,
   viewedToggleText,
+  withTreeRoot,
   type ProgressState,
 } from "./model";
 import { setGroupByDirectory, useChangesGrouping } from "./state";
@@ -55,7 +56,11 @@ export function ChangesTree({ number, files, commitSha, viewedState, threads, ch
   const grouped = useChangesGrouping((s) => s.byDirectory);
   const hasViewedState = commitSha === null;
   const tree = useRef<TreeHandle>(null);
-  const roots = useMemo(() => changesTree(files, grouped), [files, grouped]);
+  const inner = useMemo(() => changesTree(files, grouped), [files, grouped]);
+  const roots = useMemo(() => {
+    const root = withTreeRoot(inner);
+    return root ? [root] : [];
+  }, [inner]);
   const allDirs = useMemo(() => dirKeys(roots), [roots]);
   // Everything starts expanded; collapsing is remembered while the list stays the same.
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(NONE);

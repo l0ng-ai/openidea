@@ -9,7 +9,7 @@
  */
 import type { BranchInfo } from "@/bindings";
 import { buildFileTree, type FileTreeNode } from "@/features/vcs/fileTree";
-import type { EffectiveKind } from "@/features/vcs/model";
+import { fileCount, type EffectiveKind } from "@/features/vcs/model";
 import { tx, txPart } from "@/platform/i18n";
 import type {
   CodeReviewCIJob,
@@ -373,6 +373,15 @@ export function changesTree(files: readonly GHCommitFile[], groupByDirectory: bo
   return [...files]
     .sort((a, b) => fileName(a.filename).localeCompare(fileName(b.filename)) || a.filename.localeCompare(b.filename))
     .map((f) => ({ key: `f:${f.filename}`, name: fileName(f.filename), file: f, children: [], count: 1 }));
+}
+
+/**
+ * A root node above the changes tree ("N files" in IDEA), selecting it selecting every change
+ * so the diff walks the whole pull request (F7). Null for an empty tree (no wrapper row).
+ */
+export function withTreeRoot(roots: readonly FileTreeNode<GHCommitFile>[]): FileTreeNode<GHCommitFile> | null {
+  const count = roots.reduce((n, r) => n + r.count, 0);
+  return count === 0 ? null : { key: "d:", name: fileCount(count), file: null, children: [...roots], count };
 }
 
 /** Files of the selected nodes, folders contributing all theirs (`SELECTED_CHANGES`), in tree order. */
