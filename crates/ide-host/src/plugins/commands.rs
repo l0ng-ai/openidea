@@ -1,5 +1,6 @@
 //! Plugin window commands shared by local IPC and remote RPC.
 
+use super::devices::{Device, DeviceProvider};
 use super::{
     ClipboardAnswer, CommandAnswer, CommitAnswer, DecorationSet, EventKind, PluginContextKey, PluginEditor, PluginHost,
     PluginInfo, PluginStatusItem, WorkbenchEvent,
@@ -13,6 +14,46 @@ use ide_workspace::settings::SettingsScope;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// Device providers (simulators, emulators…) of enabled plugins whose programs are granted.
+#[command(trust = trusted)]
+pub async fn plugin_device_providers(plugins: &Arc<PluginHost>) -> IdeResult<Vec<DeviceProvider>> {
+    let plugins = plugins.clone();
+    blocking(move || {
+        plugins.wait_initial_load(std::time::Duration::from_secs(5));
+        Ok(plugins.device_providers())
+    })
+    .await
+}
+
+/// The devices a provider lists now, its command running in this window's project.
+#[command(trust = trusted)]
+pub async fn plugin_devices(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    provider_id: String,
+) -> IdeResult<Vec<Device>> {
+    let plugins = plugins.clone();
+    let root = host.project(window).ok().map(|p| p.root.clone());
+    blocking(move || plugins.list_devices(&plugin_id, &provider_id, root.as_deref())).await
+}
+
+/// Gets a device ready (boots an emulator…) and returns the id to run with.
+#[command(trust = trusted)]
+pub async fn plugin_device_prepare(
+    host: &Host,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    provider_id: String,
+    device_id: String,
+) -> IdeResult<String> {
+    let plugins = plugins.clone();
+    let root = host.project(window).ok().map(|p| p.root.clone());
+    blocking(move || plugins.prepare_device(&plugin_id, &provider_id, &device_id, root.as_deref())).await
+}
 
 /// Runs a plugin command in the context of this window's project and focused editor.
 #[allow(clippy::too_many_arguments)]
@@ -485,6 +526,9 @@ ide_command::domain!(
     plugin_context_keys,
     plugin_debug_attach_target,
     plugin_decoration_sets,
+    plugin_device_prepare,
+    plugin_device_providers,
+    plugin_devices,
     plugin_event_kinds,
     plugin_finish_operation,
     plugin_parse_test_results,

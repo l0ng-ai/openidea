@@ -1609,6 +1609,12 @@ export const commands = {
 	pluginDebugAttachTarget: (config: string, run: RunId) => typedError<AttachableProcess, IdeError>(__TAURI_INVOKE("plugin_debug_attach_target", { config, run })),
 	/**  Project-scoped decoration snapshots; the window filters to its current root. */
 	pluginDecorationSets: () => __TAURI_INVOKE<{ [key in string]: DecorationSet[] }>("plugin_decoration_sets"),
+	/**  Gets a device ready (boots an emulator…) and returns the id to run with. */
+	pluginDevicePrepare: (pluginId: string, providerId: string, deviceId: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_device_prepare", { pluginId, providerId, deviceId })),
+	/**  Device providers (simulators, emulators…) of enabled plugins whose programs are granted. */
+	pluginDeviceProviders: () => typedError<DeviceProvider[], IdeError>(__TAURI_INVOKE("plugin_device_providers")),
+	/**  The devices a provider lists now, its command running in this window's project. */
+	pluginDevices: (pluginId: string, providerId: string) => typedError<Device[], IdeError>(__TAURI_INVOKE("plugin_devices", { pluginId, providerId })),
 	pluginEndpoints: (pluginId: string) => typedError<PluginEndpoint[], IdeError>(__TAURI_INVOKE("plugin_endpoints", { pluginId })),
 	/**  Kinds of workbench events plugins want (re-fetch on `subscriptionsChanged`). */
 	pluginEventKinds: () => __TAURI_INVOKE<EventKind[]>("plugin_event_kinds"),
@@ -8598,6 +8604,31 @@ export type DevContainerResourceStatus = {
 	usage: DockerContainerStats | null,
 	oom: DevContainerOomReport | null,
 	hostRequirements: HostRequirementsCheck,
+};
+
+/**  One device a provider listed. */
+export type Device = {
+	id: string,
+	name: string,
+	/**  Secondary text (`iOS 26.0`). */
+	detail?: string | null,
+	/**  Heading the device is listed under (`iOS Simulators`, `Physical Devices`). */
+	group?: string | null,
+	/**  Booted / connected: preferred when nothing is selected yet. */
+	running?: boolean,
+};
+
+/**  A device provider of an enabled plugin, as the UI sees it. */
+export type DeviceProvider = {
+	pluginId: string,
+	id: string,
+	name: string,
+	/**  Regular expression over a configuration's command line, arguments and parameters. */
+	appliesTo: string,
+	/**  Appended to run arguments; `${device.id}` / `${device.name}` expand. */
+	runArgs: string[],
+	/**  Added to the environment of runs and debug sessions (same expansions). */
+	env: { [key in string]: string },
 };
 
 export type Diagnostic = {
