@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+/// An emitted plugin event and the window it went to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 const ID: &str = "test.run-output";
 
 fn fixture() -> PathBuf {
@@ -52,7 +55,7 @@ async fn run_output_and_console_links_enforce_grants_and_deliver_events() {
     assert_ne!(bad.kind, ErrorKind::PermissionDenied, "should fail validation, got {bad:?}");
 
     // 2. Granted `run.output`: subscribe, set links, emit ConsoleLinksChanged, and receive RunOutput.
-    let events: Arc<Mutex<Vec<(Option<String>, PluginEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let sink_events = events.clone();
     let granted = Arc::new(
         PluginHost::new(
