@@ -1503,17 +1503,15 @@ const linkPlugin = ViewPlugin.fromClass(
         if (isAddCaretGesture(e)) return false;
         const rectangle = isRectangularSelectionGesture(e);
         let middleDeclaration = false;
+        // The action is enabled only once this pane has focus, so the click focuses it first.
+        if (e.button === 0 && !rectangle && !view.hasFocus && isNavigationHoverGesture(e)) placeCaretAndFocus(view, e);
         if (
           dispatchMouseShortcut(e, (id) => {
             if (e.button === 1 && id === "navigate.declaration") {
               middleDeclaration = true;
               return false;
             }
-            const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
-            if (pos == null) return false;
-            view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-            view.focus();
-            return true;
+            return placeCaretAndFocus(view, e) != null;
           })
         ) {
           e.preventDefault();
@@ -1535,12 +1533,19 @@ const linkPlugin = ViewPlugin.fromClass(
 
 /** Puts the caret under the pointer and goes to the declaration there, like a ⌘/Ctrl-click. */
 function navigateFromPointer(view: EditorView, e: MouseEvent): boolean {
-  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  const pos = placeCaretAndFocus(view, e);
   if (pos == null) return false;
-  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
-  view.focus();
   void gotoTargets(view, "definition", pos);
   return true;
+}
+
+/** Caret first, then focus (WebKit may scroll to the old selection on focus). */
+function placeCaretAndFocus(view: EditorView, e: MouseEvent): number | null {
+  const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }, false);
+  if (pos == null) return null;
+  view.dispatch({ selection: EditorSelection.cursor(pos), effects: setLink.of(null) });
+  view.focus();
+  return pos;
 }
 
 // ---------------------------------------------------------------------------
