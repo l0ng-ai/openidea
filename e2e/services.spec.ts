@@ -1123,3 +1123,155 @@ test("Services Docker routes to the remote host daemon and switches back on disc
   await expect(tree.getByRole("treeitem", { name: /desktop-linux/ })).toBeVisible();
   await expect(tree.getByRole("treeitem", { name: /selfhost-runner/ })).toHaveCount(0);
 });
+
+test("Docker container dashboard renders synchronized 2x2 metrics charts and collapses cleanly when narrow", async ({
+  workbench: page,
+}) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const containerId = "aa4adbf07a7a1234567890abcdef1234567890abcdef1234567890abcdef1234";
+    const snapshot = {
+      availability: { kind: "ready", clientVersion: "28.0.1", serverVersion: "28.0.1", context: "desktop-linux" },
+      executable: "/usr/local/bin/docker",
+      containers: [
+        {
+          id: containerId,
+          name: "openidea-bench-arm64",
+          image: "rust:1.99.1-bookworm",
+          command: "tail -f /dev/null",
+          state: "running",
+          status: "Up 4 minutes",
+          ports: "",
+          createdAt: "2026-12-04T18:12:06Z",
+          composeProject: null,
+          composeService: null,
+          composeWorkingDir: null,
+          composeFiles: [],
+          mounts: [],
+          networks: [],
+          labels: {},
+        },
+      ],
+      images: [],
+      volumes: [],
+      networks: [],
+      errors: [],
+    };
+    window.__ipc.handlers.docker_settings = () => ({
+      connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }],
+      registries: [],
+    });
+    window.__ipc.handlers.docker_snapshot = () => snapshot;
+    window.__ipc.handlers.docker_events = () => new Promise(() => {});
+    window.__ipc.handlers.docker_inspect = () =>
+      JSON.stringify([
+        {
+          Created: "2026-12-04T18:12:06Z",
+          State: { Status: "running", Running: true, Pid: 6927, StartedAt: "2026-12-04T18:12:06Z" },
+          HostConfig: { RestartPolicy: { Name: "no", MaximumRetryCount: 0 } },
+          Config: { Entrypoint: [], Cmd: ["tail", "-f", "/dev/null"], Env: [], Labels: {} },
+          Mounts: [],
+          NetworkSettings: { Ports: {}, Networks: {} },
+        },
+      ]);
+    window.__ipc.handlers.docker_container_stats_stream = ({ onSample }) => {
+      const GiB = 1024 ** 3;
+      const MiB = 1024 ** 2;
+      const t0 = Date.parse("2026-12-04T18:12:00Z");
+      const cpuSeries = [32, 21, 30, 26, 12, 27, 6, 4, 1, 2, 0.5, 0.2, 0.1, 0.0];
+      let diskRead = 40_000_000;
+      let diskWrite = 500_000_000;
+      let netRx = 20_000_000;
+      let netTx = 200_000;
+      queueMicrotask(() => {
+        for (let i = 0; i < cpuSeries.length; i++) {
+          diskRead += i < 6 ? 38_000_000 : 1_000_000;
+          diskWrite += i < 5 ? 1_800_000_000 : i < 8 ? 600_000_000 : 20_000_000;
+          netRx += i < 4 ? 62_000_000 : 1_500_000;
+          netTx += i < 5 ? 180_000 : 20_000;
+          window.__ipc.send(onSample, {
+            timestampMs: t0 + i * 5000,
+            cpuPercent: cpuSeries[i]!,
+            onlineCpus: 16,
+            memUsedBytes: Math.round((780 + i * 11) * MiB),
+            memLimitBytes: Math.round(114.3 * GiB),
+            memPercent: ((780 + i * 11) * MiB * 100) / (114.3 * GiB),
+            netRxBytes: netRx,
+            netTxBytes: netTx,
+            diskReadBytes: diskRead,
+            diskWriteBytes: diskWrite,
+            pids: 1 + (i < 6 ? 8 : 0),
+            approximateIo: false,
+          });
+        }
+      });
+      return new Promise(() => {});
+    };
+    window.__ipc.handlers.cancel_request = () => null;
+
+    const storeMod = "/src/features/services/store.ts";
+    const treeMod = "/src/features/services/tree.ts";
+    const { useServices } = await import(/* @vite-ignore */ storeMod);
+    const { useServicesTree } = await import(/* @vite-ignore */ treeMod);
+
+    useServices.setState({
+      settings: { connections: [{ id: "local", name: "Docker", endpoint: { kind: "default" } }], registries: [] },
+      conns: { local: { snapshot, loading: false, error: null } },
+      detailTab: "dashboard",
+    });
+    useServicesTree.setState({
+      expanded: new Set(["docker:local", "docker:local:group:containers"]),
+      selectedKey: `docker:local:container:${containerId}`,
+      selectedKeys: new Set([`docker:local:container:${containerId}`]),
+    });
+  });
+
+  await page.keyboard.press("Meta+8");
+  const services = page.getByRole("region", { name: "Services", exact: true });
+  const detail = services.locator("[data-panel][id=services-detail]");
+
+  const cpuCard = detail.getByRole("group", { name: "CPU" });
+  const memCard = detail.getByRole("group", { name: "Memory" });
+  const diskCard = detail.getByRole("group", { name: "Disk I/O" });
+  const netCard = detail.getByRole("group", { name: "Network I/O" });
+  await cpuCard.scrollIntoViewIfNeeded();
+  await expect(cpuCard).toBeVisible();
+  await expect(memCard).toBeVisible();
+  await expect(diskCard).toBeVisible();
+  await expect(netCard).toBeVisible();
+
+  // Wide bottom-docked panel lays cards out in a 2x2 grid (CPU & Memory on row 1, Disk & Net on row 2).
+  const cpuBox = (await cpuCard.boundingBox())!;
+  const memBox = (await memCard.boundingBox())!;
+  const diskBox = (await diskCard.boundingBox())!;
+  const netBox = (await netCard.boundingBox())!;
+  expect(Math.abs(cpuBox.y - memBox.y)).toBeLessThan(2);
+  expect(memBox.x).toBeGreaterThan(cpuBox.x + cpuBox.width - 2);
+  expect(Math.abs(diskBox.y - netBox.y)).toBeLessThan(2);
+  expect(diskBox.y).toBeGreaterThan(cpuBox.y + cpuBox.height - 2);
+
+  // Hovering CPU chart draws synchronized crosshairs (4 vertical lines + 6 series dots) across all 4 cards.
+  const cpuSvg = cpuCard.locator("svg");
+  const svgBox = (await cpuSvg.boundingBox())!;
+  await page.mouse.move(svgBox.x + svgBox.width * 0.35, svgBox.y + svgBox.height * 0.5);
+  await expect(detail.locator("line[class*='chartCrosshair']")).toHaveCount(4);
+  await expect(detail.locator("circle[class*='chartCrosshairDot']")).toHaveCount(6);
+
+  // Switching I/O mode to Total switches Disk I/O chart axis and primary readout to cumulative bytes.
+  await detail.getByRole("radiogroup", { name: "I/O chart mode" }).getByRole("radio", { name: "Total" }).click();
+  await expect(diskCard.locator("svg")).toContainText("15 GB");
+  await expect(diskCard.locator("svg")).not.toContainText("/s");
+
+  // Narrow side-docked panel (< 520px) collapses cleanly to a single column.
+  await page.evaluate(async () => {
+    const path = "/src/workbench/toolwindows/store.ts";
+    const { moveToolWindow, setToolWindowSize } = await import(/* @vite-ignore */ path);
+    moveToolWindow("services", "right");
+    setToolWindowSize("right", 340);
+  });
+  await cpuCard.scrollIntoViewIfNeeded();
+  const narrowCpu = (await cpuCard.boundingBox())!;
+  const narrowMem = (await memCard.boundingBox())!;
+  expect(Math.abs(narrowCpu.x - narrowMem.x)).toBeLessThan(2);
+  expect(narrowMem.y).toBeGreaterThan(narrowCpu.y + narrowCpu.height - 2);
+});

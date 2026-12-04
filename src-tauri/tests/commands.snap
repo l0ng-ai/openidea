@@ -319,6 +319,7 @@ doc_sync_from_disk                           always             project_host bin
 docker_compose_op                            trusted            project_host bindings async
 docker_container_op                          trusted            project_host bindings async
 docker_container_stats                       trusted            project_host bindings async
+docker_container_stats_stream                trusted            project_host bindings async
 docker_container_top                         trusted            project_host bindings async
 docker_devcontainer_status                   trusted            project_host bindings async
 docker_disconnect                            always             project_host bindings async

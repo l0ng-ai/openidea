@@ -31,6 +31,7 @@ import {
   VOLUME_SIZES_POLL_MS,
   VolumeDashboard,
 } from "./dashboard";
+import { resetContainerStatsStore } from "./containerStats";
 
 const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 
@@ -83,6 +84,7 @@ const snapshot: DockerSnapshot = {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetContainerStatsStore();
   backend.stats.mockReset();
   backend.volumeSizes.mockReset();
   backend.volumeSizes.mockResolvedValue(ok({}));
