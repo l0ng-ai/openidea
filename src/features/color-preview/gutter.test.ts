@@ -8,12 +8,25 @@ import { html } from "@codemirror/lang-html";
 import { colorPreviewGutter } from "./gutter";
 import { disposeColorPicker } from "./ColorPicker";
 
+const ipc = vi.hoisted(() => ({
+  webCssVariables: vi.fn(),
+  isTauri: vi.fn(() => false),
+}));
+vi.mock("@/platform/ipc", async (original) => ({
+  ...(await original<typeof import("@/platform/ipc")>()),
+  commands: ipc,
+  isTauri: ipc.isTauri,
+}));
+
 let view: EditorView | null = null;
 afterEach(() => {
   view?.destroy();
   view = null;
   disposeColorPicker();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  ipc.isTauri.mockReturnValue(false);
   localStorage.removeItem("openidea.colorPicker.recent.v1");
 });
 
@@ -188,7 +201,7 @@ it("previews named colors in HTML styles and quoted colors in embedded scripts b
       ].join("\n"),
       "html",
     ),
-  ).toEqual(["white", "#f0f8ff", "red", "#abc"]);
+  ).toEqual(["white", "#f0f8ff", "red", "blue", "#abc"]);
   expect(
     swatchTitles(
       '<script setup>\nconst accent = "#1b766c";\n</script>\n<template><b style="color: red">x</b></template>',
@@ -238,4 +251,63 @@ it("edits a Java int color through the picker in its 0x form", async () => {
   await changeHex("123456");
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
   expect(view.state.doc.toString()).toBe("Color c = new Color(0x123456);");
+});
+
+const variable = (name: string, value: string) => ({
+  name,
+  value,
+  location: { path: "/p/tokens.css", range: { start: { line: 0, col: 0 }, end: { line: 0, col: name.length + 2 } } },
+});
+const titles = (v: EditorView) =>
+  [...v.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement span[title]")].map((s) =>
+    s.getAttribute("title"),
+  );
+
+it("resolves var() usages to project colors with one swatch per fallback member", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("CSS", { supports: (_p: string, value: string) => /^#/.test(value) });
+  ipc.isTauri.mockReturnValue(true);
+  ipc.webCssVariables.mockResolvedValue({
+    status: "ok",
+    data: [variable("--surface", "#112233"), variable("--accent", "#abcdef")],
+  });
+  view = new EditorView({
+    state: EditorState.create({
+      doc: ".a {\n  background: var(--surface);\n  color: var(--missing, var(--accent));\n}",
+      extensions: [colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false })],
+    }),
+    parent: document.body,
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(ipc.webCssVariables).toHaveBeenCalledWith(1);
+  expect(titles(view!)).toEqual(["var(--surface) = #112233", "var(--accent) = #abcdef"]);
+  // Resolved variables show no picker on click:
+  const swatch = view!.dom.querySelector(".cm-openidea-gutter-colors .cm-gutterElement span[title]")!;
+  await act(async () => fireEvent.mouseDown(swatch, { button: 0 }));
+  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
+  // Editing a declaration refreshes the usages after the debounced refetch:
+  ipc.webCssVariables.mockResolvedValue({ status: "ok", data: [variable("--surface", "#445566")] });
+  view!.dispatch({ changes: { from: 0, insert: " " }, userEvent: "input.type" });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(titles(view!)).toEqual(["var(--surface) = #445566"]);
+});
+
+it("keeps the picker on literals next to resolved variables", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("CSS", { supports: (_p: string, value: string) => /^#/.test(value) });
+  ipc.isTauri.mockReturnValue(true);
+  ipc.webCssVariables.mockResolvedValue({ status: "ok", data: [variable("--surface", "#112233")] });
+  view = new EditorView({
+    state: EditorState.create({
+      doc: "color: #eeeeee;\nborder-color: var(--surface);",
+      extensions: colorPreviewGutter({ doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false }),
+    }),
+    parent: document.body,
+  });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(titles(view!)).toEqual(["#eeeeee", "var(--surface) = #112233"]);
+  const literal = view!.dom.querySelector('.cm-openidea-gutter-colors .cm-gutterElement span[title="#eeeeee"]')!;
+  await act(async () => fireEvent.mouseDown(literal, { button: 0 }));
+  expect(screen.getByRole("dialog", { name: "Color picker" })).toBeInTheDocument();
+  expect(screen.getByRole("textbox", { name: "Hexadecimal" })).toHaveValue("EEEEEEFF");
 });
