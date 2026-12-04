@@ -2760,6 +2760,25 @@ mod tests {
     }
 
     #[test]
+    fn diff_viewer_mode_defaults_split_and_round_trips() {
+        // The reference's default layout is split (DEFAULT_DIFF_OPTIONS,
+        // diffOptions.ts:41); an older settings file without the key reads
+        // that default too (serde default).
+        let old: Settings = serde_json::from_str(r#"{"vcs":{"limitHistory":true}}"#).unwrap();
+        assert_eq!(old.vcs.diff.viewer_mode, "split");
+        let json = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(json["vcs"]["diff"]["viewerMode"], "split");
+        for mode in ["split", "unified"] {
+            let mut settings = Settings::default();
+            settings.vcs.diff.viewer_mode = mode.into();
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["vcs"]["diff"]["viewerMode"], mode);
+            let restored: Settings = serde_json::from_value(json).unwrap();
+            assert_eq!(restored.vcs.diff.viewer_mode, mode);
+        }
+    }
+
+    #[test]
     fn agent_meters_default_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"agents":{"showCost":true,"foldTurns":true}}"#).unwrap();
         assert!(old.agents.show_cost);

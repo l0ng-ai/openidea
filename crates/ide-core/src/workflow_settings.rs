@@ -17,6 +17,8 @@ pub struct VcsSettings {
     /// Stop file history (Show History) after `history_limit` commits.
     pub limit_history: bool,
     pub history_limit: u32,
+    /// The diff viewer's layout and options.
+    pub diff: DiffViewerSettings,
     pub git: GitSettings,
     pub commit: CommitSettings,
     pub confirmation: VcsConfirmationSettings,
@@ -29,6 +31,24 @@ pub struct VcsSettings {
     pub github: GithubSettings,
     /// Settings › Version Control › Subversion.
     pub svn: SvnSettings,
+}
+
+/// Settings › Version Control › Diff Viewer: the diff tab's options the
+/// reference keeps client-side (localStorage openidea.vcs.diffOptions,
+/// diffOptions.ts:66-72); the port's settings store is the counterpart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiffViewerSettings {
+    /// `split` | `unified`: side-by-side or single-column layout
+    /// (DiffMode, diffOptions.ts:9). The reference's default is split
+    /// (DEFAULT_DIFF_OPTIONS, diffOptions.ts:41).
+    pub viewer_mode: String,
+}
+
+impl Default for DiffViewerSettings {
+    fn default() -> Self {
+        Self { viewer_mode: "split".into() }
+    }
 }
 
 /// Settings › Version Control › Subversion (`vcs.svn`).
@@ -116,6 +136,7 @@ impl Default for VcsSettings {
             diff_as_editor_tab: true,
             limit_history: true,
             history_limit: 1000,
+            diff: DiffViewerSettings::default(),
             git: GitSettings::default(),
             commit: CommitSettings::default(),
             confirmation: VcsConfirmationSettings::default(),
