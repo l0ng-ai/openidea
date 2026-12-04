@@ -1337,6 +1337,13 @@ impl editor::HostTextEditor for StoreData {
         Ok(Ok(self.table.get(&this)?.ctx.selections.iter().map(range_to_wit).collect()))
     }
 
+    fn visible_lines(&mut self, this: Resource<EditorRes>) -> Fallible<Option<(u32, u32)>> {
+        if let Err(e) = self.require(Capability::EditorRead) {
+            return Ok(Err(e));
+        }
+        Ok(Ok(self.table.get(&this)?.ctx.visible_lines))
+    }
+
     fn apply_edits(&mut self, this: Resource<EditorRes>, version: u64, edits: Vec<wit::TextEdit>) -> Fallible<u64> {
         if let Err(e) = self.require(Capability::EditorWrite) {
             return Ok(Err(e));

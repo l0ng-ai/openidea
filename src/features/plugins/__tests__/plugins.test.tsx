@@ -635,6 +635,7 @@ describe("bridge events", () => {
           path: "/p/a.txt",
           language: "plaintext",
           selections: [{ start: { line: 1, col: 0 }, end: { line: 1, col: 4 } }],
+          visibleLines: [0, 1],
         },
         [],
       ],

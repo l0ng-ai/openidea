@@ -96,6 +96,7 @@ struct Editor {
     text: String,
     version: u64,
     selections: Vec<Range>,
+    visible_lines: Option<(u32, u32)>,
 }
 
 type DatabaseSchemaKey = (String, String, Option<String>, String, String);
@@ -265,21 +266,28 @@ pub struct MockHost {
     state: Rc<RefCell<State>>,
 }
 
-/// Every capability a plugin can hold, except `process:`/`net:`/`fs.read:`.
+/// Every capability a plugin can hold that takes no value. Those with one (`net:`, `net.http:`,
+/// `process:`, `fs.read:`, `fs.write:`, `ipc:`, `lsp:`) and `net:ask` are granted with
+/// [`MockHost::with_capabilities`].
 const ALL: &[&str] = &[
     "ide.commands",
     "database.sources",
+    "database.schema",
     "project.read",
+    "project.write",
     "editor.read",
     "editor.write",
     "vcs.read",
     "vcs.write",
     "build.read",
     "storage",
+    "secrets",
     "events",
     "events.input",
     "clipboard",
     "clipboard.read",
+    "java.agent",
+    "agents",
 ];
 
 impl MockHost {
@@ -391,7 +399,7 @@ impl MockHost {
         self.state.borrow().revealed_ranges.clone()
     }
 
-    /// Installs a mock granting the usual capabilities, with project `/project`.
+    /// Installs a mock granting every capability that takes no value, with project `/project`.
     pub fn install() -> Self {
         let state = Rc::new(RefCell::new(State {
             capabilities: ALL.iter().map(|s| (*s).to_owned()).collect(),
@@ -477,8 +485,21 @@ impl MockHost {
     pub fn open_editor(&self, path: &str, language: &str, text: &str, selections: &[(u32, u32, u32, u32)]) {
         let selections =
             selections.iter().map(|&(a, b, c, d)| Range::new(Position::new(a, b), Position::new(c, d))).collect();
-        self.state.borrow_mut().editor =
-            Some(Editor { path: path.into(), language: language.into(), text: text.into(), version: 1, selections });
+        self.state.borrow_mut().editor = Some(Editor {
+            path: path.into(),
+            language: language.into(),
+            text: text.into(),
+            version: 1,
+            selections,
+            visible_lines: None,
+        });
+    }
+
+    /// Scrolls the focused editor so lines `first..=last` are on screen.
+    pub fn set_visible_lines(&self, first: u32, last: u32) {
+        if let Some(e) = self.state.borrow_mut().editor.as_mut() {
+            e.visible_lines = Some((first, last));
+        }
     }
 
     pub fn editor_text(&self) -> String {
@@ -1772,6 +1793,13 @@ pub mod current {
         })
     }
 
+    pub fn editor_visible_lines(_: &EditorRes) -> Result<Option<(u32, u32)>, Error> {
+        editor(|s, e| {
+            require(s, "editor.read")?;
+            Ok(e.visible_lines)
+        })
+    }
+
     pub fn editor_apply(_: &EditorRes, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
         editor(|s, e| {
             require(s, "editor.write")?;
@@ -1886,6 +1914,7 @@ pub mod current {
                 text,
                 version: 1,
                 selections: selection.into_iter().collect(),
+                visible_lines: None,
             });
         });
         Ok(())
@@ -3440,6 +3469,24 @@ fn glob_match(glob: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::host::{self, WebSocket, WebSocketRequest};
+
+    #[test]
+    fn install_grants_every_capability_the_mock_checks_by_name() {
+        let source = include_str!("mock.rs");
+        let mut checked: Vec<&str> = source
+            .split("require(s, \"")
+            .skip(1)
+            .chain(source.split("c == \"").skip(1))
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .filter(|name| !name.contains(':'))
+            .collect();
+        checked.sort_unstable();
+        checked.dedup();
+        assert!(checked.contains(&"project.write") && checked.contains(&"secrets"), "{checked:?}");
+        for name in checked {
+            assert!(ALL.contains(&name), "MockHost::install() does not grant {name:?}, which the mock requires");
+        }
+    }
 
     #[test]
     fn background_websocket_mock_records_transport_and_resource_lifecycle() {

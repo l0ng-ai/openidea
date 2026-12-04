@@ -157,7 +157,7 @@ impl Connection {
     /// This machine's decision about the project (`None`: none yet). A dev container is its local
     /// folder's project, trusted before it was started.
     pub fn trusted_here(&self, trust: &ide_host::trust::TrustStore) -> Option<bool> {
-        match trust.remote_decision(&self.location()) {
+        match trust.remote_decision(&self.target_key(), &self.root) {
             Ok(Some(decision)) => Some(decision),
             Ok(None) => match &self.target {
                 RemoteTarget::DevContainer { folder, .. } => {
@@ -169,9 +169,9 @@ impl Connection {
         }
     }
 
-    /// The key of this project's decisions on this machine.
-    fn location(&self) -> String {
-        serde_json::to_string(&(&self.target, &self.root)).unwrap_or_default()
+    /// The target of this project's decisions on this machine, as JSON.
+    fn target_key(&self) -> String {
+        serde_json::to_string(&self.target).unwrap_or_default()
     }
 }
 
@@ -1125,9 +1125,9 @@ pub fn remote_trust_status(window: Window, state: State<'_, AppState>) -> IdeRes
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
-pub fn remote_trust_set(window: Window, state: State<'_, AppState>, trusted: bool) -> IdeResult<()> {
+pub fn remote_trust_set(window: Window, state: State<'_, AppState>, trusted: bool, folder: bool) -> IdeResult<()> {
     let c = connection(&window, &state)?;
-    state.host.trust.decide_remote(&c.location(), trusted)?;
+    state.host.trust.decide_remote(&c.target_key(), &c.root, trusted, folder)?;
     if trusted {
         let plugins = state.plugins.clone();
         let label = AppState::owner_window(window.label()).to_owned();
@@ -1137,6 +1137,15 @@ pub fn remote_trust_set(window: Window, state: State<'_, AppState>, trusted: boo
         });
     }
     Ok(())
+}
+
+/// Forgets a trusted folder of the window's remote host on this machine.
+#[desktop_command(trust = always)]
+#[tauri::command]
+#[specta::specta]
+pub fn remote_trust_remove_location(window: Window, state: State<'_, AppState>, folder: String) -> IdeResult<()> {
+    let c = connection(&window, &state)?;
+    state.host.trust.remove_remote_location(&c.target_key(), &folder)
 }
 
 /// A port of the remote host reachable on this machine at `localhost:local_port`.
@@ -1758,12 +1767,17 @@ mod tests {
             assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         }
         assert!(c.authorize(&trust, TrustClass::Always).is_ok());
-        trust.decide_remote(&c.location(), true).unwrap();
+        trust.decide_remote(&c.target_key(), &c.root, true, false).unwrap();
         assert!(c.authorize(&trust, TrustClass::Trusted).is_ok());
         let other = connected(RemoteTarget::Ssh { config: "box".into() }, "/srv/other");
         assert!(other.authorize(&trust, TrustClass::Trusted).is_err());
-        trust.decide_remote(&c.location(), false).unwrap();
+        trust.decide_remote(&c.target_key(), &c.root, false, false).unwrap();
         assert!(c.authorize(&trust, TrustClass::Trusted).is_err());
+        // Earlier versions keyed decisions by the `(target, root)` tuple's JSON.
+        assert_eq!(
+            ide_host::trust::remote_key(&c.target_key(), &c.root),
+            serde_json::to_string(&(&c.target, &c.root)).unwrap()
+        );
     }
 
     #[tokio::test]
@@ -1819,6 +1833,7 @@ ide_command::desktop_domain!(
     remote_invoke,
     remote_stop_backend,
     remote_stop_forwarding,
+    remote_trust_remove_location,
     remote_trust_set,
     remote_trust_status,
 );
