@@ -504,7 +504,10 @@ async function runDogfoodAll(root: string, command: Extract<DogfoodCommand, { ac
   if (command.buildOnly) localArgs.push("--build-only");
 
   const serverArgs = [join(root, "scripts", "dogfood.ts"), "servers"];
-  if (command.architectures.length === 1) serverArgs.push(command.architectures[0]);
+  if (command.architectures.length === 1) {
+    const onlyArch = command.architectures[0];
+    if (onlyArch) serverArgs.push(onlyArch);
+  }
 
   await runParallelTasks([
     { label: "local", command: process.execPath, args: localArgs, cwd: root, env: process.env },
