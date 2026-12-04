@@ -5683,6 +5683,8 @@
   "Stored in the IDE; used by projects without their own scheme.": "存储在 IDE 中；供没有自己方案的项目使用。",
   "Semantic highlighting": "语义高亮",
   "Local variables and parameters get a colour derived from their name (needs a language server).": "局部变量和参数使用根据其名称生成的颜色（需要语言服务器）。",
+  "Dim inactive preprocessor code": "非活动预处理代码置灰",
+  "Grey out the #if/#ifdef branches clangd reports as inactive (C and C++).": "将 clangd 判定为非活动的 #if/#ifdef 分支显示为灰色（C 和 C++）。",
   "Rainbow brackets": "彩虹括号",
   "Color (), [] and {} by nesting depth; unmatched brackets use the error color.": "按嵌套深度为 ()、[] 和 {} 着色；不匹配的括号使用错误颜色。",
   "Round brackets ( )": "圆括号 ( )",

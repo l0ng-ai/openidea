@@ -1469,6 +1469,9 @@ pub struct EditorSettings {
     /// Color Scheme › Language Defaults › Semantic highlighting: local variables and
     /// parameters get a colour derived from their name (IDEA's rainbow identifiers).
     pub semantic_highlighting: bool,
+    /// Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+    /// `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+    pub dim_inactive_code: bool,
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
@@ -1534,6 +1537,7 @@ impl Default for EditorSettings {
             color_overrides: BTreeMap::new(),
             custom_schemes: BTreeMap::new(),
             semantic_highlighting: false,
+            dim_inactive_code: true,
             docstring_format: "rest".into(),
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
@@ -2717,6 +2721,20 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn dim_inactive_code_defaults_on_and_round_trips() {
+        let mut settings = Settings::default();
+        assert!(settings.editor.dim_inactive_code);
+        settings.editor.dim_inactive_code = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["dimInactiveCode"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.editor.dim_inactive_code);
+        // Settings written before the option existed keep clangd's inactive-code grey.
+        let old: Settings = serde_json::from_str(r#"{"editor":{"semanticHighlighting":true}}"#).unwrap();
+        assert!(old.editor.dim_inactive_code);
     }
 
     #[test]

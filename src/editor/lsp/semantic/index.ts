@@ -233,6 +233,7 @@ const semanticPlugin = ViewPlugin.fromClass(
     private refresh = debounce(() => void this.run(), 600);
     private offReady: () => void;
     private rainbow = editorPrefs().semanticHighlighting;
+    private dimInactive = editorPrefs().dimInactiveCode;
     private docstringFormat = editorPrefs().docstringFormat;
     /** Last answer, re-decorated without a request when Semantic highlighting is toggled. */
     private last: { doc: Text; tokens: SemanticTokens | null } | null = null;
@@ -258,6 +259,7 @@ const semanticPlugin = ViewPlugin.fromClass(
         });
       }
       const rainbow = editorPrefs().semanticHighlighting;
+      const dimInactive = editorPrefs().dimInactiveCode;
       const docstringFormat = editorPrefs().docstringFormat;
       // The None highlighting level takes the semantic colouring out too; coming back
       // re-decorates from the cached answer without a new request.
@@ -270,8 +272,10 @@ const semanticPlugin = ViewPlugin.fromClass(
         });
         return;
       }
-      if (rainbow === this.rainbow && docstringFormat === this.docstringFormat) return;
+      if (rainbow === this.rainbow && dimInactive === this.dimInactive && docstringFormat === this.docstringFormat)
+        return;
       this.rainbow = rainbow;
+      this.dimInactive = dimInactive;
       this.docstringFormat = docstringFormat;
       const last = this.last;
       // Settings arrive as a compartment reconfiguration; no dispatching inside an update.

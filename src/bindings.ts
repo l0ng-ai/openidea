@@ -9241,6 +9241,11 @@ export type EditorSettings_Deserialize = {
 	 */
 	semanticHighlighting?: boolean,
 	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode?: boolean,
+	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
@@ -9302,6 +9307,11 @@ export type EditorSettings_Serialize = {
 	 *  parameters get a colour derived from their name (IDEA's rainbow identifiers).
 	 */
 	semanticHighlighting: boolean,
+	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode: boolean,
 	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
