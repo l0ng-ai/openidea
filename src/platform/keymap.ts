@@ -764,6 +764,17 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const restrictedKeys = new WeakSet<Event>();
+/** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
+const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+
+/**
+ * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
+ * keystroke on for one of its allowed actions (the terminal's New Tab) uses it so that
+ * another action sharing the key, such as a user's binding without a context, doesn't run there.
+ */
+export function limitKeyActions(e: Event, allowed: (id: string) => boolean): void {
+  keyActionLimits.set(e, allowed);
+}
 
 function isForwardableAction(id: string, target: EventTarget | null): boolean {
   if (FORWARDABLE_ACTIONS.has(id)) return true;
@@ -876,6 +887,7 @@ export function installKeyboardDispatcher(
       return;
     }
     const restricted = restrictedKeys.has(e);
+    const limit = keyActionLimits.get(e);
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -917,11 +929,8 @@ export function installKeyboardDispatcher(
     // context runs before one without it: the context-specific claim beats the
     // context-free one at equal specificity, so Eclipse's Alt+Shift+R renames
     // in the project view instead of reaching the Git log's Edit Commit
-    // Message. A preset binding scoped to the focused component (its `keyWhen`
-    // needs some focus to hold, like `terminalFocus`) also runs before a user
-    // binding without a context, so the terminal keeps its New Tab key; a broad
-    // guard such as `!popupOpen` does not outrank the user. An unmatching
-    // `keyWhen` fails the enablement check below.
+    // Message. An unmatching `keyWhen` fails the enablement check below, and
+    // when no `keyWhen` matches, the preset/override order decides as before.
     const { overrides } = useKeymap.getState();
     const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
@@ -931,24 +940,21 @@ export function installKeyboardDispatcher(
     const ordered = exact.reverse();
     const overridePreferred: string[] = [];
     const overrideFallback: string[] = [];
-    const presetFocused: string[] = [];
     const presetPreferred: string[] = [];
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
       if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
-      else if (!specific) presetFallback.push(id);
-      else (evaluateWhen(getAction(id)!.keyWhen, {}) ? presetPreferred : presetFocused).push(id);
+      else (specific ? presetPreferred : presetFallback).push(id);
     }
-    for (const id of [
-      ...overridePreferred,
-      ...presetFocused,
-      ...overrideFallback,
-      ...presetPreferred,
-      ...presetFallback,
-    ]) {
+    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
-      if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
+      if (
+        action &&
+        (!limit || limit(id)) &&
+        actionEnabledForKey(action, e) &&
+        (!restricted || isForwardableAction(id, e.target))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         reset();
