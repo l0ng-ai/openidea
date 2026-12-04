@@ -425,6 +425,25 @@ it("keeps the chosen scope while the scope chooser's search takes a while", asyn
   act(() => dismissUsagesPopup());
 });
 
+it("widens when invoked again while the scope chooser's Project Files search takes a while", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  const libraries = () => (lspReferences.mock.lastCall as unknown[])[5];
+  referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null, librariesSkipped: true });
+  await showUsagesPopup();
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null });
+  await act(() => showUsagesPopup());
+  referenceResponse.mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => setUsagesPopupScope("project"));
+  await act(() => new Promise((r) => setTimeout(r, 350)));
+  expect(libraries()).toBe(false);
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2), at(3)], incomplete: null });
+  await act(() => showUsagesPopup());
+  expect(libraries()).toBe(true);
+  expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "libraries" });
+  act(() => dismissUsagesPopup());
+});
+
 it("shows no scope chooser while a search that can't be widened takes a while", async () => {
   render(<UsagesPopup />);
   const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
