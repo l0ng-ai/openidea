@@ -23,6 +23,7 @@ import {
   startBuild,
   startCompileFile,
   startDotnetFormat,
+  startDotnetPublish,
   stopBuild,
   useBuildRun,
 } from "./store";
@@ -160,6 +161,18 @@ export function activate(): () => void {
         run: ({ arg }) => {
           const a = arg as { file: string; verify?: boolean };
           void startDotnetFormat(a.file, a.verify === true);
+        },
+      },
+      // The .NET feature's Publish dialog runs this.
+      {
+        id: "build.dotnetPublish",
+        title: "Run dotnet publish",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: ({ arg }) => {
+          const a = arg as { file: string; options: string[] };
+          void startDotnetPublish(a.file, a.options);
         },
       },
       {

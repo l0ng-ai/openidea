@@ -569,6 +569,25 @@ fn dotnet_steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
     Ok(vec![step])
 }
 
+/// `dotnet publish` of one project file with the publish dialog's `options` (`-p:PublishProfile=…`,
+/// or `--configuration` / `--runtime` / `--output`).
+pub fn dotnet_publish_plan(file: &Path, options: &[String]) -> IdeResult<BuildPlan> {
+    let ext = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let (Some(dir), Some(name), true) =
+        (file.parent(), file.file_name(), matches!(ext.as_str(), "csproj" | "fsproj" | "vbproj"))
+    else {
+        return Err(IdeError::invalid("dotnet publish needs a C#, F# or VB project"));
+    };
+    if !file.is_file() {
+        return Err(IdeError::not_found(format!("{} does not exist", file.display())));
+    }
+    let name = name.to_string_lossy();
+    let mut step = BuildStep::new("dotnet", &["publish", &name, "-nologo", "-clp:NoSummary"], dir, Format::Msbuild);
+    step.args.extend_from_slice(options);
+    step.env.insert("MSBUILDTERMINALLOGGER".into(), "off".into());
+    Ok(BuildPlan { system: BuildSystem::Dotnet, title: format!("dotnet publish {name}"), steps: vec![step] })
+}
+
 /// `dotnet format` of a solution or C# / VB project file; `verify` only reports what it would
 /// change and fails when there is anything.
 pub fn dotnet_format_plan(file: &Path, verify: bool) -> IdeResult<BuildPlan> {
@@ -2323,5 +2342,63 @@ mod tests {
             assert_ne!(std::fs::read_to_string(&source).unwrap(), messy);
             assert!(run(true).success, "{target}");
         }
+    }
+
+    #[test]
+    fn dotnet_publish_runs_on_one_project_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["App.csproj", "App.fsproj", "App.vbproj", "Sln.slnx"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let options = ["-p:PublishProfile=My Folder".to_owned()];
+        for name in ["App.csproj", "App.fsproj", "App.vbproj"] {
+            let plan = super::dotnet_publish_plan(&dir.path().join(name), &options).unwrap();
+            assert_eq!(
+                plan.steps[0].args,
+                ["publish", name, "-nologo", "-clp:NoSummary", "-p:PublishProfile=My Folder"]
+            );
+        }
+        for name in ["Sln.slnx", "Missing.csproj"] {
+            assert!(super::dotnet_publish_plan(&dir.path().join(name), &[]).is_err(), "{name}");
+        }
+    }
+
+    /// The real `dotnet publish` (`-- --ignored`): publishes, reports compile errors, and stops
+    /// when cancelled.
+    #[test]
+    #[ignore = "needs the .NET SDK"]
+    fn dotnet_publish_publishes_fails_and_cancels_with_the_real_sdk() {
+        let found = std::process::Command::new("dotnet").arg("--version").output().is_ok_and(|o| o.status.success());
+        if !found {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let new = ["new", "console", "-n", "App", "-o", "App"];
+        assert!(std::process::Command::new("dotnet").args(new).current_dir(&root).status().unwrap().success());
+        let project = root.join("App").join("App.csproj");
+        let options = ["--output".to_owned(), "out dir".to_owned()];
+        let plan = super::dotnet_publish_plan(&project, &options).unwrap();
+
+        let published = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(published.success);
+        let output = root.join("App").join("out dir").join("App.dll");
+        assert!(output.is_file());
+
+        std::fs::remove_dir_all(root.join("App").join("out dir")).unwrap();
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        let result = super::run(&root, &plan, &token, &|e| {
+            if matches!(e, BuildEvent::Output { .. }) {
+                cancel.cancel();
+            }
+        });
+        assert!(result.is_err(), "a cancelled publish is not a result");
+        assert!(!output.exists());
+
+        std::fs::write(root.join("App").join("Program.cs"), "nope\n").unwrap();
+        let failed = super::run(&root, &plan, &CancellationToken::new(), &|_| {}).unwrap();
+        assert!(!failed.success);
+        assert!(failed.messages.iter().any(|m| m.path.as_ref().is_some_and(|p| p.ends_with("Program.cs"))));
     }
 }

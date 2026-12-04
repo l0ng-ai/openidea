@@ -373,6 +373,11 @@ export const commands = {
 	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetFormat: (file: string, verify: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_format", { file, verify, request, clear, onEvent })),
+	/**
+	 *  Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetPublish: (file: string, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_publish", { file, options, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**
