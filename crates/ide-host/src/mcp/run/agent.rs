@@ -803,6 +803,10 @@ fn shell_invocation(shell: Option<&str>, line: &str) -> (String, Vec<String>) {
         "cmd" => (line.to_owned(), Vec::new()),
         "pwsh" | "powershell" => {
             args.retain(|a| a != "-l");
+            // As in the terminal: script shims such as npm.ps1 run under the default policy.
+            if cfg!(windows) {
+                args.extend(["-ExecutionPolicy".to_owned(), "Bypass".to_owned()]);
+            }
             args.extend(["-NoLogo".to_owned(), "-Command".to_owned(), line.to_owned()]);
             (program, args)
         }
@@ -1141,7 +1145,12 @@ mod tests {
         assert_eq!(shell_invocation(Some("/bin/zsh"), "ls -a").1, ["-l", "-c", "ls -a"]);
         assert_eq!(shell_invocation(Some("/bin/bash --norc"), "ls").1, ["--norc", "-c", "ls"]);
         assert_eq!(shell_invocation(Some("/bin/tcsh"), "ls").1, ["-c", "ls"]);
-        assert_eq!(shell_invocation(Some("/usr/bin/pwsh"), "ls").1, ["-NoLogo", "-Command", "ls"]);
+        let pwsh: &[&str] = if cfg!(windows) {
+            &["-ExecutionPolicy", "Bypass", "-NoLogo", "-Command", "ls"]
+        } else {
+            &["-NoLogo", "-Command", "ls"]
+        };
+        assert_eq!(shell_invocation(Some("/usr/bin/pwsh"), "ls").1, pwsh);
         assert_eq!(shell_invocation(Some("cmd.exe"), "dir /b"), ("dir /b".to_owned(), Vec::new()));
     }
 

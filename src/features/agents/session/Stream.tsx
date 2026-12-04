@@ -346,9 +346,9 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  const latest = useRef({ entries, start, visible });
+  const latest = useRef({ entries, start, visible, finding });
   useLayoutEffect(() => {
-    latest.current = { entries, start, visible };
+    latest.current = { entries, start, visible, finding };
   });
   const dragging = useRef(false);
   // When the user last scrolled the conversation (wheel, touch, keys, the scrollbar, Find):
@@ -615,12 +615,32 @@ export function Stream({
   useLayoutEffect(() => {
     holdShownRow();
   });
+  /**
+   * A row that grew after its render (a code block highlighted, a diagram or image laid out)
+   * while the view follows the end: back to the end. Only when nothing moved the offset since it
+   * was last at the end (Find, a key, the scrollbar decide for themselves through `onScroll`).
+   */
+  const followGrowth = useCallback(() => {
+    const el = ref.current;
+    const { visible: isVisible, finding: isFinding } = latest.current;
+    if (!el || !isVisible || isFinding || !position.current.stick) return;
+    if (dragging.current || scrollingUp.current || slack.current !== 0) return;
+    if (el.scrollTop !== position.current.top) return;
+    if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
+    scrollStreamTo(el, el.scrollHeight);
+    position.current = { top: el.scrollTop, stick: true };
+    positions.set(key, position.current);
+    updateJumpVisibility(el);
+  }, [key, positions, updateJumpVisibility]);
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
     // revealed at a pace, an image loading): before it paints.
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(() => holdShownRow());
+    const resize = new ResizeObserver(() => {
+      holdShownRow();
+      followGrowth();
+    });
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
     };
@@ -631,7 +651,7 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [holdShownRow]);
+  }, [followGrowth, holdShownRow]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;

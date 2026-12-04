@@ -828,7 +828,12 @@ export function resetBuild() {
 // Running (through the run feature's actions)
 
 export function runConfig(config: RunConfig, mode: "run" | "debug") {
-  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", { config, temporary: true });
+  // `select: false`: running a goal or task from the tool window leaves the selected configuration alone, like IDEA.
+  void executeAction(mode === "debug" ? "run.debugConfig" : "run.runConfig", {
+    config,
+    temporary: true,
+    select: false,
+  });
 }
 
 /** Runs `config` in the Run tool window; resolves with its exit code (`null` when it didn't start or was stopped). */

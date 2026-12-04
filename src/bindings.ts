@@ -1771,7 +1771,10 @@ export const commands = {
 	pluginUnlink: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_unlink", { id })),
 	/**  Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page. */
 	pluginUnpackPackage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_unpack_package", { path })),
-	/**  A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering). */
+	/**
+	 *  A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering).
+	 *  Clone-source pages live in projectless Get from VCS windows; Restricted Mode still runs no plugin code.
+	 */
 	pluginViewEvent: (pluginId: string, view: string, event: ViewEvent, doc: number | null, editor: {
 	path: string,
 	language: string,
@@ -1793,7 +1796,10 @@ export const commands = {
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
 } | null) => typedError<View, IdeError>(__TAURI_INVOKE("plugin_view_render", { pluginId, view, viewport, doc, editor })),
-	/**  The page of a plugin's web view or custom editor (`web = …`). */
+	/**
+	 *  The page of a plugin's web view or custom editor (`web = …`). Projectless
+	 *  Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+	 */
 	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
@@ -2762,6 +2768,8 @@ export const commands = {
 	vcsLfsStatus: (repo: string, request: RequestId) => typedError<LfsStatus, IdeError>(__TAURI_INVOKE("vcs_lfs_status", { repo, request })),
 	/**  Gutter change markers for a file, computed against its current (unsaved) text. */
 	vcsLineHunks: (path: string) => typedError<LineHunk[], IdeError>(__TAURI_INVOKE("vcs_line_hunks", { path })),
+	/**  Whether an editor file reached through a symlink has a tracked file at its target's HEAD. */
+	vcsLinkedFileHasHistory: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("vcs_linked_file_has_history", { path })),
 	vcsLog: (repo: string | null, query: LogQuery) => typedError<Commit_Serialize[], IdeError>(__TAURI_INVOKE("vcs_log", { repo, query })),
 	vcsLogDetails: (repo: string | null, revision: string) => typedError<LogDetails, IdeError>(__TAURI_INVOKE("vcs_log_details", { repo, revision })),
 	vcsLogDetailsBatch: (repo: string | null, revisions: string[], request: RequestId) => typedError<LogDetails[], IdeError>(__TAURI_INVOKE("vcs_log_details_batch", { repo, revisions, request })),
@@ -9130,6 +9138,8 @@ export type EditorAppearanceSettings = {
 	indentGuides?: boolean,
 	/**  Colour indent guides by depth (`--syn-rainbow-*`), while `indent_guides` is on. */
 	rainbowIndentGuides?: boolean,
+	/**  Also tint each indent level's whitespace in its rainbow colour, while `rainbow_indent_guides` is on. */
+	rainbowIndentGuidesFill?: boolean,
 	/**  Right margin and visual guides from Code Style. */
 	hardWrapGuides?: boolean,
 	intentionBulb?: boolean,

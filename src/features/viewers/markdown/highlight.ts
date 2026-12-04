@@ -12,6 +12,8 @@ import type { LiveMarkdownFind } from "./live";
 export const SELECTION_MATCH_HIGHLIGHT = "markdown-selection-match";
 export const FIND_HIGHLIGHT = "markdown-find";
 export const FIND_CURRENT_HIGHLIGHT = "markdown-find-current";
+export const PREVIEW_FIND_HIGHLIGHT = "markdown-preview-find";
+export const PREVIEW_FIND_CURRENT_HIGHLIGHT = "markdown-preview-find-current";
 
 const MAX_SELECTION_MATCHES = 500;
 const MIN_SELECTION_LENGTH = 2;
@@ -368,6 +370,8 @@ const PRIORITIES: Record<string, number> = {
   [SELECTION_MATCH_HIGHLIGHT]: 0,
   [FIND_HIGHLIGHT]: 1,
   [FIND_CURRENT_HIGHLIGHT]: 2,
+  [PREVIEW_FIND_HIGHLIGHT]: 3,
+  [PREVIEW_FIND_CURRENT_HIGHLIGHT]: 4,
 };
 
 const highlightByRoot = new Map<string, Map<HTMLElement, readonly Range[]>>();

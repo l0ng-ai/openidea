@@ -831,19 +831,21 @@ test("keeps ordered, bulleted and task list markers unclipped inside measured ro
   await openReply(page, `## Feature Gaps\n\n${numbered}\n\n- [x] Checked task\n- [ ] Open task`);
   await page.evaluate(async (task) => {
     const storePath = "/src/features/agents/store.ts";
-    const actionsPath = "/src/platform/actions.ts";
     const store = await import(storePath);
-    const { executeAction } = await import(actionsPath);
     store.openTaskInEditorLocation(task.id);
-    await new Promise((r) => setTimeout(r, 150));
-    const stream = document.querySelector<HTMLElement>("[class*='_stream_']");
-    stream?.focus();
-    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
   }, TASK);
 
-  const stream = page.locator("[class*='_stream_']:visible");
+  const stream = page.locator("[class*='_session_']:not([class*='_docked_']) [class*='_stream_']:visible");
   const row = stream.locator("[class*='_conversationRow_'][data-measured]", { has: page.locator("ol") });
   await expect(row).toBeVisible();
+
+  await stream.focus();
+  await page.evaluate(async () => {
+    const actionsPath = "/src/platform/actions.ts";
+    const { executeAction } = await import(actionsPath);
+    for (let i = 0; i < 12; i++) await executeAction("editor.increaseFontSize");
+  });
+  await expect(stream).toHaveCSS("font-size", "25px");
 
   const bounds = await row.evaluate((rowEl) => {
     const rowLeft = rowEl.getBoundingClientRect().left;
