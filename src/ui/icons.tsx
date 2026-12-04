@@ -775,21 +775,26 @@ function iconPath(name: string): string | undefined {
 const EXTERNAL_PREFIX = "ext:";
 const EXTERNAL = new Map<string, string>();
 
+function forget(name: string) {
+  for (const size of ["16", "20"]) {
+    prepared.delete(`${name}|${size}`);
+    prepared.delete(`${name}|${size}|on-fill`);
+  }
+}
+
 /** Registers icons by name (`ext:…`); the returned function removes them. */
 export function registerExternalIcons(icons: ReadonlyArray<readonly [name: string, svg: string]>): () => void {
   const names: string[] = [];
   for (const [name, svg] of icons) {
     if (!name.startsWith(EXTERNAL_PREFIX)) continue;
     EXTERNAL.set(name, svg);
-    prepared.delete(`${name}|16`);
-    prepared.delete(`${name}|20`);
+    forget(name);
     names.push(name);
   }
   return () => {
     for (const name of names) {
       EXTERNAL.delete(name);
-      prepared.delete(`${name}|16`);
-      prepared.delete(`${name}|20`);
+      forget(name);
     }
   };
 }
@@ -919,6 +924,25 @@ function build(lightSrc: string, darkSrc: string | undefined, keepColours: boole
   return { viewBox, html, mono: false };
 }
 
+/**
+ * Drawn in the button's foreground on a solid status fill (the running Run widget's Rerun and
+ * Stop): an icon theme may restyle their shape, but its colours would vanish on the fill.
+ */
+const ON_FILL = new Set<string>(["rerun-filled", "restart-debug-filled", "stop-filled"]);
+
+function prepareFor(name: string, path: string, large: boolean): Prepared | null {
+  const p = prepare(path, large);
+  if (!p || p.mono || !ON_FILL.has(name) || !EXTERNAL.has(path)) return p;
+  const key = `${path}|${large ? 20 : 16}|on-fill`;
+  let out = prepared.get(key);
+  if (out === undefined) {
+    const html = p.html.replace(COLOR_RE, "currentColor");
+    out = { viewBox: p.viewBox, html, hasIds: p.hasIds, mono: true };
+    prepared.set(key, out);
+  }
+  return out;
+}
+
 function prepare(path: string, large: boolean): Prepared | null {
   if (path === ICONS.quote) {
     return {
@@ -1006,7 +1030,7 @@ function SvgIcon({ name, size = 16, className, style, label }: IconProps) {
   useFileIconRevision();
   const uid = useId();
   const path = iconPath(name);
-  const p = (path && prepare(path, size >= 18)) || prepare(ICONS.file, size >= 18) || EMPTY;
+  const p = (path && prepareFor(name, path, size >= 18)) || prepare(ICONS.file, size >= 18) || EMPTY;
   const html = useMemo(() => withIds(p, `i${uid.replace(/[^a-zA-Z0-9_-]/g, "")}-`), [p, uid]);
   const ref = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
@@ -1042,7 +1066,7 @@ export function iconMarkup(name: string, size = 16, className?: string): string 
 
 function markupAs(name: string, shown: string, size: number, className?: string): string | null {
   const path = iconPath(name);
-  const p = path && prepare(path, size >= 18);
+  const p = path && prepareFor(name, path, size >= 18);
   if (!p) return null;
   const cls = clsx(styles.icon, p.mono && styles.mono, className);
   const html = withIds(p, `m${++markupSeq}-`);
