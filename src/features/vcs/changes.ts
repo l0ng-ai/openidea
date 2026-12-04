@@ -420,7 +420,13 @@ export function buildChangeTree(
         const id = groupOf(f) === "unversioned" ? lists.active : lists.files?.[relTo(root, stripSlash(f.path))];
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
-      for (const l of lists.lists) {
+      // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      const ordered = [...lists.lists].sort(
+        (a, b) =>
+          Number(b.id === lists.active) - Number(a.id === lists.active) ||
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      );
+      for (const l of ordered) {
         const own = byList.get(l.id) ?? [];
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;
