@@ -80,6 +80,17 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
+在 .NET 项目运行配置中勾选 **使用 dotnet watch 运行**，会以 `dotnet watch --non-interactive run` 启动。保存的改动通过热重载生效；热重载无法应用的改动，以及不支持热重载的项目，会直接重启应用而不询问。这种运行使用终端（与 **在输出控制台中模拟终端** 相同），`dotnet watch` 需要终端才能随应用一起停止。输出一直在同一个运行标签页中，应用退出或构建失败后仍继续监视，**停止** 会同时结束 `dotnet watch` 和应用。启动配置的应用方式与不勾选时相同。调试时不使用 `dotnet watch`。
+
+## 发布
+
+在项目视图中右键项目文件，选择 **发布 .NET 项目…**，或从“查找操作”运行。它执行 `dotnet publish`，输出和编译错误显示在 **构建** 窗口中，可在那里停止和重新运行。
+
+- 项目在 `Properties/PublishProfiles/*.pubxml`（Visual Basic 为 `My Project/PublishProfiles`）中有文件夹发布配置文件时，选择其中一个；它以 `-p:PublishProfile=<名称>` 传入，并带上该配置文件上次使用的配置和目标框架。
+- 不使用发布配置文件时，可选择配置、多目标项目的目标框架、目标运行时、是否包含 .NET 运行时（独立部署）以及输出文件夹（相对于项目文件夹）。
+
+只支持发布到文件夹。发布到 Azure、IIS（MSDeploy）、FTP 或容器的配置文件不会列出。
+
 也可以在项目视图中右键项目文件（`.csproj`、`.fsproj` 或 `.vbproj`），选择 **运行 '<名称>'** 或 **调试 '<名称>'**。这会创建一个临时的 `dotnet run --project <路径> --no-launch-profile` 配置，可以像其他配置一样编辑或保存。解决方案只提供构建、还原和清理。
 
 `Properties/launchSettings.json` 和 `global.json` 通过 JSON 语言服务器按 [SchemaStore](https://www.schemastore.org) 的 schema 补全键名并校验。

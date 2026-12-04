@@ -135,6 +135,14 @@ class FakeBackend implements BuildBackend {
       this.fail = reject;
     });
   }
+  dotnetPublish(file: string, options: string[], _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    this.calls.push({ kind: `publish ${options.join(" ")}`, file, clear });
+    this.emit = onEvent;
+    return new Promise<BuildResult>((resolve, reject) => {
+      this.finish = resolve;
+      this.fail = reject;
+    });
+  }
   cancel(request: number) {
     this.cancelled.push(request);
   }
@@ -235,6 +243,28 @@ describe("build feature", () => {
     } finally {
       off();
     }
+  });
+
+  it("shows dotnet publish in the Build window, cancels it and reruns it with the same options", async () => {
+    const publish = { kind: "publish -p:PublishProfile=Folder", file: "/p/App/App.csproj" };
+    void executeAction("build.dotnetPublish", { file: publish.file, options: ["-p:PublishProfile=Folder"] });
+    await act(async () => {});
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    act(() => stopBuild());
+    expect(fake.cancelled).toHaveLength(1);
+    await act(async () => {
+      fake.reject(new IpcError({ kind: "cancelled", message: "cancelled" }));
+    });
+    expect(useBuildRun.getState().status).toBe("cancelled");
+
+    void rerunBuild();
+    await act(async () => {});
+    expect(fake.calls).toHaveLength(2);
+    expect(fake.calls.at(-1)).toMatchObject(publish);
+    await act(async () => {
+      fake.resolve(result([], true));
+    });
+    expect(notes.at(-1)).toMatchObject({ title: "dotnet publish completed", level: "info" });
   });
 
   it("shows the CMake hammer and builds the selected target through the shared action", async () => {

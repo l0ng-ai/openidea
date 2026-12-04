@@ -101,6 +101,17 @@ OpenIDEA creates run configurations for every C#, F# and Visual Basic project (`
 
 The **.NET Project** configuration type has fields for the project, **Target framework**, **Launch profile** and **Program arguments**. The project is built before it runs.
 
+Tick **Run with dotnet watch** in a .NET Project configuration to start it with `dotnet watch --non-interactive run`. Saved changes are applied with hot reload; a change that hot reload can't apply, and a project without hot reload support, restarts the app without asking. The run uses a terminal (as **Emulate terminal in output console** does), which `dotnet watch` needs to stop with the app. The output stays in the same Run tab, the run keeps watching after the app exits or the build fails, and **Stop** ends `dotnet watch` and the app. The launch profile applies as it does without the option. Debug starts the app without `dotnet watch`.
+
+## Publish
+
+Right-click a project file in the Project view and choose **Publish .NET Project…**, or run it from Find Action. It runs `dotnet publish`, with the output and compiler errors in the **Build** window, where it can be stopped and rerun.
+
+- With folder profiles in `Properties/PublishProfiles/*.pubxml` (`My Project/PublishProfiles` for Visual Basic), choose one; it is passed as `-p:PublishProfile=<name>`, with the profile's last used configuration and its target framework.
+- Without a profile, choose the configuration, the target framework of a multi-targeted project, the target runtime, whether to include the .NET runtime (self-contained) and the output folder, which is relative to the project folder.
+
+Only folder publishing is offered. Profiles that publish to Azure, IIS (MSDeploy), FTP or a container are not listed.
+
 You can also right-click a project file (`.csproj`, `.fsproj` or `.vbproj`) in the Project view and choose **Run '<name>'** or **Debug '<name>'**. That creates a temporary `dotnet run --project <path> --no-launch-profile` configuration, which you can edit or save like any other. Solutions only offer Build, Restore and Clean.
 
 `Properties/launchSettings.json` and `global.json` get key completion and validation from their [SchemaStore](https://www.schemastore.org) schemas, through the JSON language server.
