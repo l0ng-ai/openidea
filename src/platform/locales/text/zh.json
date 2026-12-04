@@ -12587,5 +12587,6 @@
   "Select an endpoint": "选择一个端点",
   "Show Details": "显示详情",
   "Submit Request": "提交请求",
-  "{n} endpoint": "{n} 个端点"
+  "{n} endpoint": "{n} 个端点",
+  "{n} endpoints": "{n} 个端点"
 }

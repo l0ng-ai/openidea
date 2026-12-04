@@ -5694,5 +5694,6 @@
   "Select an endpoint": "Select an endpoint",
   "Show Details": "Show Details",
   "Submit Request": "Submit Request",
-  "{n} endpoint": "{n} endpoint"
+  "{n} endpoint": "{n} endpoint",
+  "{n} endpoints": "{n} endpoints"
 }
