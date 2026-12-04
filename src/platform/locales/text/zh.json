@@ -9250,6 +9250,8 @@
   "Running mix new": "正在运行 mix new",
   "An empty folder to add files to.": "一个空文件夹，之后自行添加文件。",
   "A minimal Express server.": "最小的 Express 服务器。",
+  "A Fastify server from create-fastify.": "用 create-fastify 创建的 Fastify 服务。",
+  "Running create-fastify": "正在运行 create-fastify",
   "A FastAPI service, with its environment managed by uv.": "FastAPI 服务，环境由 uv 管理。",
   "Adding FastAPI": "正在添加 FastAPI",
   "A Flask application, with its environment managed by uv.": "Flask 应用，环境由 uv 管理。",
