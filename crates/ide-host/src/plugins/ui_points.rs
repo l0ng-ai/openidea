@@ -1345,6 +1345,10 @@ struct DialogDecl {
     web: String,
     width: u32,
     height: u32,
+    /// API 1.21: a lightweight popup (the title in its header, no title bar) that closes when
+    /// the user clicks outside it or switches to another window, as Search Everywhere does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    popup: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1359,6 +1363,9 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     pkg.manifest.needs_api(&format!("contributes.{DIALOGS}"), 18)?;
     validate_item_id(&d.id, "dialog id")?;
     let what = format!("dialog {:?}", d.id);
+    if d.popup {
+        pkg.manifest.needs_api(&format!("{what}: `popup`"), 21)?;
+    }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
     if pkg.manifest.declarations(VIEWS).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
         return Err(format!("{what}: a view has the same id"));
@@ -2615,7 +2622,11 @@ height = 600
             serde_json::json!({"id": "preview", "title": "SQL Preview", "web": "web/preview.html", "width": 900, "height": 600})
         );
         assert_eq!(valid.files, [PathBuf::from("web/preview.html")]);
+        // API 1.21: a popup dialog.
+        let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
+        assert_eq!(check(&popup).unwrap().json["popup"], true);
         for (bad, error) in [
+            (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),

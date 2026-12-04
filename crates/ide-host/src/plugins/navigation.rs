@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 pub const MAX_DOCUMENT_BYTES: usize = ide_lsp::MAX_INJECTED_DOCUMENT_BYTES;
-const MAX_FILES: usize = 20_000;
+/// Files one plugin's graph covers per project and window.
+pub const MAX_FILES: usize = 20_000;
 const MAX_EDGES: usize = 4096;
 
 pub struct Snapshot<'a> {
@@ -237,6 +238,13 @@ impl PluginHost {
         }
         let lines: Vec<_> = text.split('\n').map(|l| l.encode_utf16().count()).collect();
         for plugin in plugins {
+            // A full graph keeps the files it covers; discovery already told the user
+            // the rest are left out, so they are skipped without running the plugin.
+            if self.navigation.lock().projects.get(&project_key).and_then(|g| g.get(plugin.id())).is_some_and(|g| {
+                g.instance.ptr_eq(&Arc::downgrade(&plugin)) && g.files.len() >= MAX_FILES && !g.files.contains_key(path)
+            }) {
+                continue;
+            }
             let (actor, activated) = self.ensure_active(&plugin, invocation.client.as_deref())?;
             if activated {
                 self.changed();
@@ -315,7 +323,7 @@ impl PluginHost {
                 *graph = Graph { instance: Arc::downgrade(&plugin), ..Default::default() };
             }
             if graph.files.len() >= MAX_FILES && !graph.files.contains_key(path) {
-                return Err(IdeError::unavailable("navigation file limit reached"));
+                continue;
             }
             graph.remove(path);
             if graph.edges
