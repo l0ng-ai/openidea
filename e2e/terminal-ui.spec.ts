@@ -816,3 +816,38 @@ test("Select Next / Previous Tab cycle the terminal's session tabs and keep focu
   await page.keyboard.press("Meta+Shift+BracketRight");
   await expect(termStrip.getByRole("tab").nth(0)).toHaveAttribute("aria-selected", "true");
 });
+
+test("resizing the terminal keeps a single scrollbar for scrollback", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+    layout.moveToolWindow("terminal", "bottom");
+    layout.setToolWindowSize("bottom", 220);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await expect(terminal.locator(".xterm-screen")).toBeVisible();
+  await page.evaluate(async () => {
+    const { activeSession } = await import("/src/features/terminal/runtime.ts" as string);
+    await new Promise<void>((resolve) => activeSession().term.write("scrollback\r\n".repeat(120), resolve));
+  });
+  const viewport = terminal.locator(".xterm-viewport");
+  for (const height of [360, 220]) {
+    await page.evaluate(async (height) => {
+      const layout = await import("/src/workbench/toolwindows/store.ts" as string);
+      layout.setToolWindowSize("bottom", height);
+    }, height);
+    await expect(viewport).toHaveCSS("overflow-y", "hidden", { timeout: 5000 });
+    await expect(terminal.locator(".xterm-scrollbar.xterm-vertical .xterm-slider")).toBeVisible();
+  }
+  await terminal.locator(".xterm-screen").hover();
+  await page.mouse.wheel(0, -300);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { activeSession } = await import("/src/features/terminal/runtime.ts" as string);
+        const buffer = activeSession().term.buffer.active;
+        return buffer.viewportY < buffer.baseY;
+      }),
+    )
+    .toBe(true);
+});
