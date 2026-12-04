@@ -273,8 +273,13 @@ describe("Vim engine", () => {
       parseVimrc(`nnoremap gd <Action>(GotoDeclaration)\nnnoremap gi <Action>(GotoImplementation)`).commands,
     );
     // Through keydown: the view plugin, not Vim.handleKey, keeps the typed keys in `status`.
-    for (const key of lhs)
+    const press = (key: string) =>
       view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    press(lhs[0]!);
+    await tick();
+    // `g` alone is only a prefix of the mapping.
+    expect(ran).toEqual([]);
+    press(lhs[1]!);
     await tick();
     expect(ran).toEqual([id]);
     // A leftover status draws the half-height pending cursor until the next command.
