@@ -2863,8 +2863,10 @@ pub async fn vcs_add_worktree(
         });
         // A worktree below the project is a new repository: rescan so its files
         // join the status and gutter queries (the watcher picks the gitfile up
-        // too, but only as a debounced event later).
+        // too, but only as a debounced event later), and refresh detected roots
+        // so the nested worktree is excluded from indexing and search at once.
         project.refresh_repositories();
+        project.refresh_detected_roots();
         result
     })
     .await;
@@ -2897,6 +2899,7 @@ pub async fn vcs_remove_worktree(
         )?;
         let result = project.with_repo_at(repo.as_deref(), |r| r.remove_worktree(&path, force));
         project.refresh_repositories();
+        project.refresh_detected_roots();
         result
     })
     .await
@@ -2917,6 +2920,7 @@ pub async fn vcs_move_worktree(
         check_worktree_away_from_project(&project.root, &path, "Cannot move a worktree containing the open project.")?;
         let result = project.with_repo_at(repo.as_deref(), |r| r.move_worktree(&path, &to));
         project.refresh_repositories();
+        project.refresh_detected_roots();
         result
     })
     .await

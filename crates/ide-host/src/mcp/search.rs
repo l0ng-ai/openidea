@@ -939,8 +939,10 @@ impl Walk {
                 continue;
             }
             let Ok(in_base) = entry.path.strip_prefix(base) else { continue };
+            let in_base = in_base.to_string_lossy().replace('\\', "/");
             let mask = self.excludes.iter().find(|(b, _)| b == base).map(|(_, m)| m);
-            if mask.is_some_and(|m| !m.matches(&in_base.to_string_lossy().replace('\\', "/"))) {
+            if mask.is_some_and(|m| !m.matches(&in_base) || (entry.kind == EntryKind::Dir && m.excludes_dir(&in_base)))
+            {
                 continue;
             }
             match entry.kind {
