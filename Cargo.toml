@@ -80,7 +80,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # text & fs
-ropey = "1.6"
+ropey = { version = "1.6", default-features = false }
 encoding_rs = "0.8"
 chardetng = "0.1"
 ignore = "0.4"
