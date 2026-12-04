@@ -57,24 +57,41 @@ fn expression_at_byte<'t>(cx: &Ctx<'t>, byte: usize) -> Option<Node<'t>> {
     enclosing_expression(cx, node)
 }
 
+fn expression_at_caret<'t>(cx: &Ctx<'t>, byte: usize) -> Option<Node<'t>> {
+    let text = cx.text();
+    let p = probe(text, byte);
+    let expr = expression_at_byte(cx, p);
+    if p != byte {
+        return expr.or_else(|| (byte < text.len()).then(|| expression_at_byte(cx, byte)).flatten());
+    }
+    if expr.is_some() && text[byte..].chars().next().is_some_and(is_word) {
+        return expr;
+    }
+    let Some(prev) = text[..byte].chars().next_back().filter(|c| !c.is_whitespace()) else {
+        return expr;
+    };
+    let left = expression_at_byte(cx, byte - prev.len_utf8());
+    match (expr, left) {
+        (None, left) => left,
+        (Some(right), Some(left))
+            if left.end_byte() == byte
+                && left.start_byte() >= right.start_byte()
+                && left.end_byte() <= right.end_byte()
+                && left != right =>
+        {
+            Some(left)
+        }
+        (right, _) => right,
+    }
+}
+
 pub(crate) fn expression_at(cx: &Ctx, range: Range) -> ExpressionAt {
     let text = cx.text();
     let (a, b) = cx.lines.bytes(range);
     let (a, b) = trim(text, a, b);
     let root = cx.tree.root_node();
     let (expression, exact) = if a == b {
-        let p = probe(text, a);
-        let expr = expression_at_byte(cx, p).or_else(|| {
-            if p == a {
-                let prev = text[..a].chars().next_back().filter(|c| !c.is_whitespace())?;
-                expression_at_byte(cx, a - prev.len_utf8())
-            } else if a < text.len() {
-                expression_at_byte(cx, a)
-            } else {
-                None
-            }
-        });
-        (expr, false)
+        (expression_at_caret(cx, a), false)
     } else {
         match root.named_descendant_for_byte_range(a, b) {
             Some(node) => {

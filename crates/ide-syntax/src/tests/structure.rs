@@ -169,16 +169,62 @@ fn expression_at_caret_after_closing_delimiters_and_postfix() {
     let e = service().expression_at(&s, Range::point(span(src, "return").end), &none()).unwrap();
     assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "(1 + 2)")));
 
-    // Postfix `?` in Rust (`foo()?|;`) and `!` in TypeScript (`foo()!|`).
+    // Postfix `?` in Rust (`foo()?|;`, `bar(foo()?|)`, `foo()?| + 1`) and `!` in TypeScript (`foo()!|`, `bar(foo()!|)`).
     let rust = lang("rust");
-    let rsrc = "fn f() -> Result<(), ()> {\n    foo()?;\n    Ok(())\n}\n";
-    let e = service().expression_at(&snap(&rust, rsrc), Range::point(span(rsrc, "foo()?").end), &none()).unwrap();
-    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(rsrc, "foo()?")));
+    let rsrc = "fn f() -> Result<i32, ()> {\n    foo()?;\n    bar(foo()?);\n    let n = foo()? + 1;\n    Ok(n)\n}\n";
+    let rsnap = snap(&rust, rsrc);
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 1).end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(rsrc, "foo()?", 1)));
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 2).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(rsrc, "foo()?", 2), span(rsrc, "bar(foo()?)")]);
+    let e = service().expression_at(&rsnap, Range::point(occ(rsrc, "foo()?", 3).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(rsrc, "foo()?", 3), span(rsrc, "foo()? + 1")]);
 
     let ts = lang("typescript");
-    let tsrc = "function f() {\n  foo()!\n}\n";
-    let e = service().expression_at(&snap(&ts, tsrc), Range::point(span(tsrc, "foo()!").end), &none()).unwrap();
-    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(tsrc, "foo()!")));
+    let tsrc = "function f() {\n  foo()!\n  bar(foo()!)\n}\n";
+    let tsnap = snap(&ts, tsrc);
+    let e = service().expression_at(&tsnap, Range::point(occ(tsrc, "foo()!", 1).end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(tsrc, "foo()!", 1)));
+    let e = service().expression_at(&tsnap, Range::point(occ(tsrc, "foo()!", 2).end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [occ(tsrc, "foo()!", 2), span(tsrc, "bar(foo()!)")]);
+
+    // Closing `>` in TSX (`render(<Foo />|)`) offers both `<Foo />` and `render(<Foo />)`.
+    let tsx = lang("tsx");
+    let xsrc = "function f() {\n  return render(<Foo />);\n}\n";
+    let e = service().expression_at(&snap(&tsx, xsrc), Range::point(span(xsrc, "<Foo />").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(xsrc, "<Foo />"), span(xsrc, "render(<Foo />)")]);
+
+    // Postfix `++` in nested call (`foo(i++|)`) offers `i++` and `foo(i++)`, while prefix/infix
+    // operators before `(` (`!(a)`, `a ?(b) : c`, `a >(b)`) still probe `(` instead of widening.
+    let jsrc = "class A {\n  void f(int i, boolean a, int b, int c) {\n    foo(i++);\n    boolean x = !(a);\n    int y = a ?(b) : c;\n    boolean z = i >(b);\n    foo(\"😀\");\n  }\n}\n";
+    let jsnap = snap(&java, jsrc);
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "i++").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(jsrc, "i++"), span(jsrc, "foo(i++)")]);
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "(a)").start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(jsrc, "(a)")));
+    let e = service().expression_at(&jsnap, Range::point(occ(jsrc, "(b)", 1).start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(jsrc, "(b)", 1)));
+    let e = service().expression_at(&jsnap, Range::point(occ(jsrc, "(b)", 2).start), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(occ(jsrc, "(b)", 2)));
+    // UTF-16 surrogate pair inside string literal: caret right after closing `"`.
+    let e = service().expression_at(&jsnap, Range::point(span(jsrc, "\"😀\"").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(jsrc, "\"😀\""), span(jsrc, "foo(\"😀\")")]);
+
+    // Boundary offsets: empty file, offset 0, and EOF without trailing newline.
+    let e = service().expression_at(&snap(&java, ""), Range::point(Pos::new(0, 0)), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+    let py = lang("python");
+    let psrc = "len(a)";
+    let e = service().expression_at(&snap(&py, psrc), Range::point(Pos::new(0, 0)), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(psrc, "len")));
+    let e = service().expression_at(&snap(&py, psrc), Range::point(span(psrc, "len(a)").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(psrc, "len(a)")));
 }
 
 #[test]
