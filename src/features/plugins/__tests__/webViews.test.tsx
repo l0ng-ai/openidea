@@ -228,6 +228,8 @@ describe("WebView", () => {
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.getAttribute("src")).toBe("about:blank");
     expect(frame.getAttribute("allow")).toBeNull();
+    // A custom editor's page is not the tool window or dialog focus target.
+    expect(frame.hasAttribute("data-autofocus")).toBe(false);
   });
 
   it("uses the binary editor's own path for messages to plugin code", async () => {
@@ -320,6 +322,8 @@ describe("WebView", () => {
     const view = render(<WebView pluginId="acme.draw" view="draw" label="Draw" />);
     const { frame } = await frameOf(view.container);
     expect(frame.getAttribute("src")).toContain("/r1/");
+    // A tool window's page is its content: activating the tool window focuses it.
+    expect(frame.hasAttribute("data-autofocus")).toBe(true);
 
     // Plugins refreshed, same package: the same frame, not reloaded.
     usePlugins.setState({ plugins: [info("1.0.0")] });
