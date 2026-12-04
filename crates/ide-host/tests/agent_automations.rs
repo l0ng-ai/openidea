@@ -34,10 +34,76 @@ import path from "node:path";
 import readline from "node:readline";
 
 let cwd = process.cwd();
+let currentModel = "mock-fast";
+let currentEffort = "medium";
+let currentContextTier = null;
 let currentMode = "bypassPermissions";
 let lastMcpServers = [];
 let nextReqId = 100;
 const pending = new Map();
+
+function buildConfigOptions() {
+  const opts = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: currentModel,
+      options: [
+        { value: "mock-fast", name: "Mock Fast" },
+        { value: "mock-pro", name: "Mock Pro" }
+      ]
+    },
+    {
+      id: "mode",
+      category: "mode",
+      name: "Mode",
+      type: "select",
+      currentValue: currentMode,
+      defaultValue: "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "acceptEdits", name: "Accept Edits" },
+        { value: "bypassPermissions", name: "Bypass Permissions" }
+      ]
+    }
+  ];
+  const efforts = currentModel === "mock-pro"
+    ? [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra High" }
+      ]
+    : [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" }
+      ];
+  opts.push({
+    id: "reasoning_effort",
+    category: "thought_level",
+    name: "Reasoning Effort",
+    type: "select",
+    currentValue: currentEffort,
+    options: efforts
+  });
+  if (currentModel === "mock-pro") {
+    opts.push({
+      id: "context_tier",
+      category: "model_config",
+      name: "Context Size",
+      type: "select",
+      currentValue: currentContextTier || "default",
+      options: [
+        { value: "default", name: "200K" },
+        { value: "long_context", name: "1M" }
+      ]
+    });
+  }
+  return opts;
+}
 
 function callBuiltinMcp(server, toolCalls) {
   return new Promise((resolve, reject) => {
@@ -136,29 +202,7 @@ rl.on("line", (line) => {
       id,
       result: {
         sessionId: "sess-mock-1",
-        configOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "mock-fast",
-            options: [{ value: "mock-fast", name: "Mock Fast" }]
-          },
-          {
-            id: "mode",
-            category: "mode",
-            name: "Mode",
-            type: "select",
-            currentValue: currentMode,
-            defaultValue: "default",
-            options: [
-              { value: "default", name: "Default" },
-              { value: "acceptEdits", name: "Accept Edits" },
-              { value: "bypassPermissions", name: "Bypass Permissions" }
-            ]
-          }
-        ]
+        configOptions: buildConfigOptions()
       }
     });
   } else if (method === "session/load") {
@@ -168,29 +212,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       id,
       result: {
-        configOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "mock-fast",
-            options: [{ value: "mock-fast", name: "Mock Fast" }]
-          },
-          {
-            id: "mode",
-            category: "mode",
-            name: "Mode",
-            type: "select",
-            currentValue: currentMode,
-            defaultValue: "default",
-            options: [
-              { value: "default", name: "Default" },
-              { value: "acceptEdits", name: "Accept Edits" },
-              { value: "bypassPermissions", name: "Bypass Permissions" }
-            ]
-          }
-        ]
+        configOptions: buildConfigOptions()
       }
     });
   } else if (method === "session/set_config_option") {
@@ -204,34 +226,33 @@ rl.on("line", (line) => {
         jsonrpc: "2.0",
         id,
         result: {
-          configOptions: [
-            {
-              id: "model",
-              category: "model",
-              name: "Model",
-              type: "select",
-              currentValue: "mock-fast",
-              options: [{ value: "mock-fast", name: "Mock Fast" }]
-            },
-            {
-              id: "mode",
-              category: "mode",
-              name: "Mode",
-              type: "select",
-              currentValue: currentMode,
-              defaultValue: "default",
-              options: [
-                { value: "default", name: "Default" },
-                { value: "acceptEdits", name: "Accept Edits" },
-                { value: "bypassPermissions", name: "Bypass Permissions" }
-              ]
-            }
-          ]
+          configOptions: buildConfigOptions()
         }
       });
       return;
     }
     if (params?.configId === "mode" && params?.value) currentMode = params.value;
+    if (params?.configId === "model" && params?.value) {
+      currentModel = params.value;
+      if (currentModel === "mock-pro") {
+        currentContextTier = "default";
+      } else {
+        currentContextTier = null;
+        if (currentEffort === "xhigh") currentEffort = "medium";
+      }
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (params?.configId === "reasoning_effort" && params?.value) {
+      currentEffort = params.value;
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (params?.configId === "context_tier" && params?.value && currentModel === "mock-pro") {
+      currentContextTier = params.value;
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
     send({ jsonrpc: "2.0", id, result: {} });
   } else if (method === "session/set_mode") {
     if (process.env.MOCK_ERROR_DOWNGRADE === "1" || process.env.MOCK_REJECT_DOWNGRADE === "1") {
@@ -374,6 +395,26 @@ rl.on("line", (line) => {
           });
           send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
         });
+      return;
+    }
+
+    if (text.includes("report-config")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "m-cfg-" + Date.now(),
+            content: {
+              type: "text",
+              text: `CONFIG=model:${currentModel} effort:${currentEffort} context:${currentContextTier ?? "none"} mode:${currentMode}`
+            }
+          }
+        }
+      });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
       return;
     }
 
@@ -3611,4 +3652,211 @@ async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_se
     })
     .await;
     assert!(!host.automations.keeps_local_host_alive(&host));
+}
+
+#[tokio::test]
+async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, repo) = setup_host_and_repo(dir.path());
+    host.global_settings.set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("ask")).unwrap();
+
+    // 1. NewTask automation applies model BEFORE per-model effort & context_tier even when ordered after them.
+    let new_task_auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "NewTask Model Effort Context".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(repo.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "xhigh".into() },
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let run1 = agent_automation_run_now(&host, "main", new_task_auto.id.clone()).await.unwrap();
+    wait_until("NewTask config run completes", || {
+        host.automations.get_run(&run1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let new_tid = host.automations.get_run(&run1.id).unwrap().task_id.unwrap();
+    let new_entries = agent_entries(&host, "main", new_tid, None).await.unwrap();
+    let new_texts: Vec<String> = new_entries
+        .iter()
+        .filter_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        new_texts.iter().any(|t| t.contains("CONFIG=model:mock-pro effort:xhigh context:long_context mode:default")),
+        "NewTask automation must apply model, effort, and context_tier while respecting Ask ceiling: {new_texts:?}"
+    );
+
+    // 2. SameTask rolling session: run 1 starts on mock-fast/low, then editing the automation to
+    //    mock-pro/xhigh/long_context (+ attempted bypass) updates the LIVE session on run 2 while
+    //    still enforcing the Ask approval ceiling!
+    let rolling = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "SameTask Live Config Update".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(repo.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-fast".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "low".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s1 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 1 finishes", || {
+        host.automations.get_run(&s1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let rolling_tid = host.automations.get_run(&s1.id).unwrap().task_id.unwrap();
+
+    // Update the automation's model, effort, and context_tier while the SameTask session is live.
+    agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: Some(rolling.id.clone()),
+            name: rolling.name.clone(),
+            enabled: false,
+            prompt: rolling.prompt.clone(),
+            workspace: rolling.workspace.clone(),
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "xhigh".into() },
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+                ide_agent::AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s2 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 2 finishes", || {
+        host.automations.get_run(&s2.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    assert_eq!(host.automations.get_run(&s2.id).unwrap().task_id.as_deref(), Some(rolling_tid.as_str()));
+
+    // Edit again to adjust effort & context_tier down on the same live model.
+    agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: Some(rolling.id.clone()),
+            name: rolling.name.clone(),
+            enabled: false,
+            prompt: rolling.prompt.clone(),
+            workspace: rolling.workspace.clone(),
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "medium".into() },
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "default".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s3 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 3 finishes", || {
+        host.automations.get_run(&s3.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    assert_eq!(host.automations.get_run(&s3.id).unwrap().task_id.as_deref(), Some(rolling_tid.as_str()));
+
+    let rolling_entries = agent_entries(&host, "main", rolling_tid, None).await.unwrap();
+    let rolling_texts: Vec<String> = rolling_entries
+        .iter()
+        .filter_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rolling_texts,
+        vec![
+            "CONFIG=model:mock-fast effort:low context:none mode:default",
+            "CONFIG=model:mock-pro effort:xhigh context:long_context mode:default",
+            "CONFIG=model:mock-pro effort:medium context:default mode:default",
+        ],
+        "SameTask live session must apply updated model, effort, and context_tier on each run while holding Ask ceiling"
+    );
+
+    host.automations.stop();
 }

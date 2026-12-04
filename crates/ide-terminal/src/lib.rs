@@ -2041,9 +2041,9 @@ mod windows_sessions {
     }
 }
 
-/// Real ConPTY sessions on Windows.
+/// The environment of real ConPTY sessions on Windows.
 #[cfg(all(test, windows))]
-mod windows_sessions {
+mod windows_environment {
     use super::*;
     use std::sync::mpsc::Receiver;
 

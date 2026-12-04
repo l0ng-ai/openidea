@@ -328,6 +328,18 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// An external `/api/file` request asks the target project window to confirm opening a file;
+    /// answered with `web_file_api_confirm`.
+    FileApiConfirm {
+        id: u64,
+        source: String,
+        path: crate::IpcPath,
+        line: Option<u32>,
+    },
+    /// File-open confirmation prompt `id` was answered or cancelled.
+    FileApiConfirmDone {
+        id: u64,
+    },
     /// The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
     /// `dead`); `message` says why it failed to start or died.
     NotebookKernel {

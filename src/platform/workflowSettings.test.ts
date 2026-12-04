@@ -174,6 +174,13 @@ describe("validateWorkflow", () => {
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
   });
 
+  it("defaults debugger builtInServerPort to 63342 and clamps to valid unprivileged ports", () => {
+    expect(DEFAULT_WORKFLOW.debugger.builtInServerPort).toBe(63342);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 63341 } }).debugger.builtInServerPort).toBe(63341);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 80 } }).debugger.builtInServerPort).toBe(1024);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 70000 } }).debugger.builtInServerPort).toBe(65535);
+  });
+
   it("defaults C/C++ debugger paths to empty and accepts absolute and relative paths", () => {
     const defaults = { gdbExecutable: "", lldbDapExecutable: "" };
     expect(validateWorkflow({}).debugger.cpp).toEqual(defaults);

@@ -396,6 +396,8 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::ProjectRootsChanged { .. }
         | IdeEvent::Askpass { .. }
         | IdeEvent::AskpassDone { .. }
+        | IdeEvent::FileApiConfirm { .. }
+        | IdeEvent::FileApiConfirmDone { .. }
         | IdeEvent::NotebookKernel { .. } => true,
     }
 }

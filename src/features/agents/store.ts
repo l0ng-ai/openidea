@@ -478,6 +478,17 @@ export async function refreshModels(
   await refreshProviderModels(selected, force, model, draftGeneration);
 }
 
+/** Refresh any installed provider's model catalog and optional per-model settings. */
+export async function refreshModelsForProvider(
+  providerId: string,
+  force = true,
+  model: string | null = null,
+): Promise<void> {
+  const provider = useAgents.getState().providers.find((p) => p.id === providerId);
+  if (!provider?.installed || useProject.getState().project?.trusted === false) return;
+  await refreshProviderModels(provider, force, model, null);
+}
+
 /** Discover switch candidates without using or updating the session's settings. */
 export async function refreshTaskModels(id: string, force = true, model: string | null = null): Promise<void> {
   const { tasks, providers } = useAgents.getState();
@@ -514,7 +525,7 @@ async function refreshProviderModels(
   if (
     catalog?.refreshing ||
     (force &&
-      (draftGen === null ||
+      ((draftGen === null && model === null) ||
         requestTarget === undefined ||
         requestTarget === model ||
         (!missingModelSettings && !catalog?.error)) &&

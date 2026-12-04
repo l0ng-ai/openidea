@@ -9,6 +9,7 @@
 mod application_focus;
 #[cfg(target_os = "macos")]
 mod background_tab;
+mod built_in_server;
 mod cli;
 mod commands;
 #[cfg(debug_assertions)]
@@ -255,6 +256,8 @@ pub fn run() {
         {
             let state = app.state::<AppState>();
             state.host.mcp.apply(&state.host);
+            let port = state.host.global_settings.effective().debugger.built_in_server_port;
+            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
