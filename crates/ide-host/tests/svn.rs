@@ -1565,3 +1565,53 @@ async fn remote_browser_export_checkout_options_and_restricted_mode() {
             .unwrap_err();
     assert_eq!(del_err.kind, ide_core::error::ErrorKind::Unavailable, "{del_err:?}");
 }
+
+/// Update Project in two working copies (issue #7433): the console gets svn's own output for
+/// each, the files it changed and the revision reached, not only a summary line.
+#[tokio::test]
+async fn update_output_of_two_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    for name in ["a.txt", "gone.txt"] {
+        std::fs::write(seed.join(name), "one\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "gone.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let project_root = fx.base.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let trunk = format!("{}/trunk", fx.url);
+    for name in ["boot", "antd"] {
+        fx.svn(&fx.base, &["checkout", "-q", &trunk, project_root.join(name).to_str().unwrap()]);
+    }
+    std::fs::write(seed.join("a.txt"), "two\n").unwrap();
+    std::fs::write(seed.join("new.txt"), "new\n").unwrap();
+    fx.svn(&seed, &["add", "-q", "new.txt"]);
+    fx.svn(&seed, &["rm", "-q", "gone.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "two"]);
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    until("both working copies", || project.backends().len() == 2).await;
+    for name in ["boot", "antd"] {
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = lines.clone();
+        let channel = ide_host::ops::Channel::new(move |line: String| sink.lock().unwrap().push(line));
+        let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
+        let repo = Some(project_root.join(name));
+        vcs::vcs_remote(&host, "main", repo, ide_core::RequestId::next(), op, channel, None).await.unwrap();
+        let lines = lines.lock().unwrap().clone();
+        let changed: Vec<&str> = lines
+            .iter()
+            .filter_map(|l| {
+                l.split_once(char::is_whitespace).filter(|(code, _)| code.len() == 1).map(|(_, p)| p.trim())
+            })
+            .map(|p| p.rsplit(['/', '\\']).next().unwrap())
+            .collect();
+        assert!(lines.iter().any(|l| l.starts_with("Updating ")), "{name}: {lines:?}");
+        for file in ["a.txt", "new.txt", "gone.txt"] {
+            assert!(changed.contains(&file), "{name}: {file} in {lines:?}");
+        }
+        assert!(lines.last().is_some_and(|l| l.starts_with("Updated to revision ")), "{name}: {lines:?}");
+    }
+}
