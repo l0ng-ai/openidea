@@ -19,7 +19,7 @@ import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppea
 import { editorPrefs } from "@/platform/editorSettings";
 import { call, commands, type DocumentColor } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { lineColor } from "./gutter";
+import { lineSwatches } from "./gutter";
 import { ProviderSwatch, mapColors } from "./providerSwatch";
 import styles from "./ColorPreview.module.css";
 
@@ -51,8 +51,9 @@ export function serverOnlyColors(state: EditorState, language: string, list: Doc
     const line = state.doc.lineAt(from);
     if (!scanned.has(line.number)) {
       scanned.add(line.number);
-      const literal = lineColor(state, line.from, language);
-      if (literal) taken.add(`${line.from + literal.from}:${line.from + literal.to}`);
+      // The first swatch the built-in preview shows on the line (a literal or a resolved variable).
+      const first = lineSwatches(state, line.from, language)[0];
+      if (first) taken.add(`${line.from + first.from}:${line.from + first.to}`);
     }
     const key = `${from}:${to}`;
     if (taken.has(key)) return false;

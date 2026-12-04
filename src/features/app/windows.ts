@@ -152,9 +152,9 @@ export async function openPaths(
  * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
  * window asks about the distribution's folder itself.
  */
-async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files]));
+  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
 }
 
 /**
@@ -212,7 +212,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files]));
+    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
     if (outcome.kind === "current" && (await openHere(path))) await openInEditor(files);
   } catch {
     if (await openHere(path)) await openInEditor(files);
@@ -293,11 +293,7 @@ function skipped(path: string, key: string) {
 /** Opens `path` as a new project tab of this window: a window of its own, joined into this window's group. */
 async function openProjectTab(path: string, files: readonly string[]): Promise<void> {
   try {
-    // `new_window` always answers with the window holding the project, focused or just created;
-    // either way that window becomes this window's tab.
-    const outcome = await openProjectWindow(path, true, files);
-    if (outcome.kind === "current") return;
-    await call(commands.windowGroupJoin(outcome.label));
+    await openProjectWindow(path, true, files, true);
   } catch (e) {
     openFailed(path, e);
   }
@@ -364,14 +360,7 @@ async function consumePendingLaunch(): Promise<void> {
     } else if (files.length) await openFilesHere(files, positions);
     else if (launch.remote) {
       const { target, path } = launch.remote;
-      await connectRemote(target, path).catch((e) =>
-        notifications().notify({
-          level: "error",
-          title: t("app.window.openFailed", { name: basename(path) }),
-          body: errorText(e),
-          key: `app.open:${path}`,
-        }),
-      );
+      await connectRemote(target, path).catch((e) => openFailed(path, e));
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
   } finally {

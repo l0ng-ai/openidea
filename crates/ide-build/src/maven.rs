@@ -437,7 +437,9 @@ fn read_raw(project: &Element) -> RawPom {
     for p in project.list("profiles", "profile") {
         let mut profile = RawProfile {
             id: p.text_of("id").unwrap_or_else(|| "default".into()),
-            active_by_default: p.at("activation/activeByDefault").is_some_and(|a| a.text.trim() == "true"),
+            active_by_default: p
+                .at("activation/activeByDefault")
+                .is_some_and(|a| a.text.trim().eq_ignore_ascii_case("true")),
             activation_jdk: p.at("activation/jdk").map(|jdk| jdk.text.trim().to_owned()).filter(|jdk| !jdk.is_empty()),
             modules: module_names(p),
             properties: read_properties(p.child("properties")),
@@ -601,10 +603,23 @@ pub fn settings_profiles(settings: &Path) -> Vec<MavenProfile> {
         if profiles.iter().any(|p| p.id == id) {
             continue;
         }
-        let by_default = profile.at("activation/activeByDefault").is_some_and(|e| e.text.trim() == "true");
+        let by_default =
+            profile.at("activation/activeByDefault").is_some_and(|e| e.text.trim().eq_ignore_ascii_case("true"));
         profiles.push(MavenProfile { active_by_default: by_default || active.contains(&id), id, ..Default::default() });
     }
     profiles
+}
+
+/// Profile IDs listed under `<activeProfiles>` in `settings.xml` (may refer to profiles defined in POMs).
+pub fn settings_active_profiles(settings: &Path) -> Vec<String> {
+    let Some(root) = xml::read_text(settings).as_deref().and_then(xml::parse) else {
+        return Vec::new();
+    };
+    root.list("activeProfiles", "activeProfile")
+        .iter()
+        .map(|e| e.text.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 /// `<localRepository>` of a settings file, when it names one: the repository a build
@@ -1708,7 +1723,9 @@ pub fn load_with_linked_jdk(
 
         // The project can activate the profiles of its own POM and its ancestors'.
         for (id, active) in &ctx.profiles {
-            if !model.profiles.iter().any(|x| x.id == *id) {
+            if let Some(existing) = model.profiles.iter_mut().find(|x| x.id == *id) {
+                existing.active_by_default |= *active;
+            } else {
                 model.profiles.push(MavenProfile { id: id.clone(), active_by_default: *active, ..Default::default() });
             }
         }

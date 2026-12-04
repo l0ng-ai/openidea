@@ -362,6 +362,7 @@ it("opens while a slow search has found nothing yet, and closes when it ends wit
     await act(() => new Promise((r) => setTimeout(r, 350)));
     expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true, groups: [] });
     expect(screen.getByText("Searching for usages…")).toBeInTheDocument();
+    expect(screen.queryByText("0 found")).not.toBeInTheDocument();
     await act(async () => {
       resolve({ locations, incomplete: null });
       await pending;
@@ -383,6 +384,82 @@ it("opens while a slow search has found nothing yet, and closes when it ends wit
   await slow([]);
   expect(useUsagesPopup.getState().open).toBe(false);
   expect(calls.slice(before)).toEqual(["hint No usages of 'used' found"]);
+});
+
+it("shows the count once a search in the open popup ends with none", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null, librariesSkipped: true });
+  await showUsagesPopup();
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null });
+  await act(() => showUsagesPopup());
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, scope: "libraries" });
+  expect(screen.getByText("2 found")).toBeInTheDocument();
+  referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null, librariesSkipped: true });
+  await act(async () => setUsagesPopupScope("project"));
+  await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "project" }));
+  expect(useUsagesPopup.getState().open).toBe(true);
+  expect(screen.getByText("0 found")).toBeInTheDocument();
+  expect(screen.getByText("No usages found")).toBeInTheDocument();
+  expect(screen.queryByText("No usages match the access filters")).toBeNull();
+  act(() => dismissUsagesPopup());
+});
+
+it("keeps the chosen scope while the scope chooser's search takes a while", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null, librariesSkipped: true });
+  await showUsagesPopup();
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null });
+  await act(() => showUsagesPopup());
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, scope: "libraries" });
+  let finish!: (value: { locations: (typeof loc)[]; incomplete: null; librariesSkipped: boolean }) => void;
+  referenceResponse.mockReturnValueOnce(new Promise((r) => (finish = r)));
+  await act(async () => setUsagesPopupScope("project"));
+  // Past the early-open delay, the chooser still names the scope being searched.
+  await act(() => new Promise((r) => setTimeout(r, 350)));
+  expect(useUsagesPopup.getState()).toMatchObject({ loading: true, scope: "project" });
+  expect(screen.getByRole("button", { name: "Scope" })).toHaveTextContent("Project Files");
+  await act(async () => finish({ locations: [at(1)], incomplete: null, librariesSkipped: true }));
+  await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "project" }));
+  act(() => dismissUsagesPopup());
+});
+
+it("widens when invoked again while the scope chooser's Project Files search takes a while", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  const libraries = () => (lspReferences.mock.lastCall as unknown[])[5];
+  referenceResponse.mockResolvedValueOnce({ locations: [], incomplete: null, librariesSkipped: true });
+  await showUsagesPopup();
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null });
+  await act(() => showUsagesPopup());
+  referenceResponse.mockReturnValueOnce(new Promise(() => {}));
+  await act(async () => setUsagesPopupScope("project"));
+  await act(() => new Promise((r) => setTimeout(r, 350)));
+  expect(libraries()).toBe(false);
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2), at(3)], incomplete: null });
+  await act(() => showUsagesPopup());
+  expect(libraries()).toBe(true);
+  expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "libraries" });
+  act(() => dismissUsagesPopup());
+});
+
+it("shows no scope chooser while a search that can't be widened takes a while", async () => {
+  render(<UsagesPopup />);
+  const at = (line: number) => ({ ...loc, range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+  referenceResponse.mockResolvedValueOnce({ locations: [at(1), at(2)], incomplete: null });
+  await act(() => showUsagesPopup());
+  expect(useUsagesPopup.getState()).toMatchObject({ open: true, scope: null });
+  // Invoked again: the chooser shows while it searches, and picks Project and Libraries.
+  referenceResponse.mockReturnValueOnce(new Promise(() => {}));
+  await act(() => void showUsagesPopup());
+  let finish!: (value: { locations: (typeof loc)[]; incomplete: null }) => void;
+  referenceResponse.mockReturnValueOnce(new Promise((r) => (finish = r)));
+  await act(async () => setUsagesPopupScope("libraries"));
+  await act(() => new Promise((r) => setTimeout(r, 350)));
+  expect(useUsagesPopup.getState()).toMatchObject({ loading: true, scope: null });
+  await act(async () => finish({ locations: [at(1), at(2)], incomplete: null }));
+  act(() => dismissUsagesPopup());
 });
 
 it("searches Project Files, and Project and Libraries when invoked again", async () => {

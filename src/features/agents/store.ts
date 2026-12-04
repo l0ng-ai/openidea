@@ -82,6 +82,7 @@ import {
   isBusy,
   isInterrupted,
   isWaitingForNetwork,
+  providerIcon,
   sessionKey,
   upsertEntry,
 } from "./model";
@@ -267,6 +268,10 @@ export function updateDraft(patch: Partial<Draft>) {
 export const providerDefaults = (provider: string | undefined): Record<string, string> =>
   (provider && useProject.getState().settings?.agents?.defaults?.[provider]) || {};
 
+/** The logo of agent `id`: a copy of a built-in agent shows the logo of the agent it copies. */
+export const agentIcon = (id: string, providers: readonly AgentProvider[] = useAgents.getState().providers) =>
+  providerIcon(id, providers.find((p) => p.id === id)?.base);
+
 /**
  * New Task settings use the authoritative catalog, retaining an explicitly selected
  * model even if it disappears so the user must choose its replacement.
@@ -307,7 +312,7 @@ export function draftConfig(
         (catalog ?? provider)?.thoughtLevels?.[model],
         draft.thoughtLevels?.[model],
         defaults,
-        provider?.id,
+        provider?.base ?? provider?.id,
       ) ?? []),
     );
   }

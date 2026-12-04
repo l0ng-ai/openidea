@@ -4044,6 +4044,52 @@ async fn stop_ends_a_native_program_a_run_started_for_the_debugger() {
     assert_eq!(h.request("disconnect")["arguments"]["terminateDebuggee"], false);
 }
 
+/// Xcode Debug's attach goes to the shared lldb-dap server, which keeps the system libraries
+/// parsed by earlier sessions (#6665 E7); other sessions start their own adapter.
+#[tokio::test]
+async fn only_an_lldb_dap_attach_to_a_run_shares_the_server() {
+    struct CaptureLauncher {
+        inner: FakeLauncher,
+        shared: Arc<parking_lot::Mutex<Vec<bool>>>,
+    }
+    impl AdapterLauncher for CaptureLauncher {
+        fn launch(&self, spec: AdapterSpec, reuse: Option<u16>) -> LaunchFuture {
+            self.shared.lock().push(spec.shared);
+            self.inner.launch(spec, reuse)
+        }
+    }
+    let shared: Arc<parking_lot::Mutex<Vec<bool>>> = Arc::default();
+    let launcher = CaptureLauncher {
+        inner: FakeLauncher { log: Arc::default(), script: Script::default() },
+        shared: shared.clone(),
+    };
+    let manager = DebugManager::with_launcher(Arc::new(LanguageRegistry::from_configs(Vec::new())), Arc::new(launcher));
+    let session = |adapter: &str, request: &str, linked: bool, xcode: bool| LaunchConfig {
+        adapter: adapter.into(),
+        request: request.into(),
+        extra_json: Some(
+            if linked {
+                json!({ RUN_LINK: 7, XCODE_ATTACH: xcode, "pid": 4242 })
+            } else {
+                json!({ XCODE_ATTACH: xcode, "pid": 4242 })
+            }
+            .to_string(),
+        ),
+        ..config()
+    };
+    for launch in [
+        session("lldb-dap", "attach", true, true),
+        session("lldb-dap", "attach", true, false),
+        session("lldb-dap", "attach", false, true),
+        session("lldb-dap", "launch", true, true),
+        session("debugpy", "attach", true, true),
+    ] {
+        let (owner, _) = recording_owner("main");
+        manager.start(launch, owner).await.unwrap();
+    }
+    assert_eq!(*shared.lock(), [true, false, false, false, false]);
+}
+
 /// LLDB leaves a breakpoint it can't bind unverified without a reason: say what may be wrong
 /// (#6665 E1b: Xcode's debug info had `/tmp/…` for a project under `/private/tmp`).
 #[tokio::test]

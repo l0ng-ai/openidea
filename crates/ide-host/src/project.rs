@@ -274,6 +274,7 @@ impl Host {
         {
             let settings = settings.clone();
             let root = root.clone();
+            let detected_roots = detected_roots.clone();
             let data_dir = self.local_data_dir.clone();
             let config_dir = self.config_dir.clone();
             let build_cache = self.local_data_dir.join("cache").join(&project_key).join("build");
@@ -418,12 +419,28 @@ impl Host {
                     let (excluded_poms, build_files) = jdtls_maven_import(root, &effective);
                     // Only the agent worktree folders that exist: another excluded folder
                     // gives jdtls a fresh workspace, which every Java project would pay for.
-                    let excluded_folders: Vec<String> = AGENT_WORKTREE_DIRS
+                    let mut excluded_folders: Vec<String> = AGENT_WORKTREE_DIRS
                         .iter()
                         .filter(|dir| root.join(dir).is_dir())
                         .map(|dir| (*dir).to_owned())
                         .chain(effective.project_structure.excluded.iter().cloned())
                         .collect();
+                    let detected = if root == window_root {
+                        detected_roots.read().clone()
+                    } else {
+                        ide_workspace::roots::detect(root)
+                    };
+                    for folder in linked_roots(root, &effective, &detected).roots {
+                        if folder.is_detected_worktree()
+                            && !excluded_folders.iter().any(|existing| {
+                                let existing = existing.trim_matches('/');
+                                folder.path == existing
+                                    || folder.path.strip_prefix(existing).is_some_and(|rest| rest.starts_with('/'))
+                            })
+                        {
+                            excluded_folders.push(folder.path);
+                        }
+                    }
                     ide_sdk::apply::configure_maven_import(
                         cfg,
                         root,
@@ -624,28 +641,6 @@ impl Host {
                             sink.clone(),
                         );
                     }
-                    // Build files / conventional folders changed: re-detect roots.
-                    let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
-                    if touched.into_iter().any(ide_workspace::roots::affects_roots) {
-                        ide_build::gradle::forget_build_dirs(&root);
-                        let fresh = ide_workspace::roots::detect(&root);
-                        if *detected_roots.read() != fresh {
-                            // Detected excluded folders (`target`, `build`) leave the index too.
-                            let effective = settings.effective();
-                            let members = member_excludes.read();
-                            index.set_scope(
-                                index_roots(
-                                    &root,
-                                    content_roots(&effective, &root, &build_cache, trusted.load(Ordering::Acquire)),
-                                    &effective,
-                                    &members,
-                                ),
-                                exclude_globs(&root, &effective, &fresh, &members),
-                            );
-                            *detected_roots.write() = fresh;
-                            sink.emit(IdeEvent::ProjectRootsChanged { root: root.clone().into() });
-                        }
-                    }
                     // A repository was cloned / initialised / removed below the project:
                     // its `.git/HEAD` appeared or went. A linked worktree's `.git` is a
                     // plain gitfile, and that file is the only marker written inside the
@@ -696,6 +691,40 @@ impl Host {
                     // the signal. A `git clone` / `git init` inside the project already arrives
                     // through the `.git` paths above; this covers the whole tree being brought in.
                     git_dirs |= batch.created.iter().any(|p| p.join(".git").exists());
+                    // Build files, conventional folders, or linked Git worktrees changed: re-detect roots.
+                    let touched = changed.iter().chain(&batch.removed).filter_map(|p| p.strip_prefix(&root).ok());
+                    let build_roots_changed = touched.into_iter().any(ide_workspace::roots::affects_roots);
+                    let removed_worktree = !batch.removed.is_empty()
+                        && detected_roots.read().iter().any(|r| {
+                            r.is_detected_worktree() && batch.removed.iter().any(|p| *p == root.join(&r.path))
+                        });
+                    if build_roots_changed || git_dirs || removed_worktree {
+                        if build_roots_changed {
+                            ide_build::gradle::forget_build_dirs(&root);
+                        }
+                        let fresh = ide_workspace::roots::detect(&root);
+                        if *detected_roots.read() != fresh {
+                            // Detected excluded folders (`target`, `build`, linked worktrees)
+                            // leave the index and watcher too.
+                            let effective = settings.effective();
+                            let members = member_excludes.read();
+                            let fresh_excludes = exclude_globs(&root, &effective, &fresh, &members);
+                            index.set_scope(
+                                index_roots(
+                                    &root,
+                                    content_roots(&effective, &root, &build_cache, trusted.load(Ordering::Acquire)),
+                                    &effective,
+                                    &members,
+                                ),
+                                fresh_excludes.clone(),
+                            );
+                            if let Some(watcher) = watcher_weak.get().and_then(std::sync::Weak::upgrade) {
+                                watcher.set_excludes(&fresh_excludes);
+                            }
+                            *detected_roots.write() = fresh;
+                            sink.emit(IdeEvent::ProjectRootsChanged { root: root.clone().into() });
+                        }
+                    }
                     if git_dirs {
                         scan_repositories(
                             &root,
@@ -2146,6 +2175,21 @@ impl Project {
         }
     }
 
+    /// Re-detects project roots (build files, environments, linked worktrees) and refreshes
+    /// index and watcher scopes when they changed.
+    pub fn refresh_detected_roots(&self) {
+        if self.light {
+            return;
+        }
+        let fresh = ide_workspace::roots::detect(&self.root);
+        if *self.detected_roots.read() == fresh {
+            return;
+        }
+        *self.detected_roots.write() = fresh;
+        self.refresh_index_scope();
+        self.sink.emit(IdeEvent::ProjectRootsChanged { root: self.root.clone().into() });
+    }
+
     /// Applies changed content roots and exclude settings to the index (which
     /// rescans in the background) and the file watchers, without reopening the project.
     pub fn refresh_index_scope(&self) {
@@ -2754,11 +2798,50 @@ fn with_gradle_roots(
     out
 }
 
+/// Project-relative paths of explicitly attached workspace projects or content roots inside `root`.
+fn attached_in_root(root: &Path, settings: &ide_core::settings::Settings) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |p: &Path| {
+        if p != root
+            && let Ok(rel) = p.strip_prefix(root)
+        {
+            let rel = ide_workspace::roots::normalize(&rel.to_string_lossy());
+            if !rel.is_empty() && !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    };
+    if let Ok(Some(ws)) = ide_workspace::workspace::Workspace::load(root)
+        && !ws.is_container(root)
+    {
+        for p in &ws.projects {
+            push(p);
+        }
+    }
+    for raw in &settings.project_structure.content_roots {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let p = Path::new(trimmed);
+        let abs = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+        push(&dunce::canonicalize(&abs).unwrap_or(abs));
+    }
+    out
+}
+
 fn linked_roots(root: &Path, settings: &ide_core::settings::Settings, detected: &[SourceFolder]) -> ProjectRoots {
     let unlinked = ide_build::maven::UnlinkedProjects::load(root, &settings.languages.java.maven);
+    let attached = attached_in_root(root, settings);
     let detected = detected
         .iter()
         .filter(|folder| !folder.detected_from.as_ref().is_some_and(|pom| unlinked.contains(pom)))
+        .filter(|folder| {
+            !(folder.is_detected_worktree()
+                && attached.iter().any(|a| {
+                    a == &folder.path || a.strip_prefix(&folder.path).is_some_and(|rest| rest.starts_with('/'))
+                }))
+        })
         .cloned()
         .collect();
     ProjectRoots::compute(detected, &settings.project_structure)

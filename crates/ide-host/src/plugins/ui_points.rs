@@ -110,8 +110,11 @@ pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
+/// Entries of the Clone Repository dialog's source list, each a web page.
+pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 6] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES];
+pub const WEB_POINTS: [&str; 7] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -1535,6 +1538,48 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     out.files = files;
     out.assets = assets;
     Ok(out)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSourceDecl {
+    id: String,
+    label: String,
+    /// An IDE icon name (`branch`, `git-pull`) or a package SVG (`icons/gitee.svg`),
+    /// as on a view: the pane lists the service's own logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    /// The page that lists repositories and posts the chosen clone URL.
+    /// Required: the dialog has nothing else to show for a source.
+    web: String,
+}
+
+pub(super) fn clone_source(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: CloneSourceDecl = decode(CLONE_SOURCES, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{CLONE_SOURCES}"), 21)?;
+    validate_item_id(&d.id, "clone source id")?;
+    title(CLONE_SOURCES, &d.label)?;
+    let what = format!("clone source {:?}", d.id);
+    if d.icon.as_ref().is_some_and(|i| i.len() > 64) {
+        return Err(format!("clone source {:?}: icon names are up to 64 bytes", d.id));
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    // The key is namespaced with the point: a source's page is served, messaged
+    // and sent view events under it, and it cannot collide with a view's id.
+    let mut out = UiDecl::new(format!("{CLONE_SOURCES}/{}", d.id), d.label.clone(), json(&d)?);
+    out.files = files;
+    if let Some(icon) = d.icon.as_deref().filter(|i| i.ends_with(".svg")) {
+        let path = std::path::PathBuf::from(icon);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        out.assets.push((clone_source_icon_asset(&d.id), svg));
+        out.files.push(path);
+    }
+    Ok(out)
+}
+
+/// Asset id of a clone source's SVG icon, fetched by the workbench for the dialog.
+pub fn clone_source_icon_asset(id: &str) -> String {
+    format!("cloneSourceIcon/{id}")
 }
 
 #[derive(Debug, Deserialize)]

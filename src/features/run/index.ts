@@ -440,10 +440,16 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
+    const { config, temporary, saved, select } = arg as {
+      config: RunConfig;
+      temporary?: boolean;
+      saved?: boolean;
+      select?: boolean;
+    };
     // `saved`: a rerun launches the configuration as saved now, edited since it started.
     if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
-    return temporary ? adoptTemporary(config) : config;
+    // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
+    return temporary ? adoptTemporary(config, select) : config;
   }
   return arg as RunConfig;
 }

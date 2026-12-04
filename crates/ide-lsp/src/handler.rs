@@ -513,6 +513,10 @@ impl ClientHandler {
 
     fn show_message(&self, mgr: &LspManager, params: &Value) {
         let text = params.get("message").and_then(Value::as_str).unwrap_or_default().to_owned();
+        // "Renew or activate a license" doesn't apply to a free preview build: its status offers the update.
+        if self.expired_license(mgr, &text) {
+            return;
+        }
         // rust-analyzer built from source reports its own slow main-loop turns as errors, meant for
         // its developers (`poke_rust_analyzer_developer`); nothing for the user to act on.
         if text.starts_with("overly long loop turn") {
@@ -532,6 +536,16 @@ impl ClientHandler {
             return;
         }
         mgr.sink().emit(IdeEvent::Notify { level, title: self.server.name.clone(), body: Some(text) });
+    }
+
+    /// Whether `text` says the running build's license ran out; if so, its status says so.
+    fn expired_license(&self, mgr: &LspManager, text: &str) -> bool {
+        if !crate::server::reports_expired_license(text) {
+            return false;
+        }
+        tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
+        self.server.report_expired_while_running(self.generation, mgr.sink());
+        true
     }
 
     /// `window/showMessageRequest` expects `MessageActionItem | null`. Showing
@@ -770,6 +784,7 @@ impl Handler for ClientHandler {
             "window/showMessage" => self.show_message(&mgr, &params),
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+                self.expired_license(&mgr, text);
                 if self.server.config.tsserver_project && tsserver_ran_out_of_memory(text) {
                     tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
                     // The tasks of the dead tsserver never see their `end`: end them now

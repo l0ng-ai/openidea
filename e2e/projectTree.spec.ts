@@ -1,6 +1,100 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
+test.describe("compacted folders", () => {
+  test.beforeEach(async ({ workbench: page }) => {
+    await page.evaluate(async () => {
+      const fsModule = "/src/features/project-tree/fs.ts";
+      const storeModule = "/src/features/project-tree/store.ts";
+      const { projectFs } = await import(/* @vite-ignore */ fsModule);
+      const { useProjectTree, loadDir } = await import(/* @vite-ignore */ storeModule);
+      const root = useProjectTree.getState().root;
+      const fs = projectFs(root);
+      await fs.createFile(root + "/TEST/123/456/file.txt");
+      await fs.createFile(root + "/OTHER/child/file.txt");
+      for (const path of ["", "/TEST", "/TEST/123", "/TEST/123/456", "/OTHER", "/OTHER/child"])
+        await loadDir(root + path, true);
+    });
+  });
+
+  async function folderMenu(page: Page, name: string) {
+    await page.getByRole("treeitem", { name, exact: true }).click({ button: "right" });
+  }
+
+  async function revealFolders(page: Page) {
+    await folderMenu(page, "TEST/123/456");
+    await page.getByRole("menuitem", { name: "Show Individual Folders", exact: true }).click();
+  }
+
+  async function createItem(page: Page, folder: string, kind: "Directory" | "File", name: string) {
+    await folderMenu(page, folder);
+    await page.getByRole("menuitem", { name: "New", exact: true }).hover();
+    await page.getByRole("menuitem", { name: kind, exact: true }).click();
+    const input = page.getByRole("textbox", { name: kind === "Directory" ? "New folder name" : "New file name" });
+    await input.fill(name);
+    await input.press("Enter");
+  }
+
+  async function pasteItem(page: Page, folder: string) {
+    await folderMenu(page, "README.md");
+    await page.getByRole("menuitem", { name: /^Copy(?: ⌘C)?$/ }).click();
+    await folderMenu(page, folder);
+    await page.getByRole("menuitem", { name: /^Paste\b/ }).click();
+    await page
+      .getByRole("dialog", { name: "Copy", exact: true })
+      .getByRole("button", { name: "OK", exact: true })
+      .click();
+  }
+
+  async function namesIn(page: Page, directory: string): Promise<string[]> {
+    return page.evaluate(async (directory) => {
+      const fsModule = "/src/features/project-tree/fs.ts";
+      const storeModule = "/src/features/project-tree/store.ts";
+      const { projectFs } = await import(/* @vite-ignore */ fsModule);
+      const { useProjectTree } = await import(/* @vite-ignore */ storeModule);
+      const root = useProjectTree.getState().root;
+      return (await projectFs(root).readDir(root + directory)).map((entry: { name: string }) => entry.name);
+    }, directory);
+  }
+
+  test("reveals the individual folders of just the selected chain", async ({ workbench: page }) => {
+    await revealFolders(page);
+    for (const name of ["TEST", "123", "456"]) {
+      const row = page.getByRole("treeitem", { name, exact: true });
+      await row.click();
+      await expect(row).toHaveAttribute("aria-selected", "true");
+    }
+    await expect(page.getByRole("treeitem", { name: "OTHER/child", exact: true })).toBeVisible();
+  });
+
+  for (const [kind, name] of [
+    ["Directory", "new-dir"],
+    ["File", "new.txt"],
+  ] as const) {
+    test(`creates a ${kind.toLowerCase()} in the revealed parent folder`, async ({ workbench: page }) => {
+      await revealFolders(page);
+      await createItem(page, "TEST", kind, name);
+      await expect.poll(() => namesIn(page, "/TEST")).toContain(name);
+    });
+  }
+
+  test("pastes a file into the revealed parent folder", async ({ workbench: page }) => {
+    await revealFolders(page);
+    await pasteItem(page, "TEST");
+    await expect.poll(() => namesIn(page, "/TEST")).toContain("README.md");
+  });
+
+  test("creates a folder in the deepest folder of a compacted row", async ({ workbench: page }) => {
+    await createItem(page, "TEST/123/456", "Directory", "new-dir");
+    await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("new-dir");
+  });
+
+  test("pastes a file into the deepest folder of a compacted row", async ({ workbench: page }) => {
+    await pasteItem(page, "TEST/123/456");
+    await expect.poll(() => namesIn(page, "/TEST/123/456")).toContain("README.md");
+  });
+});
+
 test("keyboard navigation: arrows move, Right/Left expand and collapse, Enter opens", async ({ workbench: page }) => {
   const tree = page.getByRole("tree", { name: "Project" });
   await page.getByRole("treeitem", { name: /acme-api/ }).click();
