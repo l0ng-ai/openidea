@@ -311,9 +311,11 @@ function UsagesPopupInner() {
               <div className={styles.empty}>
                 {filter
                   ? tx`Nothing matches '${filter}'`
-                  : loading && !total
-                    ? tx("Searching for usages…")
-                    : tx("No usages match the access filters")}
+                  : total
+                    ? tx("No usages match the access filters")
+                    : loading
+                      ? tx("Searching for usages…")
+                      : tx("No usages found")}
               </div>
             }
             renderItem={(u) => (
