@@ -83,7 +83,7 @@ describe("frame bridge: autofocus", () => {
 });
 
 describe("plugin dialogs", () => {
-  async function opened() {
+  async function opened(d: DialogDecl = decl) {
     const events: ViewEvent[] = [];
     setPluginsBackend({
       ...createMemoryPluginsBackend([]),
@@ -91,7 +91,7 @@ describe("plugin dialogs", () => {
       viewEvent: vi.fn(async (_p: string, _v: string, e: ViewEvent) => void events.push(e)),
     });
     usePlugins.setState({ plugins: [{ id: "acme.sql", hasCode: true, capabilities: [] } as unknown as PluginInfo] });
-    const dispose = projectDialog("acme.sql", decl);
+    const dispose = projectDialog("acme.sql", d);
     const Overlay = registered()!.component;
     const result = render(<Overlay />);
     expect(result.container.textContent).toBe("");
@@ -103,6 +103,20 @@ describe("plugin dialogs", () => {
     });
     return { events, frame, dispose, result };
   }
+
+  it("closes on a click outside it only when it is a popup", async () => {
+    const modal = await opened();
+    fireEvent.pointerDown(screen.getByRole("dialog").parentElement!);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    modal.result.unmount();
+    modal.dispose();
+
+    const { events, dispose } = await opened({ ...decl, popup: true });
+    fireEvent.pointerDown(screen.getByRole("dialog").parentElement!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(events).toEqual([{ kind: "closed" }]));
+    dispose();
+  });
 
   it("gives the keyboard focus to its page", async () => {
     const { frame, dispose } = await opened();
