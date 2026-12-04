@@ -16,8 +16,9 @@ pub struct NavigationFiles {
 }
 
 /// Discovery offers at most this many files; larger projects get navigation
-/// on the first ones instead of none.
-const MAX_NAVIGATION_FILES: usize = 100_000;
+/// on the first ones instead of none. As many as one graph covers, so the
+/// "covers N of M files" notice stays true.
+const MAX_NAVIGATION_FILES: usize = super::navigation::MAX_FILES;
 const MAX_INDEX_BATCH: usize = 128;
 
 /// The first `limit` files by path that `in_scope` accepts, and how many it accepts in all.
