@@ -674,6 +674,7 @@ interface AutomationsState {
   snapshot: AutomationSnapshot_Serialize;
   activeTab: "schedules" | "runs";
   focusAutomationId: string | null;
+  focusSeq: number;
   automatedRunFilter: AutomatedRunFilter;
   dialog: AutomationDialogRequest;
 }
@@ -684,6 +685,7 @@ export const useAutomations = create<AutomationsState>(() => ({
   snapshot: EMPTY_AUTOMATION_SNAPSHOT,
   activeTab: "schedules",
   focusAutomationId: null,
+  focusSeq: 0,
   automatedRunFilter: typeof window === "undefined" ? "attention" : readStoredFilter(),
   dialog: {
     open: false,
@@ -712,6 +714,7 @@ export function openAutomations(opts?: { tab?: "schedules" | "runs"; automationI
     useAutomations.setState((s) => ({
       activeTab: opts.tab ?? s.activeTab,
       focusAutomationId: opts.automationId ?? null,
+      focusSeq: opts.automationId ? s.focusSeq + 1 : s.focusSeq,
     }));
   }
   void editorService().openInput({
