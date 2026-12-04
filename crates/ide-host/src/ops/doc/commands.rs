@@ -106,7 +106,7 @@ fn remember_encoding(project: &Project, path: &Path, encoding: &str) -> IdeResul
         return Ok(());
     }
     let settings = project.settings.set_map_entry(SettingsScope::Project, MAPPINGS, &file, encoding.into())?;
-    project.documents.set_file_defaults(FileDefaults::from_settings(&settings, Some(&project.root)));
+    project.documents.set_settings_defaults(FileDefaults::from_settings(&settings, Some(&project.root)));
     project.sink.emit(IdeEvent::SettingsChanged { key: MAPPINGS.into() });
     Ok(())
 }

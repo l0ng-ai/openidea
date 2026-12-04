@@ -27,6 +27,7 @@ function project(dir: string, artifactId: string, dependsOn: string[] = []): Mav
     })),
     profiles: [],
     javaVersion: 8,
+    sourceEncoding: null,
     command: "mvn",
     options: [],
     env: {},
