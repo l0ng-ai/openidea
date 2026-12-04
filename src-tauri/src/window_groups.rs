@@ -136,6 +136,11 @@ pub fn select(app: &AppHandle, caller: &str, target: &str) -> IdeResult<()> {
     let result = native_select(app, &previous, &to);
     #[cfg(not(target_os = "macos"))]
     let result = frames::present(app, &previous, target, &to);
+    if let Err(error) = &result {
+        tracing::debug!(caller, target, error = %error.message, "window group select failed");
+    } else {
+        tracing::debug!(caller, target, "window group select succeeded");
+    }
     if result.is_err() {
         let _ = state.groups.lock().select(caller, &previous.selected);
         #[cfg(target_os = "macos")]
@@ -166,7 +171,18 @@ fn native_select(app: &AppHandle, group: &Group, to: &WebviewWindow) -> IdeResul
 pub fn join(app: &AppHandle, anchor: &str, new_window: &str) -> IdeResult<()> {
     let state = app.state::<WindowsState>();
     state.groups.lock().join(anchor, new_window)?;
-    select(app, anchor, new_window)
+    let result = select(app, anchor, new_window);
+    let rolled_back = result.is_err() && rollback_join(&mut state.groups.lock(), new_window);
+    if let Err(error) = &result {
+        tracing::debug!(anchor, new_window, rolled_back, error = %error.message, "window group join failed");
+    } else {
+        tracing::debug!(anchor, new_window, "window group join succeeded");
+    }
+    result
+}
+
+fn rollback_join(groups: &mut ide_workspace::window_groups::WindowGroups, member: &str) -> bool {
+    groups.detach(member).is_some()
 }
 
 pub async fn merge(app: &AppHandle, caller: &str) -> IdeResult<()> {
@@ -725,4 +741,37 @@ pub async fn restore(app: &AppHandle, caller: &str) -> IdeResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rollback_join;
+    use ide_workspace::window_groups::WindowGroups;
+
+    fn members(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).into()).collect()
+    }
+
+    #[test]
+    fn rolling_back_a_join_removes_only_the_new_member() {
+        let mut groups = WindowGroups::default();
+        groups.merge(members(&["a", "b"]), "a").unwrap();
+        groups.join("b", "c").unwrap();
+
+        assert!(rollback_join(&mut groups, "c"));
+
+        let group = groups.group("a").unwrap();
+        assert_eq!(group.members, members(&["a", "b"]));
+        assert_eq!(group.selected, "b");
+    }
+
+    #[test]
+    fn rolling_back_the_second_member_dissolves_the_group() {
+        let mut groups = WindowGroups::default();
+        groups.join("a", "b").unwrap();
+
+        assert!(rollback_join(&mut groups, "b"));
+
+        assert!(groups.group("a").is_none());
+    }
 }
