@@ -2187,7 +2187,8 @@ symbols the plugin can rename, implement `RenameProvider` and register it with
   about, such as a mapper XML naming a Java method. Without a server, the
   plugins' edits are the whole rename.
 - Edit paths must resolve inside the project's writable roots; any other path
-  fails the rename. A rename touching more than one file opens the preview.
+  fails the rename. When plugin edits join a server's rename, or the rename
+  spans more than one file, the preview opens.
 - Calls use the command budget and honour cancellation. Host imports keep
   their normal capability checks.
 
