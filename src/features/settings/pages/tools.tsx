@@ -26,7 +26,8 @@ import { BoundToggle, Grid, PageLink, TableEditor } from "./workflowControls";
 import styles from "./Workflow.module.css";
 import terminalStyles from "./TerminalSettings.module.css";
 import { tx } from "@/platform/i18n";
-import { TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
+import { DEFAULT_WORKFLOW, TERMINAL_MAX_FPS_OPTIONS } from "@/platform/workflowSettings";
+import { DEFAULT_SETTINGS } from "../model/schema";
 
 export const TOOLS_GROUP = "Tools";
 
@@ -322,6 +323,7 @@ function TerminalFont() {
               monoOnly={monoOnly}
               disabled={useEditor}
               label="Terminal font"
+              defaultFamily={DEFAULT_WORKFLOW.terminal.fontFamily}
             />
             <span className={monoMatched ? styles.matched : undefined}>
               <Checkbox
@@ -393,7 +395,13 @@ function ChatTextFont() {
       </div>
       <div className={terminalStyles.families}>
         <Row label="Font" stacked disabled={useUi}>
-          <FontPicker value={family} onChange={setFamily} disabled={useUi} label="Chat font" />
+          <FontPicker
+            value={family}
+            onChange={setFamily}
+            disabled={useUi}
+            label="Chat font"
+            defaultFamily={DEFAULT_SETTINGS.agents.chatFontFamily}
+          />
         </Row>
         <Row label="Fallback font" stacked hint="Used for characters the main font lacks." disabled={useUi}>
           <FontPicker value={fallback} onChange={setFallback} allowEmpty disabled={useUi} label="Chat fallback font" />
@@ -440,6 +448,7 @@ function ChatCodeFont() {
               monoOnly={monoOnly}
               disabled={useDefault}
               label="Chat code font"
+              defaultFamily={DEFAULT_SETTINGS.agents.codeFontFamily}
             />
             <span className={monoMatched ? styles.matched : undefined}>
               <Checkbox
