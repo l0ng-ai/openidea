@@ -1,6 +1,7 @@
 import type { Tree } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { javaCopyStringIntentions } from "./copyString";
 import { javaDeclarationRanges, javaFieldClass } from "./declarations";
 import { javaEscapeRanges } from "./escapes";
 import { isReassignedAt } from "./reassigned";
@@ -87,6 +88,7 @@ const javaSemantics: LanguageSemantics = {
     else if (type === "class" && modifiers.includes("abstract")) classes.push("cm-sem-java-abstract-class");
     if (tree && isReassignedAt(tree, doc, from)) classes.push("cm-sem-mutable");
   },
+  intentions: javaCopyStringIntentions,
 };
 
 registerLanguageSemantics("java", javaSemantics);

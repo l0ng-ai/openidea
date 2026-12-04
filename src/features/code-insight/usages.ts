@@ -534,7 +534,7 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
   const openEarly = () => {
     if (popupRequest !== request) return;
     pending();
-    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(), symbol: c.word });
+    if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
     early = true;
     shown ||= !!found;
     const so = found ?? { groups: [], note: null };
@@ -563,7 +563,7 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     popupTarget = { c, widenable: widenable || scope !== null, hintUntil: 0 };
     const total = usageCount(groups);
     if (shown || reopened || total > 1) {
-      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(), symbol: c.word });
+      if (!early && !reopened) useUsagesPopup.setState({ open: true, anchor: caretPoint(true), symbol: c.word });
       useUsagesPopup.setState({ groups, note, loading: false, scope });
       return;
     }

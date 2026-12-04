@@ -69,7 +69,7 @@ agent_probe                                  trusted            project_host bin
 agent_prompt                                 trusted            project_host bindings async
 agent_providers                              trusted            project_host bindings async
 agent_reconcile_interrupted                  trusted            project_host bindings async
-agent_refresh_models                         trusted            project_host bindings sync
+agent_refresh_models                         trusted            project_host bindings async
 agent_registry_install                       always             project_host bindings async
 agent_registry_list                          always             project_host bindings async
 agent_registry_remove                        always             project_host bindings async
