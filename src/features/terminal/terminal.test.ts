@@ -289,6 +289,21 @@ describe("terminal keys", () => {
     expect(isAllowedIdeAction("terminal.new", "Ctrl+Shift+T")).toBe(true);
     expect(isAllowedIdeAction("editor.reopenClosedTab", "Ctrl+Shift+T")).toBe(false);
   });
+
+  it("lets Next / Previous Tab switch terminal tabs, except on the shell's Alt+Left / Alt+Right", () => {
+    const bindings: Array<[string, string]> = [
+      ["Ctrl+Right", "editor.nextTab"],
+      ["Meta+Shift+]", "editor.nextTab"],
+      ["Ctrl+Left", "editor.prevTab"],
+      ["Alt+Right", "editor.nextTab"],
+      ["Alt+Left", "editor.prevTab"],
+    ];
+    expect(isAllowedIdeShortcut("Ctrl+Right", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Meta+Shift+]", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Ctrl+Left", bindings)).toBe(true);
+    expect(isAllowedIdeShortcut("Alt+Right", bindings)).toBe(false);
+    expect(isAllowedIdeShortcut("Alt+Left", bindings)).toBe(false);
+  });
 });
 
 describe("tab names", () => {
