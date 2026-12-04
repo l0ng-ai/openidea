@@ -13621,6 +13621,10 @@ export type MethodSignature = {
 	methodName: string,
 	parameters: SignatureParameter[],
 	exceptions: SignatureException[],
+	/**  A constructor has no return type; the dialog hides that field. */
+	isConstructor?: boolean,
+	/**  jdtls can keep the old signature as a delegating overload; java-analyzer cannot. */
+	delegateSupported?: boolean,
 };
 
 /**  Per-function totals (a recursive function's samples count once in `total`). */
