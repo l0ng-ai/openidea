@@ -146,6 +146,10 @@ pub(crate) fn is_approval_option(opt: &AgentConfigOption) -> bool {
     opt.id == CURSOR_APPROVAL || matches!(opt.category.as_deref(), Some("mode" | "permissions" | "approval"))
 }
 
+pub(crate) fn is_approval_option_id(id: &str) -> bool {
+    id == CURSOR_APPROVAL || matches!(id, "mode" | "allow_all" | "permissions" | "approval" | "approval_policy")
+}
+
 fn wanted_val(wanted: &[crate::model::AgentConfigChoice], id: &str) -> Option<String> {
     wanted.iter().find(|c| c.id == id).map(|c| c.value.clone())
 }
@@ -425,15 +429,19 @@ pub(crate) fn is_fast_option(id: &str) -> bool {
     id == "fast"
 }
 
+/// Whether a raw config option id belongs to the selected model rather than the provider.
+pub(crate) fn is_per_model_option_id(id: &str) -> bool {
+    matches!(id, "effort" | "reasoning_effort" | "thinking" | "reasoning" | "service_tier")
+        || is_fast_option(id)
+        || is_context_option(id)
+}
+
 /// Whether an option's available values and default belong to the selected model
 /// (`thought_level`, `context_tier`, and `model_config` options like `context`, `fast` and `service_tier`)
 /// rather than the provider as a whole.
 pub(crate) fn is_per_model_option(o: &AgentConfigOption) -> bool {
     matches!(o.category.as_deref(), Some("thought_level" | "context_tier" | "model_config"))
-        || matches!(o.id.as_str(), "effort" | "reasoning_effort" | "thinking" | "reasoning")
-        || is_fast_option(&o.id)
-        || is_context_option(&o.id)
-        || o.id == "service_tier"
+        || is_per_model_option_id(&o.id)
 }
 
 /// A `configOptions` array; only select options are kept (the UI shows them as dropdowns).

@@ -324,7 +324,10 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
  * Returns a disposer.
  */
 export function registerExtensionBindings(actionId: string, bindings: string[]): () => void {
-  const valid = bindings.filter(isValidBinding);
+  // A declaration spells keys by their event code (`Backslash`); a keystroke resolves to the
+  // character it types (`\`). Without this, `Ctrl+Backslash` from a plugin never matched the key
+  // pressed and the binding looked like it was being dropped.
+  const valid = bindings.filter(isValidBinding).map(spellAsKeystroke);
   useKeymap.setState((s) => ({ extensions: { ...(s.extensions ?? {}), [actionId]: valid } }));
   return () =>
     useKeymap.setState((s) => {
@@ -332,6 +335,25 @@ export function registerExtensionBindings(actionId: string, bindings: string[]):
       const { [actionId]: _, ...rest } = s.extensions ?? {};
       return { extensions: rest };
     });
+}
+
+/**
+ * `Ctrl+Backslash` → `Ctrl+\`: the spelling `keyFromEvent` produces for the same key. A plugin
+ * names keys by their event code because that is what is stable across layouts; the keymap
+ * compares keystrokes by the character they type. Without this translation the two never meet.
+ */
+function spellAsKeystroke(binding: string): string {
+  return binding
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part || /^\s+$/.test(part) || part.includes("+") === false) return part;
+      const plus = part.lastIndexOf("+");
+      const head = part.slice(0, plus + 1);
+      const key = part.slice(plus + 1);
+      const typed = CODE_NAMES[key as keyof typeof CODE_NAMES];
+      return typed ? head + typed : part;
+    })
+    .join("");
 }
 
 const MOD_ORDER = MODIFIERS;
@@ -895,8 +917,11 @@ export function installKeyboardDispatcher(
     // context runs before one without it: the context-specific claim beats the
     // context-free one at equal specificity, so Eclipse's Alt+Shift+R renames
     // in the project view instead of reaching the Git log's Edit Commit
-    // Message. An unmatching `keyWhen` fails the enablement check below, and
-    // when no `keyWhen` matches, the preset/override order decides as before.
+    // Message. A preset binding scoped to the focused component (its `keyWhen`
+    // needs some focus to hold, like `terminalFocus`) also runs before a user
+    // binding without a context, so the terminal keeps its New Tab key; a broad
+    // guard such as `!popupOpen` does not outrank the user. An unmatching
+    // `keyWhen` fails the enablement check below.
     const { overrides } = useKeymap.getState();
     const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
@@ -906,14 +931,22 @@ export function installKeyboardDispatcher(
     const ordered = exact.reverse();
     const overridePreferred: string[] = [];
     const overrideFallback: string[] = [];
+    const presetFocused: string[] = [];
     const presetPreferred: string[] = [];
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
       if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
-      else (specific ? presetPreferred : presetFallback).push(id);
+      else if (!specific) presetFallback.push(id);
+      else (evaluateWhen(getAction(id)!.keyWhen, {}) ? presetPreferred : presetFocused).push(id);
     }
-    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
+    for (const id of [
+      ...overridePreferred,
+      ...presetFocused,
+      ...overrideFallback,
+      ...presetPreferred,
+      ...presetFallback,
+    ]) {
       const action = getAction(id);
       if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
         e.preventDefault();

@@ -29,6 +29,7 @@ import type {
   SymbolKind,
 } from "@/bindings";
 import { getContext } from "@/platform/context";
+import { tx } from "@/platform/i18n";
 import { argKeys, contextFor, getAction, isActionVisible } from "@/platform/actions";
 import { notifyEach } from "@/platform/listeners";
 import type { ProjectType } from "@/ui/projectType";
@@ -1535,19 +1536,21 @@ export interface ProjectViewRootEntry {
   label: string;
   /** Icon name from `ui/icons`. */
   icon: string;
-  /** Folder whose contents the node lists (outside the project); omitted for a group of `children`. */
+  /** Folder whose contents the node lists (outside the project, or a `beforeProject` project folder); omitted for a group of `children`. */
   path?: string;
-  /** `path` is a file: shown as a leaf (a project file under a solution group), not a folder listing. */
+  /** `path` is a file: shown as a leaf (a solution item under a solution folder), not a folder listing. */
   file?: boolean;
-  /** Child nodes of a group node (one per SDK, then its library folders). */
+  /** Child nodes of a group node (one per SDK, then its library folders), or leading virtual nodes of a folder entry (a project's Dependencies). */
   children?: readonly ProjectViewRootEntry[];
+  /** Direct child names omitted from this folder's listing (case-insensitive, e.g. `bin` and `obj`). */
+  excludeNames?: readonly string[];
   /** Grey text after the label ("library root"). */
   detail?: string;
   /** Untranslated text after `detail` (the parent folder of a same-named library root). */
   note?: string;
   /** A virtual row with no file or folder behind it (a package of a project's Dependencies). */
   leaf?: boolean;
-  /** A group node: the file whose Project view context-menu groups the node shows (a solution's `.sln`). */
+  /** File whose Project view context-menu groups the node shows (a solution's `.sln`, or a project folder's `.csproj`). */
   menuPath?: string;
   /** Library sources: shown read-only (no new / rename / move / delete). */
   readOnly?: boolean;
@@ -1739,8 +1742,19 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     listed(id) ? { kind: "action", action: id, ...(label ? { label } : {}), ...scope } : null;
   const svn = ctx.vcsKind === "subversion";
   const nonNull = (items: (MenuItem | null)[]): MenuItem[] => items.filter((i): i is MenuItem => i !== null);
+  const leadPath = paths[0] ?? "";
+  const leadName = leadPath.split(/[\\/]/).filter(Boolean).pop() ?? leadPath;
+  const leadDot = leadName.lastIndexOf(".");
+  const leadExt = leadDot > 0 && leadDot < leadName.length - 1 ? `*${leadName.slice(leadDot)}` : null;
   const ignoreSubmenu = ignore
-    ? nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
+    ? svn
+      ? leadPath
+        ? nonNull([
+            act("svn.ignoreName", tx`Ignore ${leadName}`),
+            ...(leadExt ? [act("svn.ignoreExtension", tx`Ignore ${leadExt}`)] : []),
+          ])
+        : []
+      : nonNull([act("vcs.ignoreShared", ".gitignore"), act("vcs.ignoreLocal", ".git/info/exclude")])
     : [];
   const github = nonNull([
     action("github.pullRequests"),
@@ -1760,7 +1774,9 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
       "svn.updateFiles",
       single ? (dirs?.[0] ? "Update Directory" : "Update File") : dirs?.[0] ? "Update Directories" : "Update Files",
     ),
-    ...(ignoreSubmenu.length ? [{ label: "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem] : []),
+    ...(ignoreSubmenu.length
+      ? [{ label: svn ? "Ignore in Subversion (svn:ignore)" : "Add to .gitignore", submenu: ignoreSubmenu } as MenuItem]
+      : []),
     { kind: "separator" },
     ...(file ? ([act("vcs.annotate", svn ? "Annotate" : "Annotate with Git Blame")] as (MenuItem | null)[]) : []),
     act("vcs.showDiff", "Show Diff"),
@@ -1790,11 +1806,19 @@ export function gitMenuItems({ paths, dirs, file, ignore, editorSelection }: Git
     ...(svn
       ? [
           action("svn.merge", "Merge From…"),
+          action("svn.updateOptions", "Update Directory…"),
+          act("svn.browseRepository", "Browse Repository…"),
+          act("svn.export", "Export…"),
+          action("svn.switchUrl", "Switch to URL…"),
+          action("svn.compareWithBranch", "Compare with Branch…"),
+          action("svn.configureBranches", "Configure Branches…"),
+          { kind: "separator" } as MenuItem,
           act("svn.lock", "Lock…"),
           act("svn.unlock", "Unlock"),
           act("svn.properties", "Properties…"),
           act("svn.cleanup", "Cleanup"),
           act("svn.relocate", "Relocate…"),
+          act("svn.copyUrl", "Copy URL"),
           { kind: "separator" } as MenuItem,
         ]
       : []),

@@ -142,6 +142,7 @@ interface ProjectTreeState {
   members: readonly string[] | null;
   projectTypes: ReadonlyMap<string, ProjectType>;
   listings: ReadonlyMap<string, readonly FileEntry[]>;
+  slowListings: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
   selected: ReadonlySet<string>;
   lead: string | null;
@@ -201,6 +202,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   members: null,
   projectTypes: new Map(),
   listings: new Map(),
+  slowListings: new Set(),
   expanded: new Set(),
   selected: new Set(),
   lead: null,
@@ -322,7 +324,10 @@ export function selectModel(s: ProjectTreeState): TreeModel {
       );
     else if (files)
       model = buildPathsModel(
-        [...(memberRoots ?? [{ path: s.root, label: s.name, icon: "" }]), ...extraFolders(contributed)],
+        [
+          ...(memberRoots ?? [{ path: s.root, label: s.name, icon: "" }]),
+          ...extraFolders(contributed).filter((r) => !r.beforeProject),
+        ],
         files,
         s.options.foldersFirst,
       );
@@ -473,6 +478,7 @@ export function initProjectTree(
     members,
     projectTypes,
     listings: new Map(),
+    slowListings: new Set(),
     expanded: initialExpanded(root, mode, members),
     selected: new Set(),
     lead: null,
@@ -637,6 +643,8 @@ export async function setPreviewTabEnabled(on: boolean): Promise<void> {
 // ---------------------------------------------------------------------------
 // Loading
 
+const LISTING_LOADING_DELAY = 250;
+
 function putListing(path: string, entries: readonly FileEntry[]) {
   const { listings } = get();
   const merged = mergeListing(listings.get(path), entries);
@@ -741,6 +749,11 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
   const reload = listings.has(path);
   const request = { promise: Promise.resolve(), batch, expansion };
   const isCurrent = () => gen === generation && (!request.expansion || request.expansion === activeExpansion);
+  const timer = reload
+    ? undefined
+    : setTimeout(() => {
+        if (isCurrent()) set({ slowListings: new Set(get().slowListings).add(path) });
+      }, LISTING_LOADING_DELAY);
   request.promise = (async () => {
     try {
       const read = () => (isCurrent() ? projectFs(root).readDir(path) : Promise.resolve(null));
@@ -788,7 +801,16 @@ function load(path: string, force: boolean, batch?: ListingBatch, expansion?: Ex
         putListing(path, s.listings.get(path) ?? []);
       }
     } finally {
-      if (gen === generation) inflight.delete(path);
+      clearTimeout(timer);
+      if (gen === generation) {
+        inflight.delete(path);
+        const { slowListings } = get();
+        if (slowListings.has(path)) {
+          const next = new Set(slowListings);
+          next.delete(path);
+          set({ slowListings: next });
+        }
+      }
     }
   })();
   inflight.set(path, request);
@@ -1055,24 +1077,47 @@ export function dropOutlines(paths: readonly string[]) {
 
 let revealSeq = 0;
 
-function resolveRevealTarget(requested: string): { path: string; root: string } | null {
-  const project = get().root;
+function excludedInFolder(path: string, folder: { path?: string; excludeNames?: readonly string[] }): boolean {
+  if (!folder.excludeNames?.length || !folder.path || path === folder.path) return false;
+  const first = path
+    .slice(folder.path.length + 1)
+    .split("/")[0]
+    ?.toLowerCase();
+  return !!first && folder.excludeNames.some((n) => n.toLowerCase() === first);
+}
+
+function resolveRevealTarget(requested: string): { path: string; root: string; beforeProject?: boolean } | null {
+  const state = get();
+  const project = state.root;
   if (!project) return null;
+  const folders = extraFolders(projectViewRoots(useProjectViewRoots.getState().roots));
+  const usesBeforeProject = state.mode === "project" || state.mode === "unity" || state.mode === "unreal";
+  const beforeFolders = usesBeforeProject ? folders.filter((r) => r.beforeProject && r.path !== undefined) : [];
   // Registered archive roots by their `/`-separated form, which candidate paths use.
   const archiveRoots = new Map(
-    extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).flatMap((r) =>
-      r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [],
-    ),
+    folders.flatMap((r) => (r.path?.endsWith("!") ? [[ipcPath(r.path), r.path] as const] : [])),
   );
   const archives = [...archiveRoots.keys()];
-  const rootOf = (p: string) => {
+  const rootOf = (p: string): { root: string; beforeProject?: boolean } | null => {
     const archive = p.indexOf("!/");
-    if (archive !== -1) return archiveRoots.get(ipcPath(p.slice(0, archive + 1))) ?? null;
-    return memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    if (archive !== -1) {
+      const root = archiveRoots.get(ipcPath(p.slice(0, archive + 1))) ?? null;
+      return root ? { root } : null;
+    }
+    let best: string | null = null;
+    for (const r of beforeFolders)
+      if (isSameOrInside(p, r.path!) && !excludedInFolder(p, r) && (!best || r.path!.length > best.length))
+        best = r.path!;
+    if (best) return { root: best, beforeProject: true };
+    const fallback = memberRootOf(p) ?? (isSameOrInside(p, project) ? project : extraRootOf(p));
+    return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
-  const path = [requested, ...libraryEntryPaths(requested, archives)].find((p) => rootOf(p) !== null);
-  return path ? { path, root: rootOf(path)! } : null;
+  for (const p of [requested, ...libraryEntryPaths(requested, archives)]) {
+    const target = rootOf(p);
+    if (target) return { path: p, ...target };
+  }
+  return null;
 }
 
 /** Whether `requested` lies inside any root the Project tree can show. */
@@ -1084,12 +1129,12 @@ export function canRevealInProjectTree(requested: string): boolean {
 export function revealPath(requested: string, focus = false, explain = false, expand = false) {
   const resolved = resolveRevealTarget(requested);
   if (!resolved) return false;
-  const { path, root } = resolved;
+  const { path, root, beforeProject } = resolved;
   const { expanded } = get();
   const project = get().root!;
-  // Library folders sit below group nodes (External Libraries › SDK), keyed in their own namespace.
+  // Library folders and `beforeProject` project folders sit in their own key namespace.
   const model = currentModel();
-  const rootKey = root === project ? root : (model.keyOfPath.get(root) ?? root);
+  const rootKey = beforeProject || root !== project ? (model.keyOfPath.get(root) ?? root) : root;
   const baseFolders = ancestorsWithin(root, path);
   const folders = expand && !baseFolders.includes(path) ? [...baseFolders, path] : baseFolders;
   const ancestors = [...groupAncestors(model, rootKey), ...folders.map((a) => keyLike(rootKey, a))];
@@ -1160,7 +1205,11 @@ export function modeShows(path: string, mode = get().mode): boolean {
 
 /** Whether `path` lies in read-only library sources or an unavailable root. */
 export function isReadOnlyPath(path: string): boolean {
-  if (isGroupKey(path) || isLibKey(path)) return true;
+  if (isGroupKey(path)) return true;
+  if (isLibKey(path)) {
+    const node = currentModel().byKey.get(path);
+    return node ? !!node.readOnly : true;
+  }
   if (isPathUnavailable(path, get().unavailableRoots)) return true;
   return extraFolders(projectViewRoots(useProjectViewRoots.getState().roots)).some(
     (r) => r.readOnly && r.path !== undefined && isSameOrInside(path, r.path),

@@ -119,7 +119,18 @@ export interface VcsSettingsValid {
   /** Directory Mappings: repository roots excluded from / added to the detected ones. */
   mappings: { excluded: string[]; added: string[] };
   /** Settings › Version Control › Subversion (`ide-core::workflow_settings::SvnSettings`). */
-  svn: { executable: string; interactive: boolean; useCustomConfigDir: boolean; configDir: string };
+  svn: {
+    executable: string;
+    interactive: boolean;
+    useCustomConfigDir: boolean;
+    configDir: string;
+    branchConfigurations: Record<string, SvnBranchConfigValid>;
+  };
+}
+
+export interface SvnBranchConfigValid {
+  trunkUrl: string;
+  branchLocations: string[];
 }
 
 /** Mirrors `ide-core::workflow_settings::LogLevelColors` defaults. */
@@ -165,6 +176,7 @@ export interface DebuggerSettingsValid {
   debugServerPage: boolean;
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
+  builtInServerPort: number;
   python: { attachSubprocess: boolean; gevent: boolean };
   cpp: { gdbExecutable: string; lldbDapExecutable: string };
 }
@@ -386,7 +398,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     shelf: { removeApplied: false },
     issueNavigation: [],
     mappings: { excluded: [], added: [] },
-    svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "" },
+    svn: { executable: "", interactive: true, useCustomConfigDir: false, configDir: "", branchConfigurations: {} },
   },
   build: {
     openToolWindow: "always",
@@ -431,6 +443,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    builtInServerPort: 63342,
     cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false },
   },
@@ -598,6 +611,20 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       interactive: bool(obj(v.svn).interactive, usePlatform.getState().os !== "windows" && d.svn.interactive),
       useCustomConfigDir: bool(obj(v.svn).useCustomConfigDir, d.svn.useCustomConfigDir),
       configDir: text(obj(v.svn).configDir, d.svn.configDir),
+      branchConfigurations: Object.fromEntries(
+        Object.entries(obj(obj(v.svn).branchConfigurations))
+          .map(([k, cfg]) => {
+            const c = obj(cfg);
+            return [
+              k.trim(),
+              {
+                trunkUrl: text(c.trunkUrl, "").trim(),
+                branchLocations: strings(c.branchLocations, []).filter((s) => s.trim().length > 0),
+              },
+            ] as const;
+          })
+          .filter(([k]) => k.length > 0),
+      ),
     },
   };
 }
@@ -657,6 +684,7 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     debugServerPage: bool(v.debugServerPage, d.debugServerPage),
     flutterHotReloadOnSave: bool(v.flutterHotReloadOnSave, d.flutterHotReloadOnSave),
     hotSwapAfterCompile: oneOf(v.hotSwapAfterCompile, ["ask", "always", "never"] as const, d.hotSwapAfterCompile),
+    builtInServerPort: num(v.builtInServerPort, d.builtInServerPort, { min: 1024, max: 65535 }, true),
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
       gevent: bool(py.gevent, d.python.gevent),

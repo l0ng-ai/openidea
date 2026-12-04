@@ -135,6 +135,10 @@ pub trait HostApi: Send + Sync {
     /// (of the module `module` only, when given), as the IDE last resolved it; never runs
     /// a build tool.
     fn build_dependencies(&self, root: &Path, module: Option<&str>) -> Result<Vec<crate::DependencyNode>, HostError>;
+    /// Installed SDKs / toolchains relevant to `root`, optionally narrowed by `kind` (API 1.21).
+    fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<crate::SdkInfo>, HostError>;
+    /// Project Structure › Artifacts definitions of `root` (API 1.21).
+    fn build_artifacts(&self, root: &Path) -> Result<Vec<crate::ArtifactInfo>, HostError>;
     /// Stdio argv only; no URL or bearer token.
     fn mcp_stdio_command(&self, client: &str) -> Option<Vec<String>>;
     /// What other plugins contributed to `point`, as (plugin id, JSON). Only the

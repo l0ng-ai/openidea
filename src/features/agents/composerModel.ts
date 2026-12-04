@@ -589,6 +589,10 @@ export const isContextOption = (id: string) => /^(context|context_tier|contextTi
 
 export const isFastOption = (id: string) => id === "fast";
 
+/** Whether a raw config option id belongs to the selected model rather than the provider. */
+export const isPerModelOptionId = (id: string) =>
+  /^(effort|reasoning_effort|thinking|reasoning|service_tier)$/.test(id) || isFastOption(id) || isContextOption(id);
+
 /** Whether an option's available values and default belong to the selected model rather than the provider. */
 export const isPerModelOption = (o: AgentConfigOption) =>
   o.category === "thought_level" ||

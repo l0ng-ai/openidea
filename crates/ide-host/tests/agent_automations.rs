@@ -34,10 +34,76 @@ import path from "node:path";
 import readline from "node:readline";
 
 let cwd = process.cwd();
+let currentModel = "mock-fast";
+let currentEffort = "medium";
+let currentContextTier = null;
 let currentMode = "bypassPermissions";
 let lastMcpServers = [];
 let nextReqId = 100;
 const pending = new Map();
+
+function buildConfigOptions() {
+  const opts = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: currentModel,
+      options: [
+        { value: "mock-fast", name: "Mock Fast" },
+        { value: "mock-pro", name: "Mock Pro" }
+      ]
+    },
+    {
+      id: "mode",
+      category: "mode",
+      name: "Mode",
+      type: "select",
+      currentValue: currentMode,
+      defaultValue: "default",
+      options: [
+        { value: "default", name: "Default" },
+        { value: "acceptEdits", name: "Accept Edits" },
+        { value: "bypassPermissions", name: "Bypass Permissions" }
+      ]
+    }
+  ];
+  const efforts = currentModel === "mock-pro"
+    ? [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra High" }
+      ]
+    : [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" }
+      ];
+  opts.push({
+    id: "reasoning_effort",
+    category: "thought_level",
+    name: "Reasoning Effort",
+    type: "select",
+    currentValue: currentEffort,
+    options: efforts
+  });
+  if (currentModel === "mock-pro") {
+    opts.push({
+      id: "context_tier",
+      category: "model_config",
+      name: "Context Size",
+      type: "select",
+      currentValue: currentContextTier || "default",
+      options: [
+        { value: "default", name: "200K" },
+        { value: "long_context", name: "1M" }
+      ]
+    });
+  }
+  return opts;
+}
 
 function callBuiltinMcp(server, toolCalls) {
   return new Promise((resolve, reject) => {
@@ -136,29 +202,7 @@ rl.on("line", (line) => {
       id,
       result: {
         sessionId: "sess-mock-1",
-        configOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "mock-fast",
-            options: [{ value: "mock-fast", name: "Mock Fast" }]
-          },
-          {
-            id: "mode",
-            category: "mode",
-            name: "Mode",
-            type: "select",
-            currentValue: currentMode,
-            defaultValue: "default",
-            options: [
-              { value: "default", name: "Default" },
-              { value: "acceptEdits", name: "Accept Edits" },
-              { value: "bypassPermissions", name: "Bypass Permissions" }
-            ]
-          }
-        ]
+        configOptions: buildConfigOptions()
       }
     });
   } else if (method === "session/load") {
@@ -168,29 +212,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       id,
       result: {
-        configOptions: [
-          {
-            id: "model",
-            category: "model",
-            name: "Model",
-            type: "select",
-            currentValue: "mock-fast",
-            options: [{ value: "mock-fast", name: "Mock Fast" }]
-          },
-          {
-            id: "mode",
-            category: "mode",
-            name: "Mode",
-            type: "select",
-            currentValue: currentMode,
-            defaultValue: "default",
-            options: [
-              { value: "default", name: "Default" },
-              { value: "acceptEdits", name: "Accept Edits" },
-              { value: "bypassPermissions", name: "Bypass Permissions" }
-            ]
-          }
-        ]
+        configOptions: buildConfigOptions()
       }
     });
   } else if (method === "session/set_config_option") {
@@ -204,34 +226,33 @@ rl.on("line", (line) => {
         jsonrpc: "2.0",
         id,
         result: {
-          configOptions: [
-            {
-              id: "model",
-              category: "model",
-              name: "Model",
-              type: "select",
-              currentValue: "mock-fast",
-              options: [{ value: "mock-fast", name: "Mock Fast" }]
-            },
-            {
-              id: "mode",
-              category: "mode",
-              name: "Mode",
-              type: "select",
-              currentValue: currentMode,
-              defaultValue: "default",
-              options: [
-                { value: "default", name: "Default" },
-                { value: "acceptEdits", name: "Accept Edits" },
-                { value: "bypassPermissions", name: "Bypass Permissions" }
-              ]
-            }
-          ]
+          configOptions: buildConfigOptions()
         }
       });
       return;
     }
     if (params?.configId === "mode" && params?.value) currentMode = params.value;
+    if (params?.configId === "model" && params?.value) {
+      currentModel = params.value;
+      if (currentModel === "mock-pro") {
+        currentContextTier = "default";
+      } else {
+        currentContextTier = null;
+        if (currentEffort === "xhigh") currentEffort = "medium";
+      }
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (params?.configId === "reasoning_effort" && params?.value) {
+      currentEffort = params.value;
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (params?.configId === "context_tier" && params?.value && currentModel === "mock-pro") {
+      currentContextTier = params.value;
+      send({ jsonrpc: "2.0", id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
     send({ jsonrpc: "2.0", id, result: {} });
   } else if (method === "session/set_mode") {
     if (process.env.MOCK_ERROR_DOWNGRADE === "1" || process.env.MOCK_REJECT_DOWNGRADE === "1") {
@@ -374,6 +395,26 @@ rl.on("line", (line) => {
           });
           send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
         });
+      return;
+    }
+
+    if (text.includes("report-config")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            messageId: "m-cfg-" + Date.now(),
+            content: {
+              type: "text",
+              text: `CONFIG=model:${currentModel} effort:${currentEffort} context:${currentContextTier ?? "none"} mode:${currentMode}`
+            }
+          }
+        }
+      });
+      send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
       return;
     }
 
@@ -3324,5 +3365,498 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
     assert!(cleared.next_run_ms.is_some_and(|ms| ms > ov_ms), "next_run_ms must fall back to Daily 08:30");
 
     host.mcp.stop(&host);
+    host.automations.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_host_keep_alive_respects_keep_alive_setting_without_auto_start_service() {
+    struct HostGuard(Arc<Host>);
+    impl Drop for HostGuard {
+        fn drop(&mut self) {
+            self.0.automations.stop();
+            self.0.close_project("main");
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+    let (host, root) = setup_host_and_repo(&base);
+    let _guard = HostGuard(host.clone());
+
+    let defaults = host.global_settings.effective().agents.automations;
+    assert!(!defaults.auto_start_service, "autoStartService must default to false");
+    assert!(defaults.keep_alive_in_background, "keepAliveInBackground must default to true");
+
+    // 1. No schedules and no running runs -> do not keep local host alive.
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 2. Enabled recurring schedule with default settings (`autoStartService = false`,
+    //    `keepAliveInBackground = true`) MUST keep the local host alive.
+    let hourly = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Local Background Hourly".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "clean-run".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Hourly { minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "enabled local schedule must keep host alive when keepAliveInBackground = true even if autoStartService = false"
+    );
+
+    // Turning `keepAliveInBackground` off disables keep-alive even if `autoStartService` is on.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(false))
+        .unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(true))
+        .unwrap();
+    assert!(
+        !host.automations.keeps_local_host_alive(&host),
+        "keepAliveInBackground = false must not keep local host alive even when autoStartService = true"
+    );
+
+    // Turning `keepAliveInBackground` back on with `autoStartService = true` re-enables keep-alive.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(true))
+        .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+
+    // Restore default `autoStartService = false` and pause all schedules -> returns false.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.autoStartService", serde_json::json!(false))
+        .unwrap();
+    agent_automation_set_enabled(&host, "main", hourly.id.clone(), false).await.unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 3. Unpaused in-session schedule (`SendLater`) keeps local host alive under default settings.
+    let t0: u64 = 1_796_400_000_000;
+    host.automations.set_clock_override_ms(t0);
+    let task = host
+        .project("main")
+        .unwrap()
+        .agents
+        .create(ide_agent::NewAgentTask {
+            provider: "mock-acp".into(),
+            prompt: AgentPrompt { text: "seed task".into(), files: vec![], images: vec![] },
+            isolation: Isolation::Local,
+            base: None,
+            project_root: Some(IpcPath(root.clone())),
+            config: vec![],
+            idle: false,
+            ephemeral: false,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+        })
+        .await
+        .unwrap();
+    wait_until("seed task finished", || {
+        host.project("main")
+            .unwrap()
+            .agents
+            .task_snapshot(&task.id)
+            .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready)
+    })
+    .await;
+    let sess = agent_session_schedule_create(
+        &host,
+        "main",
+        CreateSessionScheduleInput {
+            task_id: task.id.clone(),
+            prompt: AgentPrompt { text: "later ping".into(), files: vec![], images: vec![] },
+            kind: SessionScheduleKind::SendLater { run_at_ms: (t0 + 600_000) as f64 },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+    agent_session_schedule_delete(&host, "main", sess.id.clone()).await.unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 4. In-flight Manual run (`has_enabled_schedules() == false`, `has_running_runs() == true`)
+    //    MUST keep local host alive and survive window close when `keepAliveInBackground = true`.
+    let manual = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "Manual Run Keep Alive".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let run = agent_automation_run_now(&host, "main", manual.id.clone()).await.unwrap();
+    wait_until("manual run entered NeedsInput", || {
+        host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    assert!(!host.automations.has_enabled_schedules(), "Manual trigger without override is not scheduled");
+    assert!(host.automations.has_running_runs(), "NeedsInput run counts as an active run");
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "in-flight Manual run must keep local host alive when keepAliveInBackground = true"
+    );
+
+    // Closing the project window retains the AgentManager headlessly and keeps the local host alive.
+    let task_id = host.automations.get_run(&run.id).unwrap().task_id.unwrap();
+    host.close_project("main");
+    assert!(host.projects().is_empty());
+    assert!(host.automations.keeps_local_host_alive(&host));
+
+    // Turning `keepAliveInBackground` off stops keeping the host alive even during a running run.
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(false))
+        .unwrap();
+    assert!(!host.automations.keeps_local_host_alive(&host));
+    host.global_settings
+        .set(SettingsScope::Global, "agents.automations.keepAliveInBackground", serde_json::json!(true))
+        .unwrap();
+
+    // Reopen the window, approve the pending permission, and verify keep-alive clears once finished.
+    host.open_project("main", &root).unwrap();
+    let req_id = host
+        .project("main")
+        .unwrap()
+        .agents
+        .entries(&task_id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(id),
+            _ => None,
+        })
+        .expect("retained headless AgentManager must preserve pending permission after window reopen");
+    agent_respond(&host, "main", task_id, req_id, Some("allow".into())).unwrap();
+    wait_until("manual run completed after approval", || {
+        host.automations.get_run(&run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    assert!(!host.automations.keeps_local_host_alive(&host));
+
+    // 5. OneShot that just fired (disabling its schedule while the run is still in progress)
+    //    MUST still keep the local host alive until the run finishes.
+    let oneshot_due = t0 + 120_000;
+    let oneshot = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "OneShot In-Flight Keep Alive".into(),
+            enabled: true,
+            prompt: AgentPrompt { text: "ask-permission".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(root.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![],
+            permissions: AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::OneShot { run_at_ms: oneshot_due as f64 },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(host.automations.keeps_local_host_alive(&host));
+    host.automations.set_clock_override_ms(oneshot_due + 1_000);
+    host.automations.clone().tick_once(&host).await;
+    wait_until("oneshot run entered NeedsInput after schedule disabled", || {
+        host.automations
+            .runs(Some(&root), Some(&oneshot.id), None, None)
+            .runs
+            .first()
+            .is_some_and(|r| r.status == AutomationRunStatus::NeedsInput)
+    })
+    .await;
+    assert!(!host.automations.has_enabled_schedules(), "fired OneShot without self-chaining is no longer scheduled");
+    assert!(
+        host.automations.keeps_local_host_alive(&host),
+        "in-flight OneShot run must still keep local host alive until completion"
+    );
+    let oneshot_run = host.automations.runs(Some(&root), Some(&oneshot.id), None, None).runs[0].clone();
+    let oneshot_task_id = oneshot_run.task_id.unwrap();
+    let oneshot_req_id = host
+        .project("main")
+        .unwrap()
+        .agents
+        .entries(&oneshot_task_id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            ide_agent::AgentEntry::Permission { id, chosen: None, .. } => Some(id),
+            _ => None,
+        })
+        .unwrap();
+    agent_respond(&host, "main", oneshot_task_id, oneshot_req_id, Some("allow".into())).unwrap();
+    wait_until("oneshot run completed", || {
+        host.automations.get_run(&oneshot_run.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+            && host.automations.in_flight_claim_counts() == (0, 0)
+    })
+    .await;
+    assert!(!host.automations.keeps_local_host_alive(&host));
+}
+
+#[tokio::test]
+async fn automation_applies_model_effort_and_context_tier_on_new_and_live_same_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, repo) = setup_host_and_repo(dir.path());
+    host.global_settings.set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("ask")).unwrap();
+
+    // 1. NewTask automation applies model BEFORE per-model effort & context_tier even when ordered after them.
+    let new_task_auto = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "NewTask Model Effort Context".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(repo.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::NewTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "xhigh".into() },
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let run1 = agent_automation_run_now(&host, "main", new_task_auto.id.clone()).await.unwrap();
+    wait_until("NewTask config run completes", || {
+        host.automations.get_run(&run1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let new_tid = host.automations.get_run(&run1.id).unwrap().task_id.unwrap();
+    let new_entries = agent_entries(&host, "main", new_tid, None).await.unwrap();
+    let new_texts: Vec<String> = new_entries
+        .iter()
+        .filter_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        new_texts.iter().any(|t| t.contains("CONFIG=model:mock-pro effort:xhigh context:long_context mode:default")),
+        "NewTask automation must apply model, effort, and context_tier while respecting Ask ceiling: {new_texts:?}"
+    );
+
+    // 2. SameTask rolling session: run 1 starts on mock-fast/low, then editing the automation to
+    //    mock-pro/xhigh/long_context (+ attempted bypass) updates the LIVE session on run 2 while
+    //    still enforcing the Ask approval ceiling!
+    let rolling = agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: None,
+            name: "SameTask Live Config Update".into(),
+            enabled: false,
+            prompt: AgentPrompt { text: "report-config".into(), files: vec![], images: vec![] },
+            workspace: AutomationWorkspace::Project {
+                root: IpcPath(repo.clone()),
+                isolation: Isolation::Local,
+                base: None,
+                auto_clean_worktree: false,
+            },
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-fast".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "low".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s1 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 1 finishes", || {
+        host.automations.get_run(&s1.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    let rolling_tid = host.automations.get_run(&s1.id).unwrap().task_id.unwrap();
+
+    // Update the automation's model, effort, and context_tier while the SameTask session is live.
+    agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: Some(rolling.id.clone()),
+            name: rolling.name.clone(),
+            enabled: false,
+            prompt: rolling.prompt.clone(),
+            workspace: rolling.workspace.clone(),
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "xhigh".into() },
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+                ide_agent::AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s2 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 2 finishes", || {
+        host.automations.get_run(&s2.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    assert_eq!(host.automations.get_run(&s2.id).unwrap().task_id.as_deref(), Some(rolling_tid.as_str()));
+
+    // Edit again to adjust effort & context_tier down on the same live model.
+    agent_automation_save(
+        &host,
+        "main",
+        SaveAutomationInput {
+            id: Some(rolling.id.clone()),
+            name: rolling.name.clone(),
+            enabled: false,
+            prompt: rolling.prompt.clone(),
+            workspace: rolling.workspace.clone(),
+            continuity: AutomationContinuity::SameTask,
+            provider: "mock-acp".into(),
+            config: vec![
+                ide_agent::AgentConfigChoice { id: "model".into(), value: "mock-pro".into() },
+                ide_agent::AgentConfigChoice { id: "reasoning_effort".into(), value: "medium".into() },
+                ide_agent::AgentConfigChoice { id: "context_tier".into(), value: "default".into() },
+            ],
+            permissions: AutomationPermissionMode::AllowAll,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: AutomationTrigger::Manual,
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let s3 = agent_automation_run_now(&host, "main", rolling.id.clone()).await.unwrap();
+    wait_until("SameTask run 3 finishes", || {
+        host.automations.get_run(&s3.id).is_some_and(|r| r.status == AutomationRunStatus::Completed)
+    })
+    .await;
+    assert_eq!(host.automations.get_run(&s3.id).unwrap().task_id.as_deref(), Some(rolling_tid.as_str()));
+
+    let rolling_entries = agent_entries(&host, "main", rolling_tid, None).await.unwrap();
+    let rolling_texts: Vec<String> = rolling_entries
+        .iter()
+        .filter_map(|e| match e {
+            ide_agent::AgentEntry::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rolling_texts,
+        vec![
+            "CONFIG=model:mock-fast effort:low context:none mode:default",
+            "CONFIG=model:mock-pro effort:xhigh context:long_context mode:default",
+            "CONFIG=model:mock-pro effort:medium context:default mode:default",
+        ],
+        "SameTask live session must apply updated model, effort, and context_tier on each run while holding Ask ceiling"
+    );
+
     host.automations.stop();
 }
