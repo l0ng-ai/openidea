@@ -27,13 +27,14 @@ const listItemLines = new WeakMap<Tokens.ListItem, number>();
 
 export const isRenderedFence = (pre: HTMLElement): boolean => pre.hasAttribute(FENCE_ATTR);
 
-const marked = previewParser(markdownFenceMarker);
+const marked = previewParser(markdownFenceMarker, false);
+const markedBreaks = previewParser(markdownFenceMarker, true);
 
-function previewParser(marker: string): Marked {
+function previewParser(marker: string, breaks = false): Marked {
   const fenceStart = `<pre ${FENCE_ATTR}="${marker}">`;
   return new Marked({
     gfm: true,
-    breaks: false,
+    breaks,
     renderer: {
       listitem(item) {
         const line = listItemLines.get(item);
@@ -233,8 +234,8 @@ function lexBlocks(body: string, parser: Marked): TokensList {
 }
 
 /** Top-level source ranges; an open HTML container groups its enclosed blocks. */
-export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker): MarkdownBlock[] {
-  const parser = marker === markdownFenceMarker ? marked : previewParser(marker);
+export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, breaks = false): MarkdownBlock[] {
+  const parser = marker === markdownFenceMarker ? (breaks ? markedBreaks : marked) : previewParser(marker, breaks);
   const front = frontMatter(text);
   const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
   const tokens = lexBlocks(body, parser);
@@ -342,16 +343,21 @@ export function headingLine(text: string, anchor: string): number | null {
   return null;
 }
 
-export function renderMarkdown(text: string): string {
-  return sanitizeWhole(parseMarkdownBlocks(text));
+export interface MarkdownRenderOptions {
+  /** Render each single newline inside a paragraph as a `<br>`. */
+  breaks?: boolean;
+}
+
+export function renderMarkdown(text: string, options?: MarkdownRenderOptions): string {
+  return sanitizeWhole(parseMarkdownBlocks(text, markdownFenceMarker, !!options?.breaks));
 }
 
 /**
  * `renderMarkdown` for a preview that re-renders as the file is edited: blocks sanitized for an
  * earlier render are reused, so an edit sanitizes only the blocks it changed. Same output.
  */
-export function createMarkdownRenderer(): (text: string) => string {
-  const render = createMarkdownMarkupRenderer();
+export function createMarkdownRenderer(options?: MarkdownRenderOptions): (text: string) => string {
+  const render = createMarkdownMarkupRenderer(options);
   return (text) => markdownMarkupHtml(render(text));
 }
 
@@ -359,11 +365,14 @@ export function markdownMarkupHtml(markup: MarkdownMarkup): string {
   return typeof markup === "string" ? markup : markup.map((b) => wrap(b.line, b.endLine, b.html)).join("");
 }
 
-export function createMarkdownMarkupRenderer(): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
+export function createMarkdownMarkupRenderer(
+  options?: MarkdownRenderOptions,
+): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
+  const breaks = !!options?.breaks;
   // Sanitized wrapper contents by unsanitized block HTML; `null` for a block that leaks.
   let cache = new Map<string, string | null>();
   return (source) => {
-    const all = typeof source === "string" ? parseMarkdownBlocks(source) : source;
+    const all = typeof source === "string" ? parseMarkdownBlocks(source, markdownFenceMarker, breaks) : source;
     const misses = [...new Set(all.map((b) => b.html).filter((html) => !cache.has(html)))];
     for (const html of misses) if (PARSER_STATE.test(html)) cache.set(html, null);
     if (misses.length && !all.some((b) => cache.get(b.html) === null)) sanitizeApart(misses, cache);
