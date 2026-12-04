@@ -764,6 +764,17 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const restrictedKeys = new WeakSet<Event>();
+/** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
+const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+
+/**
+ * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
+ * keystroke on for one of its allowed actions (the terminal's New Tab) uses it so that
+ * another action sharing the key, such as a user's binding without a context, doesn't run there.
+ */
+export function limitKeyActions(e: Event, allowed: (id: string) => boolean): void {
+  keyActionLimits.set(e, allowed);
+}
 
 function isForwardableAction(id: string, target: EventTarget | null): boolean {
   if (FORWARDABLE_ACTIONS.has(id)) return true;
@@ -876,6 +887,7 @@ export function installKeyboardDispatcher(
       return;
     }
     const restricted = restrictedKeys.has(e);
+    const limit = keyActionLimits.get(e);
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -937,7 +949,12 @@ export function installKeyboardDispatcher(
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
-      if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
+      if (
+        action &&
+        (!limit || limit(id)) &&
+        actionEnabledForKey(action, e) &&
+        (!restricted || isForwardableAction(id, e.target))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         reset();

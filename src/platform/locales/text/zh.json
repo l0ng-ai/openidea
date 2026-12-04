@@ -12508,5 +12508,7 @@
   "Starting loopback port for the built-in server (falls back to consecutive ports if already in use).": "内置服务器的起始回环端口（若端口已被占用则顺延尝试后续端口）。",
   "Open File Request": "打开文件请求",
   "An external request from {source} wants to open:": "来自 {source} 的外部请求想要打开：",
-  "Allow opening files from this source?": "是否允许此来源打开文件？"
+  "Allow opening files from this source?": "是否允许此来源打开文件？",
+  "Edit Project File": "编辑项目文件",
+  "Edit '{name}'": "编辑 '{name}'"
 }
