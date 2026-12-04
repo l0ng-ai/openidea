@@ -169,6 +169,7 @@ pub const EVENT_KINDS: &[&str] = &[
     "document-changed",
     "websocket-ready",
     "run-started",
+    "run-output",
     "run-exited",
     "terminal-exited",
     "content-tab-action",
@@ -436,7 +437,7 @@ impl Manifest {
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
-            if matches!(cap, Capability::CodeSemantics) {
+            if matches!(cap, Capability::RunOutput | Capability::CodeSemantics) {
                 self.needs_api(&format!("capability `{cap}`"), 21)?;
             }
             if matches!(cap, Capability::NetSetting { .. }) {
@@ -482,7 +483,7 @@ impl Manifest {
             {
                 self.needs_api(&format!("`{event}`"), 18)?;
             }
-            if matches!(event, ActivationEvent::Event(kind) if kind == "run-started") {
+            if matches!(event, ActivationEvent::Event(kind) if matches!(kind.as_str(), "run-started" | "run-output")) {
                 self.needs_api(&format!("`{event}`"), 21)?;
             }
             if !seen.insert(event) {

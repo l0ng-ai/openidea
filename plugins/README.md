@@ -383,6 +383,7 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
 | `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -465,6 +466,11 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   `lsp_references` (capped by `limit`), `lsp_hover_info` and
   `lsp_document_symbols` ask the running language servers, also for read-only
   `jdt://` documents. Results outside the project's roots are dropped.
+- **Console links and run output.** `host::set_console_links` makes regex
+  matches in Run and Debug console output clickable; a click runs one of the
+  plugin's declared commands. With the `run.output` capability, plugins
+  subscribed to `run-output` receive the program's output in trusted projects.
+  See _Console links and run output_.
 
 ### API 1.19
 
@@ -1311,6 +1317,36 @@ host::set_console_rules(&[
 
 In tests, `MockHost::console_rules()` returns the last list set. The mock checks
 the count and pattern length only, not the complexity.
+
+### Console links and run output (API 1.21)
+
+**Links.** `host::set_console_links(&[ConsoleLinkRule])` (WIT
+`ui.set-console-links`) turns matches of each rule into a link in Run and Debug
+console output, the way IDEA's console filters do. Clicking one runs the rule's
+`command`, which must be one the plugin declares under
+`[[contributes.commands]]`, with the JSON argument
+`{ "text": <the match>, "line": <the whole line>, "argument": <the rule's argument or null> }`.
+
+```rust
+host::set_console_links(&[
+    ConsoleLinkRule::new(r"sqlId=\w+", "show-sql").tooltip("Show the SQL").style("underline"),
+])?;
+```
+
+Patterns, colours and styles follow the highlight rules above (at most 100
+rules, the shared regex syntax, palette colour names). A built-in link (a file
+path or URL) wins where a plugin match overlaps it. Like highlight rules, links
+need no capability and go away when the plugin stops; `&[]` removes them.
+
+**Output.** A plugin granted the `run.output` capability that subscribes to
+`EventKind::RunOutput` receives `run-output` events (JSON
+`{ runId, configId, stream, text }`) for runs and debug sessions started in
+trusted projects. For a run, `runId` is `run-<n>`, `configId` its
+configuration and `stream` `stdout`, `stderr` or `system`; for a debug session,
+`runId` is `debug-<n>`, `configId` is null and `stream` is the debug adapter's
+output category (`stdout`, `stderr`, `console`, …). Each chunk is
+cut to 16 KiB. Runs started before any plugin subscribed are not followed, and a
+run whose plugin never subscribes costs nothing.
 
 ### Forking agent sessions (API 1.18)
 

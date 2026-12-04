@@ -191,6 +191,23 @@ mod imp {
         wit::ui::set_console_rules(&rules).map_err(error)
     }
 
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleLinkRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+                tooltip: r.tooltip.clone(),
+                foreground: r.foreground.clone(),
+                styles: r.styles.clone(),
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_links(&rules).map_err(error)
+    }
+
     pub fn set_context(key: &str, value: ContextValue) -> Result<(), Error> {
         let value = match value {
             ContextValue::Flag(b) => wit::ui::ContextValue::Flag(b),
@@ -2220,6 +2237,11 @@ pub fn remove_status_item(id: &str) {
 /// and keeps the previous rules. They go away when the plugin stops. Needs no capability.
 pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
     imp::set_console_rules(rules)
+}
+
+/// Replaces the plugin's clickable console link rules for Run and Debug consoles (API 1.21).
+pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+    imp::set_console_links(rules)
 }
 
 /// Sets the plugin's context key that `when` clauses test as `plugin.<id>.<key>`, in

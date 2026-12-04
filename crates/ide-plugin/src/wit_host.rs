@@ -774,6 +774,25 @@ impl ui::Host for StoreData {
             .collect();
         Ok(self.host.console_rules(rules).map_err(to_wit))
     }
+    fn set_console_links(&mut self, rules: Vec<ui::ConsoleLinkRule>) -> Fallible<()> {
+        if let Err(e) = self.host.require_api("ui.set-console-links", 21) {
+            return Ok(Err(to_wit(e)));
+        }
+        let rules = rules
+            .into_iter()
+            .map(|r| crate::ConsoleLinkRule {
+                pattern: r.pattern,
+                ignore_case: r.ignore_case,
+                command: r.command,
+                argument: r.argument,
+                tooltip: r.tooltip,
+                foreground: r.foreground,
+                styles: r.styles,
+                enabled: r.enabled,
+            })
+            .collect();
+        Ok(self.host.console_links(rules).map_err(to_wit))
+    }
     fn set_context(&mut self, key: String, value: ui::ContextValue) -> Fallible<()> {
         let valid_key =
             (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
@@ -1746,7 +1765,7 @@ impl events::Host for StoreData {
         {
             return Ok(Err(to_wit(e)));
         }
-        if kind == EventKind::RunStarted
+        if matches!(kind, EventKind::RunStarted | EventKind::RunOutput)
             && let Err(e) = self.host.require_api(kind.name(), 21)
         {
             return Ok(Err(to_wit(e)));
