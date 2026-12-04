@@ -100,6 +100,51 @@ pub trait HostApi: Send + Sync {
     ) -> Result<crate::PluginDatabaseTableSchema, HostError> {
         Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
     }
+    /// Lists already-connected project sources; database.schema was checked (API 1.21).
+    fn database_connected_sources(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+    ) -> Result<Vec<crate::PluginConnectedDataSource>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists schemas of an already-connected project source; database.schema was checked (API 1.21).
+    fn database_list_schemas(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<String>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Lists tables and views in a schema of a connected project source; database.schema was checked (API 1.21).
+    fn database_list_tables(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _schema: &str,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<Vec<crate::PluginDatabaseTableSummary>, HostError> {
+        Err(HostError::Invalid("Database schema access is unavailable on this host".into()))
+    }
+    /// Executes SQL against an already-connected project source; database.query was checked (API 1.21).
+    #[allow(clippy::too_many_arguments)]
+    fn database_execute_query(
+        &self,
+        _root: &Path,
+        _client: Option<&str>,
+        _source_id: &str,
+        _sql: &str,
+        _max_rows: Option<u32>,
+        _cancel: &CancellationToken,
+        _timeout: Duration,
+    ) -> Result<crate::PluginDatabaseQueryResult, HostError> {
+        Err(HostError::Invalid("Database query execution is unavailable on this host".into()))
+    }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
     /// Removes only an owned data source and its credentials.

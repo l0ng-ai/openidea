@@ -69,7 +69,8 @@ optional = ["net:127.0.0.1", "clipboard.read"]
 | `net:ask`           | 中   | 第一次请求未声明的 HTTPS 主机时询问用户                                                                                                                            | 1.5                        |
 | `net.http:<host>`   | 中   | 通过未加密的 HTTP 访问该主机                                                                                                                                       | 1.4                        |
 | `database.sources`  | 中   | 只管理插件自己的项目数据源并写入其凭据；仅限受信任项目                                                                                                             | 1.4                        |
-| `database.schema`   | 中   | 读取已连接的项目数据源（包括用户创建的数据源）的表结构；仅限受信任项目，不返回凭据或表数据。                                                                       | 1.20                       |
+| `database.schema`   | 中   | 列出已连接的数据库数据源、Schema、表及读取表结构元数据（包括用户创建的数据源）；仅限受信任项目，不返回凭据或表数据。                                               | 1.20（发现接口：1.21）     |
+| `database.query`    | 高   | 在已连接的项目数据源上执行 SQL 查询与语句；仅限受信任项目。不会隐式建连或返回凭据。                                                                                | 1.21                       |
 | `fs.read:<path>`    | 高   | 通过 `host::fs` 读取项目外、该路径下的文件                                                                                                                         | 1.0（`fs` interface：1.3） |
 | `fs.write:<path>`   | 高   | 通过 `host::fs` 写入项目外、该路径下的文件；不包含读权限                                                                                                           | 1.3                        |
 | `process:<program>` | 高   | 运行该程序：`run_process`、`run_command`、`start`、终端、语言服务器、调试适配器、运行配置                                                                          | 1.0                        |

@@ -1074,3 +1074,37 @@ pub struct DatabaseTableSchema {
     pub indexes: Vec<DatabaseIndex>,
     pub foreign_keys: Vec<DatabaseForeignKey>,
 }
+/// Non-secret identity of an already-connected project data source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedDataSource {
+    pub source_id: String,
+    pub name: String,
+    pub driver: String,
+    pub database: Option<String>,
+}
+/// Summary of a table or view inside a connected schema (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTableSummary {
+    pub name: String,
+    pub kind: String,
+    pub comment: Option<String>,
+}
+/// Column metadata returned by [`Project::database_execute_query`](crate::Project::database_execute_query) (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryColumn {
+    pub name: String,
+    pub type_name: String,
+}
+/// Bounded result of executing SQL against an already-connected project source (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseQueryResult {
+    pub columns: Vec<DatabaseQueryColumn>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub affected: Option<u64>,
+    pub has_more: bool,
+    pub elapsed_ms: u64,
+}
