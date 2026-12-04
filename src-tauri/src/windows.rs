@@ -659,6 +659,7 @@ pub enum AuxKind {
     NewProject,
     Clone,
     Connect,
+    MarkdownPreview,
 }
 
 impl AuxKind {
@@ -684,6 +685,7 @@ impl AuxKind {
             AuxKind::NewProject => "new-project",
             AuxKind::Clone => "clone",
             AuxKind::Connect => "connect",
+            AuxKind::MarkdownPreview => "markdown-preview",
         }
     }
 
@@ -711,7 +713,10 @@ impl AuxKind {
     /// A dialog in its own window (Settings, New Project, Get from VCS, Remote Development):
     /// works without the parent's project or documents, and leaves the menu to the parent.
     fn dialog(self) -> bool {
-        matches!(self, AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect)
+        matches!(
+            self,
+            AuxKind::Settings | AuxKind::NewProject | AuxKind::Clone | AuxKind::Connect | AuxKind::MarkdownPreview
+        )
     }
 
     pub fn min_size(self) -> (f64, f64) {
@@ -724,6 +729,7 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_MIN_SIZE,
             AuxKind::Clone => CLONE_MIN_SIZE,
             AuxKind::Connect => CONNECT_MIN_SIZE,
+            AuxKind::MarkdownPreview => (1., 1.),
         }
     }
 
@@ -737,12 +743,16 @@ impl AuxKind {
             AuxKind::NewProject => NEW_PROJECT_SIZE,
             AuxKind::Clone => CLONE_SIZE,
             AuxKind::Connect => CONNECT_SIZE,
+            AuxKind::MarkdownPreview => (1., 1.),
         }
     }
 }
 
 /// The kind and parent of an auxiliary window (`comparison-project-2-3` → `Comparison`, `project-2`).
 pub fn auxiliary(label: &str) -> Option<(AuxKind, &str)> {
+    if let Some(parent) = crate::commands::markdown_preview::preview_parent(label) {
+        return Some((AuxKind::MarkdownPreview, parent));
+    }
     AuxKind::ALL.into_iter().find_map(|kind| {
         let rest = label.strip_prefix(kind.name())?.strip_prefix('-')?;
         let parent = if kind.multiple() {
@@ -832,6 +842,7 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
+            Some((AuxKind::MarkdownPreview, p)) if p == parent => drop(window.destroy()),
             Some((kind, p)) if p == parent && kind.shares_documents() => drop(window.destroy()),
             Some((_, p)) if p == parent => drop(window.close()),
             _ => {}
