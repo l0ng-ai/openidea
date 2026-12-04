@@ -13663,7 +13663,7 @@ export type NavigationFiles = {
 	extensions: string[],
 	/**
 	 *  In-scope files matching `extensions`; `paths` holds the first
-	 *  `MAX_NAVIGATION_FILES` of them.
+	 *  `MAX_NAVIGATION_FILES` of them by path.
 	 */
 	total: number,
 	truncated: boolean,
