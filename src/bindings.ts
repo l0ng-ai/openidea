@@ -821,6 +821,8 @@ export const commands = {
 	dockerContainerOp: (endpoint: DockerEndpoint, ids: string[], op: ContainerOp) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_op", { endpoint, ids, op })),
 	/**  One-shot resource usage snapshot of a running container (`docker stats --no-stream`). */
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
+	/**  Streams live resource samples of a running container until it stops or the request is cancelled. */
+	dockerContainerStatsStream: (request: RequestId, endpoint: DockerEndpoint, id: string, onSample: Channel<DockerContainerStatsSample>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_stats_stream", { request, endpoint, id, onSample })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
 	/**  Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state. */
@@ -8857,6 +8859,37 @@ export type DockerContainerStats = {
 	netIo: string,
 	blockIo: string,
 	pids: string,
+};
+
+/**
+ *  One time-series resource sample for a running container (from Docker Engine
+ *  `GET /containers/{id}/stats?stream=true` or the `docker stats` CLI stream fallback).
+ */
+export type DockerContainerStatsSample = {
+	/**  Sample timestamp as Unix epoch milliseconds. */
+	timestampMs: number,
+	/**  CPU utilization percentage (may exceed 100.0 on multi-core containers). */
+	cpuPercent: number | null,
+	/**  Number of CPUs visible to this container/daemon, if reported. */
+	onlineCpus: number | null,
+	/**  Working memory usage in bytes (excluding reclaimable page cache, matching `docker stats`). */
+	memUsedBytes: number,
+	/**  Effective memory limit in bytes (container cgroup limit or Docker VM memory). */
+	memLimitBytes: number,
+	/**  Memory usage percentage (`0.0..=100.0`). */
+	memPercent: number | null,
+	/**  Cumulative network bytes received across all interfaces. */
+	netRxBytes: number,
+	/**  Cumulative network bytes transmitted across all interfaces. */
+	netTxBytes: number,
+	/**  Cumulative block device bytes read. */
+	diskReadBytes: number,
+	/**  Cumulative block device bytes written. */
+	diskWriteBytes: number,
+	/**  Current PID count inside the container. */
+	pids: number,
+	/**  True when I/O or memory counters came from rounded CLI strings rather than raw Engine API bytes. */
+	approximateIo: boolean,
 };
 
 /**  Which daemon a docker command talks to. */

@@ -59,6 +59,7 @@ import {
   isContainerOomKilled,
   useDevContainerResourceStatus,
 } from "./containerResources";
+import { clearContainerStatsHistory, containerStatsScope, useLiveContainerStatsHistory } from "./containerStats";
 import { containerOp, endpointOf, errorMessage, useServices } from "./store";
 import { useServicesTree } from "./tree";
 import styles from "./Services.module.css";
@@ -1101,8 +1102,14 @@ export function ContainerDashboard({
   const ports = useMemo(() => inspect?.ports ?? parsePortMappings(container.ports), [inspect, container.ports]);
   const matchedImage = useMemo(() => findImageForContainer(snapshot, container), [snapshot, container]);
 
-  const { byId: statsById, loading: statsLoading } = useLiveContainerStats(conn, running ? container.id : "");
-  const stats = running ? (statsById[container.id] ?? null) : null;
+  const [statsPaused, setStatsPaused] = useState(false);
+  const statsScope = containerStatsScope(conn, container.id);
+  const { samples: statsSamples, loading: statsLoading } = useLiveContainerStatsHistory(
+    conn,
+    container.id,
+    running,
+    statsPaused,
+  );
   const devStatus = useDevContainerResourceStatus(conn, container);
   const oomKilled = isContainerOomKilled(running, inspect, devStatus);
 
@@ -1118,8 +1125,6 @@ export function ContainerDashboard({
     Boolean(mountedVolumesKey),
   );
 
-  const cpuPct = stats ? parsePercent(stats.cpuPerc) : 0;
-  const memPair = stats ? parseUsagePair(stats.memUsage) : null;
   const labels = inspect?.labels.length ? inspect.labels : Object.entries(container.labels ?? {});
   const command = useMemo(
     () => formatDockerCommand(inspect?.entrypoint ?? [], inspect?.cmd ?? [], container.command),
@@ -1276,13 +1281,13 @@ export function ContainerDashboard({
       <ContainerResourcesSection
         container={container}
         running={running}
-        stats={stats}
+        samples={statsSamples}
         statsLoading={statsLoading}
+        paused={statsPaused}
+        onTogglePause={() => setStatsPaused((p) => !p)}
+        onClearHistory={() => clearContainerStatsHistory(statsScope)}
         inspect={inspect}
         devStatus={devStatus}
-        cpuPercent={cpuPct}
-        memoryPercent={memPair?.percent ?? (stats ? parsePercent(stats.memPerc) : 0)}
-        renderProgress={(pct) => <LineProgress percent={pct} />}
       />
 
       <SectionBanner>
