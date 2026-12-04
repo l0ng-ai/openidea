@@ -5661,5 +5661,8 @@
   "Changelist:": "Changelist:",
   "Clone Sources": "Clone Sources",
   "Could not load the {label} icon": "Could not load the {label} icon",
-  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"
+  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}",
+  "This build of {display} has expired and stops working soon. Choose a newer build in Language Servers.": "This build of {display} has expired and stops working soon. Choose a newer build in Language Servers.",
+  "This build of {display} has expired and stops working soon. Update it to the latest release?": "This build of {display} has expired and stops working soon. Update it to the latest release?",
+  "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.": "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}."
 }
