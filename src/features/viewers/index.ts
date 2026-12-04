@@ -45,6 +45,7 @@ import { rstModes, RstLayoutActions } from "./rst/RstLayoutActions";
 import { SvgLayoutActions, svgModes } from "./svg/SvgEditor";
 import { MarkdownLayoutActions } from "./markdown/MarkdownLayoutActions";
 import { markdownPreviewFontActions } from "./markdown/previewFontActions";
+import { supportsIsolatedMarkdownPreview } from "./markdown/isolatedPreview";
 import { canExtractImages, extractImages, EXTRACT_IMAGES, EXTRACT_IMAGES_TITLE } from "./markdown/extractImages";
 
 const titleOf = (input: EditorInput) => basename(input.path ?? input.key);
@@ -165,7 +166,7 @@ export function activate(): () => void {
     }),
     registerTextEditorWrapper({
       id: "viewers.markdown",
-      keepAlive: true,
+      keepAlive: supportsIsolatedMarkdownPreview() ? "untilClosed" : true,
       matches: isMarkdownPath,
       matchesVirtual: isMarkdownRevision,
       component: lazyComponent(() => import("./markdown/MarkdownEditor").then((m) => m.MarkdownEditor), {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { finishSplash } from "./splash";
 
 const boot = readFileSync("public/boot.js", "utf8");
 
@@ -14,6 +15,14 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
+});
+
+it("cancels the startup timeout when a window finishes without a splash animation", () => {
+  finishSplash();
+  vi.advanceTimersByTime(60_000);
+  expect(document.getElementById("splash")).toBeNull();
+  expect(document.getElementById("boot-error")).toBeNull();
+  expect(document.documentElement.dataset.boot).toBeUndefined();
 });
 
 it("surfaces module evaluation errors before React is available", () => {

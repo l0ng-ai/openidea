@@ -11,6 +11,7 @@ import { toBase64 } from "@/platform/base64";
 import { openLayer, trapTab } from "@/ui/popupState";
 import { notifications } from "@/workbench/contributions";
 import { attachPanZoom } from "../panZoom";
+import { reportPreview } from "./isolatedPreview";
 import { reid } from "./svgIds";
 import { svgElementSize } from "@/ui/svgSize";
 import styles from "./MermaidTools.module.css";
@@ -176,21 +177,17 @@ export async function saveDiagram(
   formats: ReadonlyArray<"png" | "svg"> = ["png"],
 ): Promise<void> {
   try {
-    const { save } = await import("@/platform/dialog");
-    const path = await save({
-      title: tx("Save diagram"),
-      defaultPath: `${name}.${formats[0]}`,
-      filters: formats.map((f) => ({ name: f === "png" ? tx("PNG image") : tx("SVG image"), extensions: [f] })),
-    });
+    if (globalThis.openideaMarkdownPreviewId) {
+      await reportPreview({ type: "saveDiagram", png: await diagramPng(svg) });
+      return;
+    }
+    const path = await diagramPath(name, formats);
     if (!path) return;
     const base64 =
       formats.includes("svg") && /\.svg$/i.test(path)
         ? toBase64(new TextEncoder().encode(new XMLSerializer().serializeToString(svg)))
         : await diagramPng(svg);
-    // The path comes from this machine's save dialog, so write it here even when
-    // the project lives on a remote host.
-    await invokeLocal("plugin_web_save_file", { path, base64 });
-    notifications().notify({ level: "info", title: "Diagram saved", body: path, key: "mermaid.diagram" });
+    await writeDiagram(path, base64);
   } catch (e) {
     notifications().notify({
       level: "error",
@@ -199,6 +196,35 @@ export async function saveDiagram(
       key: "mermaid.diagram",
     });
   }
+}
+
+export async function savePreviewDiagram(png: string): Promise<void> {
+  try {
+    const path = await diagramPath("mermaid-diagram", ["png"]);
+    if (path) await writeDiagram(path, png);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: "Cannot save the diagram",
+      body: errorText(e),
+      key: "mermaid.diagram",
+    });
+  }
+}
+
+async function diagramPath(name: string, formats: ReadonlyArray<"png" | "svg">) {
+  const { save } = await import("@/platform/dialog");
+  return save({
+    title: tx("Save diagram"),
+    defaultPath: `${name}.${formats[0]}`,
+    filters: formats.map((f) => ({ name: f === "png" ? tx("PNG image") : tx("SVG image"), extensions: [f] })),
+  });
+}
+
+async function writeDiagram(path: string, base64: string) {
+  // The path belongs to the client even when the project is remote.
+  await invokeLocal("plugin_web_save_file", { path, base64 });
+  notifications().notify({ level: "info", title: "Diagram saved", body: path, key: "mermaid.diagram" });
 }
 
 /** The diagram as a PNG on the editor background, at 2× for crisp lines. */
