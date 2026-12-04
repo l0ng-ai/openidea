@@ -69,6 +69,7 @@ afterEach(() =>
     dismissUsagesPopup();
     useUsageAccessOptions.setState({ read: true, write: true });
     localStorage.removeItem("openidea.usages.accessFilter.v1");
+    localStorage.removeItem("openidea.usages.popupSize.v1");
   }),
 );
 
@@ -109,16 +110,17 @@ describe("Show Usages popup", () => {
     });
   });
 
-  it("is resizable and opens at the size it was left at", () => {
-    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 120 }));
+  it("uses saved width as a cap and recalculates height after results arrive", () => {
+    localStorage.setItem("openidea.usages.popupSize.v1", JSON.stringify({ w: 900, h: 720 }));
     try {
       open();
       expect(screen.getByRole("separator", { name: "Resize" })).toBeInTheDocument();
       const popup = screen.getByRole("dialog", { name: "Usages" });
-      expect(popup).toHaveAttribute("data-resized");
-      // Clamped to the minimum height.
-      expect(popup.style.width).toBe("900px");
-      expect(popup.style.height).toBe("160px");
+      expect(popup).not.toHaveAttribute("data-resized");
+      const width = parseFloat(popup.style.getPropertyValue("--usages-width"));
+      expect(width).toBeGreaterThanOrEqual(360);
+      expect(width).toBeLessThan(900);
+      expect(popup.style.getPropertyValue("--usages-popup-height")).toBe("160px");
     } finally {
       localStorage.removeItem("openidea.usages.popupSize.v1");
     }

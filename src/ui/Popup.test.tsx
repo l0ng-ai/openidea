@@ -98,6 +98,7 @@ describe("Popup", () => {
 
   it("resizes by its right edge, bottom edge and corner within the minimums, and reports each size", () => {
     const onResized = vi.fn();
+    const onResizeStart = vi.fn();
     render(
       <Popup
         open
@@ -108,6 +109,7 @@ describe("Popup", () => {
         minWidth={200}
         minHeight={100}
         initialSize={{ w: 400, h: 300 }}
+        onResizeStart={onResizeStart}
         onResized={onResized}
       >
         <div>rows</div>
@@ -119,6 +121,9 @@ describe("Popup", () => {
     // jsdom lays nothing out: the popup measures what its style says, at the origin.
     popup.getBoundingClientRect = () =>
       new DOMRect(0, 0, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0 });
+    fireEvent.pointerUp(window);
+    expect(onResizeStart).not.toHaveBeenCalled();
     const drag = (handle: Element, dx: number, dy: number) => {
       fireEvent.pointerDown(handle, { button: 0, clientX: 0, clientY: 0 });
       fireEvent.pointerMove(window, { buttons: 1, clientX: dx, clientY: dy });
@@ -129,6 +134,7 @@ describe("Popup", () => {
     expect(drag(popup.querySelector(`.${popupStyles.resizeBottom}`)!, 50, -100)).toEqual(["500px", "200px"]);
     expect(drag(screen.getByRole("separator", { name: "Resize" }), -1000, -1000)).toEqual(["200px", "100px"]);
     expect(onResized.mock.calls).toEqual([[{ w: 500, h: 300 }], [{ w: 500, h: 200 }], [{ w: 200, h: 100 }]]);
+    expect(onResizeStart).toHaveBeenCalledTimes(3);
   });
 
   it("has no resize handles and ignores a remembered size unless resizable", () => {
