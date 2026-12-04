@@ -25,7 +25,7 @@ fn java_analyzer(caps: &ServerCaps) -> bool {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JavaInfo {
-    class_name: String,
+    interface_name: String,
     #[serde(default)]
     members: Vec<InterfaceMember>,
     #[serde(default)]
@@ -133,7 +133,8 @@ impl LspManager {
                 return Err(IdeError::cancelled());
             }
             return Ok(ExtractInterfaceInfo {
-                class_name: info.class_name,
+                // The dialog's `className` is the suggested interface name on this path.
+                class_name: info.interface_name,
                 members: info.members,
                 packages: java_packages(info.packages),
             });
@@ -163,14 +164,16 @@ impl LspManager {
     ) -> IdeResult<ServerRefactored> {
         let snap = self.snapshot(doc)?;
         if let Some(t) = self.ready_targets(&snap.servers, java_analyzer).await.into_iter().next() {
-            let package = java_package(&package)?;
-            let params = json!({
+            // The server defaults to the class's own package; sending it explicitly is optional.
+            let mut params = json!({
                 "textDocument": { "uri": snap.uri },
                 "position": snap.position(&t, pos),
                 "name": name,
-                "package": package,
                 "members": members,
             });
+            if let Some(package) = java_package(&package).ok() {
+                params["package"] = json!(package);
+            }
             let answer: JavaResult = self.call(&t, JAVA_EDIT, params, Some(&cancel), COMMAND_TIMEOUT).await?;
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());
@@ -263,6 +266,24 @@ mod tests {
         assert_eq!(java_package(&json!(packages[0])).unwrap(), "app");
         assert_eq!(java_package(&json!(packages[1])).unwrap(), "");
         assert!(java_package(&json!({})).is_err());
+    }
+
+    #[test]
+    fn java_analysis_info_reads_the_suggested_name_and_handles() {
+        let info: JavaInfo = serde_json::from_value(json!({
+            "interfaceName": "Main",
+            "members": [{
+                "name": "hello",
+                "typeName": "void",
+                "parameters": [],
+                "handleIdentifier": "hello()",
+            }],
+            "packages": ["app"],
+        }))
+        .unwrap();
+        assert_eq!(info.interface_name, "Main");
+        assert_eq!(info.members[0].handle_identifier, "hello()");
+        assert_eq!(info.packages, ["app"]);
     }
 
     #[test]
