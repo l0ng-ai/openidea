@@ -4265,6 +4265,24 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     mgr.shutdown();
 }
 
+/// Saving or dropping a Cursor instance on disk is reflected on the very first `providers()` call.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_cursor_instance_has_approval_option_on_first_providers_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    // Saved through the API: base_provider_id and providers() see it immediately without reload_providers().
+    mgr.save_custom_agent(instance_of("cursor-work", "cursor")).unwrap();
+    assert_eq!(mgr.base_provider_id("cursor-work"), "cursor");
+    // Hand-written on disk: providers() updates its cache before mapping per-provider options.
+    std::fs::write(tmp.path().join("agents/cursor-disk.toml"), "base = \"cursor\"\nname = \"Cursor Disk\"\n").unwrap();
+    let list = mgr.providers();
+    for id in ["cursor-work", "cursor-disk"] {
+        let info = list.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}"));
+        assert!(info.config.iter().any(|o| o.id == config::CURSOR_APPROVAL), "{id}: {:?}", info.config);
+    }
+}
+
 /// An instance of Cursor offers Cursor's client-side approval option, and a scheduled turn
 /// clamps it as it clamps Cursor's own.
 #[tokio::test(flavor = "multi_thread")]

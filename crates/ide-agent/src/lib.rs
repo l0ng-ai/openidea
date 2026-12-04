@@ -1320,10 +1320,20 @@ impl AgentManager {
     /// The agents (custom ones re-read), whether each is installed, and what they offered last time.
     pub fn providers(&self) -> Vec<AgentProvider> {
         let specs = self.shared.paths.provider_specs();
+        {
+            let mut prev = self.shared.providers.write();
+            let mut probes = self.shared.probes.lock();
+            probes.retain(|id, _| {
+                let old = prev.iter().find(|p| &p.id == id);
+                let new = specs.iter().find(|p| &p.id == id);
+                matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
+            });
+            *prev = specs.clone();
+        }
         let in_use: std::collections::HashSet<String> =
             self.tasks.read().values().map(|t| t.state.lock().task.provider.clone()).collect();
         let terminal_auth = self.shared.terminal_auth_args.read();
-        let list = specs
+        specs
             .iter()
             .filter(|p| !provider::is_unlisted(p) || in_use.contains(&p.id))
             .map(|p| {
@@ -1343,19 +1353,7 @@ impl AgentManager {
                 info.commands = self.shared.known_commands(&p.id);
                 info
             })
-            .collect();
-        drop(terminal_auth);
-        let mut prev = self.shared.providers.write();
-        let mut probes = self.shared.probes.lock();
-        probes.retain(|id, _| {
-            let old = prev.iter().find(|p| &p.id == id);
-            let new = specs.iter().find(|p| &p.id == id);
-            matches!((old, new), (Some(a), Some(b)) if a.executable() == b.executable() && a.args == b.args && a.env == b.env)
-        });
-        *prev = specs.clone();
-        drop(probes);
-        drop(prev);
-        list
+            .collect()
     }
 
     /// The built-in id agent `id` is an instance of, or else `id` itself.
@@ -1420,7 +1418,9 @@ impl AgentManager {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::save_custom(&dir, self.shared.env_secrets(), &input)
+        provider::save_custom(&dir, self.shared.env_secrets(), &input)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        Ok(())
     }
 
     /// Removes a custom agent's file (registry installs go through `registry_remove`).
@@ -1428,7 +1428,10 @@ impl AgentManager {
         let Some(dir) = self.shared.paths.custom_agents_dir.clone() else {
             return Err(IdeError::unavailable("there is no custom agents directory"));
         };
-        provider::remove_custom(&dir, self.shared.env_secrets(), id)
+        provider::remove_custom(&dir, self.shared.env_secrets(), id)?;
+        *self.shared.providers.write() = self.shared.paths.provider_specs();
+        self.shared.paths.catalogs.evict_if_idle(&self.shared, id);
+        Ok(())
     }
 
     /// Imports a JetBrains `acp.json` file's `agent_servers` entries as custom agents.
@@ -1516,12 +1519,14 @@ impl AgentManager {
             }
         }
         let home = self.shared.paths.home_dir.clone();
-        if provider == "hermes" || provider.starts_with("hermes-") {
+        if base_id == "hermes" || provider.starts_with("hermes-") {
             let hermes_home = home.clone();
             let hermes_provider = provider.clone();
+            let hermes_base = base_id.clone();
             let found = blocking(move || {
-                let profile =
-                    hermes::root(hermes_home.as_deref()).and_then(|root| hermes::profile_home(&root, &hermes_provider));
+                let profile = hermes::root(hermes_home.as_deref()).and_then(|root| {
+                    hermes::profile_home(&root, &hermes_provider).or_else(|| hermes::profile_home(&root, &hermes_base))
+                });
                 Ok(profile.map(|p| skills::hermes(&p)).unwrap_or_default())
             })
             .await?;

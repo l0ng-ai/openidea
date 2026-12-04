@@ -40,7 +40,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName, useRowTask } from "./shared";
+import { useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -796,7 +796,8 @@ export function Stream({
       ),
     [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
-  const agentName = providerName(task.provider);
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -815,7 +816,7 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={agentIcon(task.provider)} size={13} />
+                  <Icon name={icon} size={13} />
                   <span>{agentName}</span>
                 </div>
               </div>
@@ -829,7 +830,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow],
+    [rows, authorHeaders, icon, agentName, renderConversationRow],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

@@ -250,6 +250,42 @@ fn spawn_login_pty(
     )
 }
 
+async fn resolve_login_launch(
+    host: &Host,
+    window: &str,
+    id: &str,
+) -> IdeResult<(std::path::PathBuf, LoginLaunch, String)> {
+    let agent = id.to_owned();
+    match host.project(window) {
+        Ok(project) => {
+            let root = project.root.clone();
+            let agents = project.agents.clone();
+            let base = agents.base_provider_id(&agent);
+            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
+            Ok((root, launch, base))
+        }
+        Err(_) => {
+            let custom_dir = host.config_dir.join("agents");
+            let secrets = host.agent_secrets.clone();
+            let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
+            let cwd_for_lookup = cwd.clone();
+            let (launch, base) = host
+                .blocking(move || {
+                    let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
+                    ide_agent::login_launch_without_project(
+                        Some(&custom_dir),
+                        Some(secrets.as_ref()),
+                        &cwd_for_lookup,
+                        &agent,
+                    )
+                    .map(|launch| (launch, base))
+                })
+                .await?;
+            Ok((cwd, launch, base))
+        }
+    }
+}
+
 /// Starts agent `id`'s interactive sign-in flow in an IDE-managed PTY and streams its output and exit code.
 #[command(trust = outside_restricted)]
 pub async fn agent_login_spawn(
@@ -261,29 +297,7 @@ pub async fn agent_login_spawn(
     on_event: Channel<AgentLoginEvent>,
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
-    let agent = id.clone();
-    let (cwd, mut launch, base) = match host.project(window) {
-        Ok(project) => {
-            let root = project.root.clone();
-            let agents = project.agents.clone();
-            let base = agents.base_provider_id(&agent);
-            let launch = host.blocking(move || agents.login_launch(&agent)).await?;
-            (root, launch, base)
-        }
-        Err(_) => {
-            let custom_dir = host.config_dir.join("agents");
-            let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
-            let cwd_for_lookup = cwd.clone();
-            let (launch, base) = host
-                .blocking(move || {
-                    let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
-                    ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &agent)
-                        .map(|launch| (launch, base))
-                })
-                .await?;
-            (cwd, launch, base)
-        }
-    };
+    let (cwd, mut launch, base) = resolve_login_launch(host, window, &id).await?;
     apply_remote_login_env(host, &cwd, false, &mut launch);
     use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
@@ -2888,6 +2902,45 @@ mod tests {
         assert!(!ssh_env.contains_key("REMOTE_CONTAINERS"));
         assert!(!ssh_env.contains_key("GH_BROWSER"));
         assert!(!ssh_env.contains_key("GLAMOUR_STYLE"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resolve_login_launch_without_project_reads_instance_env_from_secrets() {
+        ide_ssh::secrets::testing::use_memory_store();
+        let tmp = tempfile::tempdir().unwrap();
+        let host = Host::new(crate::HostConfig {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            local_data_dir: tmp.path().join("data"),
+            languages: std::sync::Arc::new(ide_language::LanguageRegistry::load(None).unwrap()),
+            syntax: std::sync::Arc::default(),
+            sink_for: Box::new(|_| std::sync::Arc::new(ide_core::NullSink)),
+            owner: |w| w,
+            runtime: tokio::runtime::Handle::current(),
+            project_environment: false,
+        });
+        let bin = tmp.path().join(if cfg!(windows) { "claude.cmd" } else { "claude" });
+        std::fs::write(&bin, if cfg!(windows) { "@echo off\r\n" } else { "#!/bin/sh\n" }).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let agents_dir = host.config_dir.join("agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            agents_dir.join("claude.toml"),
+            format!("driver = \"claude\"\ncommand = {:?}\n", bin.to_string_lossy()),
+        )
+        .unwrap();
+        std::fs::write(agents_dir.join("claude-work.toml"), "base = \"claude\"\n[env]\nCLAUDE_CONFIG_DIR = \"\"\n")
+            .unwrap();
+        host.agent_secrets.set("agent/claude-work/env/CLAUDE_CONFIG_DIR", "/home/me/.claude-work").unwrap();
+
+        let (_, launch, base) = resolve_login_launch(&host, "no-project", "claude-work").await.unwrap();
+        assert_eq!(base, "claude");
+        assert_eq!(launch.program, bin);
+        assert_eq!(launch.env.get("CLAUDE_CONFIG_DIR").map(String::as_str), Some("/home/me/.claude-work"));
     }
 }
 

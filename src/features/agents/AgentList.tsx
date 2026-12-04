@@ -1153,7 +1153,7 @@ function ProviderSettings({
     }
   }, [args.current, argsBase, base, current, saving, refresh]);
   const launch =
-    agent.additionalArgs == null && !usesManagedCli(agent)
+    agent.defaultProgram && agent.additionalArgs == null && !usesManagedCli(agent)
       ? [agent.defaultProgram, ...agent.defaultArgs].join(" ")
       : formatArgs([agent.program, ...agent.args]);
   const envEditable =

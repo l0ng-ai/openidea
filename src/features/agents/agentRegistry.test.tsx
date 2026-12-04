@@ -1631,6 +1631,8 @@ describe("custom agents", () => {
       id: "claude-work",
       name: "Claude Work",
       base: "claude",
+      defaultProgram: null,
+      defaultArgs: [],
       commandOverridden: false,
       commandEditable: false,
       commandReadOnlyReason: "customAgent",
@@ -1765,6 +1767,8 @@ describe("custom agents", () => {
       const page = row("Claude Work");
       expect(within(page).getByText("Based on Claude Code · Agent file")).toBeInTheDocument();
       expect(within(page).getByText("Runs the same command as Claude Code.")).toBeInTheDocument();
+      const launch = within(page).getByRole("region", { name: "Launch" });
+      expect(within(launch).getByText("claude", { selector: "code" })).toBeInTheDocument();
       expect(within(page).getByRole("button", { name: "Sign In…" })).toBeEnabled();
       const env = within(page).getByRole("textbox", { name: "Environment variables" });
       expect(env).toHaveValue("CLAUDE_CONFIG_DIR=/Users/me/.claude-work");

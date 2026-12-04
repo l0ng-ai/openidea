@@ -51,6 +51,8 @@ for (const theme of ["light", "dark"] as const) {
               id: input.id,
               name: input.name,
               base: input.base,
+              defaultProgram: null,
+              defaultArgs: [],
               canDuplicate: false,
               commandEditable: false,
               commandReadOnlyReason: "customAgent",
@@ -115,6 +117,7 @@ for (const theme of ["light", "dark"] as const) {
     // The copy is selected and the list keeps the keyboard.
     const copyPage = settings.getByRole("region", { name: "Claude Work" });
     await expect(copyPage.getByText("Based on Claude Code · Agent file")).toBeVisible();
+    await expect(copyPage.getByRole("region", { name: "Launch" }).locator("code")).toHaveText("claude");
     await expect(settings.getByRole("listbox", { name: "Agents" })).toBeFocused();
     await expect(settings.getByRole("option", { name: /^Claude Work/ })).toHaveAttribute("aria-selected", "true");
     await expect(copyPage.getByRole("textbox", { name: "Environment variables" })).toHaveValue(

@@ -752,7 +752,9 @@ fn set_instance_env(
     let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     let mut agent = match CustomAgent::read_with(&file, &id, secrets) {
-        Ok(agent) if agent.base.is_some() => agent,
+        Ok(agent) if agent.registry.is_none() && agent.base.as_deref().is_some_and(|b| builtin_spec(b).is_some()) => {
+            agent
+        }
         _ => return Err(IdeError::invalid(format!("{id} is not a built-in agent or an instance of one"))),
     };
     agent.env = env;
@@ -2168,7 +2170,10 @@ github.com
         assert!(load(Some(dir.path()), s).iter().find(|p| p.id == "copilot").unwrap().env.is_empty());
 
         save_custom(dir.path(), s, &custom_input("mine")).unwrap();
-        set_builtin_env(dir.path(), s, "mine", env).unwrap_err();
+        set_builtin_env(dir.path(), s, "mine", env.clone()).unwrap_err();
+        write_agent(dir.path(), "bad-base", "base = \"nope\"\n");
+        set_builtin_env(dir.path(), s, "bad-base", env).unwrap_err();
+        assert!(secrets.keys("agent/bad-base/").is_empty());
         remove_custom(dir.path(), s, "copilot-work").unwrap();
         assert!(!dir.path().join("copilot-work.toml").exists());
         assert!(secrets.keys("agent/copilot-work/").is_empty());
