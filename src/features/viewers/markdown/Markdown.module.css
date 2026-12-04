@@ -50,16 +50,6 @@
   min-width: 0;
 }
 
-.previewFind {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1-5);
-  padding: var(--space-1-5) var(--space-2);
-  color: var(--fg);
-  background: var(--bg-elev);
-  border-bottom: 1px solid var(--border);
-}
-
 .previewPane {
   position: relative;
   display: flex;

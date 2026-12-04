@@ -148,7 +148,7 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await page.keyboard.press("Meta+F");
   const find = page.getByRole("search", { name: "Find in Preview" });
   const field = find.getByRole("textbox", { name: "Find in Preview" });
-  const count = find.getByRole("status");
+  const count = find.locator("[aria-live]");
   await expect(field).toBeFocused();
   await field.fill("blue foxglove");
   await expect(count).toHaveText("1/2");
@@ -166,8 +166,15 @@ test("finds rendered text in Markdown Preview Only", async ({ workbench: page })
   await expect(count).toHaveText("1/2");
   await find.getByRole("button", { name: "Match Case", exact: true }).click();
   await expect(count).toHaveText("1/1");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("blue fox(glove");
+  await expect(count).toHaveText("Bad regex");
+  await field.fill("blue fox\\w+");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
   await field.fill("hidden-target");
-  await expect(count).toHaveText("0/0");
+  await expect(count).toHaveText("0 results");
   await field.press("Escape");
   await expect(find).toBeHidden();
   await expect(preview).toBeFocused();

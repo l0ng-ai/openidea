@@ -8,8 +8,9 @@ import {
   registerKeyClaim,
   strokeOf,
 } from "@/platform/keymap";
-import { tx } from "@/platform/i18n";
-import { IconButton, SearchField } from "@/ui";
+import { MAX_COUNT } from "@/editor/core/cm/find";
+import { ConsoleFindBar } from "@/ui/ConsoleFindBar";
+import { DEFAULT_FIND_OPTIONS, type FindOptions } from "@/ui/consoleFind";
 import {
   PREVIEW_FIND_HIGHLIGHT,
   PREVIEW_FIND_CURRENT_HIGHLIGHT,
@@ -18,7 +19,6 @@ import {
   revealPreviewRange,
   setPreviewHighlight,
 } from "./highlight";
-import styles from "./Markdown.module.css";
 
 export function PreviewFind({
   root,
@@ -32,7 +32,7 @@ export function PreviewFind({
   const available = shown && previewOnly;
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const [matchCase, setMatchCase] = useState(false);
+  const [options, setOptions] = useState<FindOptions>(DEFAULT_FIND_OPTIONS);
   const [count, setCount] = useState({ total: 0, current: 0 });
   const bar = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -126,7 +126,12 @@ export function PreviewFind({
       frame = requestAnimationFrame(() => {
         const hadMatches = ranges.current.length > 0;
         ranges.current = search
-          ? findMatchesInNode(pane, { search, caseSensitive: matchCase, wholeWord: false, regexp: false })
+          ? findMatchesInNode(pane, {
+              search,
+              caseSensitive: options.caseSensitive,
+              wholeWord: options.wholeWord,
+              regexp: options.regex,
+            })
           : [];
         index.current = Math.min(index.current, Math.max(0, ranges.current.length - 1));
         highlight(pane, !hadMatches);
@@ -141,41 +146,37 @@ export function PreviewFind({
       setPreviewHighlight(PREVIEW_FIND_HIGHLIGHT, pane, []);
       setPreviewHighlight(PREVIEW_FIND_CURRENT_HIGHLIGHT, pane, []);
     };
-  }, [available, highlight, matchCase, open, root, search]);
+  }, [available, highlight, options, open, root, search]);
 
   if (!available || !open) return null;
   return (
-    <div ref={bar} className={styles.previewFind} role="search" aria-label={tx("Find in Preview")}>
-      <SearchField
-        ref={field}
-        value={search}
+    <div ref={bar}>
+      <ConsoleFindBar
+        query={search}
         onChange={setSearch}
-        placeholder={tx("Find in Preview")}
-        aria-label={tx("Find in Preview")}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          event.stopPropagation();
-          step(root.current, event.shiftKey ? -1 : 1);
-        }}
-        toggles={[{ id: "case", icon: "case", title: tx("Match Case"), pressed: matchCase, onToggle: setMatchCase }]}
+        options={options}
+        onOptionsChange={setOptions}
+        count={count.total}
+        active={count.current - 1}
+        overflow={count.total >= MAX_COUNT}
+        invalid={options.regex && !!search && !validRegex(search)}
+        inputRef={field}
+        onNext={() => step(root.current, 1)}
+        onPrevious={() => step(root.current, -1)}
+        onClose={() => close(root.current)}
+        label="Find in Preview"
       />
-      <span role="status">{search ? `${count.current}/${count.total}` : ""}</span>
-      <IconButton
-        icon="chevron-up"
-        title="Previous Occurrence"
-        disabled={!count.total}
-        onClick={() => step(root.current, -1)}
-      />
-      <IconButton
-        icon="chevron-down"
-        title="Next Occurrence"
-        disabled={!count.total}
-        onClick={() => step(root.current, 1)}
-      />
-      <IconButton icon="close" title="Close" onClick={() => close(root.current)} />
     </div>
   );
+}
+
+function validRegex(source: string) {
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function ownsPreviewPane(host: HTMLElement, target: Node) {
