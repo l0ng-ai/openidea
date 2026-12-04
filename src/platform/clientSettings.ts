@@ -31,6 +31,7 @@ export const CLIENT_SETTINGS_KEYS = [
   "editor.colorOverrides",
   "editor.customSchemes",
   "editor.semanticHighlighting",
+  "editor.dimInactiveCode",
   "editor.docstringFormat",
   "editor.rainbowBrackets",
   "editor.rainbowBracketKinds",
