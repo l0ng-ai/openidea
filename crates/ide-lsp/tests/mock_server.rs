@@ -2094,6 +2094,28 @@ async fn apply_edit_hook_and_server_requests() {
         "showMessageRequest is now a question with actions, not a notification; info and developer notices are not surfaced"
     );
 
+    // A JetBrains preview build past its date keeps running but stops serving after a grace
+    // period: its status says the build expired (the UI offers the update), once per instance.
+    let expired = |e: &IdeEvent| matches!(e, IdeEvent::LanguageServer { status: ide_core::event::ServerStatus::Ready | ide_core::event::ServerStatus::Busy, message: Some(m), .. } if m.contains("has expired"));
+    peer.notify(
+        "window/showMessage",
+        json!({ "type": 2, "message": "Your JetBrains license has expired or is no longer valid. The language server keeps working for a short grace period; renew or activate a license to avoid interruption." }),
+    )
+    .unwrap();
+    peer.notify(
+        "window/logMessage",
+        json!({ "type": 3, "message": "#LicenseManager - License gate: Parked(reason=GraceExpired)" }),
+    )
+    .unwrap();
+    peer.notify("window/showMessage", json!({ "type": 2, "message": "after" })).unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Notify { body: Some(b), .. } if b == "after")))
+        .await;
+    assert_eq!(h.events.lock().iter().filter(|e| expired(e)).count(), 1);
+    assert!(
+        !h.events.lock().iter().any(|e| matches!(e, IdeEvent::Notify { body: Some(b), .. } if b.contains("license"))),
+        "the license notice is not shown as is"
+    );
+
     // Dynamically registered capability is now usable.
     s.respond(
         "textDocument/documentHighlight",
