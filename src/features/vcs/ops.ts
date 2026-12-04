@@ -303,7 +303,6 @@ function pushedBranch(op: RemoteOp) {
   return null;
 }
 
-/** Runs one group under the same progress and cancellation, retaining each failed repository's error. */
 /**
  * A new channel for each command, all passing their lines to `onLine`: a channel ends with
  * the command it was given to, so the next repository's output would never arrive on it.
@@ -312,6 +311,7 @@ function channelFor(onLine: (line: string) => void): () => Channel<string> {
   return () => new Channel<string>(onLine);
 }
 
+/** Runs one group under the same progress and cancellation, retaining each failed repository's error. */
 export async function runRemoteRound<Op extends RemoteOp>(
   targets: readonly RemoteTarget<Op>[],
   detail?: string,
