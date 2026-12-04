@@ -1277,14 +1277,24 @@ fn create_window_for(
     let window = window?;
     #[cfg(target_os = "macos")]
     if let Some(target) = tab_target {
-        let joined = crate::window_groups::join(app, target.label(), window.label());
-        if let Err(error) = &joined {
-            tracing::debug!(target = target.label(), label = window.label(), error = %error.message, "cannot join window group");
-        } else {
-            tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+        match crate::window_groups::join(app, target.label(), window.label()) {
+            Ok(()) => {
+                tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+                return Ok(window);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target = target.label(),
+                    label = window.label(),
+                    error = %error.message,
+                    "cannot join window group"
+                );
+                // The window was created hidden for tabbing; show it standalone unless it is gone too.
+                if window.show().is_err() {
+                    return Err(error);
+                }
+            }
         }
-        joined?;
-        return Ok(window);
     }
     focus(&window);
     Ok(window)
