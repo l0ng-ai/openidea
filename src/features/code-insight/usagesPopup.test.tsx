@@ -362,6 +362,7 @@ it("opens while a slow search has found nothing yet, and closes when it ends wit
     await act(() => new Promise((r) => setTimeout(r, 350)));
     expect(useUsagesPopup.getState()).toMatchObject({ open: true, loading: true, groups: [] });
     expect(screen.getByText("Searching for usages…")).toBeInTheDocument();
+    expect(screen.queryByText("0 found")).not.toBeInTheDocument();
     await act(async () => {
       resolve({ locations, incomplete: null });
       await pending;
