@@ -1,6 +1,12 @@
 //! `cargo bench -p ide-index`: fuzzy file / symbol queries over a synthetic
 //! 100k-file project (Search Everywhere budget: first results < 50 ms).
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_index::SymbolFilter;
 use ide_index::bench_support::SyntheticIndex;

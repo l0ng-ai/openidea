@@ -85,6 +85,7 @@ uuid.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 quick-xml = "0.42"
+rusty_alloc-api = { workspace = true, optional = true }
 
 [dev-dependencies]
 ide-heap = { workspace = true, features = ["testing"] }
@@ -101,3 +102,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [[bench]]
 name = "plugins"
 harness = false
+
+[features]
+# `rusty-alloc`: run this crate's benches under rusty_alloc instead of the system allocator.
+rusty-alloc = ["dep:rusty_alloc-api"]

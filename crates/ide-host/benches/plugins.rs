@@ -8,6 +8,12 @@
 //!   from the precompiled component plus the call.
 //! - `syntax_highlights_2k_lines`: an edit-path call (Solidity highlighting).
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_core::LanguageId;
 use ide_host::plugins::{Consent, PluginHost};

@@ -4457,6 +4457,7 @@ dependencies = [
  "libc",
  "memmap2",
  "proptest",
+ "rusty_alloc-api",
  "serde",
  "serde_json",
  "specta",
@@ -4533,6 +4534,7 @@ dependencies = [
  "regex-syntax",
  "reqwest",
  "rustix",
+ "rusty_alloc-api",
  "semver",
  "serde",
  "serde_json",
@@ -4590,6 +4592,7 @@ dependencies = [
  "postcard",
  "rayon",
  "redb",
+ "rusty_alloc-api",
  "serde",
  "specta",
  "tempfile",
@@ -4657,6 +4660,7 @@ dependencies = [
  "memchr",
  "parking_lot 0.12.5",
  "regex-lite",
+ "rusty_alloc-api",
  "serde",
  "serde_json",
  "specta",
@@ -4725,6 +4729,7 @@ dependencies = [
  "lsp-types",
  "parking_lot 0.12.5",
  "percent-encoding",
+ "rusty_alloc-api",
  "serde",
  "serde_json",
  "specta",
@@ -4919,6 +4924,7 @@ dependencies = [
  "ignore",
  "insta",
  "memchr",
+ "rusty_alloc-api",
  "serde",
  "specta",
  "tempfile",
@@ -5028,6 +5034,7 @@ dependencies = [
  "ide-core",
  "proptest",
  "ropey",
+ "rusty_alloc-api",
  "serde",
  "similar",
  "specta",
@@ -8123,6 +8130,26 @@ dependencies = [
  "quick-error",
  "tempfile",
  "wait-timeout",
+]
+
+[[package]]
+name = "rusty_alloc"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81be9fa001e73cc4fcb616e290eeca792f2dab35bcf1bfc0b1a90f3cf1040e9e"
+dependencies = [
+ "libc",
+ "portable-atomic",
+ "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "rusty_alloc-api"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabfc58a5cec69b18daedf8d1a948384f4301fa1f68f5bb1720ec07fafc0e24b"
+dependencies = [
+ "rusty_alloc",
 ]
 
 [[package]]

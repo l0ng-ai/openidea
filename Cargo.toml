@@ -139,6 +139,9 @@ insta = { version = "1", features = ["yaml"] }
 proptest = "1"
 tempfile = "3"
 
+# benchmarking: opt-in global allocator for the criterion benches (`--features rusty-alloc`)
+rusty_alloc-api = "2.7"
+
 [profile.dev]
 # Keep debug builds snappy while giving dependencies decent speed.
 opt-level = 0

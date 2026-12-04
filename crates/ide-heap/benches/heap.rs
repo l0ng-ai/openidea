@@ -1,5 +1,11 @@
 //! `cargo bench -p ide-heap`: whole-dump analysis and the dominator tree at a million objects.
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_core::CancellationToken;
 use ide_heap::testing::{MiniHeap, XorShift};

@@ -1,5 +1,11 @@
 //! `cargo bench -p ide-lsp`: an incremental LSP change on a 1 MB document.
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_core::event::ServerStatus;
 use ide_core::{DocId, IdeEvent, LanguageId, Pos, Range};

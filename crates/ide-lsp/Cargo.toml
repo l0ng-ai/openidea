@@ -26,6 +26,7 @@ ignore.workspace = true
 toml.workspace = true
 percent-encoding = "2"
 zip.workspace = true
+rusty_alloc-api = { workspace = true, optional = true }
 
 [dev-dependencies]
 ide-sdk.workspace = true
@@ -37,3 +38,7 @@ criterion = { version = "0.5", default-features = false }
 [[bench]]
 name = "did_change"
 harness = false
+
+[features]
+# `rusty-alloc`: run this crate's benches under rusty_alloc instead of the system allocator.
+rusty-alloc = ["dep:rusty_alloc-api"]

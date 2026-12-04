@@ -14,6 +14,7 @@ specta.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+rusty_alloc-api = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -21,6 +22,8 @@ libc = "0.2"
 [features]
 # `testing`: the `.hprof` fixture builders, for tests and benches of this crate and of crates built on it.
 testing = []
+# `rusty-alloc`: run this crate's benches under rusty_alloc instead of the system allocator.
+rusty-alloc = ["dep:rusty_alloc-api"]
 
 [dev-dependencies]
 # Self dev-dependency: turns `testing` on for this crate's benches, so a plain `cargo bench -p ide-heap` builds them.

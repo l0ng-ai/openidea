@@ -1,6 +1,12 @@
 //! `cargo bench -p ide-text`: change sets and coordinate conversion on a 1 MB document
 //! (and a 5 MB one where whole-document copies would show).
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{BatchSize, Criterion, black_box, criterion_group, criterion_main};
 use ide_core::{ChangeSet, Pos, TextChange};
 use ide_text::Document;

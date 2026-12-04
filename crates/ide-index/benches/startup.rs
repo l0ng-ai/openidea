@@ -2,6 +2,12 @@
 //! project and wait for the index to become idle. This is the full warm-start
 //! path (columnar snapshot, directory/file manifest, lazy redb).
 
+// `--features rusty-alloc` runs these benches under rusty_alloc; the default
+// build keeps the system allocator.
+#[cfg(feature = "rusty-alloc")]
+#[global_allocator]
+static GLOBAL: rusty_alloc_api::RustyAlloc = rusty_alloc_api::RustyAlloc;
+
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use ide_core::NullSink;
 use ide_index::ProjectIndex;

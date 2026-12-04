@@ -20,6 +20,7 @@ tracing.workspace = true
 ignore.workspace = true
 globset.workspace = true
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+rusty_alloc-api = { workspace = true, optional = true }
 
 [build-dependencies]
 blake3.workspace = true
@@ -27,6 +28,8 @@ blake3.workspace = true
 [features]
 # `bench-support`: a synthetic in-memory index for `benches/index.rs`.
 bench-support = []
+# `rusty-alloc`: run this crate's benches under rusty_alloc instead of the system allocator.
+rusty-alloc = ["dep:rusty_alloc-api"]
 
 [dev-dependencies]
 # Self dev-dependency: turns `bench-support` on for this crate's benches, so a plain `cargo bench -p ide-index` builds them.

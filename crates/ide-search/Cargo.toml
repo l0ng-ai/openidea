@@ -17,6 +17,7 @@ ignore.workspace = true
 globset.workspace = true
 tracing.workspace = true
 memchr = "2"
+rusty_alloc-api = { workspace = true, optional = true }
 
 [dev-dependencies]
 encoding_rs.workspace = true
@@ -27,3 +28,7 @@ criterion = { version = "0.5", default-features = false }
 [[bench]]
 name = "search"
 harness = false
+
+[features]
+# `rusty-alloc`: run this crate's benches under rusty_alloc instead of the system allocator.
+rusty-alloc = ["dep:rusty_alloc-api"]
