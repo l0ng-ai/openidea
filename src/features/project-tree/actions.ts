@@ -57,6 +57,7 @@ import {
   revealPath,
   setViewMode,
   setViewOption,
+  showIndividualFolders,
   useProjectTree,
 } from "./store";
 import { tx, txPart } from "@/platform/i18n";
@@ -636,6 +637,24 @@ export function registerProjectActions(): () => void {
       keyWhen: FOCUS,
       enabled: () => hasVisibleSelection(),
       run: expandSelected,
+    },
+    {
+      id: "project.showIndividualFolders",
+      title: "Show Individual Folders",
+      category: "Project View",
+      when: OPEN,
+      keyWhen: FOCUS,
+      enabled: ({ arg }) => {
+        const [node, ...others] = nodesFrom(arg);
+        return !!node && !others.length && !node.readOnly && node.chain.length > 1;
+      },
+      run: ({ arg }) => {
+        const [node] = nodesFrom(arg);
+        if (node && node.chain.length > 1) {
+          showIndividualFolders(node);
+          treeHandle.current?.focus();
+        }
+      },
     },
     {
       id: "project.collapseAll",

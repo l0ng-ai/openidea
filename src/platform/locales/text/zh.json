@@ -1713,6 +1713,7 @@
   "Compact mode": "紧凑模式",
   "Companion object": "伴生对象",
   "Compare": "对比",
+  "Comparisons": "比较列表",
   "Compare Files": "比较文件",
   "Compare File with Editor": "将文件与编辑器比较",
   "Select a file in the Project view to compare with the editor": "在项目视图中选择一个要与编辑器比较的文件",
@@ -2205,6 +2206,7 @@
   "Find in Directory…": "在目录中查找…",
   "Find in Files": "在文件中查找",
   "Find in Files…": "在文件中查找…",
+  "Find in Preview": "在预览中查找",
   "Find in Folder…": "在文件夹中查找…",
   "Find in Terminal": "在终端中查找",
   "Find in console": "在控制台中查找",
@@ -5793,6 +5795,7 @@
   "Show Members": "显示成员",
   "Show Excluded Files": "显示已排除的文件",
   "Compact Middle Packages": "压缩中间软件包",
+  "Show Individual Folders": "逐级显示文件夹",
   "Sort Folders First": "文件夹排在前面",
   "Open Files with Single Click": "单击打开文件",
   "Expand Directories with Single Click": "单击展开目录",
@@ -8193,7 +8196,6 @@
   "Couldn't apply the suggested change": "无法应用建议的更改",
   "Couldn't resolve the thread": "无法解决讨论串",
   "Could not close comparison": "无法关闭比较窗口",
-  "Could not open comparison": "无法打开比较窗口",
   "Could not show diff": "无法显示差异",
   "Comparison actions": "比较操作",
   "Back to Changed Files": "返回更改文件列表",
@@ -12558,5 +12560,9 @@
   "<no parameters>": "<无形参>",
   "Question": "问题",
   "{count} questions": "{count} 个问题",
-  "{count} fields": "{count} 个字段"
+  "{count} fields": "{count} 个字段",
+  "Included changes": "包含的更改",
+  "Clone Sources": "克隆来源",
+  "Could not load the {label} icon": "无法加载 {label} 图标",
+  "plugin {pluginId}: {e}": "插件 {pluginId}：{e}"
 }

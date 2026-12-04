@@ -1,4 +1,5 @@
 {
+  "Show Individual Folders": "Show Individual Folders",
   "Add File to {system}": "Add File to {system}",
   "Add 1 file to {system}": "Add 1 file to {system}",
   "Add {n} files to {system}": "Add {n} files to {system}",
@@ -1028,6 +1029,7 @@
   "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.": "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.",
   "Cannot show current revision": "Cannot show current revision",
   "Compare": "Compare",
+  "Comparisons": "Comparisons",
   "Compare with Revision…": "Compare with Revision…",
   "Revision changes are still loading": "Revision changes are still loading",
   "Swap Sides": "Swap Sides",
@@ -5653,5 +5655,11 @@
   "<no parameters>": "<no parameters>",
   "Question": "Question",
   "{count} questions": "{count} questions",
-  "{count} fields": "{count} fields"
+  "{count} fields": "{count} fields",
+  "Included changes": "Included changes",
+  "Changelist": "Changelist",
+  "Changelist:": "Changelist:",
+  "Clone Sources": "Clone Sources",
+  "Could not load the {label} icon": "Could not load the {label} icon",
+  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"
 }
