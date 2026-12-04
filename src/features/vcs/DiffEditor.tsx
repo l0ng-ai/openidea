@@ -120,7 +120,7 @@ import {
   type DiffViewerHost,
   type DiffViewerPane,
 } from "./diffViewerProviders";
-import { PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
+import { animateScrollTop, PaddedPanes, UnalignedPanes, type DiffPanes } from "./diffScroll";
 import { groupOf } from "./changes";
 import { commitLineTarget, EXCLUDE_COMMIT_LINES, INCLUDE_COMMIT_LINES, inclusionGutter } from "./hunkInclusion";
 import { unifiedCommitLines, unifiedCommitSelection } from "./unifiedCommitLines";
@@ -1364,6 +1364,7 @@ function TwoPaneDiff({
                 behavior: reducedMotion() ? "instant" : "smooth",
               };
               if (views.panes) views.panes.scrollTo(onA ? "a" : "b", options);
+              else if (options.behavior === "smooth") animateScrollTop(scroller, options.top!, v.defaultLineHeight);
               else scroller.scrollTo(options);
             },
           });
