@@ -1468,6 +1468,15 @@ test("Compose Project dashboard renders Services table above aggregate Project R
   const cpuCard = detail.getByRole("group", { name: "CPU" });
   const memCard = detail.getByRole("group", { name: "Memory" });
   await expect(table).toBeVisible();
+  await expect(table.locator("thead th")).toHaveText([
+    "Service",
+    "Status",
+    "CPU",
+    "Memory",
+    "Disk I/O",
+    "Network I/O",
+    "PIDs",
+  ]);
   await expect(detail.getByText("Project Resource Usage")).toBeVisible();
   await cpuCard.scrollIntoViewIfNeeded();
   await expect(cpuCard).toBeVisible();

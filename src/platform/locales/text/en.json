@@ -1915,7 +1915,6 @@
   "CPU": "CPU",
   "Memory": "Memory",
   "Network I/O": "Network I/O",
-  "Block I/O": "Block I/O",
   "PIDs": "PIDs",
   "Metrics unavailable": "Metrics unavailable",
   "Port Bindings": "Port Bindings",

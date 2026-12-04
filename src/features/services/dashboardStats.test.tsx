@@ -651,6 +651,13 @@ describe("Compose Project Resource Usage 2x2 charts and synchronized table scrub
     await act(async () => {
       await Promise.resolve();
     });
+    // Services table column names and order match the 2x2 Project Resource Usage charts below.
+    const headers = screen.getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers).toEqual(["Service", "Status", "CPU", "Memory", "Disk I/O", "Network I/O", "PIDs"]);
+    const dbCells = within(screen.getByText("shop-db-1").closest("tr")!).getAllByRole("cell");
+    expect(dbCells[4]!.textContent).toBe("10MB / 20MB");
+    expect(dbCells[5]!.textContent).toBe("2MB / 1MB");
+
     expect(screen.getByText("Project Resource Usage")).toBeInTheDocument();
     expect(screen.getByText("2 running")).toBeInTheDocument();
     expect(screen.getByText("PIDs 18")).toBeInTheDocument();

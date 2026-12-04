@@ -2165,10 +2165,10 @@ export function ComposeProjectDashboard({
                   <T>Memory</T>
                 </th>
                 <th>
-                  <T>Network I/O</T>
+                  <T>Disk I/O</T>
                 </th>
                 <th>
-                  <T>Block I/O</T>
+                  <T>Network I/O</T>
                 </th>
                 <th>
                   <T>PIDs</T>
@@ -2230,10 +2230,10 @@ export function ComposeProjectDashboard({
                       )}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
-                      {stats?.netIo || <span className={styles.mutedMeta}>—</span>}
+                      {stats?.blockIo || <span className={styles.mutedMeta}>—</span>}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
-                      {stats?.blockIo || <span className={styles.mutedMeta}>—</span>}
+                      {stats?.netIo || <span className={styles.mutedMeta}>—</span>}
                     </td>
                     <td className={clsx(styles.mono, styles.nowrapCell)}>
                       {stats?.pids || <span className={styles.mutedMeta}>—</span>}
