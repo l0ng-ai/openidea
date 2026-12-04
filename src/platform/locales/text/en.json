@@ -5656,5 +5656,6 @@
   "{count} fields": "{count} fields",
   "Included changes": "Included changes",
   "Changelist": "Changelist",
-  "Changelist:": "Changelist:"
+  "Changelist:": "Changelist:",
+  "Clone Sources": "Clone Sources"
 }

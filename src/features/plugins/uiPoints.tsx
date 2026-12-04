@@ -70,6 +70,7 @@ import { projectOverlay, type OverlayDecl } from "./views/overlay";
 import { projectDialog, type DialogDecl } from "./views/dialog";
 import { projectRunConfigType, type RunConfigTypeDecl } from "./views/runConfigForm";
 import { projectRunAnything, type RunAnythingDecl } from "./runAnything";
+import { projectCloneSource, type CloneSourceDecl } from "./cloneSource";
 import { registerContentActions } from "./views/contentActions";
 import {
   PluginContentEditor,
@@ -623,6 +624,10 @@ export function defineViewUiPoints(): () => void {
       orderSensitive: true,
       title: "Tool Windows",
       project: ({ pluginId, decl }, { index }) => projectView(pluginId, decl, index),
+    }),
+    defineUiPoint<CloneSourceDecl>("cloneSources", {
+      title: "Clone Sources",
+      project: ({ pluginId, key, decl }) => projectCloneSource(pluginId, key, decl),
     }),
     defineUiPoint<CustomEditorDecl>("customEditors", {
       title: "Editors",
