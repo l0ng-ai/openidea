@@ -2519,6 +2519,8 @@
   "Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).": "Adds Twig, Doctrine, forms, security and the other web packages (symfony/webapp-pack).",
   "Running composer create-project symfony/skeleton": "Running composer create-project symfony/skeleton",
   "Adding the web application packages": "Adding the web application packages",
+  "A CodeIgniter application from composer create-project.": "A CodeIgniter application from composer create-project.",
+  "Running composer create-project codeigniter4/appstarter": "Running composer create-project codeigniter4/appstarter",
   "A front-end app from create-vite: React, Vue, Svelte, Solid and more.": "A front-end app from create-vite: React, Vue, Svelte, Solid and more.",
   "Running create-vite": "Running create-vite",
   "A Vue app from create-vue, with optional router, Pinia, Vitest and ESLint.": "A Vue app from create-vue, with optional router, Pinia, Vitest and ESLint.",

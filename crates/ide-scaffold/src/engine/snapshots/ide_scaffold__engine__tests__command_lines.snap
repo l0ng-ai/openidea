@@ -8,6 +8,8 @@ angular:
 astro:
   - npx --yes create-astro@latest my-app --template basics --no-install --no-git --skip-houston --yes
   - npm install
+codeigniter:
+  - composer create-project codeigniter4/appstarter my-app --prefer-dist --no-interaction
 dart:
   - dart create --template console --no-pub my_app
   - dart pub get
