@@ -135,6 +135,21 @@ function fallbackStyle(token: string, parents: string[]) {
   };
 }
 
+/** A static field kind: unset, the Language Defaults static field (italic by default), then the instance field. */
+function staticFieldStyle(tokens: string[]) {
+  const v = (names: string[], suffix: string, fallback: string) =>
+    names.reduceRight((inner, name) => `var(--syn-${name}${suffix}, ${inner})`, fallback);
+  const chain = [...tokens, "static-property"];
+  return {
+    color: v([...chain, "property"], "", "inherit"),
+    fontWeight: v([...chain, "property"], "-bold", "inherit"),
+    fontStyle: v([...chain, "static"], "-italic", "italic"),
+    "--openidea-token-bg": v(chain, "-bg", "initial"),
+    textDecoration: v(chain, "-effect", "none"),
+    WebkitTextDecoration: v(chain, "-effect", "none"),
+  };
+}
+
 export const lspTheme = EditorView.theme({
   // --- completion (IDEA lookup: icon column, bold blue match, grey tail/type, advertiser) ---
   ".cm-tooltip.cm-tooltip-autocomplete.cm-lsp-completion": {
@@ -681,6 +696,17 @@ export const lspTheme = EditorView.theme({
     textDecoration: "var(--syn-static-property-effect, none)",
     WebkitTextDecoration: "var(--syn-static-property-effect, none)",
   },
+  // IntelliJ's Java › Class Fields: unset, a final field keeps its field's style, and a field keeps
+  // the Language Defaults instance / static field style.
+  ".cm-sem-property.cm-sem-java-instance-field": fallbackStyle("java-instance-field", ["property"]),
+  ".cm-sem-property.cm-sem-java-instance-final-field": fallbackStyle("java-instance-final-field", [
+    "java-instance-field",
+    "property",
+  ]),
+  ".cm-sem-property.cm-sem-static.cm-sem-java-static-field, .cm-sem-property.cm-sem-static.cm-sem-java-static-field *":
+    staticFieldStyle(["java-static-field"]),
+  ".cm-sem-property.cm-sem-static.cm-sem-java-constant, .cm-sem-property.cm-sem-static.cm-sem-java-constant *":
+    staticFieldStyle(["java-constant", "java-static-field"]),
   ".cm-sem-python-static": { fontStyle: "var(--syn-python-static-italic, normal)" },
   ".cm-sem-mutable": {
     textDecoration: "underline",

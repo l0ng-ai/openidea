@@ -4,6 +4,7 @@ export interface PreviewParseRequest {
   id: number;
   source: string;
   fenceMarker: string;
+  breaks?: boolean;
 }
 
 export interface PreviewParseResult {
@@ -12,6 +13,6 @@ export interface PreviewParseResult {
 }
 
 self.onmessage = (event: MessageEvent<PreviewParseRequest>) => {
-  const { id, source, fenceMarker } = event.data;
-  self.postMessage({ id, blocks: parseMarkdownBlocks(source, fenceMarker) } satisfies PreviewParseResult);
+  const { id, source, fenceMarker, breaks } = event.data;
+  self.postMessage({ id, blocks: parseMarkdownBlocks(source, fenceMarker, !!breaks) } satisfies PreviewParseResult);
 };

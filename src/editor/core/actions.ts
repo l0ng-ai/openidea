@@ -22,7 +22,7 @@ import {
   selectLineStart,
 } from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
-import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
+import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { focusedCellEditor } from "@/editor/api";
@@ -157,7 +157,11 @@ import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
-import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
+import {
+  canSelectAdjacentContent,
+  selectAdjacentContent,
+  togglePinSelectedContent,
+} from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
@@ -190,6 +194,12 @@ import { shortcutLabel } from "@/platform/keymap";
 export const TEXT_WHEN = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
+/** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
+const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
+const canCycleTabs = () => {
+  const tw = useToolWindowLayout.getState().focused;
+  return tw ? canSelectAdjacentContent(tw) : true;
+};
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
@@ -881,6 +891,11 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
+  const cycleTabs = (delta: 1 | -1) => {
+    const tw = useToolWindowLayout.getState().focused;
+    if (tw) selectAdjacentContent(tw, delta);
+    else ctrl.cycle(delta);
+  };
   const text = (
     id: string,
     title: string,
@@ -904,6 +919,7 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
     return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
@@ -1251,14 +1267,33 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
-    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
-      category: "Editor Actions",
-      keywords: ["up", "cursorUp"],
-    }),
-    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
-      category: "Editor Actions",
-      keywords: ["down", "cursorDown"],
-    }),
+    // With the completion popup open, Up / Down move its selection, as the arrow keys do there.
+    caret(
+      "editor.up",
+      "Move Caret Up",
+      (v) =>
+        (completionOpen(v) ? moveCompletionSelection(false) : isStickySelection(v.state) ? selectLineUp : cursorLineUp)(
+          v,
+        ),
+      {
+        category: "Editor Actions",
+        keywords: ["up", "cursorUp"],
+      },
+    ),
+    caret(
+      "editor.down",
+      "Move Caret Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true)
+          : isStickySelection(v.state)
+            ? selectLineDown
+            : cursorLineDown)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["down", "cursorDown"],
+      },
+    ),
     caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
       category: "Editor Actions",
       keywords: ["left", "cursorLeft"],
@@ -1854,13 +1889,21 @@ export function registerEditorActions(): () => void {
       category: "Window",
       run: () => ctrl.reopenClosed(),
     },
-    { id: "editor.nextTab", title: "Select Next Tab", category: "Window", when: TABS_WHEN, run: () => ctrl.cycle(1) },
+    {
+      id: "editor.nextTab",
+      title: "Select Next Tab",
+      category: "Window",
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(1),
+    },
     {
       id: "editor.prevTab",
       title: "Select Previous Tab",
       category: "Window",
-      when: TABS_WHEN,
-      run: () => ctrl.cycle(-1),
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(-1),
     },
     {
       id: "editor.splitRight",

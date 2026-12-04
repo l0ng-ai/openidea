@@ -46,7 +46,7 @@ export function NewTaskTitleItem() {
       >
         <Icon name={selected ? providerIcon(selected.id) : "toolwindow-agents"} size={iconSize} />
         <span className={styles.label} data-toolbar-label="">
-          {tx("New Agent Task")}
+          {tx("New Task")}
         </span>
       </BarButton>
       <IconButton

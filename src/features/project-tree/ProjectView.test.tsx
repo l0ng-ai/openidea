@@ -284,6 +284,39 @@ describe("ProjectView", () => {
     await waitFor(() => expect(rows()).toEqual(["acme/w/acme", "build", "src", "App.kt", "Util.kt", "README.md"]));
   });
 
+  it.each([false, true])("shows a loader only while a folder read is slow (%s)", async (slow) => {
+    const folder = `${ROOT}/src`;
+    const listing = deferred<void>();
+    const readDir = fs.readDir.bind(fs);
+    const read = vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === folder) await listing.promise;
+      return readDir(path);
+    });
+    const { tree, row } = setup();
+    await waitFor(() => expect(row("src")).toBeDefined());
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseDown(row("src"));
+      fireEvent.keyDown(tree, { key: "ArrowRight" });
+      expect(row("src")).toHaveAttribute("aria-expanded", "true");
+      expect(read).toHaveBeenCalledWith(folder);
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+      if (slow) {
+        await act(() => vi.advanceTimersByTimeAsync(250));
+        expect(within(tree).getByText("Loading…")).toBeVisible();
+      }
+      await act(async () => listing.resolve());
+      await act(() => vi.advanceTimersByTimeAsync(250));
+      expect(within(tree).getByText("App.kt")).toBeVisible();
+      expect(within(tree).queryByText("Loading…")).toBeNull();
+    } finally {
+      listing.resolve();
+      vi.useRealTimers();
+      read.mockRestore();
+    }
+  });
+
   it("restores visible expansion across workspace roots while a compacted folder is slow", async () => {
     const left = "/left/src/nested/deep";
     const right = "/right/src/package";

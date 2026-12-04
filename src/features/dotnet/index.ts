@@ -5,6 +5,7 @@ import type { MenuItem } from "@/ui/Menu";
 import {
   maybeEditorService,
   registerMenuGroup,
+  registerOverlay,
   registerToolWindow,
   toolWindowService,
 } from "@/workbench/contributions";
@@ -37,6 +38,7 @@ import {
   removeProjectReference,
 } from "./edit";
 import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
+import { closePublish, openPublish } from "./publish";
 import { activateTree } from "./tree";
 
 const NUGET = "nuget";
@@ -151,6 +153,13 @@ export function activate() {
         },
       })),
       {
+        id: "dotnet.publish",
+        title: "Publish .NET Project…",
+        category: "Build",
+        when: "projectOpen",
+        run: ({ arg }) => openPublish(arg),
+      },
+      {
         id: "dotnet.audit",
         title: "Audit NuGet Packages",
         category: "Build",
@@ -262,6 +271,7 @@ export function activate() {
         resetSources();
         resetCentral();
         resetAudit();
+        closePublish();
       }
     }),
     // #5635: build / restore / clean act on the right-clicked solution or project.
@@ -283,9 +293,14 @@ export function activate() {
                 arg: path,
               }))
             : []),
+          ...(isDotnetProjectPath(path) ? [{ kind: "action", action: "dotnet.publish", arg: path } as const] : []),
           ...editItems(path),
         ];
       },
+    }),
+    registerOverlay({
+      id: "dotnet.publish",
+      component: lazyComponent(() => import("./PublishDialog").then((m) => m.PublishDialogHost)),
     }),
     // #5635: discovered solutions and projects as Project view nodes.
     activateTree(),
