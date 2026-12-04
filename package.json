@@ -37,7 +37,8 @@
     "release:prepare": "node scripts/release-prepare.ts",
     "dogfood:local": "node scripts/dogfood.ts local",
     "dogfood:remote": "node scripts/dogfood-remote.ts",
-    "dogfood:all": "node scripts/dogfood.ts all"
+    "dogfood:all": "node scripts/dogfood.ts all",
+    "smoke:native": "node smoke/native/run.ts"
   },
   "simple-git-hooks": {
     "pre-commit": "pnpm lint-staged"
