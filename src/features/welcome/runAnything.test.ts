@@ -53,7 +53,7 @@ describe("Run Anything open", () => {
     expect(projectsRunAnything.items("open repo").map((item) => item.label)).toEqual(["alpha", "beta"]);
   });
 
-  it("opens a project with the new-window policy and keeps it out of command history", () => {
+  it("opens a project as Open Recent does and keeps it out of command history", () => {
     const [item] = projectsRunAnything.items("open alpha");
     expect(item).toMatchObject({
       detail: "~/repo/alpha · main",
@@ -62,7 +62,7 @@ describe("Run Anything open", () => {
       addToHistory: false,
     });
     item!.run();
-    expect(mocks.openRecent).toHaveBeenCalledWith(alpha, "new");
+    expect(mocks.openRecent).toHaveBeenCalledWith(alpha);
   });
 
   it("loads recent projects when Run Anything opens", () => {
