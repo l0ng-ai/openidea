@@ -115,6 +115,73 @@ fn expression_at_exact_enclosing_and_caret() {
 }
 
 #[test]
+fn expression_at_caret_after_closing_delimiters_and_postfix() {
+    let java = lang("java");
+    // Caret right after `)` on bare `new ArrayList<>()` / `new Object()` (no semicolon, next line follows).
+    let src = "class A {\n  void f() {\n    new ArrayList<>()\n    new Object()\n    run();\n  }\n}\n";
+    let s = snap(&java, src);
+    for needle in ["new ArrayList<>()", "new Object()"] {
+        let end = span(src, needle).end;
+        let e = service().expression_at(&s, Range::point(end), &none()).unwrap();
+        let expr = e.expression.as_ref().unwrap_or_else(|| panic!("missing expression after `{needle}`: {e:?}"));
+        assert_eq!((expr.kind.as_str(), expr.range), ("object_creation_expression", span(src, needle)));
+        assert_eq!(e.candidates.len(), 1, "{e:?}");
+        assert!(!expr.has_error, "{e:?}");
+    }
+
+    // Caret right after `)`, `]`, `"`, `}` before `;` or outer `)`, and NOT after `;` or block `}`.
+    let src = "class A {\n  void f(int[] arr, boolean c) {\n    new ArrayList<>();\n    bar(foo());\n    foo(\"hi\");\n    arr[0];\n    new int[] { 1, 2 };\n    if (c) { bar(1); }\n    return(1 + 2);\n  }\n}\n";
+    let s = snap(&java, src);
+
+    let e = service().expression_at(&s, Range::point(span(src, "new ArrayList<>()").end), &none()).unwrap();
+    assert_eq!(
+        e.expression.as_ref().map(|n| (n.kind.as_str(), n.range)),
+        Some(("object_creation_expression", span(src, "new ArrayList<>()")))
+    );
+
+    // After `;` is outside the expression.
+    let e = service().expression_at(&s, Range::point(span(src, "new ArrayList<>();").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+
+    // Nested call `bar(foo()|)` offers both `foo()` and `bar(foo())`.
+    let e = service().expression_at(&s, Range::point(span(src, "foo()").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(src, "foo()"), span(src, "bar(foo())")]);
+
+    // String argument `foo("hi"|)` offers both `"hi"` and `foo("hi")`.
+    let e = service().expression_at(&s, Range::point(span(src, "\"hi\"").end), &none()).unwrap();
+    let ranges: Vec<Range> = e.candidates.iter().map(|c| c.range).collect();
+    assert_eq!(ranges, [span(src, "\"hi\""), span(src, "foo(\"hi\")")]);
+
+    // Array access `arr[0]|;` and array creation `new int[] { 1, 2 }|;`.
+    let e = service().expression_at(&s, Range::point(span(src, "arr[0]").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "arr[0]")));
+    let e = service().expression_at(&s, Range::point(span(src, "new int[] { 1, 2 }").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "new int[] { 1, 2 }")));
+
+    // After a statement block `if (c) { bar(1); }|` or method params `f(...)|` is not an expression.
+    let e = service().expression_at(&s, Range::point(span(src, "if (c) { bar(1); }").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+    let e = service().expression_at(&s, Range::point(span(src, "(int[] arr, boolean c)").end), &none()).unwrap();
+    assert!(e.expression.is_none(), "{e:?}");
+
+    // Between keyword and `(`: `return|(1 + 2);` falls back to `(`.
+    let e = service().expression_at(&s, Range::point(span(src, "return").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(src, "(1 + 2)")));
+
+    // Postfix `?` in Rust (`foo()?|;`) and `!` in TypeScript (`foo()!|`).
+    let rust = lang("rust");
+    let rsrc = "fn f() -> Result<(), ()> {\n    foo()?;\n    Ok(())\n}\n";
+    let e = service().expression_at(&snap(&rust, rsrc), Range::point(span(rsrc, "foo()?").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(rsrc, "foo()?")));
+
+    let ts = lang("typescript");
+    let tsrc = "function f() {\n  foo()!\n}\n";
+    let e = service().expression_at(&snap(&ts, tsrc), Range::point(span(tsrc, "foo()!").end), &none()).unwrap();
+    assert_eq!(e.expression.as_ref().map(|n| n.range), Some(span(tsrc, "foo()!")));
+}
+
+#[test]
 fn expression_at_flags_lambda_boundary_and_errors() {
     let ts = lang("typescript");
     let src = "function f(xs: number[]) {\n  const ys = xs.map((x) => x * 2 + 1);\n  return ys\n}\n";

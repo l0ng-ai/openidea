@@ -32,16 +32,29 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
+/// Characters that can end an expression (`foo|)`, `new ArrayList<>()|`, `arr[0]|`, `"a"|`, `{a}|`).
+fn is_expr_end(c: char) -> bool {
+    is_word(c) || matches!(c, ')' | ']' | '}' | '"' | '\'' | '`')
+}
+
 /// The byte a caret query should probe: the char after the caret, or the one
-/// before it when the caret sits right after a word (`foo|)`).
+/// before it when the caret sits right after a word or closing delimiter
+/// (`foo|)`, `new ArrayList<>()|`).
 fn probe(text: &str, b: usize) -> usize {
     let after = text[b..].chars().next();
     let before = text[..b].chars().next_back();
     match (after, before) {
-        (Some(c), Some(p)) if !is_word(c) && is_word(p) => b - p.len_utf8(),
+        (Some(c), Some(p)) if !is_word(c) && is_expr_end(p) => b - p.len_utf8(),
         (None, Some(p)) => b - p.len_utf8(),
         _ => b,
     }
+}
+
+fn expression_at_byte<'t>(cx: &Ctx<'t>, byte: usize) -> Option<Node<'t>> {
+    let text = cx.text();
+    let end = (byte + text[byte..].chars().next().map_or(0, char::len_utf8)).min(text.len());
+    let node = cx.tree.root_node().named_descendant_for_byte_range(byte, end.max(byte))?;
+    enclosing_expression(cx, node)
 }
 
 pub(crate) fn expression_at(cx: &Ctx, range: Range) -> ExpressionAt {
@@ -51,9 +64,17 @@ pub(crate) fn expression_at(cx: &Ctx, range: Range) -> ExpressionAt {
     let root = cx.tree.root_node();
     let (expression, exact) = if a == b {
         let p = probe(text, a);
-        let end = (p + text[p..].chars().next().map_or(0, char::len_utf8)).min(text.len());
-        let node = root.named_descendant_for_byte_range(p, end.max(p));
-        (node.and_then(|n| enclosing_expression(cx, n)), false)
+        let expr = expression_at_byte(cx, p).or_else(|| {
+            if p == a {
+                let prev = text[..a].chars().next_back().filter(|c| !c.is_whitespace())?;
+                expression_at_byte(cx, a - prev.len_utf8())
+            } else if a < text.len() {
+                expression_at_byte(cx, a)
+            } else {
+                None
+            }
+        });
+        (expr, false)
     } else {
         match root.named_descendant_for_byte_range(a, b) {
             Some(node) => {
