@@ -97,6 +97,21 @@
   window.addEventListener("focus", notifyFocus);
   window.addEventListener("pointerdown", notifyFocus, true);
 
+  // A sandboxed page can't focus a field before the user acts on it (WebKit ignores `autofocus`
+  // and `focus()` there), so a key typed while nothing in the page has the focus goes to the
+  // page's `autofocus` field, as it would have had the field kept the focus.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab" || e.key === "Escape") return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active !== document.documentElement) return;
+      const field = document.querySelector("[autofocus]");
+      if (field && typeof field.focus === "function") field.focus();
+    },
+    true,
+  );
+
   // IDE shortcuts (Save, Close, Find Action…) pressed while the page has focus:
   // the ones the page left alone go to the workbench. Editing keys stay here.
   const EDITING_KEYS = new Set(["a", "c", "v", "x", "z", "y"]);
