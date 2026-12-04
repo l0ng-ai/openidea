@@ -2163,9 +2163,12 @@ impl secrets::Host for StoreData {
     }
 }
 
+/// The accepted variables and the names dropped as code-injection risks.
+type CheckedEnv = (Vec<(String, String)>, Vec<String>);
+
 /// Validates plugin-supplied environment variables and separates the ones a process
 /// capability does not cover. Those are dropped by the caller rather than failing the call.
-fn checked_process_env(vars: Vec<(String, String)>) -> Result<(Vec<(String, String)>, Vec<String>), wit::Error> {
+fn checked_process_env(vars: Vec<(String, String)>) -> Result<CheckedEnv, wit::Error> {
     if vars.len() > MAX_ENV {
         return Err(wit::Error::Invalid(format!("at most {MAX_ENV} environment variables")));
     }
