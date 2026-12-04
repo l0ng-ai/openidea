@@ -1028,6 +1028,7 @@
   "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.": "Astro Language Server needs a TypeScript language-service library. Install typescript@6 in the project or select a TypeScript lib directory in Settings.",
   "Cannot show current revision": "Cannot show current revision",
   "Compare": "Compare",
+  "Comparisons": "Comparisons",
   "Compare with Revision…": "Compare with Revision…",
   "Revision changes are still loading": "Revision changes are still loading",
   "Swap Sides": "Swap Sides",

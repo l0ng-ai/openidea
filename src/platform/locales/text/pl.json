@@ -5944,7 +5944,6 @@
   "Couldn't apply the suggested change": "Nie udało się zastosować sugerowanej zmiany",
   "Couldn't resolve the thread": "Nie udało się rozwiązać wątku",
   "Could not close comparison": "Nie udało się zamknąć porównania",
-  "Could not open comparison": "Nie udało się otworzyć porównania",
   "Could not show diff": "Nie udało się wyświetlić różnic (diff)",
   "Back to Changed Files": "Powrót do zmienionych plików",
   "Default (the module's JDK)": "Domyślnie (zestaw JDK modułu)",
