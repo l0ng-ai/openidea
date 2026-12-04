@@ -451,6 +451,7 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- `code.semantics`: read-only LSP semantic queries (`Project::lsp_definition`, `Project::lsp_type_definition`, `Project::lsp_implementations`, `Project::lsp_references`, `Project::lsp_hover_info`, `Project::lsp_document_symbols`, including `jdt://` virtual documents) in trusted projects.
 
 ### API 1.19
 

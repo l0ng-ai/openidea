@@ -3718,6 +3718,153 @@ impl bindings::openidea::plugin::language_servers::Host for StoreData {
     ) -> Fallible<()> {
         Ok(self.lsp_call(project, server, method, params, true)?.map(|_| ()))
     }
+    fn definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn type_definition(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_type_definition(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn implementations(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_implementations(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn references(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+        limit: u32,
+    ) -> Fallible<Vec<wit::Location>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_references(
+            &root,
+            &path,
+            at,
+            limit.min(500) as usize,
+            &self.cancel.token(),
+            self.io_timeout(),
+        );
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|locs| {
+                locs.into_iter()
+                    .map(|l| wit::Location { path: to_ipc(&l.path), range: range_to_wit(&l.range) })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
+    fn hover_info(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+        at: wit::Position,
+    ) -> Fallible<Option<String>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let at = ide_core::Pos { line: at.line, col: at.character };
+        let result = self.host.lsp_hover_info(&root, &path, at, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result.map_err(to_wit))
+    }
+    fn document_symbols(
+        &mut self,
+        project: Resource<ProjectRes>,
+        path: String,
+    ) -> Fallible<Vec<workspace::SymbolInfo>> {
+        if let Err(e) = self.require(Capability::CodeSemantics) {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let result = self.host.lsp_document_symbols(&root, &path, &self.cancel.token(), self.io_timeout());
+        if result.is_err() {
+            self.grant_io_error_grace();
+        }
+        Ok(result
+            .map(|symbols| {
+                symbols
+                    .into_iter()
+                    .map(|s| workspace::SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: wit::Location {
+                            path: to_ipc(&s.location.path),
+                            range: range_to_wit(&s.location.range),
+                        },
+                    })
+                    .collect()
+            })
+            .map_err(to_wit))
+    }
 }
 
 impl bindings::openidea::plugin::extensions::Host for StoreData {

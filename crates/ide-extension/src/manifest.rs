@@ -436,6 +436,9 @@ impl Manifest {
             if matches!(cap, Capability::Agents) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
+            if matches!(cap, Capability::CodeSemantics) {
+                self.needs_api(&format!("capability `{cap}`"), 21)?;
+            }
             if matches!(cap, Capability::NetSetting { .. }) {
                 self.needs_api(&format!("capability `{cap}`"), 18)?;
             }
