@@ -2652,6 +2652,13 @@ fn announced_changes(f: &Fixture) -> usize {
     f.take_events().iter().filter(|(_, e)| matches!(e, PluginEvent::CommandsChanged)).count()
 }
 
+/// Lets the watch of a just-linked folder go quiet: macOS reports the files written right
+/// before the watch started as a first change, which reloads the plugin once.
+fn settle(f: &Fixture) {
+    changes_within(f, Duration::from_millis(600));
+    f.host.event_wake().wait(Duration::ZERO);
+}
+
 /// Runs the flush for `span` and counts the plugin changes announced meanwhile.
 fn changes_within(f: &Fixture, span: Duration) -> usize {
     let until = Instant::now() + span;
@@ -2681,7 +2688,7 @@ fn linked_plugins_reload_when_their_files_change() {
     f.host.grant("theme-pair", &Consent::default()).unwrap();
     f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
     assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
-    f.take_events();
+    settle(&f);
 
     // A script regenerates the theme: temp file, rename, then touches it again.
     let theme = pkg.join("t/night.json");
@@ -2724,9 +2731,9 @@ fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
     let pkg = tmp.path().join("pair");
     write_theme_pair(&pkg);
     f.host.link(&pkg).unwrap();
+    settle(&f);
     let wake = f.host.event_wake();
     assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
-    f.take_events();
 
     std::fs::write(pkg.join("t/night.json"), night_json("#666666")).unwrap();
     assert!(wake.wait(Duration::from_secs(5)), "the pump is woken without waiting for its period");
@@ -2756,7 +2763,7 @@ fn only_linked_plugins_are_watched() {
     .unwrap();
     f.install(&copied);
     let installed = f.installed("theme-copy");
-    f.take_events();
+    settle(&f);
 
     // The installed copy is not read in place again: editing it changes nothing.
     std::fs::write(installed.join("t/night.json"), night_json("#999999")).unwrap();
