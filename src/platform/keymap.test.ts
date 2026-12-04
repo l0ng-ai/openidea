@@ -414,6 +414,25 @@ describe("keymap", () => {
       }
     });
 
+    it("keeps a context-free user binding ahead of a preset guarded only by !popupOpen", async () => {
+      const guarded = vi.fn();
+      const user = vi.fn();
+      registerAction({ id: "t.presetBroadGuard", title: "broad", keyWhen: "!popupOpen", run: guarded });
+      registerAction({ id: "t.userOverBroad", title: "user", run: user });
+      PRESETS["__test-keymap-broad"] = { "t.presetBroadGuard": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-broad", overrides: { "t.userOverBroad": ["Ctrl+Shift+T"] } });
+      uninstall = installKeyboardDispatcher(window);
+      try {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        await Promise.resolve();
+        expect(user).toHaveBeenCalledOnce();
+        expect(guarded).not.toHaveBeenCalled();
+      } finally {
+        delete PRESETS["__test-keymap-broad"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
+      }
+    });
+
     it.each([
       ["input", "Backspace", { metaKey: true }],
       ["textarea", "Backspace", { metaKey: true }],

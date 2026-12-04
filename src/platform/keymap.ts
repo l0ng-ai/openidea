@@ -914,12 +914,14 @@ export function installKeyboardDispatcher(
     const exact = bindings.filter(([b]) => b === seq).map(([, id]) => id);
     // Later presets/overrides win; the first enabled match runs. When several
     // actions share the sequence, a binding whose `keyWhen` matches the current
-    // context runs before one without it, regardless of origin: the focused
-    // context's own preset shortcut keeps its key there, and a user binding
-    // without a context does not shadow it (as in IDEA). Outside that context
-    // the user binding still beats the preset, and an unmatching `keyWhen`
-    // fails the enablement check below. When no `keyWhen` matches, the
-    // preset/override order decides as before.
+    // context runs before one without it: the context-specific claim beats the
+    // context-free one at equal specificity, so Eclipse's Alt+Shift+R renames
+    // in the project view instead of reaching the Git log's Edit Commit
+    // Message. A preset binding scoped to the focused component (its `keyWhen`
+    // needs some focus to hold, like `terminalFocus`) also runs before a user
+    // binding without a context, so the terminal keeps its New Tab key; a broad
+    // guard such as `!popupOpen` does not outrank the user. An unmatching
+    // `keyWhen` fails the enablement check below.
     const { overrides } = useKeymap.getState();
     const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
@@ -929,14 +931,22 @@ export function installKeyboardDispatcher(
     const ordered = exact.reverse();
     const overridePreferred: string[] = [];
     const overrideFallback: string[] = [];
+    const presetFocused: string[] = [];
     const presetPreferred: string[] = [];
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
       if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
-      else (specific ? presetPreferred : presetFallback).push(id);
+      else if (!specific) presetFallback.push(id);
+      else (evaluateWhen(getAction(id)!.keyWhen, {}) ? presetPreferred : presetFocused).push(id);
     }
-    for (const id of [...overridePreferred, ...presetPreferred, ...overrideFallback, ...presetFallback]) {
+    for (const id of [
+      ...overridePreferred,
+      ...presetFocused,
+      ...overrideFallback,
+      ...presetPreferred,
+      ...presetFallback,
+    ]) {
       const action = getAction(id);
       if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
         e.preventDefault();
