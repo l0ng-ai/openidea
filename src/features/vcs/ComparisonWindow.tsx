@@ -14,7 +14,7 @@ import { isImeKey } from "@/platform/ime";
 import { call, commands, type ComparisonLaunch, type ProjectInfo } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { restoreRemote } from "@/platform/remote";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { Button, Spinner, T, isPopupOpen } from "@/ui";
 import { editorService, notifications, provideEditorService } from "@/workbench/contributions";
 import { EditorArea } from "@/workbench/EditorArea";
@@ -160,8 +160,8 @@ export function ComparisonWindow() {
   useApplyTheme();
   const { launch, title, full, error } = useComparison();
   // macOS overlays traffic lights on the bar; Windows and Linux are frameless, like Settings.
-  const os = usePlatform((s) => s.os);
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const edge = usePlatform(drawsWindowEdge);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   const showDiff = (data: DiffData) => {
     void editorService()
       .openInput(diffInput(data), { focus: true })
@@ -172,7 +172,7 @@ export function ComparisonWindow() {
     if (full) editorService().focus?.();
   }, [full]);
   return (
-    <main className={clsx(styles.comparisonWindow, os === "linux" && styles.comparisonWindowEdge)}>
+    <main className={clsx(styles.comparisonWindow, edge && styles.comparisonWindowEdge)}>
       {ownTitleBar && <TitleBar minimal dialog title={title} />}
       {error ? (
         <div className={styles.error} role="alert">

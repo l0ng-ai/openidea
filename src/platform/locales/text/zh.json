@@ -12514,5 +12514,7 @@
   "An external request from {source} wants to open:": "来自 {source} 的外部请求想要打开：",
   "Allow opening files from this source?": "是否允许此来源打开文件？",
   "Edit Project File": "编辑项目文件",
-  "Edit '{name}'": "编辑 '{name}'"
+  "Edit '{name}'": "编辑 '{name}'",
+  "Use native window title bar": "使用原生窗口标题栏",
+  "Window frames come from your desktop environment. The main menu stays in the toolbar. Takes effect after restarting OpenIDEA.": "窗口边框由桌面环境提供，主菜单仍在工具栏中。重启 OpenIDEA 后生效。"
 }

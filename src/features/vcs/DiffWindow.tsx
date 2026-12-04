@@ -17,7 +17,7 @@ import { call, commands, isTauri, type DiffLaunch } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { installDiffWindowSave } from "./diffWindowSave";
 import { restoreRemote } from "@/platform/remote";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { Spinner, T, isPopupOpen, lazyComponent } from "@/ui";
 import { ask, showError } from "@/workbench/messages";
 import { editorService, notifications, provideEditorService, type OpenOptions } from "@/workbench/contributions";
@@ -336,10 +336,10 @@ export function DiffWindow() {
   useApplyTheme();
   const { data, title, error, closing } = useDiff();
   // macOS overlays traffic lights on the bar; Windows and Linux are frameless, like Settings.
-  const os = usePlatform((s) => s.os);
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const edge = usePlatform(drawsWindowEdge);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   return (
-    <main className={clsx(styles.comparisonWindow, os === "linux" && styles.comparisonWindowEdge)}>
+    <main className={clsx(styles.comparisonWindow, edge && styles.comparisonWindowEdge)}>
       {ownTitleBar && <TitleBar minimal dialog maximize title={title} />}
       {error ? (
         <div className={styles.error} role="alert">

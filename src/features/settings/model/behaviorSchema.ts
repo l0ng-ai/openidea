@@ -86,6 +86,8 @@ export interface AppearanceExtras {
   dndWithAltOnly: boolean;
   menuIcons: boolean;
   mainMenuStyle: "hamburger" | "merged" | "toolbar";
+  /** Linux: the desktop draws the window frame instead of the page (applies after a restart). */
+  nativeTitleBar: boolean;
   /** A lone Alt press focuses or opens the main menu (IDEA `ide.windows.main.menu.focus.on.alt`). */
   mainMenuAlt: boolean;
   /** Settings open in a native window of their own; off opens the in-page dialog (#3797). */
@@ -183,6 +185,7 @@ export const DEFAULT_APPEARANCE_EXTRAS: AppearanceExtras = {
   dndWithAltOnly: false,
   menuIcons: true,
   mainMenuStyle: "hamburger",
+  nativeTitleBar: false,
   mainMenuAlt: true,
   settingsInSeparateWindow: true,
   ideAntialiasing: "greyscale",
@@ -272,6 +275,7 @@ export function validateAppearanceExtras(raw: unknown): AppearanceExtras {
     dndWithAltOnly: b("dndWithAltOnly"),
     menuIcons: b("menuIcons"),
     mainMenuStyle: oneOf(a.mainMenuStyle, ["hamburger", "merged", "toolbar"], d.mainMenuStyle),
+    nativeTitleBar: b("nativeTitleBar"),
     mainMenuAlt: b("mainMenuAlt"),
     settingsInSeparateWindow: b("settingsInSeparateWindow"),
     ideAntialiasing: oneOf(a.ideAntialiasing, AA, d.ideAntialiasing),

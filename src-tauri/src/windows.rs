@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use tauri::utils::config::{Color, WindowConfig};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WebviewWindowBuilder};
 
@@ -1051,6 +1051,19 @@ pub fn target_window(app: &AppHandle) -> Option<WebviewWindow> {
     sorted_labels(windows.keys().map(String::as_str)).first().and_then(|l| windows.get(l)).cloned()
 }
 
+/// Linux: the user asked for the desktop's own title bar (Settings > Appearance). The page then
+/// drops its caption buttons and resize edges (`AppInfo::native_frame`). Read once, so every
+/// window of a run agrees with its page: a window can't change frame, and GTK can't tell the
+/// two apart (`decorate_csd` decorates frameless windows too).
+pub fn use_native_title_bar(app: &AppHandle) -> bool {
+    static CHOSEN: OnceLock<bool> = OnceLock::new();
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Some(state) = app.try_state::<AppState>() else { return false };
+    *CHOSEN.get_or_init(|| state.global_settings.effective().appearance.native_title_bar)
+}
+
 fn window_config(app: &AppHandle) -> IdeResult<WindowConfig> {
     app.config()
         .app
@@ -1099,6 +1112,10 @@ fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<
         config.background_color = Some(color);
     } else if let Some(a) = &appearance {
         config.background_color = Some(frame_color(a, false));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        config.decorations = use_native_title_bar(app);
     }
     #[cfg(target_os = "linux")]
     let show_after_build = crate::linux_window_state::prepare(app, &mut config);
@@ -2023,6 +2040,10 @@ pub fn open_auxiliary_window(app: &AppHandle, caller: &WebviewWindow, aux: AuxWi
         config.background_color = Some(color);
     }
     windows.set_launch(&label, aux.launch);
+    #[cfg(target_os = "linux")]
+    {
+        config.decorations = use_native_title_bar(app);
+    }
     #[cfg(target_os = "linux")]
     crate::linux_window_state::prepare(app, &mut config);
     let builder = WebviewWindowBuilder::from_config(app, &config);

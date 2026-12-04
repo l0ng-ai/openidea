@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { loadPlatformInfo, usePlatform } from "./platformInfo";
+import { drawsOwnTitleBar, drawsWindowEdge, loadPlatformInfo, usePlatform } from "./platformInfo";
 
 const appInfo = vi.hoisted(() => vi.fn());
 vi.mock("@/platform/ipc", () => ({ isTauri: () => true, commands: { appInfo } }));
@@ -40,4 +40,31 @@ it.each([
   });
   await loadPlatformInfo();
   expect(usePlatform.getState().windowButtons).toEqual(expected);
+});
+
+it("drops the caption buttons when the desktop draws the frame, keeping the page's title bar content", async () => {
+  appInfo.mockResolvedValue({
+    platform: "linux",
+    windowsBuildNumber: null,
+    version: "0.1.46",
+    wayland: true,
+    nativeFrame: true,
+    windowButtons: { left: [], right: ["minimize", "maximize", "close"] },
+  });
+  await loadPlatformInfo();
+  expect(usePlatform.getState()).toMatchObject({
+    nativeFrame: true,
+    framelessTitleBar: true,
+    windowButtons: { left: [], right: [] },
+  });
+});
+
+it("leaves the title bar and edge of an auxiliary window to the desktop's frame", () => {
+  const frameless = { ...initialPlatform, os: "linux", overlayTitleBar: false, framelessTitleBar: true };
+  expect(drawsOwnTitleBar({ ...frameless, nativeFrame: false })).toBe(true);
+  expect(drawsOwnTitleBar({ ...frameless, nativeFrame: true })).toBe(false);
+  expect(drawsOwnTitleBar({ ...frameless, framelessTitleBar: false, overlayTitleBar: true })).toBe(true);
+  expect(drawsWindowEdge({ ...frameless, nativeFrame: false })).toBe(true);
+  expect(drawsWindowEdge({ ...frameless, nativeFrame: true })).toBe(false);
+  expect(drawsWindowEdge({ ...frameless, os: "windows" })).toBe(false);
 });

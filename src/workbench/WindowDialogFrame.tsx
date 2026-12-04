@@ -11,7 +11,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useTx } from "@/platform/i18n";
 import { isImeKey } from "@/platform/ime";
 import { isTauri } from "@/platform/ipc";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { DialogButtons, isPopupOpen, type DialogButton } from "@/ui";
 import { useNativeTitlebar } from "./nativeTitlebar";
 import { TitleBar } from "./TitleBar";
@@ -36,8 +36,9 @@ export function WindowDialogFrame({
   children: ReactNode;
 }) {
   const tx = useTx();
-  const os = usePlatform((s) => s.os);
+  const edge = usePlatform(drawsWindowEdge);
   const frameless = usePlatform((s) => s.framelessTitleBar);
+  const nativeFrame = usePlatform((s) => s.nativeFrame);
   const ref = useRef<HTMLElement>(null);
   const [header, setHeader] = useState<HTMLElement | null>(null);
   // The traffic lights centre on the header's height.
@@ -69,8 +70,8 @@ export function WindowDialogFrame({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
-    <section ref={ref} className={clsx(styles.window, os === "linux" && styles.windowEdge)} aria-label={windowTitle}>
-      {frameless && <TitleBar minimal dialog title={windowTitle} />}
+    <section ref={ref} className={clsx(styles.window, edge && styles.windowEdge)} aria-label={windowTitle}>
+      {frameless && !nativeFrame && <TitleBar minimal dialog title={windowTitle} />}
       <div className={styles.columns}>
         {sidebar !== undefined && (
           <aside className={styles.sidebar}>

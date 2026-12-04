@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { useEffect, useRef } from "react";
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { txPart, useTx } from "@/platform/i18n";
-import { usePlatform } from "@/platform/platformInfo";
+import { drawsOwnTitleBar, drawsWindowEdge, usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { TitleBar } from "@/workbench/TitleBar";
 import { useApplyTheme } from "@/workbench/theme";
@@ -13,8 +13,8 @@ import styles from "../dialog/SettingsDialog.module.css";
 
 export function SettingsWindow() {
   useApplyTheme();
-  const os = usePlatform((s) => s.os);
-  const ownTitleBar = usePlatform((s) => s.overlayTitleBar || s.framelessTitleBar);
+  const edge = usePlatform(drawsWindowEdge);
+  const ownTitleBar = usePlatform(drawsOwnTitleBar);
   const open = useSettingsDialog((s) => s.open);
   const pagesLoading = useSettingsDialog((s) => s.pagesLoading);
   const title = useSettingsTitle();
@@ -31,7 +31,7 @@ export function SettingsWindow() {
   }, [open, pagesLoading]);
 
   return (
-    <div ref={ref} className={clsx(styles.window, os === "linux" && styles.windowEdge)}>
+    <div ref={ref} className={clsx(styles.window, edge && styles.windowEdge)}>
       {/* macOS overlays traffic lights on it; Windows and Linux are frameless (tauri.<os>.conf.json). */}
       {ownTitleBar && (
         <TitleBar minimal dialog title={projectName && !newProjects ? tx`${txPart(title)} – ${projectName}` : title} />
