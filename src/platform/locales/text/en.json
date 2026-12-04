@@ -2579,6 +2579,7 @@
   "too old, needs JDK {version}+ · {path}": "too old, needs JDK {version}+ · {path}",
   "Close Agent Task": "Close Agent Task",
   "Close and New Agent Task": "Close and New Agent Task",
+  "New Task": "New Task",
   "New Agent Task with {name}": "New Agent Task with {name}",
   "Choose Agent": "Choose Agent",
   "Focus Agent Input": "Focus Agent Input",

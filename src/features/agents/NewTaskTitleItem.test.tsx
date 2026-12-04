@@ -25,7 +25,7 @@ describe("NewTaskTitleItem", () => {
     }));
     render(<NewTaskTitleItem />);
 
-    const main = screen.getByRole("button", { name: "New Agent Task" });
+    const main = screen.getByRole("button", { name: "New Task" });
     expect(main).toHaveAttribute("data-tooltip", "New Agent Task with Claude Code");
     fireEvent.click(main);
     expect(newTask).toHaveBeenCalledOnce();

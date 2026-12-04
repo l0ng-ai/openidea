@@ -5274,6 +5274,7 @@
   "File templates insert this with {code}, indented like the directive; a directive line whose include is empty is dropped. The file template variables apply.": "文件模板通过 {code} 插入此内容，缩进与该指令一致；所含内容为空的指令行将被删除。文件模板变量同样适用。",
   "Inserted where a file template says {code}.": "插入到文件模板中写有 {code} 的位置。",
   "Agents": "智能体",
+  "New Task": "新建任务",
   "New Agent Task": "新建 Agent 任务",
   "Close Agent Task": "关闭 Agent 任务",
   "Close and New Agent Task": "关闭并新建 Agent 任务",
