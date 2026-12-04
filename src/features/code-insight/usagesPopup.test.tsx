@@ -400,6 +400,8 @@ it("shows the count once a search in the open popup ends with none", async () =>
   await vi.waitFor(() => expect(useUsagesPopup.getState()).toMatchObject({ loading: false, scope: "project" }));
   expect(useUsagesPopup.getState().open).toBe(true);
   expect(screen.getByText("0 found")).toBeInTheDocument();
+  expect(screen.getByText("No usages found")).toBeInTheDocument();
+  expect(screen.queryByText("No usages match the access filters")).toBeNull();
   act(() => dismissUsagesPopup());
 });
 

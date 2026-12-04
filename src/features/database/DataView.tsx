@@ -208,6 +208,8 @@ export interface DataViewProps extends Pick<
   searchOpen?: boolean;
   onSearchOpenChange?: (open: boolean) => void;
   revealColumn?: GridProps["revealColumn"];
+  /** A new object selects that cell of the loaded rows, wherever sorting put it; nothing when a filter hides it. */
+  revealCell?: { row: number; col: number } | null;
   "aria-label"?: string;
 }
 
@@ -261,6 +263,14 @@ export function DataView(props: DataViewProps) {
     return base.filter((r) => rowMatches(r, columns.length, value, test));
   }, [shaped, test, search.filterRows, rowCount, columns.length, value]);
   const at = (r: number) => (order ? order[r]! : r);
+  const { revealCell } = props;
+  const gridReveal = useMemo(() => {
+    if (!revealCell) return null;
+    const row = order ? order.indexOf(revealCell.row) : revealCell.row;
+    return row < 0 ? null : { row, col: revealCell.col };
+    // A new request only, not a reshaped table.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealCell]);
   const shown = order ? order.length : rowCount;
   const extractor = props.extractor;
   const copySelectedCells =
@@ -324,6 +334,7 @@ export function DataView(props: DataViewProps) {
             currentMatch={currentMatch}
             onFind={onSearchOpenChange && openSearch}
             revealColumn={props.revealColumn}
+            revealCell={gridReveal}
             aria-label={props["aria-label"]}
             columns={columns}
             rowCount={shown}

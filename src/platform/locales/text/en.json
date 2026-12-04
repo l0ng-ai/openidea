@@ -2116,6 +2116,13 @@
   "Remove {name} from this computer? Its tasks stay, but can't continue until it is installed again.": "Remove {name} from this computer? Its tasks stay, but can't continue until it is installed again.",
   "ACP Registry · {version}": "ACP Registry · {version}",
   "Agent file": "Agent file",
+  "Duplicate…": "Duplicate…",
+  "Duplicate": "Duplicate",
+  "Duplicate {name}": "Duplicate {name}",
+  "Based on {baseName}": "Based on {baseName}",
+  "Runs the same command as {baseName}.": "Runs the same command as {baseName}.",
+  "Set {variable} to give this copy its own configuration and sign-in. Paths must be absolute: ~ is not expanded.": "Set {variable} to give this copy its own configuration and sign-in. Paths must be absolute: ~ is not expanded.",
+  "Variables this copy starts with, such as its own configuration directory. Paths must be absolute: ~ is not expanded.": "Variables this copy starts with, such as its own configuration directory. Paths must be absolute: ~ is not expanded.",
   "Launch": "Launch",
   "This agent is installed from the ACP Registry, which launches it.": "This agent is installed from the ACP Registry, which launches it.",
   "{version} is available": "{version} is available",
@@ -4288,6 +4295,8 @@
   "Cannot read the whole values": "Cannot read the whole values",
   "The result changed since this page was read. Run the query again.": "The result changed since this page was read. Run the query again.",
   "View Options": "View Options",
+  "Branches pane": "Branches pane",
+  "Update branch filter on single click": "Update branch filter on single click",
   "Visible columns": "Visible columns",
   "Install Ruff to optimize imports in Python files": "Install Ruff to optimize imports in Python files",
   "Optimize Imports (Ruff)": "Optimize Imports (Ruff)",
@@ -5661,5 +5670,8 @@
   "Changelist:": "Changelist:",
   "Clone Sources": "Clone Sources",
   "Could not load the {label} icon": "Could not load the {label} icon",
-  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"
+  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}",
+  "This build of {display} has expired and stops working soon. Choose a newer build in Language Servers.": "This build of {display} has expired and stops working soon. Choose a newer build in Language Servers.",
+  "This build of {display} has expired and stops working soon. Update it to the latest release?": "This build of {display} has expired and stops working soon. Update it to the latest release?",
+  "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.": "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}."
 }

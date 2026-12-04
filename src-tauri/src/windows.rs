@@ -832,8 +832,14 @@ pub fn document_windows(app: &AppHandle, parent: &str) -> Vec<String> {
 pub fn close_auxiliary_windows(app: &AppHandle, parent: &str) {
     for (label, window) in app.webview_windows() {
         match auxiliary(&label) {
-            Some((kind, p)) if p == parent && kind.shares_documents() => drop(window.destroy()),
-            Some((_, p)) if p == parent => drop(window.close()),
+            Some((kind, p)) if p == parent && kind.shares_documents() => {
+                tracing::debug!(label, parent, kind = kind.name(), "destroying auxiliary window");
+                drop(window.destroy());
+            }
+            Some((kind, p)) if p == parent => {
+                tracing::debug!(label, parent, kind = kind.name(), "closing auxiliary window");
+                drop(window.close());
+            }
             _ => {}
         }
     }
@@ -1271,8 +1277,24 @@ fn create_window_for(
     let window = window?;
     #[cfg(target_os = "macos")]
     if let Some(target) = tab_target {
-        crate::window_groups::join(app, target.label(), window.label())?;
-        return Ok(window);
+        match crate::window_groups::join(app, target.label(), window.label()) {
+            Ok(()) => {
+                tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+                return Ok(window);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target = target.label(),
+                    label = window.label(),
+                    error = %error.message,
+                    "cannot join window group"
+                );
+                // The window was created hidden for tabbing; show it standalone unless it is gone too.
+                if window.show().is_err() {
+                    return Err(error);
+                }
+            }
+        }
     }
     focus(&window);
     Ok(window)
