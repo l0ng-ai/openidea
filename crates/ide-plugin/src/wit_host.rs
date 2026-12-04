@@ -3698,6 +3698,47 @@ impl bindings::openidea::plugin::database::Host for StoreData {
             })
             .map_err(to_wit))
     }
+    fn open_console(
+        &mut self,
+        project: Resource<ProjectRes>,
+        source_id: String,
+        sql: Option<String>,
+        schema: Option<String>,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseSchema) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        Ok(self
+            .host
+            .database_open_console(&root, &client, &source_id, sql.as_deref(), schema.as_deref())
+            .map_err(to_wit))
+    }
+    fn open_table_data(
+        &mut self,
+        project: Resource<ProjectRes>,
+        table: bindings::openidea::plugin::database::TableRef,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require(Capability::DatabaseQuery) {
+            return Ok(Err(e));
+        }
+        if let Err(e) = self.require_window() {
+            return Ok(Err(e));
+        }
+        let root = self.table.get(&project)?.root.clone();
+        let client = self.invocation.client.clone().unwrap_or_default();
+        let table = crate::PluginDatabaseTableRef {
+            source_id: table.source_id,
+            catalog: table.catalog,
+            schema: table.schema,
+            table: table.table,
+        };
+        Ok(self.host.database_open_table_data(&root, &client, &table).map_err(to_wit))
+    }
     fn upsert_source(
         &mut self,
         project: Resource<ProjectRes>,

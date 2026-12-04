@@ -27,7 +27,13 @@ import { isMacHost, registerExtensionBindings } from "@/platform/keymap";
 import { addFileIconProvider, bumpFileIconRevision, fileIconName, registerExternalIcons, type MenuItem } from "@/ui";
 import {
   addContributedFileTemplate,
+  registerDatabaseColumnMenuProvider,
+  registerDatabaseSchemaMenuProvider,
+  registerDatabaseSourceMenuProvider,
   registerDatabaseTableMenuProvider,
+  type DatabaseColumnContext,
+  type DatabaseSchemaContext,
+  type DatabaseSourceContext,
   type DatabaseTableContext,
 } from "@/workbench/contributions";
 import {
@@ -104,6 +110,9 @@ interface MenuDecl {
     | "services.context"
     | "services.toolbar"
     | "database.table.context"
+    | "database.source.context"
+    | "database.schema.context"
+    | "database.column.context"
     | "openIn"
     | "runConsole.toolbar";
   view?: string | null;
@@ -260,6 +269,119 @@ export function pluginDatabaseTableMenuItems(tables: readonly DatabaseTableConte
 }
 
 registerDatabaseTableMenuProvider(pluginDatabaseTableMenuItems);
+
+/** Database source menu commands (API 1.21). */
+export function pluginDatabaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  if (!sources.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    sources: sources.map(({ sourceId, name, driver, readOnly }) => ({ sourceId, name, driver, readOnly })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.source.context") continue;
+    if (
+      !sources.every((source) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: source.driver,
+          databaseObjectKind: "source",
+          databaseSourceId: source.sourceId,
+          databaseReadOnly: source.readOnly,
+          databaseSelectionCount: sources.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSourceMenuProvider(pluginDatabaseSourceMenuItems);
+
+/** Database/schema menu commands (API 1.21). */
+export function pluginDatabaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  if (!schemas.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    schemas: schemas.map(({ sourceId, catalog, schema, kind, driver }) => ({
+      sourceId,
+      catalog,
+      schema,
+      kind,
+      driver,
+    })),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.schema.context") continue;
+    if (
+      !schemas.every((entry) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: entry.driver,
+          databaseObjectKind: entry.kind,
+          databaseSchema: entry.schema,
+          databaseSelectionCount: schemas.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseSchemaMenuProvider(pluginDatabaseSchemaMenuItems);
+
+/** Database column menu commands (API 1.21). */
+export function pluginDatabaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  if (!columns.length) return [];
+  const out: MenuItem[] = [];
+  const groups = new Map<string, MenuItem[]>();
+  const arg = JSON.stringify({
+    columns: columns.map(
+      ({ sourceId, catalog, schema, table, column, typeName, nullable, primaryKey, foreignKey, driver }) => ({
+        sourceId,
+        catalog,
+        schema,
+        table,
+        column,
+        typeName,
+        nullable,
+        primaryKey,
+        foreignKey,
+        driver,
+      }),
+    ),
+  });
+  for (const { pluginId, decl } of contextItems.values()) {
+    if (decl.menu !== "database.column.context") continue;
+    if (
+      !columns.every((col) =>
+        evaluateWhen(decl.when ?? undefined, {
+          ...getContext(),
+          databaseDriver: col.driver,
+          databaseObjectKind: "column",
+          databaseSchema: col.schema,
+          databaseTable: col.table,
+          databaseColumn: col.column,
+          databaseColumnType: col.typeName,
+          databaseSelectionCount: columns.length,
+        }),
+      )
+    )
+      continue;
+    const action = pluginActionId(pluginId, decl.command);
+    if (getAction(action)) addGrouped(out, groups, pluginId, decl.submenu, { kind: "action", action, arg });
+  }
+  return flattenSingleGroups(out);
+}
+
+registerDatabaseColumnMenuProvider(pluginDatabaseColumnMenuItems);
 
 /** The when keys of one selected service. */
 export function serviceWhenContext(service: ServiceContext, count: number) {
