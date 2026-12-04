@@ -369,10 +369,20 @@ export const commands = {
 	 */
 	buildCompileFile: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_compile_file", { file, request, clear, onEvent })),
 	/**
+	 *  `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
+	 *  streaming like a build; cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetCommand: (file: string, command: DotnetCommand, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_command", { file, command, options, request, clear, onEvent })),
+	/**
 	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
 	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
 	 */
 	buildDotnetFormat: (file: string, verify: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_format", { file, verify, request, clear, onEvent })),
+	/**
+	 *  Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetPublish: (file: string, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_publish", { file, options, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**
@@ -9006,6 +9016,9 @@ export type DocumentTextChange = {
 	insert: string,
 };
 
+/**  A `dotnet` command the .NET tool window runs on a solution or project file. */
+export type DotnetCommand = "build" | "clean" | "restore";
+
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
 export type DownloadProgress = {
 	path: string,
@@ -9228,6 +9241,11 @@ export type EditorSettings_Deserialize = {
 	 */
 	semanticHighlighting?: boolean,
 	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode?: boolean,
+	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
@@ -9289,6 +9307,11 @@ export type EditorSettings_Serialize = {
 	 *  parameters get a colour derived from their name (IDEA's rainbow identifiers).
 	 */
 	semanticHighlighting: boolean,
+	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode: boolean,
 	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
@@ -12770,6 +12793,8 @@ export type MarkdownSettings = {
 	previewLayout?: MarkdownPreviewLayout,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
+	/**  How single newlines inside a paragraph are rendered in the Markdown preview. */
+	softLineBreaks?: MarkdownSoftLineBreaks,
 	/**
 	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
 	 *  trusted projects, or stay in static safe mode.
@@ -12783,6 +12808,12 @@ export type MarkdownSettings = {
 	/**  Where those commands run; unset asks when the project and the file's folder differ. */
 	commandDirectory?: MarkdownCommandDirectory | null,
 };
+
+export type MarkdownSoftLineBreaks = 
+/**  Standard Markdown: a single newline collapses into a space. */
+"standard" | 
+/**  Render each single newline inside a paragraph as a line break (`<br>`). */
+"break";
 
 /**  A marketplace entry with what is installed. */
 export type MarketPlugin = MarketPlugin_Serialize | MarketPlugin_Deserialize;

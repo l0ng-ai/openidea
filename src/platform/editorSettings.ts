@@ -121,6 +121,8 @@ export const EDITOR_EXTRA_DEFAULTS = {
   colorOverrides: {} as Record<string, Record<string, TextAttributesOverride>>,
   /** Color Scheme › Language Defaults › Semantic highlighting (rainbow locals / parameters). */
   semanticHighlighting: false,
+  /** Color Scheme › Language Defaults › Dim inactive preprocessor code (clangd's #if branches). */
+  dimInactiveCode: true,
   /** Docstring markup format the Python editor highlights (`plain` disables tag parsing). */
   docstringFormat: "rest" as DocstringFormat,
   /** Color Scheme › Language Defaults › Rainbow brackets. */

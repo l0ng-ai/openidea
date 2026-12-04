@@ -73,6 +73,7 @@ describe("standalone .NET tool window removal", () => {
       "dotnet.clean /repo/src/App/App.csproj",
       "dotnet.format /repo/src/App/App.csproj",
       "dotnet.formatVerify /repo/src/App/App.csproj",
+      "dotnet.publish /repo/src/App/App.csproj",
       "separator",
       "dotnet.project.editFile /repo/src/App/App.csproj",
       "dotnet.project.addReference [object Object]",

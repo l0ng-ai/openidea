@@ -544,8 +544,8 @@ export function Stream({
     shownRow.current = null;
     holdShownRow();
   }, [holdShownRow]);
-  /** Content that grew outside a render (a diagram drawn, a row laid out late): keep following. */
-  const followEnd = useCallback(() => {
+  /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
+  const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
@@ -617,14 +617,10 @@ export function Stream({
   });
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
-    // revealed at a pace, an image loading, a just-sent message laid out after its render):
-    // before it paints. Following the end, the end stays in view.
+    // revealed at a pace, an image loading): before it paints.
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(() => {
-      holdShownRow();
-      if (position.current.stick) followEnd();
-    });
+    const resize = new ResizeObserver(() => holdShownRow());
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
     };
@@ -635,7 +631,7 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [followEnd, holdShownRow]);
+  }, [holdShownRow]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -768,10 +764,10 @@ export function Stream({
         working={row.index === lastIndex && busy}
         drafts={drafts}
         onOpenSubagent={onOpenSubagent}
-        onDiagramDrawn={followEnd}
+        onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, followEnd],
+    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
@@ -782,12 +778,12 @@ export function Stream({
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
-          onDiagramDrawn={followEnd}
+          onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, followEnd, renderRow],
+    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
   const agentName = providerName(task.provider);
   // Switching tabs changes visibility without changing the conversation rows.
