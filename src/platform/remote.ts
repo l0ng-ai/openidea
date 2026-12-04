@@ -17,12 +17,13 @@ import {
   type RemoteProgress,
   type RemoteProject,
   type RemoteSession,
+  type RemoteStage,
   type RemoteTarget,
 } from "./ipc";
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
 import { usePlatform } from "./platformInfo";
-import { useProject } from "./project";
+import { basename, useProject } from "./project";
 
 interface RemoteState {
   session: RemoteSession | null;
@@ -200,6 +201,46 @@ export const useRemoteProgress = create<{ progress: RemoteProgress | null; locat
   location: null,
 }));
 
+/** What the window is waiting for at each stage of connecting to a remote host. */
+export function remoteStageLabel(stage: RemoteStage): string {
+  switch (stage) {
+    case "connecting":
+      return "Connecting to the host…";
+    case "container":
+      return "Starting the dev container…";
+    case "checking":
+      return "Checking the IDE backend on the host…";
+    case "downloading":
+      return "Downloading the IDE backend…";
+    case "uploading":
+      return "Installing the IDE backend on the host…";
+    case "starting":
+      return "Starting the IDE backend…";
+    case "opening":
+      return "Opening the project…";
+  }
+}
+
+const cancelListeners = new Set<() => void>();
+
+/** Runs `listener` whenever an in-flight remote connection is cancelled via {@link cancelRemoteConnect}. */
+export function onRemoteConnectCancel(listener: () => void): () => void {
+  cancelListeners.add(listener);
+  return () => {
+    cancelListeners.delete(listener);
+  };
+}
+
+/** Cancels any in-flight remote connection in this window. */
+export function cancelRemoteConnect(): void {
+  const { location } = useRemoteProgress.getState();
+  if (!location) return;
+  useRemoteProgress.setState({ progress: null, location: null });
+  useProject.setState((s) => (s.openingPath === location || s.opening ? { opening: false, openingPath: null } : s));
+  for (const listener of cancelListeners) listener();
+  if (isTauri()) void commands.remoteDisconnect().catch(() => {});
+}
+
 /** Routes this window to the server `remoteConnect` answered with and shows its project. */
 async function attachRemote(r: RemoteProject, path: string): Promise<void> {
   enableRemote({
@@ -263,8 +304,8 @@ async function connectOrReplace(target: RemoteTarget, path: string, onProgress: 
  * project folder is the one in the container: `path` is then only a label.
  */
 export async function connectRemote(target: RemoteTarget, path: string) {
-  useProject.setState({ opening: true });
   const location = remoteLocation(target, path);
+  useProject.setState({ opening: true, openingPath: location });
   // Two connects to one location (a double click) share `location`; only the latest attaches.
   const attempt = ++connectAttempt;
   const current = () => attempt === connectAttempt && useRemoteProgress.getState().location === location;
@@ -287,7 +328,7 @@ export async function connectRemote(target: RemoteTarget, path: string) {
     return r;
   } finally {
     if (current()) {
-      useProject.setState({ opening: false });
+      useProject.setState({ opening: false, openingPath: null });
       useRemoteProgress.setState({ progress: null, location: null });
     }
   }
@@ -334,6 +375,29 @@ export async function shutdownRemoteBackend() {
 // what the session and the recent projects remember for a remote window.
 
 const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://" } as const;
+
+const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
+  ssh: "SSH",
+  wsl: "WSL",
+  devContainer: "Dev Container",
+};
+
+/** Project name for a local path or remote location (`ssh://…`, `wsl://…`, `devcontainer://…`). */
+export function openingDisplayName(path: string): string {
+  const parsed = parseRemoteLocation(path);
+  const raw = (parsed ? parsed.path : path).replace(/\/+$/, "");
+  return basename(raw) || raw || path;
+}
+
+/** Human-readable path for a local folder or remote location. */
+export function openingDisplayPath(path: string): string {
+  const parsed = parseRemoteLocation(path);
+  if (!parsed) return path;
+  const host =
+    recentRemotes().find((x) => sameTarget(x.target, parsed.target) && x.path === parsed.path)?.host ||
+    targetName(parsed.target);
+  return `${REMOTE_KIND_LABEL[parsed.target.kind]}: ${host} — ${parsed.path}`;
+}
 
 /** The SSH configuration id, the WSL distribution name or the dev container's local folder. */
 export function targetName(target: RemoteTarget): string {

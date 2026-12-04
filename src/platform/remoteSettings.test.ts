@@ -3,11 +3,13 @@ import { CLIENT_SETTINGS_KEYS } from "./clientSettings";
 import { commands, call, type Settings } from "./ipc";
 import { loadSettings, useProject } from "./project";
 import {
+  cancelRemoteConnect,
   connectRemote,
   disableRemote,
   enableRemote,
   isRemoteWindow,
   localGlobalSettings,
+  remoteLocation,
   remoteRouting,
   useRemote,
   useRemoteProgress,
@@ -286,6 +288,35 @@ describe("remote client settings", () => {
     await expect(newer).resolves.toMatchObject({ root: "/srv/app" });
     expect(useRemote.getState().session?.root).toBe("/srv/app");
     expect(useRemoteProgress.getState()).toEqual({ progress: null, location: null });
+    expect(useProject.getState()).toMatchObject({ opening: false, openingPath: null });
+  });
+  it("sets openingPath to the remote location while connecting and clears it on cancel", async () => {
+    disableRemote();
+    useRemoteProgress.setState({ progress: null, location: null });
+    useProject.setState({ project: null, opening: false, openingPath: null });
+    let release: (value: unknown) => void = () => {};
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd !== "remote_connect") return cmd === "remote_invoke" ? "null" : local;
+      return new Promise((resolve) => {
+        release = resolve;
+      });
+    });
+    const target = { kind: "ssh" as const, config: "box" };
+    const location = remoteLocation(target, "/srv/idea");
+    const pending = connectRemote(target, "/srv/idea");
+    expect(useProject.getState()).toMatchObject({ opening: true, openingPath: location });
+    cancelRemoteConnect();
+    expect(useProject.getState()).toMatchObject({ opening: false, openingPath: null });
+    expect(useRemoteProgress.getState()).toEqual({ progress: null, location: null });
+    release({
+      target,
+      root: "/srv/idea",
+      host: "box",
+      os: "linux",
+      commands: [...served],
+      project: { root: "/srv/idea", name: "idea", displayName: "idea", settings: remote },
+    });
+    await expect(pending).rejects.toMatchObject({ kind: "cancelled" });
   });
   it("overlays the project snapshot used by the settings window", async () => {
     invoke.mockImplementation(async (cmd: string) =>
