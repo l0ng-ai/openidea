@@ -508,6 +508,7 @@ lsp_type_hierarchy                           trusted            project_host bin
 lsp_virtual_document                         trusted            project_host bindings async
 lsp_workspace_symbols                        trusted            project_host bindings async
 mark_recent                                  always             project_host bindings sync
+markdown_preview                             always             desktop      bindings async
 maven_dependency_completion                  trusted            project_host bindings async
 maven_dependency_declaration                 trusted            project_host bindings async
 maven_exclude_dependency                     trusted            project_host bindings async

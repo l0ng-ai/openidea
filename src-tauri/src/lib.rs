@@ -194,6 +194,15 @@ pub fn run() {
     });
     app.invoke_handler(move |request| {
         let webview = request.message.webview_ref();
+        if commands::markdown_preview::is_preview(webview.label()) {
+            if request.message.command() == "markdown_preview" {
+                return invoke(request);
+            }
+            request
+                .resolver
+                .reject(ide_core::IdeError::invalid("this WebView can only report Markdown preview events"));
+            return true;
+        }
         if let Some(state) = webview.try_state::<AppState>() {
             let label = AppState::owner_window(webview.label());
             let command = request.message.command();
@@ -305,6 +314,9 @@ pub fn run() {
             }
         }
         tauri::WindowEvent::Focused(true) => {
+            if commands::markdown_preview::is_preview(window.label()) {
+                return;
+            }
             application_focus::changed(window.app_handle(), true);
             #[cfg(windows)]
             window_display::remember(window);
@@ -456,9 +468,10 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     {
         let spec = menu::spec(menu::Os::Mac);
         let key_runs = || {
-            menu::route(&spec, id)
-                .zip(windows::target_window(app))
-                .is_some_and(|(route, w)| windows::key_equivalent_runs(w.label(), &route.action))
+            menu::route(&spec, id).zip(windows::target_window(app)).is_some_and(|(route, w)| {
+                windows::key_equivalent_runs(w.label(), &route.action)
+                    || (commands::markdown_preview::is_preview(w.label()) && w.is_focused().unwrap_or(false))
+            })
         };
         if !menu::fires_natively(&spec, id)
             && ((macos::handling_key_press() && !key_runs()) || macos::native_modal_open())
