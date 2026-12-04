@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+/// An emitted plugin event and the window it went to.
+type WindowEvent = (Option<String>, PluginEvent);
+
 const ID: &str = "test.database-open";
 
 fn fixture() -> PathBuf {
@@ -63,7 +66,7 @@ async fn open_console_and_table_data_enforce_grants_and_emit_events() {
     assert_eq!(err_table.kind, ErrorKind::PermissionDenied);
 
     // 2. Granted capabilities: unknown source is NotFound; saved source emits UI open events.
-    let events: Arc<Mutex<Vec<(Option<String>, PluginEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+    let events: Arc<Mutex<Vec<WindowEvent>>> = Arc::new(Mutex::new(Vec::new()));
     let sink_events = events.clone();
     let granted = Arc::new(
         PluginHost::new(
