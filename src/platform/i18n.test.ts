@@ -297,6 +297,7 @@ describe("catalogs", () => {
     "macOS",
     // GitHub's product name, the title of its tool window.
     "GitHub Actions",
+    "Visual Studio",
     // The version control system's name, and a property name as a field's placeholder.
     "Subversion",
     "svn:ignore",
