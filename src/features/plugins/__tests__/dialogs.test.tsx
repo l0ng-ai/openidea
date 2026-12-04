@@ -13,22 +13,24 @@ afterEach(() => {
   localStorage.clear();
 });
 
-/** Runs the bridge in a fake frame window at `search`; what it posts up and its keydown handler. */
-function bridgeAt(search: string) {
+/** Runs the bridge in a fake frame window at `search`; what it posts up and its keydown handlers. */
+function bridgeAt(search: string, doc: Record<string, unknown> = {}) {
   const script = /<script>([\s\S]*)<\/script>/.exec(frameDocument("", { dark: true, vars: {} }))![1]!;
   const sent: Array<Record<string, unknown>> = [];
   const parent = { postMessage: (m: Record<string, unknown>) => void sent.push(m) };
-  const listeners: Record<string, (e: unknown) => void> = {};
+  const listeners: Record<string, Array<(e: unknown) => void>> = {};
   const frameWindow: Record<string, unknown> = {
     parent,
-    addEventListener: (type: string, fn: (e: unknown) => void) => void (listeners[type] = fn),
+    addEventListener: (type: string, fn: (e: unknown) => void) => void (listeners[type] ??= []).push(fn),
   };
+  const html = document.createElement("html");
   new Function("window", "document", "location", script)(
     frameWindow,
-    { documentElement: document.createElement("html") },
+    { documentElement: html, activeElement: html, querySelector: () => null, ...doc },
     { search },
   );
-  return { api: frameWindow.openidea as Record<string, unknown>, sent, keydown: listeners.keydown! };
+  const keydown = (e: unknown) => listeners.keydown!.forEach((fn) => fn(e));
+  return { api: frameWindow.openidea as Record<string, unknown>, sent, keydown };
 }
 
 const decl: DialogDecl = { id: "preview", title: "SQL Preview", web: "web/preview.html", width: 900, height: 600 };
@@ -57,6 +59,29 @@ describe("frame bridge: openidea.dialog", () => {
   });
 });
 
+describe("frame bridge: autofocus", () => {
+  it("sends a key typed while nothing has the focus to the page's autofocus field", () => {
+    const body = document.createElement("body");
+    const field = { focus: vi.fn() };
+    const press = (init: Record<string, unknown>, activeElement: unknown = body) => {
+      const { keydown } = bridgeAt("?openidea=dialog", {
+        body,
+        activeElement,
+        querySelector: (sel: string) => (sel === "[autofocus]" ? field : null),
+      });
+      keydown({ key: "x", code: "KeyX", isComposing: false, ...init });
+    };
+    press({});
+    expect(field.focus).toHaveBeenCalledTimes(1);
+    // Shortcuts, Tab and Escape keep their meaning; a focused element keeps the focus.
+    press({ metaKey: true });
+    press({ key: "Tab" });
+    press({ key: "Escape" });
+    press({}, document.createElement("input"));
+    expect(field.focus).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("plugin dialogs", () => {
   async function opened() {
     const events: ViewEvent[] = [];
@@ -78,6 +103,12 @@ describe("plugin dialogs", () => {
     });
     return { events, frame, dispose, result };
   }
+
+  it("gives the keyboard focus to its page", async () => {
+    const { frame, dispose } = await opened();
+    await waitFor(() => expect(document.activeElement).toBe(frame));
+    dispose();
+  });
 
   it("opens on views.reveal with its title and page, and tells the plugin when it closes", async () => {
     const { events, frame, dispose } = await opened();

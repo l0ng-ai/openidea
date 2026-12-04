@@ -34,7 +34,13 @@ import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeEditorService, notifications, toolWindowService, useDebugRunSessions } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  stripTransientPluginParams,
+  toolWindowService,
+  useDebugRunSessions,
+} from "@/workbench/contributions";
 import { applyBuildPolicyToCommand } from "./buildCommand";
 import { ConsoleModel } from "./console";
 import { jvmFrameTarget } from "./links";
@@ -127,6 +133,8 @@ export interface RunSession {
   backgroundCheck?: boolean;
   /** Jest / Vitest watch mode: the process reruns the tests after each edit. */
   watching?: boolean;
+  /** "Rerun Automatically": the tests run again after saves (`autoRerun.ts`). */
+  autoRerun?: boolean;
 }
 
 interface SessionRuntime {
@@ -683,7 +691,7 @@ export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: str
   );
   await call(
     commands.runSaveConfigs(
-      user.map((c) => ({ ...c, detected: false })),
+      user.map((c) => ({ ...stripTransientPluginParams(c), detected: false })),
       removedDetectedIds,
     ),
   );
@@ -943,6 +951,9 @@ function reusableTab(sessions: readonly RunSession[], active: string | null, con
 /** Tabs a starting run is about to take: runs started together (compounds, reruns of several packages) must not take the same one. */
 const claimedTabs = new Set<string>();
 
+/** A run is on its way to the tab: its before launch tasks may still be running. */
+export const isTabLaunching = (id: string) => claimedTabs.has(id);
+
 /** Pins or unpins a session's tab. */
 export function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });
@@ -958,6 +969,12 @@ interface StartRunOptions {
   onSystemLine?: (text: string) => void;
   /** The process exited. */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
+  /**
+   * A run nobody asked for just now ("Rerun Automatically"): it keeps the active tab, saves no
+   * file, and launches nothing when it would have to stop an instance or this returns false
+   * after the before launch tasks.
+   */
+  unattended?: () => boolean;
   /** Before launch tasks already ran (or must not run). */
   prepared?: boolean;
   /** Type-level `prepareLaunch` already ran before fallback to `startRun`. */
@@ -984,6 +1001,8 @@ export async function startRun(
     return await startRunIn(config, reuse, baseConfig, options);
   } finally {
     claimedTabs.delete(reuse);
+    // A launch that gave up changes nothing else: tells those waiting for the tab.
+    useRun.setState({});
   }
 }
 
@@ -1030,6 +1049,7 @@ async function startRunIn(
   )
     return null;
   check?.signal.throwIfAborted();
+  if (options.unattended && !options.unattended()) return null;
   const state = useRun.getState();
   const busy = (s: RunSession) => isLive(s);
   let session = reuse ? state.sessions.find((s) => s.id === reuse) : undefined;
@@ -1040,7 +1060,7 @@ async function startRunIn(
     : state.sessions.filter((s) => s.config.id === config.id && busy(s) && s.id !== session?.id);
   const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id);
   if (others.length || debugging.length) {
-    if (check) return null;
+    if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
     if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
     await Promise.all([...others.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
@@ -1060,7 +1080,8 @@ async function startRunIn(
 
   if (picked) claimedTabs.add(picked.id);
   try {
-    await maybeEditorService()?.saveAll();
+    // Unattended runs test what was saved: no format on save or Save As under the user's hands.
+    if (!options.unattended) await maybeEditorService()?.saveAll();
   } catch {
     /* saving is best effort */
   } finally {
@@ -1097,11 +1118,13 @@ async function startRunIn(
       httpPath: undefined,
       backgroundCheck: undefined,
       watching: undefined,
+      // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
+      autoRerun: (session.baseConfig ?? session.config).id === (baseConfig ?? config).id && session.autoRerun,
     };
     const updated = session;
     useRun.setState((s) => ({
       sessions: s.sessions.map((x) => (x.id === updated.id ? updated : x)),
-      activeSession: updated.id,
+      activeSession: options.unattended ? s.activeSession : updated.id,
     }));
   } else {
     session = {
@@ -1218,6 +1241,7 @@ async function startRunIn(
         (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
       launch = await prepare(launch, {
+        mode: "run",
         report: (text, kind = "system") => {
           enqueue(sessionId, { kind, text });
           flush(sessionId);
@@ -1663,7 +1687,7 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** The debugger's live sessions of the configuration `configId`. */
-function liveDebugSessions(configId: string) {
+export function liveDebugSessions(configId: string) {
   return useDebugRunSessions
     .getState()
     .serviceSessions.filter((d) => d.config.id === configId && d.status !== "terminated");

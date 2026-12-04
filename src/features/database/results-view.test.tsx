@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ChannelFrame,
   DbDriver,
@@ -12,6 +12,7 @@ import type {
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
+import { ContextMenuHost } from "@/ui";
 import { installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
 import { ResultsContent, ResultsView } from "./ResultsView";
@@ -36,7 +37,8 @@ import {
   type ResultTab,
 } from "./store";
 import { registerResultTabActions } from "./resultTabActions";
-import { activeTableEditor, installTableEditorFocus } from "./tableEditorFocus";
+import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
+import { MessagesHost } from "@/workbench/messages";
 import * as contributions from "@/workbench/contributions";
 import { provideToolWindowService } from "@/workbench/contributions";
 
@@ -93,6 +95,7 @@ vi.mock("@tanstack/react-virtual", () => ({
     getTotalSize: () => count * 24,
     getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, start: index * 24, key: index })),
     scrollToIndex: () => {},
+    measure: () => {},
   }),
 }));
 
@@ -524,6 +527,122 @@ describe("editable result grid", () => {
     expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(true);
     expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+});
+
+describe("SQL copied from a result", () => {
+  it.each([
+    ["postgres", "SELECT * FROM users", undefined, "public.users"],
+    ["postgres", "SELECT * FROM users u", "s2", "s2.users"],
+    ["postgres", "SELECT * FROM Users", undefined, "public.Users"],
+    ["postgres", "SELECT * FROM s2.users", undefined, "s2.users"],
+    ["postgres", 'SELECT * FROM "S 2"."Users"', undefined, '"S 2"."Users"'],
+    ["sqlServer", "SELECT * FROM crm.s2.users", undefined, "crm.s2.users"],
+    ["sqlite", "SELECT * FROM users", "main", "users"],
+    // Not a table the schema is known to have (a temporary table).
+    ["postgres", "SELECT * FROM scratch", undefined, "scratch"],
+    ["postgres", "SELECT 1", undefined, '"MY_TABLE"'],
+  ] as const)("in %s from %s in schema %s is for %s", async (driver, text, schema, target) => {
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    backend.driver = driver;
+    Object.assign(show(text, [{ name: "id" }, { name: "name" }], [["1", "Ann"]]), { schema });
+    const table = { name: "users", kind: "table" as const, columns: [] };
+    useDatabase.setState({
+      completion: {
+        pg: {
+          defaultSchema: "public",
+          tables: ["public", "s2", "main"].map((s) => ({ ...table, schema: s })),
+          foreignKeys: [],
+        },
+      },
+    });
+    await act(async () =>
+      render(
+        <>
+          <ResultsView />
+          <ContextMenuHost />
+        </>,
+      ),
+    );
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
+    expect(writeText.mock.lastCall?.[0]).toMatch(new RegExp(`^INSERT INTO ${target.replaceAll(".", "\\.")} \\(`));
+  });
+});
+
+describe("unsubmitted edits of a result", () => {
+  const button = (name: string) => screen.getByRole("button", { name });
+  const command = (name: TableCommand) => activeTableEditor()!.commands![name]!.run([]);
+
+  async function edited() {
+    const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
+    Object.assign(tab, { page: 1, total: 1600 });
+    tab.outcome.result!.hasMore = true;
+    await act(async () =>
+      render(
+        <>
+          <ResultsView />
+          <MessagesHost />
+        </>,
+      ),
+    );
+    fireEvent.doubleClick(await screen.findByRole("gridcell", { name: "Ann" }));
+    const input = screen.getByRole("textbox", { name: "Edit name" });
+    fireEvent.change(input, { target: { value: "Changed" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    act(() => screen.getByRole("grid").focus());
+  }
+
+  let uninstall = () => {};
+  beforeEach(() => {
+    uninstall = installTableEditorFocus();
+  });
+  afterEach(() => uninstall());
+
+  it.each<[string, () => void, number, number]>([
+    ["Rerun Query", () => fireEvent.click(button("Rerun Query")), 1, 500],
+    ["First Page", () => fireEvent.click(button("First Page")), 0, 500],
+    ["Previous Page", () => fireEvent.click(button("Previous Page")), 0, 500],
+    ["Next Page", () => fireEvent.click(button("Next Page")), 2, 500],
+    ["Last Page", () => fireEvent.click(button("Last Page")), 3, 500],
+    [
+      "a page size",
+      () => {
+        fireEvent.click(button("Page size"));
+        fireEvent.click(screen.getByRole("option", { name: "100" }));
+      },
+      0,
+      100,
+    ],
+    ["the Reload shortcut", () => command("reload"), 1, 500],
+    ["the Next Page shortcut", () => command("nextPage"), 2, 500],
+    ["the Last Page shortcut", () => command("lastPage"), 3, 500],
+  ])("%s asks before dropping them", async (_label, run, page, pageSize) => {
+    await edited();
+    run();
+    await act(async () => {});
+    expect(screen.getByRole("dialog", { name: "Ignore Unsubmitted Changes" })).toBeVisible();
+    await act(async () => fireEvent.click(button("Cancel")));
+    expect(backend.execute).not.toHaveBeenCalled();
+    expect(screen.getByRole("gridcell", { name: "Changed" })).toBeVisible();
+    expect(useDatabase.getState().results[0]).toMatchObject({ page: 1, pageSize: 500 });
+
+    act(() => screen.getByRole("grid").focus());
+    run();
+    await act(async () => {});
+    await act(async () => fireEvent.click(button("Continue")));
+    expect(backend.execute).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("gridcell", { name: "Changed" })).toBeNull();
+    expect(useDatabase.getState().results[0]).toMatchObject({ page, pageSize });
+  });
+
+  it("does not ask once they are reverted", async () => {
+    await edited();
+    await act(async () => fireEvent.click(button("Revert")));
+    await act(async () => fireEvent.click(button("Next Page")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(backend.execute).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1297,7 +1416,8 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     }
   });
 
-  it.each(["clickhouse", "jdbc"] as const)("keeps %s results in their editor session", async (driver) => {
+  const sessionDrivers = ["clickhouse", "jdbc", "mysql", "sqlite", "sqlServer", "oracle"] as const;
+  it.each(sessionDrivers)("keeps %s results in their editor session", async (driver) => {
     const first = "/project/console.sql";
     const second = "/project/console_1.sql";
     useDatabase.setState({

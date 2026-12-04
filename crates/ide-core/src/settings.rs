@@ -1087,6 +1087,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
+    pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
     pub default_project_directory: String,
     /// Save all files after `idle_seconds` without input.
@@ -1100,6 +1102,8 @@ pub struct GeneralSettings {
     pub project_name: String,
     /// Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`.
     pub update_source: String,
+    /// `stable` | `nightly`; defaults to the running build's channel.
+    pub update_channel: String,
     pub auto_check_updates: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
@@ -1115,6 +1119,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
@@ -1122,6 +1127,7 @@ impl Default for GeneralSettings {
             power_save_mode: false,
             project_name: String::new(),
             update_source: "auto".into(),
+            update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
@@ -1361,6 +1367,7 @@ pub struct FileIconThemeOptions {
     pub hollow_folders: bool,
     pub hide_ui_icons: bool,
     pub hide_psi_icons: bool,
+    pub file_icons_for_code: bool,
     pub monochrome: Option<String>,
     pub saturation: Option<u8>,
     pub opacity: Option<u8>,
@@ -1465,6 +1472,9 @@ pub struct EditorSettings {
     /// Color Scheme › Language Defaults › Semantic highlighting: local variables and
     /// parameters get a colour derived from their name (IDEA's rainbow identifiers).
     pub semantic_highlighting: bool,
+    /// Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+    /// `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+    pub dim_inactive_code: bool,
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
@@ -1530,6 +1540,7 @@ impl Default for EditorSettings {
             color_overrides: BTreeMap::new(),
             custom_schemes: BTreeMap::new(),
             semantic_highlighting: false,
+            dim_inactive_code: true,
             docstring_format: "rest".into(),
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
@@ -1729,6 +1740,8 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// How single newlines inside a paragraph are rendered in the Markdown preview.
+    pub soft_line_breaks: MarkdownSoftLineBreaks,
     /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
     /// trusted projects, or stay in static safe mode.
     pub mdx_execution: MdxExecutionPolicy,
@@ -1744,11 +1757,22 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            soft_line_breaks: MarkdownSoftLineBreaks::default(),
             mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownSoftLineBreaks {
+    /// Standard Markdown: a single newline collapses into a space.
+    #[default]
+    Standard,
+    /// Render each single newline inside a paragraph as a line break (`<br>`).
+    Break,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2576,12 +2600,16 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
+        assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
         let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked"}}}"#).unwrap();
+            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
+                .unwrap();
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
+        assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
+        assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }
 
@@ -2608,12 +2636,12 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"appearance":{"fileIconTheme":"p/t"}}"#).unwrap();
         assert!(old.appearance.file_icon_theme_options.is_empty());
         let json = serde_json::json!({"appearance":{"fileIconThemeOptions":{"p/t":{
-            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,
+            "groups":{"tests":true},"choices":{"arrows":"plusminus"},"hideFiles":true,"hideFolders":false,"hollowFolders":true,"hideUiIcons":true,"hidePsiIcons":false,"fileIconsForCode":true,
             "monochrome":"#546e7a","saturation":5,"opacity":80,"iconSize":20,"rowHeight":30,"accent":"#009688"}}}});
         let settings: Settings = serde_json::from_value(json.clone()).unwrap();
         let options = &settings.appearance.file_icon_theme_options["p/t"];
         assert!(options.hide_files && options.hollow_folders && !options.hide_folders);
-        assert!(options.hide_ui_icons && !options.hide_psi_icons);
+        assert!(options.hide_ui_icons && !options.hide_psi_icons && options.file_icons_for_code);
         assert!(options.groups["tests"]);
         assert_eq!(options.choices["arrows"], "plusminus");
         assert_eq!(
@@ -2629,6 +2657,7 @@ mod tests {
         assert_eq!(plain["hideFiles"], false);
         assert_eq!(plain["hideUiIcons"], false);
         assert_eq!(plain["hidePsiIcons"], false);
+        assert_eq!(plain["fileIconsForCode"], false);
         assert_eq!(plain["monochrome"], serde_json::Value::Null);
         assert_eq!(plain["groups"], serde_json::json!({}));
     }
@@ -2695,6 +2724,20 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn dim_inactive_code_defaults_on_and_round_trips() {
+        let mut settings = Settings::default();
+        assert!(settings.editor.dim_inactive_code);
+        settings.editor.dim_inactive_code = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["dimInactiveCode"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.editor.dim_inactive_code);
+        // Settings written before the option existed keep clangd's inactive-code grey.
+        let old: Settings = serde_json::from_str(r#"{"editor":{"semanticHighlighting":true}}"#).unwrap();
+        assert!(old.editor.dim_inactive_code);
     }
 
     #[test]

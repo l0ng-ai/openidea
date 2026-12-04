@@ -379,7 +379,6 @@
   min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   max-width: 260px;
   height: var(--h-toolbar-widget);
   border-radius: var(--radius-toolbar-dropdown);
@@ -417,6 +416,7 @@
   /* Solid buttons need more room between them than the ghost ones. */
   margin-inline: 2px;
   color: var(--fg-on-accent, white);
+  --icon-color: currentColor;
 }
 .widgetFilledRun,
 .widgetFilledRun:hover:not(:disabled) {
@@ -451,6 +451,7 @@
   flex: none;
 }
 .widgetChevron {
+  margin-inline-start: calc(var(--toolbar-dropdown-chevron-gap) - var(--toolbar-dropdown-gap));
   color: var(--fg-subtle);
   flex: none;
 }
@@ -458,7 +459,8 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-0-5);
+  /* Run, Debug and More keep the main toolbar's 40px button pitch (MainToolbar.Icon.insets 6,5,4,5). */
+  gap: var(--toolbar-item-gap);
 }
 .widgetRun:not(:disabled) {
   color: var(--success);

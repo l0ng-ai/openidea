@@ -97,6 +97,15 @@ describe("reply turns", () => {
     expect(replyOperations(noRollback, older, 2)).toEqual({ regenerate: false, fork: false });
     expect(replyOperations(noRollback, older, 1)).toEqual({ regenerate: false, fork: true });
   });
+
+  it.each(["running", "starting", "needsInput"] as const)("forks finished turns while %s", (status) => {
+    const running = { ...task, status };
+    expect(replyOperations(running, { turn: 0, prompt, steered: false }, 2)).toEqual({ regenerate: false, fork: true });
+    // The latest turn is the one running.
+    expect(replyOperations(running, { turn: 1, prompt, steered: false }, 2).fork).toBe(false);
+    const noRollback = { ...running, capabilities: { ...task.capabilities!, rollback: false } };
+    expect(replyOperations(noRollback, { turn: 0, prompt, steered: false }, 2).fork).toBe(false);
+  });
 });
 
 it("quotes raw Markdown without sending a prompt", async () => {

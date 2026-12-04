@@ -4672,6 +4672,7 @@ dependencies = [
  "tree-sitter-css",
  "tree-sitter-dart",
  "tree-sitter-elixir",
+ "tree-sitter-fsharp",
  "tree-sitter-gdscript",
  "tree-sitter-go",
  "tree-sitter-graphql",
@@ -6826,6 +6827,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "specta",
@@ -10390,6 +10392,16 @@ name = "tree-sitter-elixir"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66dd064a762ed95bfc29857fa3cb7403bb1e5cb88112de0f6341b7e47284ba40"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-fsharp"
+version = "0.3.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "248fccdffd6f029b4932cf2c619b0a40ccaeab3c32764c237316a717c0c72aa2"
 dependencies = [
  "cc",
  "tree-sitter-language",

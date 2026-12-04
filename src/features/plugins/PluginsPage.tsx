@@ -793,8 +793,8 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
   const locale = useI18n((s) => s.locale);
   const t = usePluginT(plugin.id);
   const busy = usePlugins((s) => !!s.busy[plugin.id]);
-  const installing = usePlugins((s) => s.installing);
   const update = useMarketUpdate(plugin);
+  const updating = usePlugins((s) => !!update && !!s.downloading[update.id]);
   const homepage = useHomepage(plugin);
   const status = STATUS[plugin.status];
   const [confirmUninstall, setConfirmUninstall] = useState(false);
@@ -970,7 +970,7 @@ function InstalledDetails({ plugin }: { plugin: PluginInfo }) {
         {(update || plugin.previousVersion || busy) && (
           <div className={styles.installedActions}>
             {update && (
-              <Button variant="primary" disabled={busy || installing} onClick={() => void installFromMarket(update.id)}>
+              <Button variant="primary" disabled={busy || updating} onClick={() => void installFromMarket(update.id)}>
                 {tx`Update to ${update.version}`}
               </Button>
             )}
@@ -1229,7 +1229,7 @@ function MarketAction({
   selected?: boolean;
   onInstalled?: (id: string) => void;
 }) {
-  const installing = usePlugins((s) => s.installing);
+  const downloading = usePlugins((s) => !!s.downloading[entry.id]);
   const update = isUpdate(entry);
   if (!entry.compatible) {
     return compact ? <Badge tone="warning">{tx("Incompatible")}</Badge> : null;
@@ -1243,7 +1243,7 @@ function MarketAction({
       size={compact ? "small" : "normal"}
       variant={update || !compact || selected ? "primary" : "secondary"}
       className={selected && !update ? styles.selectedInstall : undefined}
-      disabled={installing}
+      disabled={downloading}
       aria-label={compact ? `${update ? tx("Update") : tx("Install")} ${entry.name}` : undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -1479,6 +1479,7 @@ function useSuggestions(market: readonly MarketPlugin[] | null): Map<string, str
 export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab } = {}) {
   const { plugins, loaded, loading, error, installing, catalog, catalogError, market, marketUrl, marketError } =
     usePlugins();
+  const downloading = usePlugins((s) => Object.keys(s.downloading).length > 0);
   const [tab, setTab] = useState<Tab>(initialTab);
   const [collapsed, toggleGroup] = useCollapsed();
   const [query, setQuery] = useState("");
@@ -1626,7 +1627,9 @@ export function PluginsPage({ initialTab = "marketplace" }: { initialTab?: Tab }
           },
         ]}
       />
-      {(loading || installing) && <Spinner size={14} label={installing ? "Installing plugin" : "Loading plugins"} />}
+      {(loading || installing || downloading) && (
+        <Spinner size={14} label={installing || downloading ? "Installing plugin" : "Loading plugins"} />
+      )}
       <IconButton icon="settings" title="Manage Plugins" aria-haspopup="menu" onClick={openGear} />
     </div>
   );

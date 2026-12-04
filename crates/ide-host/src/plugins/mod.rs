@@ -27,6 +27,7 @@ pub(crate) mod diagnostics;
 pub mod docs;
 mod endpoints;
 mod event_paths;
+mod event_wake;
 mod execution;
 mod external_watch;
 mod files_changed;
@@ -44,6 +45,7 @@ pub mod intellij;
 mod ipc;
 mod java_agents;
 pub mod language_features;
+mod linked_watch;
 mod market;
 mod mcp;
 pub mod navigation;
@@ -68,6 +70,7 @@ mod websocket;
 pub use api::{CredentialSecretStore, FileSecretStore, HostWorkspace, PluginWorkspace, SecretStore};
 pub use build_graph::{BuildGraph, GradleModule};
 pub use docs::{MAX_PLUGIN_DOC, PluginDocs, explain_capabilities, plugin_docs};
+pub use event_wake::EventWake;
 pub(crate) use execution::plugin_run_config_owner;
 pub(crate) use hover::merge as merge_hover;
 pub use icons::{
@@ -419,6 +422,8 @@ pub struct PluginHost {
     queues: Mutex<BTreeMap<QueueKey, EventQueue>>,
     /// Serializes loading / unloading so concurrent windows can't race.
     lifecycle: Mutex<()>,
+    /// Watches of the linked plugins' folders: their changes reload them.
+    linked_watches: linked_watch::LinkedWatches,
     /// Set once the first [`load_all`](Self::load_all) has finished.
     initial_load: (Mutex<bool>, Condvar),
     /// `on-startup-finished` has fired.
@@ -544,6 +549,7 @@ impl PluginHost {
             shared,
             queues: Mutex::default(),
             lifecycle: Mutex::new(()),
+            linked_watches: Default::default(),
             initial_load: (Mutex::new(false), Condvar::new()),
             startup_finished: AtomicBool::new(false),
             fired_activations: Mutex::new(Vec::new()),
@@ -636,6 +642,7 @@ impl PluginHost {
         for plugin in self.in_start_order(to_start) {
             self.start(&plugin);
         }
+        self.watch_linked();
         let (done, cv) = &self.initial_load;
         *done.lock() = true;
         cv.notify_all();
@@ -829,6 +836,41 @@ impl PluginHost {
         if changed {
             self.reconcile();
             self.changed();
+        }
+        self.watch_linked();
+    }
+
+    /// Watches the folders of the loaded linked plugins and no others.
+    fn watch_linked(&self) {
+        let dirs = self
+            .plugins
+            .read()
+            .values()
+            .filter(|p| p.source == PluginSource::Linked)
+            .map(|p| p.dir().to_path_buf())
+            .collect();
+        self.linked_watches.sync(&dirs);
+    }
+
+    /// What the event pump waits on instead of sleeping: signalled when a linked
+    /// plugin's files change, so [`flush_events`](Self::flush_events) can reload it at once.
+    /// Hold it rather than the host, which the pump must be able to let go of.
+    pub fn event_wake(&self) -> Arc<EventWake> {
+        self.linked_watches.wake()
+    }
+
+    /// Reloads the linked plugins whose files changed. A plugin that no longer loads
+    /// shows its error like after Reload; the next valid write loads it again.
+    fn reload_changed_links(&self) {
+        for dir in self.linked_watches.take_changed() {
+            let id = {
+                let plugins = self.plugins.read();
+                plugins.values().find(|p| p.source == PluginSource::Linked && p.dir() == dir).map(|p| p.id().to_owned())
+            };
+            let Some(id) = id else { continue };
+            if let Err(e) = self.reload(&id) {
+                tracing::info!(plugin = %id, "reload after a file change: {}", e.message);
+            }
         }
     }
 
@@ -2226,7 +2268,8 @@ impl PluginHost {
                 .filter(|e| {
                     !matches!(
                         e,
-                        WorkbenchEvent::RunExited(_)
+                        WorkbenchEvent::RunStarted(_)
+                            | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
                     )
@@ -2356,6 +2399,7 @@ impl PluginHost {
                         event,
                         WorkbenchEvent::FilesChanged(_)
                             | WorkbenchEvent::WatchedFilesChanged(_)
+                            | WorkbenchEvent::RunStarted(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
@@ -2373,13 +2417,15 @@ impl PluginHost {
     /// Delivers queued events: to running plugins right away, to idle ones
     /// (which must be activated) after [`IDLE_BATCH`], so frequent events
     /// don't keep waking them. Filesystem events are already debounced by
-    /// the watcher and bypass that delay. Call it a few times a second.
+    /// the watcher and bypass that delay. Call it a few times a second, and
+    /// whenever [`event_wake`](Self::event_wake) is signalled.
     pub fn flush_events(&self) {
         self.flush_events_at(Instant::now());
     }
 
     #[doc(hidden)]
     pub fn flush_events_at(&self, now: Instant) {
+        self.reload_changed_links();
         self.queue_watched_changes(now);
         let running: BTreeSet<String> = self
             .plugins
@@ -2583,7 +2629,13 @@ impl PluginHost {
                 && !kinds.contains(&EventKind::Scheduled)
                 && !kinds.contains(&EventKind::FilesChanged)
                 && !kinds.iter().any(|k| {
-                    matches!(k, EventKind::RunExited | EventKind::TerminalExited | EventKind::ContentTabAction)
+                    matches!(
+                        k,
+                        EventKind::RunStarted
+                            | EventKind::RunExited
+                            | EventKind::TerminalExited
+                            | EventKind::ContentTabAction
+                    )
                 })
             {
                 actor.cancel_soft();
@@ -2820,6 +2872,7 @@ impl PluginHost {
 
     /// Deactivates every plugin (also done on drop).
     pub fn shutdown(&self) {
+        self.linked_watches.clear();
         let (ids, actors): (Vec<String>, Vec<_>) = {
             let plugins = self.plugins.read();
             let ids = plugins.keys().cloned().collect();

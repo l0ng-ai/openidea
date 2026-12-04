@@ -4,14 +4,32 @@ import { usePlatform } from "./platformInfo";
 import { DEFAULT_WORKFLOW, validateVcs, validateWorkflow } from "./workflowSettings";
 
 describe("validateWorkflow", () => {
+  it("keeps Rearrange code on save off unless switched on", () => {
+    expect(validateWorkflow({}).actionsOnSave).toEqual({ optimizeImports: false, rearrange: false, cleanup: false });
+    expect(validateWorkflow({ actionsOnSave: { rearrange: true } }).actionsOnSave.rearrange).toBe(true);
+    expect(validateWorkflow({ actionsOnSave: { rearrange: "yes" } }).actionsOnSave.rearrange).toBe(false);
+  });
+
   it("keeps Subversion's interactive mode on unless switched off", () => {
     expect(validateVcs({}).svn).toEqual({
       executable: "",
       interactive: true,
       useCustomConfigDir: false,
       configDir: "",
+      branchConfigurations: {},
     });
-    const svn = { executable: "/opt/svn", interactive: false, useCustomConfigDir: true, configDir: "/tmp/svn" };
+    const svn = {
+      executable: "/opt/svn",
+      interactive: false,
+      useCustomConfigDir: true,
+      configDir: "/tmp/svn",
+      branchConfigurations: {
+        "https://svn.example.com/repos/app": {
+          trunkUrl: "https://svn.example.com/repos/app/trunk",
+          branchLocations: ["https://svn.example.com/repos/app/branches"],
+        },
+      },
+    };
     expect(validateVcs({ svn }).svn).toEqual(svn);
     expect(validateVcs({ svn: { interactive: "no" } }).svn.interactive).toBe(true);
   });
@@ -160,6 +178,13 @@ describe("validateWorkflow", () => {
     );
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "never" } }).debugger.hotSwapAfterCompile).toBe("never");
     expect(validateWorkflow({ debugger: { hotSwapAfterCompile: "invalid" } }).debugger.hotSwapAfterCompile).toBe("ask");
+  });
+
+  it("defaults debugger builtInServerPort to 63342 and clamps to valid unprivileged ports", () => {
+    expect(DEFAULT_WORKFLOW.debugger.builtInServerPort).toBe(63342);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 63341 } }).debugger.builtInServerPort).toBe(63341);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 80 } }).debugger.builtInServerPort).toBe(1024);
+    expect(validateWorkflow({ debugger: { builtInServerPort: 70000 } }).debugger.builtInServerPort).toBe(65535);
   });
 
   it("defaults C/C++ debugger paths to empty and accepts absolute and relative paths", () => {

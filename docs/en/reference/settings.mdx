@@ -20,7 +20,7 @@ A file holds only the values that differ from the layer below. Tables merge key 
 
 Some settings are ignored in the project file: `mcpServer`, imported color schemes (`editor.customSchemes`) and `agents.newTaskApprovals` are global only. Project trust is never read from settings.
 
-A project file can't loosen what coding agents may do: `agentSecurity.allowedCommands` and `agents.defaults` are global only, and `agentSecurity.blockedCommands` in a project adds to the global list rather than replacing it. An MCP server in the project's `agents.mcpServers` stays off until you turn it on in **Settings › Agents › MCP Connections**, and again after its definition changes.
+A project file can't loosen what coding agents may do: `agentSecurity.allowedCommands` and `agents.defaults` are global only, and `agentSecurity.blockedCommands` in a project adds to the global list rather than replacing it. An MCP server in the project's `agents.mcpServers` stays off until you turn it on in **Settings › Agents › MCP › External Servers**, and again after its definition changes.
 
 ## File format
 
@@ -75,22 +75,23 @@ Installed plugins can add pages, and file icon themes with options add one each.
 
 Settings › Appearance & Behavior › System Settings, unless noted.
 
-| Key                          | Default        | Description                                                                                                                                        |
-| ---------------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `reopenLastProject`          | `true`         | **Reopen projects on startup**.                                                                                                                    |
-| `openProjectIn`              | `"ask"`        | Where **Open…** puts a project while another is open: `ask`, `new` (new window), `same` (current window) or `attach` (add to the current project). |
-| `defaultProjectDirectory`    | `""`           | Starting folder of the Open and Clone dialogs; empty uses the OS default.                                                                          |
-| `saveOnIdle` / `idleSeconds` | `false` / `15` | **Save files if the IDE is idle for** the given number of seconds.                                                                                 |
-| `confirmExit`                | `true`         | **Confirm before exiting the IDE**.                                                                                                                |
-| `closeWithoutWelcome`        | `false`        | **Close the window instead of showing the Welcome screen**.                                                                                        |
-| `closeTabsWithWindow`        | `false`        | **Close all editor tabs when the window closes**.                                                                                                  |
-| `powerSaveMode`              | `false`        | **File › Power Save Mode**: no automatic popups or background highlighting.                                                                        |
-| `autoCheckUpdates`           | `true`         | **Check for updates automatically** (Updates page).                                                                                                |
-| `updateSource`               | `"auto"`       | **Update source**: `auto`, `github` or `cnb`.                                                                                                      |
-| `dateFormat.overrideSystem`  | `false`        | **Override system date and time format** (Date Formats page).                                                                                      |
-| `dateFormat.pattern`         | `"dd.MM.yyyy"` | Date pattern with `dd`, `MM`, `MMM`, `yy`, `yyyy`.                                                                                                 |
-| `dateFormat.use24Hour`       | `true`         | 24-hour time.                                                                                                                                      |
-| `dateFormat.pretty`          | `true`         | "Today", "Yesterday", "5 min ago" (in lists with time, in the annotate gutter as the day alone).                                                   |
+| Key                          | Default        | Description                                                                                                                                                                         |
+| ---------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reopenLastProject`          | `true`         | **Reopen projects on startup**.                                                                                                                                                     |
+| `openProjectIn`              | `"ask"`        | Where **Open…** puts a project while another is open: `ask`, `new` (new window), `same` (current window) or `attach` (add to the current project).                                  |
+| `closeRemoteWindow`          | `"ask"`        | What closing a remote development window does with its backend: `ask`, `keep` (keep it running) or `stop`. Set by **Don't ask again** in that dialog, or in **Remote Development**. |
+| `defaultProjectDirectory`    | `""`           | Starting folder of the Open and Clone dialogs; empty uses the OS default.                                                                                                           |
+| `saveOnIdle` / `idleSeconds` | `false` / `15` | **Save files if the IDE is idle for** the given number of seconds.                                                                                                                  |
+| `confirmExit`                | `true`         | **Confirm before exiting the IDE**.                                                                                                                                                 |
+| `closeWithoutWelcome`        | `false`        | **Close the window instead of showing the Welcome screen**.                                                                                                                         |
+| `closeTabsWithWindow`        | `false`        | **Close all editor tabs when the window closes**.                                                                                                                                   |
+| `powerSaveMode`              | `false`        | **File › Power Save Mode**: no automatic popups or background highlighting.                                                                                                         |
+| `autoCheckUpdates`           | `true`         | **Check for updates automatically** (Updates page).                                                                                                                                 |
+| `updateSource`               | `"auto"`       | **Update source**: `auto`, `github` or `cnb`.                                                                                                                                       |
+| `dateFormat.overrideSystem`  | `false`        | **Override system date and time format** (Date Formats page).                                                                                                                       |
+| `dateFormat.pattern`         | `"dd.MM.yyyy"` | Date pattern with `dd`, `MM`, `MMM`, `yy`, `yyyy`.                                                                                                                                  |
+| `dateFormat.use24Hour`       | `true`         | 24-hour time.                                                                                                                                                                       |
+| `dateFormat.pretty`          | `true`         | "Today", "Yesterday", "5 min ago" (in lists with time, in the annotate gutter as the day alone).                                                                                    |
 
 ### `[appearance]`
 
@@ -208,21 +209,21 @@ Settings › Appearance & Behavior › System Settings › HTTP Proxy. Used by t
 
 ### Other sections
 
-| Key                                              | Description                                                                                                                       |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `[actionsOnSave]`                                | `optimizeImports`, `cleanup` (Tools › Actions on Save).                                                                           |
-| `[mcpServer]`                                    | `enabled`, `backgroundProjects` and the related options (Agents › IDE MCP Server, global only). See [MCP server](/en/guide/mcp).  |
-| `[agents]`                                       | What agent task headers show (Tools › Agents › Chat).                                                                             |
-| `[languages]`                                    | Interpreters, SDKs and options per language, e.g. `[languages.java]`, `[languages.python]`, `[languages.go]`.                     |
-| `[languages.ruff]`                               | Ruff `path`, `configurationDirectory`, `languages`, `prefer`, formatting `runOnSave`, and safe-fix `fixOnSave` (default `false`). |
-| `[vcs.commit]`                                   | Before-commit checks and modifications, including `fixOnCommit` for Ruff safe lint fixes (default `false`).                       |
-| `[languageServers]`                              | Per language server, by name: launch and protocol options, or a server defined here.                                              |
-| `[tools]`                                        | Language servers and debug adapters at a location you chose, by command name.                                                     |
-| `[vcs]`, `[console]`, `[debugger]`, `[run]`      | Version Control, Console, Debugger and Run/Debug pages.                                                                           |
-| `[inspections]`, `[spelling]`                    | Editor › Inspections, Editor › Natural Languages › Spelling.                                                                      |
-| `[ssh]`, `[deployment]`, `runTargets`, `[cmake]` | SSH Configurations, Deployment, Run Targets, CMake.                                                                               |
-| `[projectStructure]`                             | Source, test, resource and excluded folders (Project Structure).                                                                  |
-| `externalTools`                                  | Tools › External Tools entries.                                                                                                   |
-| `[plugins.<plugin-id>]`                          | Settings that plugins declare.                                                                                                    |
+| Key                                              | Description                                                                                                                        |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `[actionsOnSave]`                                | `optimizeImports`, `rearrange`, `cleanup` (Tools › Actions on Save).                                                               |
+| `[mcpServer]`                                    | `enabled`, `backgroundProjects` and the related options (Agents › MCP › IDE Server, global only). See [MCP server](/en/guide/mcp). |
+| `[agents]`                                       | What agent task headers show (Agents › General).                                                                                   |
+| `[languages]`                                    | Interpreters, SDKs and options per language, e.g. `[languages.java]`, `[languages.python]`, `[languages.go]`.                      |
+| `[languages.ruff]`                               | Ruff `path`, `configurationDirectory`, `languages`, `prefer`, formatting `runOnSave`, and safe-fix `fixOnSave` (default `false`).  |
+| `[vcs.commit]`                                   | Before-commit checks and modifications, including `fixOnCommit` for Ruff safe lint fixes (default `false`).                        |
+| `[languageServers]`                              | Per language server, by name: launch and protocol options, or a server defined here.                                               |
+| `[tools]`                                        | Language servers and debug adapters at a location you chose, by command name.                                                      |
+| `[vcs]`, `[console]`, `[debugger]`, `[run]`      | Version Control, Console, Debugger and Run/Debug pages.                                                                            |
+| `[inspections]`, `[spelling]`                    | Editor › Inspections, Editor › Natural Languages › Spelling.                                                                       |
+| `[ssh]`, `[deployment]`, `runTargets`, `[cmake]` | SSH Configurations, Deployment, Run Targets, CMake.                                                                                |
+| `[projectStructure]`                             | Source, test, resource and excluded folders (Project Structure).                                                                   |
+| `externalTools`                                  | Tools › External Tools entries.                                                                                                    |
+| `[plugins.<plugin-id>]`                          | Settings that plugins declare.                                                                                                     |
 
 The complete list of keys and their defaults is in the source: [`crates/ide-core/src/settings.rs`](https://github.com/l0ng-ai/openidea/blob/main/crates/ide-core/src/settings.rs) and the other `*_settings.rs` files next to it.

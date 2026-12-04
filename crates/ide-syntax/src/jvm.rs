@@ -154,6 +154,28 @@ fn javadoc_deprecated(node: Node, source: &str) -> bool {
         })
 }
 
+/// A Java `void main(String[] args)`, or `void main()`; a class member needs `public static` and the arguments.
+fn java_main(n: Node, source: &str, member: bool) -> bool {
+    if n.child_by_field_name("name").is_none_or(|id| text(id, source) != "main")
+        || n.child_by_field_name("type").is_none_or(|t| text(t, source) != "void")
+    {
+        return false;
+    }
+    let modifiers = children(n).into_iter().find(|m| m.kind() == "modifiers");
+    if member && !modifiers.is_some_and(|m| keyword(m, source, "static") && keyword(m, source, "public")) {
+        return false;
+    }
+    n.child_by_field_name("parameters").is_some_and(|p| {
+        let args: Vec<_> = p.named_children(&mut p.walk()).collect();
+        (!member && args.is_empty())
+            || args.len() == 1
+                && descendant(args[0], &|t| {
+                    t.kind() == "type_identifier" && matches!(text(t, source), "String" | "java.lang.String")
+                })
+                && (keyword(args[0], source, "[") || keyword(args[0], source, "..."))
+    })
+}
+
 fn is_type(node: Node) -> bool {
     matches!(
         node.kind(),
@@ -180,6 +202,15 @@ impl StructureService {
                 return Ok(JvmPresentation::default());
             }
             let top = cx.tree.root_node();
+            // A compact source file (Java 25, JEP 512): top-level methods belong to the file's implicit class.
+            let methods: Vec<_> = top
+                .named_children(&mut top.walk())
+                .filter(|n| cx.grammar == "java" && n.kind() == "method_declaration")
+                .collect();
+            if !methods.is_empty() {
+                let runnable = methods.iter().any(|n| java_main(*n, snap.text, false));
+                return Ok(JvmPresentation { kind: Some(JvmTypeKind::Class), runnable, ..Default::default() });
+            }
             let types: Vec<_> = top.named_children(&mut top.walk()).filter(|n| is_type(*n)).collect();
             let Some(node) = types
                 .iter()
@@ -221,19 +252,7 @@ impl StructureService {
                             .iter()
                             .any(|m| m.kind() == "modifiers" && annotation(*m, snap.text, "JvmStatic"));
                     }
-                    let modifiers = children(n).into_iter().find(|m| m.kind() == "modifiers");
-                    let params = n.child_by_field_name("parameters");
-                    modifiers.is_some_and(|m| keyword(m, snap.text, "static") && keyword(m, snap.text, "public"))
-                        && n.child_by_field_name("type").is_some_and(|t| text(t, snap.text) == "void")
-                        && params.is_some_and(|p| {
-                            let args: Vec<_> = p.named_children(&mut p.walk()).collect();
-                            args.len() == 1
-                                && descendant(args[0], &|t| {
-                                    t.kind() == "type_identifier"
-                                        && matches!(text(t, snap.text), "String" | "java.lang.String")
-                                })
-                                && (keyword(args[0], snap.text, "[") || keyword(args[0], snap.text, "..."))
-                        })
+                    java_main(n, snap.text, true)
                 })
             });
             let deprecated = modifiers.is_some_and(|m| annotation(m, snap.text, "Deprecated"))

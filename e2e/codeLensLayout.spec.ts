@@ -42,8 +42,12 @@ test("a Code Vision row fits CJK hints at a large editor font", async ({ workben
   // The editor measured the taller row: the lines below it still sit beside their numbers.
   const line = editor.locator(".cm-line", { hasText: "class OrderController" });
   const number = editor.locator(".cm-lineNumbers .cm-gutterElement", { hasText: /^8$/ });
-  const [lineTop, numberTop] = [(await line.boundingBox())!.y, (await number.boundingBox())!.y];
-  expect(Math.abs(lineTop - numberTop)).toBeLessThanOrEqual(1);
+  await expect
+    .poll(async () => {
+      const [lineBox, numberBox] = await Promise.all([line.boundingBox(), number.boundingBox()]);
+      return Math.abs(lineBox!.y - numberBox!.y);
+    })
+    .toBeLessThanOrEqual(1);
 });
 
 test("a Code Vision row keeps its height at the default editor font", async ({ workbench: page }) => {

@@ -379,7 +379,7 @@ test("dragging terminal tabs into editor strips and split edges preserves live s
   });
 
   // 1) Drag "Local" into the editor tab strip between App.tsx and README.md.
-  const localTab = termStrip.getByRole("tab", { name: "Local", exact: true });
+  const localTab = termStrip.getByRole("tab").nth(0);
   const readmeTab = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab", { name: "README.md" });
   const from1 = (await localTab.boundingBox())!;
   const to1 = (await readmeTab.boundingBox())!;
@@ -501,7 +501,7 @@ test("editor terminal tabs move and drag back to the Terminal stripe, tab strip,
   await page.mouse.up();
 
   await expect(terminal).toBeVisible();
-  await expect(termStrip.getByRole("tab", { name: "Local", exact: true })).toBeVisible();
+  await expect(termStrip.getByRole("tab").nth(0)).toBeVisible();
   await expect(terminal.locator(".xterm-rows")).toContainText("ALPHA-SESSION-OUTPUT");
   await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
 
@@ -786,4 +786,33 @@ test("New Terminal Tab in Editor shares ⌘T with Terminal tool window and route
   await page.keyboard.press("Meta+t");
   await expect(editorTabs.getByRole("tab")).toHaveText(["App.tsx", "Local (3)", "Local (4)", "Local (5)"]);
   await page.keyboard.press("Escape");
+});
+
+test("Select Next / Previous Tab cycle the terminal's session tabs and keep focus in the shell", async ({
+  workbench: page,
+}) => {
+  await page.evaluate(async () => {
+    const store = "/src/workbench/toolwindows/store.ts";
+    const layout = await import(store);
+    layout.setToolWindowSize("bottom", 220);
+    layout.showToolWindow("terminal", true);
+  });
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  const termStrip = terminal.getByRole("tablist", { name: "Terminal sessions" });
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.keyboard.press("Meta+t");
+  await expect(termStrip.getByRole("tab")).toHaveCount(2);
+  const focusedIn = (name: string) =>
+    expect(terminal.getByRole("tabpanel", { name }).locator(".xterm-helper-textarea")).toBeFocused();
+  await focusedIn("Local (2)");
+
+  // ⌃→ / ⌃← (IntelliJ macOS) wrap around the session tabs.
+  await page.keyboard.press("Control+ArrowRight");
+  await expect(termStrip.getByRole("tab").nth(0)).toHaveAttribute("aria-selected", "true");
+  await focusedIn("Local");
+  await page.keyboard.press("Control+ArrowLeft");
+  await expect(termStrip.getByRole("tab").nth(1)).toHaveAttribute("aria-selected", "true");
+  await focusedIn("Local (2)");
+  await page.keyboard.press("Meta+Shift+BracketRight");
+  await expect(termStrip.getByRole("tab").nth(0)).toHaveAttribute("aria-selected", "true");
 });

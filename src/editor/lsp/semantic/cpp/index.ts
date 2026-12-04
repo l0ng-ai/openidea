@@ -1,12 +1,14 @@
+import { editorPrefs } from "@/platform/editorSettings";
 import { registerLanguageSemantics } from "../languages";
 import { cppGenerateEntries } from "./generate";
 
 /**
  * clangd sends the code an `#if` / `#ifdef` leaves out as `comment` tokens (its inactive regions,
- * for clients without the `textDocument/inactiveRegions` extension): it is greyed out.
+ * for clients without the `textDocument/inactiveRegions` extension): it is greyed out, unless
+ * Color Scheme › Language Defaults › Dim inactive preprocessor code is off.
  */
 function inactiveCode({ type, classes }: { type: string; classes: string[] }) {
-  if (type === "comment") classes.push("cm-sem-inactive");
+  if (type === "comment" && editorPrefs().dimInactiveCode) classes.push("cm-sem-inactive");
 }
 
 for (const language of ["c", "objective-c", "objective-cpp"])

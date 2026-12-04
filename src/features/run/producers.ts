@@ -72,6 +72,8 @@ export interface ToolEnv {
   python?: string | null;
   /** The PHP interpreter chosen in settings (else the `php` on `PATH`). */
   php?: string | null;
+  /** The project JDK's `java` launcher (Java single files run and compile on it). */
+  java?: string | null;
   /** Run JavaScript / TypeScript with Deno / Bun: the project has `deno.json(c)` / `bun.lock(b)`, or `preferred`. */
   deno?: boolean;
   bun?: boolean;
@@ -411,6 +413,25 @@ function pick(env: ToolEnv, names: readonly string[]): { name: string; command: 
   return null;
 }
 
+/**
+ * The `java` launcher a Project JDK setting (`languages.java.jdk`) names: the setting is a JDK
+ * home, its `bin`, or the launcher itself. Relative values are relative to the project root.
+ * Null when no JDK is set.
+ */
+export function projectJavaLauncher(
+  jdk: string | null | undefined,
+  root: string | null,
+  windows: boolean,
+): string | null {
+  const value = jdk?.trim();
+  if (!value) return null;
+  const path = value.replace(/\\/g, "/").replace(/\/+$/, "");
+  const relative = !/^([A-Za-z]:\/|\/|\/\/)/.test(path);
+  const base = relative && root ? `${root.replace(/\\/g, "/").replace(/\/+$/, "")}/${path}` : path;
+  if (/\/java(\.exe)?$/i.test(base)) return base;
+  return `${/\/bin$/i.test(base) ? base : `${base}/bin`}/java${windows ? ".exe" : ""}`;
+}
+
 /** `major.minor` of a version string, or null. */
 function semver(v: string | null | undefined): [number, number] | null {
   const m = /^(\d+)\.(\d+)/.exec(v ?? "");
@@ -739,7 +760,9 @@ const hasZigTests = (content?: string) => content !== undefined && /^\s*test\s+(
  */
 function javaFile(input: ContextInput, env: ToolEnv, s: FileSite, mainClass?: string): Produced {
   const tools = toolsFor("java");
-  const java = pick(env, tools);
+  // The project JDK (Settings › Java) runs the file, as it does for the project's own
+  // launch configurations; the `java` found on the PATH is only the fallback.
+  const java = env.java ? { name: "java", command: env.java } : pick(env, tools);
   if (!java) return { name: s.file, scope: "file", missing: missing("java", s.file, tools) };
   const source: Produced = {
     name: s.file,
@@ -747,11 +770,11 @@ function javaFile(input: ContextInput, env: ToolEnv, s: FileSite, mainClass?: st
     config: fileConfig(s, "java-file", java.command, [s.arg], "java-debug"),
   };
   if (input.content === undefined) return source;
-  const first = firstTopLevelType(input.content);
-  const mains = scanJvmTargets(input.content, s.idPath, false)
-    .filter((t) => t.kind === "main")
-    .map((t) => t.className);
+  const targets = scanJvmTargets(input.content, s.idPath, false).filter((t) => t.kind === "main");
+  const mains = targets.map((t) => t.className);
   const stem = stemOf(s.file);
+  // A compact source file's implicit class is the one the source launcher runs.
+  const first = targets.some((t) => t.compact) ? stem : firstTopLevelType(input.content);
   const fileMain =
     mains.find((c) => c === first) ?? mains.find((c) => c.slice(c.lastIndexOf(".") + 1) === stem) ?? mains[0];
   const launch = mainClass ?? fileMain;

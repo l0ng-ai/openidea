@@ -3,6 +3,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@te
 import type { AgentTask } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
+import { getContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { confirm, confirmChecked, showError } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
@@ -280,6 +281,45 @@ describe("Agents docked view", () => {
     expect(screen.queryByRole("tree", { name: "Agent tasks" })).toBeNull();
     expect(screen.getByTestId("docked-session")).toBe(session);
   });
+
+  it("stops being the focused task list when a docked conversation takes its place", () => {
+    setup();
+    screen.getByRole("tree", { name: "Agent tasks" }).focus();
+    expect(getContext().agentTaskListFocus).toBe(true);
+    act(() => useAgents.setState({ docked: "one" }));
+    expect(screen.queryByRole("tree", { name: "Agent tasks" })).toBeNull();
+    expect(getContext().agentTaskListFocus).toBe(false);
+  });
+
+  it("stops being the focused task list when picking a session closes the history", () => {
+    useAgents.setState({ docked: "one" });
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Agent sessions" }));
+    const tree = screen.getByRole("tree", { name: "Agent tasks" });
+    tree.focus();
+    expect(getContext().agentTaskListFocus).toBe(true);
+    fireEvent.click(within(tree).getByText("two"));
+    expect(screen.queryByRole("dialog", { name: "Agent sessions" })).toBeNull();
+    expect(getContext().agentTaskListFocus).toBe(false);
+  });
+
+  it.each([
+    ["row button", () => within(row("two") as HTMLElement).getByRole("button", { name: "Archive" }), ["one"]],
+    ["search field", () => screen.getByLabelText("Search tasks"), []],
+  ])(
+    "stops being the focused task list when its focused %s is removed and focus moves on",
+    (_, focused, left: string[]) => {
+      const { container } = render(<button type="button">Elsewhere</button>);
+      setup();
+      const element = focused();
+      act(() => element.focus());
+      expect(getContext().agentTaskListFocus).toBe(true);
+      act(() => useAgents.setState({ tasks: new Map(left.map((id) => [id, task(id)])) }));
+      expect(element).not.toBeInTheDocument();
+      act(() => container.querySelector("button")!.focus());
+      expect(getContext().agentTaskListFocus).toBe(false);
+    },
+  );
 
   it("gives the whole tool window to the conversation when the docked task is the only one", () => {
     useAgents.setState({ tasks: new Map([task("one")].map((t) => [t.id, t])), docked: "one" });
