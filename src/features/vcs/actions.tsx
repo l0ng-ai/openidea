@@ -82,6 +82,7 @@ import {
   editableHunk,
   equivalentStagingHunk,
   gotoChange,
+  hasLinkedHistory,
   hunksInSelection,
   rollbackSelectedLines,
   updateStagedLines,
@@ -114,7 +115,17 @@ import {
 } from "./gitMenuDialogs";
 import { showNewWorktree } from "./NewWorktreeDialog";
 import { OPEN_WORKTREE_REVIEW } from "./worktreeReviews";
-import { currentRepo, currentRepoRoot, refreshNow, repoName, repoOf, rootOfKind, statusOf, useVcs } from "./store";
+import {
+  currentRepo,
+  currentRepoRoot,
+  hasNoCommits,
+  refreshNow,
+  repoName,
+  repoOf,
+  rootOfKind,
+  statusOf,
+  useVcs,
+} from "./store";
 import {
   bulkStagePaths,
   canRestoreUnstaged,
@@ -165,18 +176,6 @@ function argPath(arg: unknown): string | undefined {
   if (arg && typeof arg === "object" && "path" in arg && typeof (arg as { path: unknown }).path === "string")
     return (arg as { path: string }).path;
   return undefined;
-}
-
-/** Whether Git has no commit of the file: unversioned, ignored, or added and not committed yet. */
-function hasNoCommits(status: { staged: string | null; unstaged: string | null }): boolean {
-  return (
-    status.staged === "added" ||
-    // Subversion schedules an addition in the working copy (no staging area).
-    status.unstaged === "added" ||
-    status.unstaged === "untracked" ||
-    status.unstaged === "ignored" ||
-    status.staged === "ignored"
-  );
 }
 
 function argPaths(arg: unknown): string[] | undefined {
@@ -1101,7 +1100,7 @@ export function registerVcsActions(): () => void {
       title: "Annotate with Git Blame",
       category: "Git",
       icon: "history",
-      when: VCS,
+      when: "vcsAvailable || (projectOpen && !gitDisabled)",
       keywords: ["blame", "annotations"],
       toggled: () => {
         if (getContext().diffEditorFocus) {
@@ -1111,15 +1110,16 @@ export function registerVcsActions(): () => void {
         const ed = activeEditor();
         return !!ed && annotationsShown(ed.view);
       },
-      // As in IDEA, a file Git has no commit of (unversioned, ignored, or added and not yet
-      // committed) has nothing to annotate; shown annotations can always be closed.
       enabled: ({ arg, ctx }) => {
-        if (!argPath(arg) && ctx.diffEditorFocus) return !!focusedBlamePane();
-        const ed = activeEditor();
-        const path = argPath(arg) ?? ed?.ctx.path;
-        if (!path || (ed?.ctx.path === path && annotationsShown(ed.view))) return true;
-        const status = statusOf(path);
-        return !status || !hasNoCommits(status);
+        const target = argPath(arg);
+        if (!target && ctx.diffEditorFocus) return !!ctx.vcsAvailable && !!focusedBlamePane();
+        const active = activeEditor();
+        const path = target ?? active?.ctx.path;
+        if (!path) return false;
+        const editor = active?.ctx.path === path ? active : editorsFor(path)[0];
+        if (editor && (annotationsShown(editor.view) || (!ctx.gitDisabled && hasLinkedHistory(editor.view.state))))
+          return true;
+        return !!ctx.vcsAvailable && !!repoOf(path) && !hasNoCommits(statusOf(path));
       },
       run: ({ arg }) => annotate(arg),
     },
