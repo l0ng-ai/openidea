@@ -61,7 +61,7 @@ impl FileMask {
 
     /// Whether an exclusion covers every file below this directory. This is
     /// deliberately conservative; ordinary masks still filter individual files.
-    pub(crate) fn excludes_dir(&self, rel_path: &str) -> bool {
+    pub fn excludes_dir(&self, rel_path: &str) -> bool {
         if self.exclude_dirs.is_empty() {
             return false;
         }
