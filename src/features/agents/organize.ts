@@ -375,3 +375,33 @@ export function reorderGroupsInOrganize(
   });
   return { ...organize, groups };
 }
+
+/** Section of a project's tasks when the list is grouped by project. */
+export const projectSection = (root: string) => `p:${root}`;
+
+/**
+ * Status groups regrouped by project: each project of `projects` (then any other root a task names)
+ * gets the tasks of the active status groups in attention order; the archived and automated groups
+ * stay as they are.
+ */
+export function projectGroups(
+  groups: readonly TaskGroup[],
+  projects: readonly string[],
+  rootOf: (task: AgentTask) => string,
+): { projects: { root: string; tasks: AgentTask[] }[]; rest: TaskGroup[] } {
+  const kept = (g: TaskGroup) => g.status === "archived" || g.status === "automated";
+  const byRoot = new Map<string, AgentTask[]>(projects.map((root) => [root, []]));
+  for (const group of groups) {
+    if (kept(group)) continue;
+    for (const task of group.tasks) {
+      const root = rootOf(task);
+      const list = byRoot.get(root);
+      if (list) list.push(task);
+      else byRoot.set(root, [task]);
+    }
+  }
+  return {
+    projects: [...byRoot].filter(([, tasks]) => tasks.length).map(([root, tasks]) => ({ root, tasks })),
+    rest: groups.filter(kept),
+  };
+}
