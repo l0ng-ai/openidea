@@ -169,6 +169,10 @@ describe("sourceOriginEntryPaths", () => {
     expect(sourceOriginEntryPaths(origin("/m2/a-1.0.jar", "org/x/Y.class"))).toEqual(["/m2/a-1.0.jar!/org/x/Y.class"]);
   });
 
+  it("names a stub's class inside a class directory library as a file", () => {
+    expect(sourceOriginEntryPaths(origin("/p/lib/classes", "org/x/Y.class"))).toEqual(["/p/lib/classes/org/x/Y.class"]);
+  });
+
   it("uses the UI's form of Windows paths", () => {
     expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
       "C:/m2/a.jar!/x/Y.class",

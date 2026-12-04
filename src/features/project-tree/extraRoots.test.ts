@@ -320,6 +320,7 @@ describe("library files in java-analyzer's cache", () => {
   const LIST = `${CACHE}/src/0123456789abcdef/java/util/List.java`;
   const FOO = `${CACHE}/src/fedcba9876543210/org/demo/Foo.java`;
   const BAR = `${CACHE}/stubs/00112233aabbccdd/org/demo/Bar.java`;
+  const BAZ = `${CACHE}/stubs/44556677eeff0011/org/demo/Baz.java`;
   // A sources jar attached in Project Structure is listed too; jdtls still selects the class.
   const ROOTS = [
     "/jdk17/lib/src.zip!",
@@ -328,6 +329,7 @@ describe("library files in java-analyzer's cache", () => {
     "/m2/foo-2.0.jar!",
     "/m2/foo-2.0-sources.jar!",
     "/m2/bar-1.0.jar!",
+    "/libs/classes",
   ];
   type Origin = { archive: string; entry: string; binaryArchive: string | null };
   const ORIGINS: Record<string, Origin> = {
@@ -338,6 +340,7 @@ describe("library files in java-analyzer's cache", () => {
     },
     [FOO]: { archive: "/m2/foo-2.0-sources.jar", entry: "org/demo/Foo.java", binaryArchive: "/m2/foo-2.0.jar" },
     [BAR]: { archive: "/m2/bar-1.0.jar", entry: "org/demo/Bar.class", binaryArchive: null },
+    [BAZ]: { archive: "/libs/classes", entry: "org/demo/Baz.class", binaryArchive: null },
   };
   let unregister = () => {};
   beforeEach(() => {
@@ -373,6 +376,7 @@ describe("library files in java-analyzer's cache", () => {
     ["a JDK class in its own JDK's src.zip", LIST, "/jdk21/lib/src.zip!/java.base/java/util/List.java"],
     ["a dependency class in the binary jar of its version", FOO, "/m2/foo-2.0.jar!/org/demo/Foo.class"],
     ["a generated stub's class in its jar", BAR, "/m2/bar-1.0.jar!/org/demo/Bar.class"],
+    ["a generated stub's class in its class directory", BAZ, "/libs/classes/org/demo/Baz.class"],
   ])("selects %s", async (_, path, expected) => {
     const origin = answer(async (p) => ORIGINS[p] ?? null);
     expect(revealPath(path, true)).toBe(false);
