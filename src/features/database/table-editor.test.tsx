@@ -24,6 +24,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...actual,
     commands: {
       ...actual.commands,
+      cancelRequest: vi.fn().mockResolvedValue({ status: "ok", data: null }),
       dbTablePage: backend.page,
       dbCatalogTablePage: backend.catalogPage,
       dbApplyEdits: backend.applyEdits,
