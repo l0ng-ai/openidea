@@ -276,7 +276,7 @@ export interface LanguagesValid {
     previewLayout: MarkdownPreviewLayout;
     /** Preview font size in px; `null` follows the editor font size. */
     previewFontSize: number | null;
-    /** How single newlines inside a paragraph are rendered in the Markdown preview. */
+    /** How single newlines inside a paragraph are rendered in Markdown previews and notebook Markdown cells. */
     softLineBreaks: MarkdownSoftLineBreaks;
     /** Whether `.mdx` previews ask before running JSX, run automatically in trusted projects, or stay disabled. */
     mdxExecution: MdxExecutionPolicy;

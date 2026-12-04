@@ -2205,6 +2205,7 @@
   "Find in Directory…": "在目录中查找…",
   "Find in Files": "在文件中查找",
   "Find in Files…": "在文件中查找…",
+  "Find in Preview": "在预览中查找",
   "Find in Folder…": "在文件夹中查找…",
   "Find in Terminal": "在终端中查找",
   "Find in console": "在控制台中查找",
@@ -12557,5 +12558,6 @@
   "<no parameters>": "<无形参>",
   "Question": "问题",
   "{count} questions": "{count} 个问题",
-  "{count} fields": "{count} 个字段"
+  "{count} fields": "{count} 个字段",
+  "Included changes": "包含的更改"
 }

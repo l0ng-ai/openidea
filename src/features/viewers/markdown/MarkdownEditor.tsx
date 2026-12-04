@@ -99,6 +99,7 @@ import { setContext } from "@/platform/context";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
+import { PreviewFind } from "./PreviewFind";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader, imageUrl } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
@@ -1511,28 +1512,31 @@ function MarkdownPreview({
   };
 
   return (
-    <div className={styles.previewPane}>
-      <div
-        ref={ref}
-        className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
-        style={
-          {
-            "--markdown-preview-font-size": `${fontSize}px`,
-            "--markdown-font-zoom": `${fontZoom}px`,
-            "--markdown-zoom-scale": String(zoomScale),
-          } as CSSProperties
-        }
-        tabIndex={-1}
-        role="document"
-        aria-label={tx("Markdown preview")}
-        onFocus={() => setContext("markdownPreviewFocus", true)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
-        }}
-        onClick={onClick}
-        onScroll={onScroll}
-      />
-      <Scrollbar target={ref} contentHeight={contentHeight} />
+    <div className={styles.previewStack}>
+      <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
+      <div className={styles.previewPane}>
+        <div
+          ref={ref}
+          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          style={
+            {
+              "--markdown-preview-font-size": `${fontSize}px`,
+              "--markdown-font-zoom": `${fontZoom}px`,
+              "--markdown-zoom-scale": String(zoomScale),
+            } as CSSProperties
+          }
+          tabIndex={-1}
+          role="document"
+          aria-label={tx("Markdown preview")}
+          onFocus={() => setContext("markdownPreviewFocus", true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+          }}
+          onClick={onClick}
+          onScroll={onScroll}
+        />
+        <Scrollbar target={ref} contentHeight={contentHeight} />
+      </div>
     </div>
   );
 }
