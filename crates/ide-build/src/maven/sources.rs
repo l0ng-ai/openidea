@@ -8,7 +8,6 @@ use std::fs::{self, File};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-const DEPENDENCY_PLUGIN: &str = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1";
 const SOURCE_REFRESH_WORKERS: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,6 +98,11 @@ fn resolve(
     args.extend(profile_args.iter().cloned());
     args.push(format!("-Dmaven.repo.local={}", repository.display()));
     let coordinate = format!("-Dartifact={}:{}:{}:jar:sources", artifact.group, artifact.name, artifact.version);
+    // The newest `maven-dependency-plugin` the project's Maven can load (#8114).
+    let plugin = format!(
+        "org.apache.maven.plugins:maven-dependency-plugin:{}",
+        super::pinned_plugin("maven-dependency-plugin", super::maven_version(&project.command))
+    );
     let stage = if let Some(binary) = stale {
         // Keep the existing attachment readable while Maven resolves the timestamped snapshot.
         // Disable Resolver's in-place copy to the base -SNAPSHOT filename.
@@ -107,14 +111,14 @@ fn resolve(
         args.extend([
             "-U".into(),
             "-Daether.artifactResolver.snapshotNormalization=false".into(),
-            format!("{DEPENDENCY_PLUGIN}:copy"),
+            format!("{plugin}:copy"),
             coordinate,
             "-Dmdep.useBaseVersion=true".into(),
             format!("-DoutputDirectory={}", stage.path().display()),
         ]);
         Some((stage, binary))
     } else {
-        args.extend([format!("{DEPENDENCY_PLUGIN}:get"), coordinate, "-Dtransitive=false".into()]);
+        args.extend([format!("{plugin}:get"), coordinate, "-Dtransitive=false".into()]);
         None
     };
     let output = process::run(&project.command, &args, &root.join(&project.dir), &project.env, cancel, |_, _| {})?;

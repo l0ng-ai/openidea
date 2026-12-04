@@ -125,8 +125,11 @@ pub fn build(root: &Path, model: &BuildModel, id: &str, cache: &Path) -> IdeResu
         // POM's effective identity first; profiles and -D options can change its GAV.
         let output = cache.join("artifact-project.txt");
         let mut probe = top.options.clone();
-        let evaluate =
-            crate::maven::plugin_goal("help:evaluate", crate::maven::local_repository_for(&top.options).as_deref());
+        let evaluate = crate::maven::plugin_goal(
+            "help:evaluate",
+            crate::maven::local_repository_for(&top.options).as_deref(),
+            crate::maven::maven_version(&top.command),
+        );
         probe.extend([
             "-f".into(),
             root.join(&p.pom).to_string_lossy().into_owned(),
