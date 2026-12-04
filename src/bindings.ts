@@ -2445,7 +2445,7 @@ export const commands = {
 	 *  window's project settings when it has a project, the global ones otherwise. svn's progress
 	 *  lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
 	 */
-	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput, revision, depth, ignoreExternals })),
+	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null, force: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput, revision, depth, ignoreExternals, force })),
 	/**
 	 *  VCS › Subversion › Cleanup: finishes or undoes an interrupted operation and
 	 *  releases the working copy's lock.
@@ -2505,6 +2505,11 @@ export const commands = {
 	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
 	/**  VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals. */
 	svnUpdateOptions: (repo: string | null, request: RequestId, paths: string[], options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("svn_update_options", { repo, request, paths, options, onOutput })),
+	/**
+	 *  The root URL of the repository a remote `url` is in: Get from VCS › Subversion checks a
+	 *  folder out under its path from there, as IntelliJ's checkout does.
+	 */
+	svnUrlRepositoryRoot: (request: RequestId, url: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_url_repository_root", { request, url })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -17759,6 +17764,16 @@ export type SvnSettings = {
 	configDir?: string,
 	/**  Configured trunk/branch locations keyed by normalized repository root URL or WC root. */
 	branchConfigurations?: { [key in string]: SvnBranchConfig },
+	/**
+	 *  Get from VCS › Subversion's repository locations (IntelliJ's `SvnApplicationSettings`
+	 *  checkout URLs), newest first. Global only.
+	 */
+	checkoutUrls?: string[],
+	/**
+	 *  URLs typed into New Repository Location / Edit Location URL, newest first (at most 20).
+	 *  Global only.
+	 */
+	typedUrls?: string[],
 };
 
 export type SvnUpdateOptions = {

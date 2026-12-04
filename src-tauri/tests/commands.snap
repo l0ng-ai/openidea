@@ -829,6 +829,7 @@ svn_set_property_options                     trusted            project_host bin
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
+svn_url_repository_root                      outside_restricted project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async

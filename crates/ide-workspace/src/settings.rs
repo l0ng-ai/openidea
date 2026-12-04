@@ -116,6 +116,11 @@ fn restrict_project_layer(below: &Json, layer: &mut Json) {
         }
         *blocked = all;
     }
+    // Get from VCS › Subversion's repository locations are the user's, as IntelliJ's.
+    if let Some(svn) = layer.get_mut("vcs").and_then(|v| v.get_mut("svn")).and_then(Json::as_object_mut) {
+        svn.remove("checkoutUrls");
+        svn.remove("typedUrls");
+    }
     // The IDE-wide interpreter list, its view options and the project interpreters of
     // other projects belong to the user's settings, not to one project.
     if let Some(python) = layer.get_mut("languages").and_then(|l| l.get_mut("python")).and_then(Json::as_object_mut) {
@@ -976,6 +981,26 @@ mod tests {
         assert!(
             SettingsStore::load(&cfg, Some(&project)).effective().languages.java.maven.ignored_compile_goals.is_empty()
         );
+    }
+
+    #[test]
+    fn subversion_repository_locations_are_user_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = tmp.path().join("cfg");
+        let proj = tmp.path().join("proj");
+        std::fs::create_dir_all(proj.join(".openidea")).unwrap();
+        let store = SettingsStore::load(&cfg, Some(&proj));
+        store.set(SettingsScope::Global, "vcs.svn.checkoutUrls", json!(["https://svn.example.com/repos"])).unwrap();
+        store.set(SettingsScope::Global, "vcs.svn.typedUrls", json!(["https://svn.example.com/repos"])).unwrap();
+        // A project's own settings.toml cannot change Get from VCS's repository list.
+        std::fs::write(
+            proj.join(".openidea/settings.toml"),
+            "[vcs.svn]\ncheckoutUrls = [\"https://evil.example.com\"]\ntypedUrls = [\"https://evil.example.com\"]\n",
+        )
+        .unwrap();
+        let loaded = SettingsStore::load(&cfg, Some(&proj)).effective();
+        assert_eq!(loaded.vcs.svn.checkout_urls, ["https://svn.example.com/repos"]);
+        assert_eq!(loaded.vcs.svn.typed_urls, ["https://svn.example.com/repos"]);
     }
 
     #[test]
