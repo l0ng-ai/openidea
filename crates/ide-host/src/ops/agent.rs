@@ -142,8 +142,8 @@ pub fn agent_set_additional_args(host: &Host, window: &str, id: String, args: Ve
     host.project(window)?.agents.set_builtin_additional_args(&id, args)
 }
 
-/// Environment variables built-in agent `id` starts with (saved in its agent file);
-/// an empty map clears them.
+/// Environment variables built-in agent `id`, or an instance of one, starts with (saved in
+/// its agent file); an empty map clears them.
 #[command(trust = trusted)]
 pub fn agent_set_env(
     host: &Host,
@@ -262,27 +262,30 @@ pub async fn agent_login_spawn(
 ) -> IdeResult<ide_terminal::TerminalInfo> {
     host.require_trust_if_project(window)?;
     let agent = id.clone();
-    let (cwd, mut launch) = match host.project(window) {
+    let (cwd, mut launch, base) = match host.project(window) {
         Ok(project) => {
             let root = project.root.clone();
             let agents = project.agents.clone();
+            let base = agents.base_provider_id(&agent);
             let launch = host.blocking(move || agents.login_launch(&agent)).await?;
-            (root, launch)
+            (root, launch, base)
         }
         Err(_) => {
             let custom_dir = host.config_dir.join("agents");
             let cwd = dirs::home_dir().unwrap_or_else(std::env::temp_dir);
             let cwd_for_lookup = cwd.clone();
-            let launch = host
+            let (launch, base) = host
                 .blocking(move || {
+                    let base = ide_agent::base_provider_id_without_project(Some(&custom_dir), &agent);
                     ide_agent::login_launch_without_project(Some(&custom_dir), None, &cwd_for_lookup, &agent)
+                        .map(|launch| (launch, base))
                 })
                 .await?;
-            (cwd, launch)
+            (cwd, launch, base)
         }
     };
     apply_remote_login_env(host, &cwd, false, &mut launch);
-    use_device_auth(host.environment.is_remote(), &id, &mut launch.args);
+    use_device_auth(host.environment.is_remote(), &base, &mut launch.args);
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
@@ -306,8 +309,8 @@ pub async fn agent_gh_login_spawn(
     spawn_login_pty(host, window, cwd, launch, cols, rows, on_event)
 }
 
-/// Saves a new custom ACP agent through its agent file; refuses built-in and
-/// ACP Registry ids and taken ids.
+/// Saves a new custom ACP agent, or an instance of a built-in agent, through its agent
+/// file; refuses built-in and ACP Registry ids and taken ids.
 #[command(trust = trusted)]
 pub async fn agent_custom_save(host: &Host, window: &str, input: CustomAgentInput) -> IdeResult<()> {
     host.require_trust(window)?;
@@ -1890,11 +1893,10 @@ pub async fn agent_memory_set_auto(
 ) -> IdeResult<AgentMemoryCatalog> {
     let project = host.project(window).ok().filter(|p| !p.light);
     let (mut user, mut workspace) = memory_settings_layers(host, project.as_ref());
-    let prov_key = provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| ide_agent::memory::normalize_provider_id(s).to_owned());
+    let prov_key = provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        let base = project.as_ref().map(|p| p.agents.base_provider_id(s));
+        ide_agent::memory::normalize_provider_id(base.as_deref().unwrap_or(s)).to_owned()
+    });
     let apply = |layer: &mut AgentMemorySettings| -> bool {
         match &prov_key {
             None => {

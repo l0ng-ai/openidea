@@ -29,19 +29,10 @@ import {
 import { useAgentSettings } from "../agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
-import {
-  entriesKey,
-  isBusy,
-  providerIcon,
-  replyTimes,
-  replyTurns,
-  subagentWorking,
-  turnNumbers,
-  type SubagentEntry,
-} from "../model";
+import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { useAgents } from "../store";
+import { agentIcon, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -824,7 +815,7 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={providerIcon(task.provider)} size={13} />
+                  <Icon name={agentIcon(task.provider)} size={13} />
                   <span>{agentName}</span>
                 </div>
               </div>

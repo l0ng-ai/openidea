@@ -7,8 +7,8 @@ import { Icon, IconButton, showContextMenu, T } from "@/ui";
 import styles from "../Session.module.css";
 import { ContextMeter } from "./ContextMeter";
 import { formatSentAt } from "../conversation";
-import { branchLabel, hasTaskTerminal, isBusy, providerIcon, statusLabel } from "../model";
-import { useAgents } from "../store";
+import { branchLabel, hasTaskTerminal, isBusy, statusLabel } from "../model";
+import { agentIcon, useAgents } from "../store";
 import { taskMenu } from "../taskActions";
 import { providerName, useNow } from "./shared";
 
@@ -77,7 +77,7 @@ export function SessionStatus({
       <span className={styles.where} title={task.cwd}>
         {/* Which agent runs the task: with several tasks side by side, this tells their answers apart. */}
         <span className={styles.fact} title={providerName(task.provider)}>
-          <Icon name={providerIcon(task.provider)} size={13} />
+          <Icon name={agentIcon(task.provider)} size={13} />
           <span className={clsx(styles.factText, styles.providerName)}>{providerName(task.provider)}</span>
         </span>
         {project?.workspace && projectName && (
