@@ -33,6 +33,7 @@ const OFF_MAIN_THREAD: &[&str] = &[
     "agent_custom_save",
     "agent_entries",
     "agent_providers",
+    "agent_refresh_models",
     "agent_memory_list",
     "agent_memory_create",
     "agent_memory_promote",

@@ -5,6 +5,7 @@
  */
 import type { FileEntry, OutlineItem } from "@/bindings";
 import { isIgnoredName } from "@/platform/ignoredNames";
+import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { ancestorsWithin, insideAnyOf, isInside, isSameOrInside, nameOf, parentOf, relativeTo } from "./paths";
 
@@ -366,14 +367,6 @@ export const isLibKey = (key: string) => key.startsWith(LIB_PREFIX);
 /** Namespace suffix of a library root that lies inside a sibling root of its group, once per such sibling. */
 const NESTED_NS = "/nested";
 
-/** How many other folders of a group hold folder `extra`. */
-const nestingDepth = (siblings: readonly ExtraRoot[], extra: ExtraRoot): number =>
-  extra.path === undefined || extra.children
-    ? 0
-    : siblings.filter(
-        (o) => o.path !== undefined && !o.children && o.path !== extra.path && isSameOrInside(extra.path!, o.path),
-      ).length;
-
 export const libKey = (group: string, path: string) => `${LIB_PREFIX}${group}${LIB_SEP}${path}`;
 
 /** The folder / file a node key stands for (keys outside library subtrees are paths). */
@@ -597,8 +590,9 @@ export function withExtraRoots(
     const children = extra.children ?? [];
     const depth = (c: ExtraRoot) => c.path?.split("/").length ?? 0;
     const built: (ProjectNode | null)[] = [];
+    const depths = nestingDepths(children);
     for (const i of children.map((_, i) => i).sort((a, b) => depth(children[b]!) - depth(children[a]!)))
-      built[i] = add(children[i]!, key, ro, before, nestingDepth(children, children[i]!));
+      built[i] = add(children[i]!, key, ro, before, depths[i]);
     out.children.set(
       key,
       built.filter((n): n is ProjectNode => !!n),
@@ -612,6 +606,29 @@ export function withExtraRoots(
     else if (node) out.roots.push(node);
   }
   return out;
+}
+
+// SDK groups can have thousands of roots; check path prefixes instead of scanning their siblings.
+function nestingDepths(siblings: readonly ExtraRoot[]): number[] {
+  const rawCounts = new Map<string, number>();
+  const pathCounts = new Map<string, number>();
+  const paths = siblings.map((s) => (s.children ? undefined : s.path));
+  for (const raw of paths) {
+    if (raw === undefined) continue;
+    const path = ipcPath(raw);
+    rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
+    pathCounts.set(path, (pathCounts.get(path) ?? 0) + 1);
+  }
+  return paths.map((raw) => {
+    if (raw === undefined) return 0;
+    const path = ipcPath(raw);
+    let depth = (pathCounts.get(path) ?? 0) - rawCounts.get(raw)!;
+    for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
+      depth += pathCounts.get(path.slice(0, slash)) ?? 0;
+      if (slash + 1 < path.length) depth += pathCounts.get(path.slice(0, slash + 1)) ?? 0;
+    }
+    return depth;
+  });
 }
 
 /**

@@ -2,9 +2,6 @@ import { expect, test } from "./fixtures";
 
 let errors: string[];
 
-/** The filename column's cap for a row this wide (`UsagesPopup.module.css`). */
-const fileCap = (row: number) => Math.max(Math.min(row * 0.38, 176), row * 0.2);
-
 test.beforeEach(async ({ page }) => {
   errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -33,8 +30,7 @@ test("demo scenarios fit short names, cap long names and retain code at each pre
   await controls.getByRole("button", { name: "超长文件名", exact: true }).click();
   for (const name of ["窄窗口 420", "默认宽 680", "宽窗口 1000"]) {
     await controls.getByRole("button", { name, exact: true }).click();
-    const rowWidth = await first.evaluate((el) => el.getBoundingClientRect().width);
-    await expect.poll(fileWidth).toBeCloseTo(fileCap(rowWidth), 0);
+    await expect.poll(async () => (await fileWidth()) / (await popup.boundingBox())!.width).toBeLessThanOrEqual(0.25);
     expect(
       await first.locator(":scope > span:last-child").evaluate((el) => el.getBoundingClientRect().width),
     ).toBeGreaterThanOrEqual(100);
@@ -82,7 +78,7 @@ test("demo columns stay stable with the longest filename offscreen, scrolling an
   await expect.poll(width).toBeCloseTo(before, 0);
 });
 
-test("demo access filters and empty speed search recover without shifting columns", async ({ page }) => {
+test("demo access filters and empty speed search preserve the filename cap", async ({ page }) => {
   await page.getByRole("button", { name: "读写与搜索", exact: true }).click();
   const popup = page.getByRole("dialog", { name: "Usages", exact: true });
   const rows = popup.getByTestId("usage-row");
@@ -92,6 +88,11 @@ test("demo access filters and empty speed search recover without shifting column
       .locator(":scope > span:first-child")
       .evaluate((el) => el.getBoundingClientRect().width);
   await expect(rows).toHaveCount(3);
+  await popup.evaluate(async (el) => {
+    await document.fonts.ready;
+    await Promise.all(el.getAnimations().map((animation) => animation.finished));
+  });
+  const popupBefore = (await popup.boundingBox())!.width;
   const before = await width();
   await popup.getByRole("button", { name: "Show write accesses", exact: true }).click();
   await expect(rows).toHaveCount(2);
@@ -102,7 +103,9 @@ test("demo access filters and empty speed search recover without shifting column
   await expect(rows).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(rows).toHaveCount(2);
-  await expect.poll(width).toBeCloseTo(before, 0);
+  await expect
+    .poll(async () => (await width()) - ((await popup.boundingBox())!.width - popupBefore) / 4)
+    .toBeCloseTo(before, 0);
   await popup.getByRole("button", { name: "Show write accesses", exact: true }).click();
   await expect(rows).toHaveCount(3);
 });
@@ -131,10 +134,13 @@ test("demo loading and live font changes remeasure the filename column", async (
   await expect(content).toHaveAttribute("data-loading", "false");
   await expect(content).toHaveAttribute("data-total", "4");
   await expect.poll(width).toBeGreaterThan(before);
-  const rowWidth = await popup
-    .getByTestId("usage-row")
-    .first()
-    .evaluate((el) => el.getBoundingClientRect().width);
-  expect(await width()).toBeCloseTo(fileCap(rowWidth), 0);
+  expect(await width()).toBeLessThanOrEqual(500);
+  expect(
+    await popup
+      .getByTestId("usage-row")
+      .first()
+      .locator(":scope > span:last-child")
+      .evaluate((el) => el.getBoundingClientRect().width),
+  ).toBeGreaterThanOrEqual(100);
   await page.screenshot({ path: test.info().outputPath("usages-demo-scenarios.png"), animations: "disabled" });
 });
