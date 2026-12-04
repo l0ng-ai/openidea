@@ -4,11 +4,12 @@
  * order. Picking a color replaces the literal in its own format; resolved variables and modern
  * function syntaxes show the resolved value without a picker.
  */
-import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { Facet, StateEffect, StateField, type EditorState, type Extension, type RangeSet } from "@codemirror/state";
 import { Decoration, EditorView, GutterMarker, WidgetType, gutter } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import type { EditorDocContext } from "@/editor/api";
+import type { Range } from "@/platform/ipc";
 import {
   cssColor,
   findColors,
@@ -25,7 +26,7 @@ import styles from "./ColorPreview.module.css";
 /** Longer lines (minified style sheets) are not scanned. */
 const MAX_LINE = 2000;
 /** Swatches per line: fallback chains are a few names; longer lists would stretch the gutter. */
-const MAX_SWATCHES = 8;
+const MAX_SWATCHES = 4;
 
 const names = new Map<string, boolean>();
 function isColorName(word: string): boolean {
@@ -165,6 +166,24 @@ export function lineSwatches(state: EditorState, pos: number, language: string):
   return merged.slice(0, MAX_SWATCHES);
 }
 
+export function limitSwatches<T>(
+  state: EditorState,
+  language: string,
+  items: readonly T[],
+  rangeOf: (item: T) => Range,
+  reserved: readonly Range[] = [],
+): T[] {
+  const counts = new Map<number, number>();
+  const take = (range: Range) => {
+    const line = state.doc.line(range.start.line + 1);
+    const count = counts.get(line.number) ?? lineSwatches(state, line.from, language).length;
+    counts.set(line.number, count + 1);
+    return count < MAX_SWATCHES;
+  };
+  reserved.forEach(take);
+  return items.filter((item) => take(rangeOf(item)));
+}
+
 interface ColorEdit {
   id: symbol;
   from: number;
@@ -249,37 +268,84 @@ function pickColor(view: EditorView, from: number, color: ColorMatch, at: { x: n
   });
 }
 
+const colorContext = Facet.define<EditorDocContext, EditorDocContext | null>({
+  combine: (values) => values[0] ?? null,
+});
+export const colorMarkers = Facet.define<(view: EditorView) => RangeSet<GutterMarker>>();
+
+class ColorSpacer extends GutterMarker {
+  constructor(readonly count: number) {
+    super();
+  }
+  override toDOM() {
+    const group = document.createElement("span");
+    group.className = styles.group!;
+    for (let i = 0; i < this.count; i++) group.appendChild(document.createElement("span")).className = styles.swatch!;
+    return group;
+  }
+}
+
+/** Keep the widest color row encountered in this editor so scrolling never shifts the code. */
+function swatchCount(view: EditorView, held: number): number {
+  if (held === MAX_SWATCHES) return held;
+  const lines = new Map<number, number>();
+  for (const markers of view.state.facet(colorMarkers))
+    for (const it = markers(view).iter(); it.value; it.next()) lines.set(it.from, (lines.get(it.from) ?? 0) + 1);
+  for (const { from, to } of view.visibleRanges) {
+    let line = view.state.doc.lineAt(from);
+    for (;;) {
+      if (!lines.has(line.from)) lines.set(line.from, 0);
+      if (line.to >= to) break;
+      line = view.state.doc.line(line.number + 1);
+    }
+  }
+  const ctx = view.state.facet(colorContext);
+  for (const [pos, count] of lines) {
+    held = Math.max(held, count + (ctx ? lineSwatches(view.state, pos, ctx.language).length : 0));
+    if (held >= MAX_SWATCHES) return MAX_SWATCHES;
+  }
+  return held;
+}
+
+export const colorGutter = gutter({
+  class: `${styles.gutter} cm-openidea-gutter-colors`,
+  markers: (view) => view.state.facet(colorMarkers).map((markers) => markers(view)),
+  initialSpacer: (view) => new ColorSpacer(swatchCount(view, 0)),
+  updateSpacer: (previous, update) => {
+    const held = previous instanceof ColorSpacer ? previous.count : 0;
+    const count = swatchCount(update.view, held);
+    return count === held ? previous : new ColorSpacer(count);
+  },
+  lineMarker: (view, block) => {
+    const ctx = view.state.facet(colorContext);
+    if (!ctx) return null;
+    const specs = lineSwatches(view.state, block.from, ctx.language);
+    return specs.length ? new Swatch(specs, !view.state.readOnly) : null;
+  },
+  lineMarkerChange: (update) =>
+    update.docChanged ||
+    update.startState.facet(colorContext) !== update.state.facet(colorContext) ||
+    update.startState.readOnly !== update.state.readOnly ||
+    update.transactions.some((tr) => tr.effects.some((e) => e.is(setVars))),
+  domEventHandlers: {
+    mousedown: (view, block, event) => {
+      const ctx = view.state.facet(colorContext);
+      const e = event as MouseEvent;
+      const swatch = e.target instanceof Element ? e.target.closest(`.${styles.swatch}`) : null;
+      if (!ctx || e.button !== 0 || swatch?.tagName !== "SPAN" || view.state.readOnly) return false;
+      const line = view.state.doc.lineAt(block.from);
+      const specs = lineSwatches(view.state, block.from, ctx.language);
+      const index = swatch instanceof HTMLElement && swatch.dataset.i !== undefined ? Number(swatch.dataset.i) : 0;
+      const spec = specs[index];
+      if (!spec?.color) return false;
+      e.preventDefault();
+      const rect = swatch.getBoundingClientRect();
+      pickColor(view, line.from + spec.from, spec.color, { x: rect.left, y: rect.bottom });
+      return true;
+    },
+  },
+});
+
 export function colorPreviewGutter(ctx: EditorDocContext): Extension {
-  return [
-    colorEdit,
-    cssVars,
-    varVariables(ctx),
-    gutter({
-      class: `${styles.gutter} cm-openidea-gutter-colors`,
-      lineMarker: (view, block) => {
-        const specs = lineSwatches(view.state, block.from, ctx.language);
-        return specs.length ? new Swatch(specs, !view.state.readOnly) : null;
-      },
-      lineMarkerChange: (update) =>
-        update.docChanged ||
-        update.startState.readOnly !== update.state.readOnly ||
-        update.transactions.some((tr) => tr.effects.some((e) => e.is(setVars))),
-      domEventHandlers: {
-        mousedown: (view, block, event) => {
-          const e = event as MouseEvent;
-          const swatch = e.target instanceof Element ? e.target.closest(`.${styles.swatch}`) : null;
-          if (e.button !== 0 || !swatch || view.state.readOnly) return false;
-          const line = view.state.doc.lineAt(block.from);
-          const specs = lineSwatches(view.state, block.from, ctx.language);
-          const index = swatch instanceof HTMLElement && swatch.dataset.i !== undefined ? Number(swatch.dataset.i) : 0;
-          const spec = specs[index];
-          if (!spec?.color) return false;
-          e.preventDefault();
-          const rect = swatch.getBoundingClientRect();
-          pickColor(view, line.from + spec.from, spec.color, { x: rect.left, y: rect.bottom });
-          return true;
-        },
-      },
-    }),
-  ];
+  return [colorEdit, cssVars, varVariables(ctx), colorContext.of(ctx), colorGutter];
 }

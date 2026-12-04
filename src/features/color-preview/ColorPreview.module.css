@@ -2,7 +2,7 @@
 .gutter :global(.cm-gutterElement) {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
 }
 /* A line with several swatches (fallback chains): the children join the gutter element's flex row. */
 .group {
