@@ -587,6 +587,7 @@ fn install_entry_with(
     }
     let agent = CustomAgent {
         name: Some(entry.name.clone()),
+        base: None,
         driver: Driver::Acp,
         command: exe.to_string_lossy().into_owned(),
         args,
@@ -985,6 +986,7 @@ mod tests {
         let entries = parse(INDEX).unwrap();
         let installed = |id: &str, version: &str| CustomAgent {
             name: None,
+            base: None,
             driver: Driver::Acp,
             command: "/x".into(),
             args: vec![],
@@ -1222,6 +1224,7 @@ esac
 
         CustomAgent {
             name: Some("GitHub Copilot".into()),
+            base: None,
             driver: Driver::Acp,
             command: "/data/tools/copilot/1.0.104/node_modules/.bin/copilot".into(),
             args: vec!["--acp".into()],

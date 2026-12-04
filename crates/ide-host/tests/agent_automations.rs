@@ -526,6 +526,7 @@ fn setup_host_and_repo(base: &Path) -> (Arc<Host>, PathBuf) {
         .save_custom_agent(CustomAgentInput {
             id: "mock-acp".into(),
             name: "Mock ACP".into(),
+            base: None,
             command: "node".into(),
             args: vec![script_path.to_string_lossy().into_owned()],
             env: Default::default(),
@@ -2071,6 +2072,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             .save_custom_agent(CustomAgentInput {
                 id: "mock-acp-stubborn".into(),
                 name: "Mock ACP Stubborn".into(),
+                base: None,
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_REJECT_DOWNGRADE".to_owned(), "1".to_owned())]),
@@ -2081,6 +2083,7 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
             .save_custom_agent(CustomAgentInput {
                 id: "mock-acp-err".into(),
                 name: "Mock ACP Error".into(),
+                base: None,
                 command: "node".into(),
                 args: vec![script_path.to_string_lossy().into_owned()],
                 env: std::collections::BTreeMap::from([("MOCK_ERROR_DOWNGRADE".to_owned(), "1".to_owned())]),
@@ -2611,6 +2614,7 @@ async fn scheduled_runs_cannot_recursively_mutate_automations_via_mcp_stdio_whil
         .save_custom_agent(CustomAgentInput {
             id: "mock-acp".into(),
             name: "Mock ACP".into(),
+            base: None,
             command: "node".into(),
             args: vec![script_path.to_string_lossy().into_owned()],
             env: std::collections::BTreeMap::from([(
@@ -3085,6 +3089,7 @@ async fn oneshot_self_chaining_and_override_preservation_on_edit() {
         .save_custom_agent(CustomAgentInput {
             id: "mock-acp-mcp".into(),
             name: "Mock ACP MCP".into(),
+            base: None,
             command: "node".into(),
             args: vec![script_path.to_string_lossy().into_owned()],
             env: std::collections::BTreeMap::from([(

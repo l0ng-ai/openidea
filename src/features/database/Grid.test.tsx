@@ -1239,3 +1239,39 @@ describe("the data view's context menu (DataGrip)", () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith("WHERE city = 'Beijing'");
   });
 });
+
+describe("revealing a cell", () => {
+  it("selects the cell a navigation asks for, each request once", () => {
+    const rows = [
+      ["Alice", "London"],
+      ["Bob", "Tokyo"],
+      ["Charlie", "Paris"],
+    ];
+    const props = {
+      columns: [
+        { name: "name", type: "" },
+        { name: "city", type: "" },
+      ],
+      rowCount: rows.length,
+      value: (r: number, c: number) => rows[r]![c]!,
+      panel: null,
+      onPanelChange: () => {},
+    };
+    const selected = () =>
+      screen
+        .getAllByRole("gridcell")
+        .filter((c) => c.getAttribute("aria-selected") === "true")
+        .map((c) => c.textContent);
+    const { rerender } = render(<DataView {...props} revealCell={null} />);
+    expect(selected()).toEqual([]);
+    rerender(<DataView {...props} revealCell={{ row: 1, col: 1 }} />);
+    expect(selected()).toEqual(["Tokyo"]);
+    fireEvent.mouseDown(
+      screen.getAllByRole("gridcell").find((c) => c.textContent === "Alice")!,
+      { button: 0 },
+    );
+    expect(selected()).toEqual(["Alice"]);
+    rerender(<DataView {...props} revealCell={{ row: 2, col: 1 }} />);
+    expect(selected()).toEqual(["Paris"]);
+  });
+});

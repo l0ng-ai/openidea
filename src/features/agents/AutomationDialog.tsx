@@ -451,7 +451,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             (catalog ?? selectedProvider)?.thoughtLevels?.[model],
             modelChoices,
             providerDefaultsMap,
-            selectedProvider?.id,
+            selectedProvider?.base ?? selectedProvider?.id,
           ) ?? []
         ).filter((o) => !isExcludedAutomationOption(o)),
       );
