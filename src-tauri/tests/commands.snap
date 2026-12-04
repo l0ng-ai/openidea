@@ -933,6 +933,7 @@ vcs_invalidate_log_signatures                always             project_host bin
 vcs_keep_amend_commit                        trusted            project_host bindings async
 vcs_lfs_status                               trusted            project_host bindings async
 vcs_line_hunks                               always             project_host bindings async
+vcs_linked_file_has_history                  always             project_host bindings async
 vcs_log                                      always             project_host bindings async
 vcs_log_details                              always             project_host bindings async
 vcs_log_details_batch                        always             project_host bindings async
