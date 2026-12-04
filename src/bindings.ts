@@ -1771,7 +1771,10 @@ export const commands = {
 	pluginUnlink: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_unlink", { id })),
 	/**  Unpacks a package file (`.oiplugin` or `.zip`); returns the folder for the install page. */
 	pluginUnpackPackage: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("plugin_unpack_package", { path })),
-	/**  A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering). */
+	/**
+	 *  A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering).
+	 *  Clone-source pages live in projectless Get from VCS windows; Restricted Mode still runs no plugin code.
+	 */
 	pluginViewEvent: (pluginId: string, view: string, event: ViewEvent, doc: number | null, editor: {
 	path: string,
 	language: string,
@@ -1793,7 +1796,10 @@ export const commands = {
 	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
 	visibleLines?: [number, number] | null,
 } | null) => typedError<View, IdeError>(__TAURI_INVOKE("plugin_view_render", { pluginId, view, viewport, doc, editor })),
-	/**  The page of a plugin's web view or custom editor (`web = …`). */
+	/**
+	 *  The page of a plugin's web view or custom editor (`web = …`). Projectless
+	 *  Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+	 */
 	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
 	pluginWebPtySpawn: (pluginId: string, view: string, command: WebPtyCommand, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("plugin_web_pty_spawn", { pluginId, view, command, onOutput })),
 	/**
