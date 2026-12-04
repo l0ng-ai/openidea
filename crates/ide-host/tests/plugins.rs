@@ -65,7 +65,7 @@ impl TestWorkspace {
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
             .collect();
-        EditorContext { path, language: "text".into(), selections }
+        EditorContext { path, language: "text".into(), selections, visible_lines: None }
     }
 
     fn text(&self, rel: &str) -> String {
@@ -7374,6 +7374,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             path: path.clone(),
             language: "text".into(),
             selections: vec![ide_core::Range::default()],
+            visible_lines: Some((10, 52)),
         }),
     );
     f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
@@ -7399,6 +7400,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[4]["editor"][0], path.as_str());
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
 }
 
 #[cfg(unix)]

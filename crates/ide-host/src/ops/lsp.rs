@@ -2369,6 +2369,7 @@ pub async fn lsp_execute_command(host: &Host, window: &str, doc: DocId, command:
                 path: snap.path.0.clone(),
                 language: snap.language.0,
                 selections: vec![],
+                visible_lines: None,
             }),
             selected_paths: vec![snap.path.0],
             ..Default::default()
@@ -2410,6 +2411,7 @@ async fn run_plugin_server_command(
             path: snap.path.0.clone(),
             language: snap.language.0,
             selections: vec![],
+            visible_lines: None,
         }),
         selected_paths: vec![snap.path.0],
         ..Default::default()
