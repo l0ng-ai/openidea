@@ -205,6 +205,7 @@ struct State {
     content_replies: Vec<(String, crate::ContentTabReply)>,
     diffs: Vec<(crate::FileDiff, Option<String>)>,
     revision_comparisons: Vec<RevisionComparison>,
+    editor_revision_comparisons: Vec<RevisionComparison>,
     database_sources: BTreeMap<(String, String), PluginDataSource>,
     database_credentials: BTreeSet<(String, String)>,
     database_connections: Vec<(String, String)>,
@@ -533,9 +534,14 @@ impl MockHost {
         self
     }
 
-    /// Native revision comparisons requested through the mock host, in order.
+    /// Separate revision comparison windows requested through the mock host, in order.
     pub fn revision_comparisons(&self) -> Vec<RevisionComparison> {
         self.state.borrow().revision_comparisons.clone()
+    }
+
+    /// Revision comparison editor tabs requested through the mock host, in order.
+    pub fn editor_revision_comparisons(&self) -> Vec<RevisionComparison> {
+        self.state.borrow().editor_revision_comparisons.clone()
     }
 
     pub fn notifications(&self) -> Vec<Notification> {
@@ -3223,16 +3229,27 @@ pub mod current {
         with(|s| s.diffs.push((diff.clone(), file_name.map(Into::into))));
         Ok(())
     }
+    fn validate_revision_comparison(s: &State, comparison: &RevisionComparison) -> Result<(), Error> {
+        require(s, "vcs.read")?;
+        if [&comparison.left, &comparison.right]
+            .into_iter()
+            .any(|id| !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(Error::Invalid("expected full Git commit object IDs".into()));
+        }
+        Ok(())
+    }
     pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
         with(|s| {
-            require(s, "vcs.read")?;
-            if [&comparison.left, &comparison.right]
-                .into_iter()
-                .any(|id| !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                return Err(Error::Invalid("expected full Git commit object IDs".into()));
-            }
+            validate_revision_comparison(s, comparison)?;
             s.revision_comparisons.push(comparison.clone());
+            Ok(())
+        })
+    }
+    pub fn open_revision_comparison_in_editor(comparison: &RevisionComparison) -> Result<(), Error> {
+        with(|s| {
+            validate_revision_comparison(s, comparison)?;
+            s.editor_revision_comparisons.push(comparison.clone());
             Ok(())
         })
     }

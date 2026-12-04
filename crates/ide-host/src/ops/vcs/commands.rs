@@ -8,7 +8,7 @@ use ide_command::command;
 use ide_core::error::PushDivergence;
 use ide_core::ipc_path::IpcPath;
 use ide_core::workflow_settings::EmptyCherryPickAction;
-use ide_core::{IdeResult, RequestId};
+use ide_core::{IdeError, IdeResult, RequestId};
 use ide_vcs::*;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -836,9 +836,89 @@ pub async fn vcs_file_mode(host: &Host, window: &str, path: PathBuf, rev: Option
 }
 
 #[derive(Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ComparisonFileKind {
+    Text,
+    Mode,
+    Image,
+}
+
+fn with_comparison_repo<T>(project: &Project, root: &Path, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
+    if !root.is_absolute() {
+        return Err(IdeError::invalid("expected an absolute Git repository root"));
+    }
+    project.with_repo_at(Some(root), |repo| {
+        if repo.is_stale() {
+            return Err(IdeError::not_found("Git repository is no longer available"));
+        }
+        f(repo)
+    })
+}
+
+fn check_comparison_path(repo: &Repo, path: &Path) -> IdeResult<()> {
+    let relative = path.strip_prefix(repo.root()).map_err(|_| IdeError::invalid("file is outside the repository"))?;
+    if relative.as_os_str().is_empty()
+        || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(IdeError::invalid("expected a file path inside the repository"));
+    }
+    Ok(())
+}
+
+fn require_comparison_commit(repo: &Repo, rev: &str) -> IdeResult<()> {
+    if !ide_vcs::is_full_commit_id(rev) {
+        return Err(IdeError::invalid("expected a full Git commit object ID"));
+    }
+    if !repo.contains_commit_id(rev)? {
+        return Err(IdeError::not_found(format!("commit {rev} is not in this repository")));
+    }
+    Ok(())
+}
+
+/// Reads one comparison side from the selected Git root, including paths under nested roots.
+#[command(trust = trusted)]
+pub async fn vcs_comparison_file_at(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    path: PathBuf,
+    mut rev: String,
+    kind: ComparisonFileKind,
+) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    rev.make_ascii_lowercase();
+    blocking(move || {
+        with_comparison_repo(&project, &repo, |repo| {
+            check_comparison_path(repo, &path)?;
+            require_comparison_commit(repo, &rev)?;
+            match kind {
+                ComparisonFileKind::Text => {
+                    let encoding = project.vcs_encoding_at_repo(&path, &rev, repo)?;
+                    repo.file_at(&path, Some(&rev), encoding)
+                }
+                ComparisonFileKind::Mode => repo.file_mode_at(&path, Some(&rev)),
+                ComparisonFileKind::Image => {
+                    let mime = ide_vfs::image_mime(&path)
+                        .ok_or_else(|| IdeError::invalid(format!("{} is not a supported image", path.display())))?;
+                    if !ide_vfs::on_local_drive(&path) && !ide_vfs::same_share(repo.root(), &path) {
+                        return Err(IdeError::invalid("image is not on a local drive or an opened share"));
+                    }
+                    let bytes = repo.file_bytes_at_bounded(&path, &rev, ide_vfs::MAX_IMAGE_SIZE as usize)?;
+                    Ok(bytes.map(|bytes| format!("data:{mime};base64,{}", ide_vfs::base64(&bytes))))
+                }
+            }
+        })
+    })
+    .await
+}
+
+#[derive(Serialize, Deserialize, Type)]
 pub struct DiffEntryRequest {
     pub path: IpcPath,
     pub rev: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<IpcPath>,
 }
 
 #[command(trust = always)]
@@ -852,7 +932,18 @@ pub async fn vcs_diff_entries(
     blocking(move || {
         Ok(entries
             .into_iter()
-            .map(|DiffEntryRequest { path: IpcPath(path), rev }| {
+            .map(|DiffEntryRequest { path: IpcPath(path), mut rev, repo }| {
+                if let Some(IpcPath(root)) = repo {
+                    let project = project.as_ref().filter(|p| p.is_trusted())?;
+                    rev.make_ascii_lowercase();
+                    return with_comparison_repo(project, &root, |repo| {
+                        check_comparison_path(repo, &path)?;
+                        require_comparison_commit(repo, &rev)?;
+                        repo.diff_entry_at(&path, &rev)
+                    })
+                    .ok()
+                    .flatten();
+                }
                 if let Some(project) = &project {
                     return project.with_log_repo_of(&path, |repo| repo.diff_entry_at(&path, &rev)).ok().flatten();
                 }
@@ -2970,6 +3061,39 @@ pub async fn vcs_diff_revisions(
     blocking(move || project.with_log_backend_at(repo.as_deref(), |r| r.diff_revisions(&from, &to))).await
 }
 
+/// Compares immutable commits in the selected Git repository for a comparison editor.
+#[command(trust = trusted)]
+pub async fn vcs_compare_revisions(
+    host: &Host,
+    window: &str,
+    repo: PathBuf,
+    mut from: String,
+    mut to: String,
+    request: RequestId,
+) -> IdeResult<Vec<ChangedFile>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_project_read_request(window, request);
+    if !host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&project, &current)) {
+        cancel.cancel();
+    }
+    from.make_ascii_lowercase();
+    to.make_ascii_lowercase();
+    let result = blocking(move || {
+        if cancel.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        with_comparison_repo(&project, &repo, |repo| {
+            require_comparison_commit(repo, &from)?;
+            require_comparison_commit(repo, &to)?;
+            repo.diff_revisions_cancellable(&from, &to, &cancel)
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Added and deleted lines between two revisions (Git Log › lines added and deleted).
 /// `paths` limits the diff to those repository-relative paths; empty diffs every file.
 #[command(trust = always)]
@@ -3757,6 +3881,7 @@ ide_command::domain!(
     vcs_diff_hunks,
     vcs_diff_numstat,
     vcs_diff_revisions,
+    vcs_compare_revisions,
     vcs_diff_text,
     vcs_diff_with_worktree,
     vcs_finish_shelf_batch,
@@ -3765,6 +3890,7 @@ ide_command::domain!(
     vcs_file_at,
     vcs_image_at,
     vcs_file_mode,
+    vcs_comparison_file_at,
     vcs_diff_entries,
     vcs_git_version,
     vcs_has_hook,

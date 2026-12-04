@@ -2119,7 +2119,12 @@ impl Project {
 
     /// Use the open document's selected encoding, or the same detection/settings as opening it.
     pub fn vcs_encoding(&self, path: &Path, rev: Option<&str>) -> IdeResult<ide_vcs::TextEncoding> {
-        let charset = self.file_encoding(path, rev)?;
+        let charset = self.file_encoding(path, || self.with_log_backend_of(path, |b| b.file_bytes_at(path, rev)))?;
+        Ok(self.vcs_text_encoding(path, charset))
+    }
+
+    pub(crate) fn vcs_encoding_at_repo(&self, path: &Path, rev: &str, repo: &Repo) -> IdeResult<ide_vcs::TextEncoding> {
+        let charset = self.file_encoding(path, || repo.file_bytes_at(path, Some(rev)))?;
         Ok(self.vcs_text_encoding(path, charset))
     }
 
@@ -2137,7 +2142,11 @@ impl Project {
         }
     }
 
-    fn file_encoding(&self, path: &Path, rev: Option<&str>) -> IdeResult<&'static encoding_rs::Encoding> {
+    fn file_encoding(
+        &self,
+        path: &Path,
+        revision_blob: impl FnOnce() -> IdeResult<Option<Vec<u8>>>,
+    ) -> IdeResult<&'static encoding_rs::Encoding> {
         if let Some(id) = self.documents.by_path(path) {
             let info = self.documents.snapshot(id)?;
             return encoding_rs::Encoding::for_label(info.encoding.as_bytes())
@@ -2150,7 +2159,7 @@ impl Project {
             return encoding_rs::Encoding::for_label(loaded.encoding.as_bytes())
                 .ok_or_else(|| ide_core::IdeError::invalid("unknown file encoding"));
         }
-        let bytes = self.with_log_backend_of(path, |b| b.file_bytes_at(path, rev))?.unwrap_or_default();
+        let bytes = revision_blob()?.unwrap_or_default();
         Ok(self.documents.detect_encoding(path, &bytes))
     }
 

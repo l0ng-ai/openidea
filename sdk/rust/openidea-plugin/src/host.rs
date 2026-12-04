@@ -1226,15 +1226,22 @@ mod imp {
         wit::views::open_file_diff(&file_diff_to(diff), file_name).map_err(error)
     }
 
-    pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
-        wit::views::open_revision_comparison(&wit::views::RevisionComparison {
+    fn revision_comparison_to(comparison: &RevisionComparison) -> wit::views::RevisionComparison {
+        wit::views::RevisionComparison {
             repository: comparison.repository.clone(),
             left: comparison.left.clone(),
             right: comparison.right.clone(),
             left_label: comparison.left_label.clone(),
             right_label: comparison.right_label.clone(),
-        })
-        .map_err(error)
+        }
+    }
+
+    pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
+        wit::views::open_revision_comparison(&revision_comparison_to(comparison)).map_err(error)
+    }
+
+    pub fn open_revision_comparison_in_editor(comparison: &RevisionComparison) -> Result<(), Error> {
+        wit::views::open_revision_comparison_in_editor(&revision_comparison_to(comparison)).map_err(error)
     }
 
     pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
@@ -2588,6 +2595,12 @@ pub fn open_file_diff(diff: &crate::FileDiff, file_name: Option<&str>) -> Result
 /// and diff viewer (API 1.21). Requires `vcs.read` and a trusted project window.
 pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), Error> {
     imp::open_revision_comparison(comparison)
+}
+
+/// Opens or focuses the native revision comparison in an editor tab (API 1.22).
+/// Requires `vcs.read` and a trusted project window.
+pub fn open_revision_comparison_in_editor(comparison: &RevisionComparison) -> Result<(), Error> {
+    imp::open_revision_comparison_in_editor(comparison)
 }
 
 /// Registers/replaces a read-only project target. Requires the program's process grant.

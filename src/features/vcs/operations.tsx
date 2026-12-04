@@ -13,6 +13,7 @@ import type {
   GitOperation,
   HistoryTip,
   ResetMode,
+  RevisionComparisonLocation,
 } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands, IpcError, isCancelled, isTauri, nextRequestId } from "@/platform/ipc";
@@ -20,7 +21,7 @@ import { useProject } from "@/platform/project";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { Button, Checkbox, Dialog, Icon, Input, Radio, Select, Spinner, T, Toolbar } from "@/ui";
 import { useFilePresentation } from "@/ui/filePresentation";
-import { notifications } from "@/workbench/contributions";
+import { editorService, notifications, type EditorInput } from "@/workbench/contributions";
 import type { RevisionComparison } from "@/workbench/gitActions";
 import { ask } from "@/workbench/messages";
 import { windowBackgroundHex } from "@/workbench/theme";
@@ -1065,17 +1066,37 @@ export function showCompareRevisions(from: string, to: string, fromLabel = from,
   showComparison({ rev: from, label: fromLabel }, { rev: to, label: toLabel }, undefined, repo);
 }
 
-export async function openGitRevisionComparison(comparison: RevisionComparison): Promise<void> {
+export async function openGitRevisionComparison(
+  comparison: RevisionComparison,
+  location: RevisionComparisonLocation,
+): Promise<void> {
   const { repository, left, right, leftLabel, rightLabel } = comparison;
   const repo = ipcPath(repository);
   if (!useVcs.getState().roots.includes(repo) || vcsKindOf(repo) !== "git")
     throw new Error(tx("Could not open comparison"));
-  await openComparison(
-    { rev: left, label: leftLabel ?? short(left) },
-    { rev: right, label: rightLabel ?? short(right) },
-    undefined,
-    repo,
-  );
+  const from = { rev: left, label: leftLabel ?? short(left) };
+  const to = { rev: right, label: rightLabel ?? short(right) };
+  if (location === "editor") {
+    const { project, opening } = useProject.getState();
+    if (!project || opening) throw new Error(tx("Could not open comparison"));
+    const key = JSON.stringify([repo, left.toLowerCase(), right.toLowerCase()]);
+    const input = {
+      kind: REVISION_COMPARISON_KIND,
+      key: `${REVISION_COMPARISON_KIND}:${key}`,
+      data: { repo, from, to } satisfies RevisionComparisonData,
+    };
+    const editor = editorService();
+    await editor.openInput(input, { focus: true });
+    const current = useProject.getState();
+    if (
+      current.project !== project ||
+      current.opening ||
+      !editor.openTabs?.().some((tab) => tab.input.key === input.key)
+    )
+      throw new Error(tx("Could not open comparison"));
+    return;
+  }
+  await openComparison(from, to, undefined, repo);
 }
 
 export function showPathComparison(paths: string[], rev: string, repositories: string[] | null) {
@@ -1105,6 +1126,23 @@ async function openComparison(
 export interface Revision {
   rev: string;
   label: string;
+}
+
+export const REVISION_COMPARISON_KIND = "revisionComparison";
+
+export interface RevisionComparisonData {
+  repo: string;
+  from: Revision;
+  to: Revision;
+}
+
+export function revisionComparisonTitle({ from, to }: RevisionComparisonData): string {
+  return `${from.label} ↔ ${to.label}`;
+}
+
+export function RevisionComparisonEditor({ input }: { input: EditorInput }) {
+  const data = input.data as RevisionComparisonData;
+  return <ChangesBetweenPanel {...data} container={{ kind: "editor" }} />;
 }
 
 interface ScopedComparison {
@@ -1144,8 +1182,9 @@ export function comparisonDiffData(
   from: Revision,
   to: Revision | null,
   swapped: boolean,
+  repo?: string | null,
 ): DiffData {
-  const missing = (label: string): DiffSide => ({ type: "text", text: "", label });
+  const missing = (label: string): DiffSide => ({ type: "text", text: "", label, ...(repo && { absent: true }) });
   const path = repositoryPath(file.root, file.path);
   const left: DiffSide =
     file.kind === "added" || file.kind === "untracked"
@@ -1155,13 +1194,14 @@ export function comparisonDiffData(
           rev: file.revision,
           label: from.label,
           path: file.oldPath ? repositoryPath(file.root, file.oldPath) : undefined,
+          ...(repo && { repo }),
         };
   const right: DiffSide =
     file.kind === "deleted"
       ? missing("(deleted)")
       : !to
         ? { type: "worktree" }
-        : { type: "rev", rev: to.rev, label: to.label };
+        : { type: "rev", rev: to.rev, label: to.label, ...(repo && { repo }) };
   return swapped ? { path, left: right, right: left } : { path, left, right };
 }
 
@@ -1183,32 +1223,13 @@ export function comparisonEmpty(revision: string, repositories: number): string 
     : tx`No changes against ${revision} in ${repositories} repositories`;
 }
 
-/** Shared branch/commit comparison surface, also used for directory selections. */
-export function ChangesBetweenDialog({
-  from,
-  to,
-  scope,
-  repositories,
-  repo: givenRepo,
-  onClose,
-  native = false,
-  onCaption,
-  onShowDiff,
-  swapped = false,
-  onSelect,
-  onFiles,
-  listOnly = false,
-}: {
+interface ChangesBetweenProps {
   from: Revision;
   to: Revision | null;
   scope?: ScopedComparison;
   repositories?: readonly string[];
   /** The repository compared (the selected one when omitted). */
   repo?: string | null;
-  onClose: () => void;
-  /** Content of the comparison window rather than a dialog: its caption goes to `onCaption`. */
-  native?: boolean;
-  onCaption?: (caption: string) => void;
   onShowDiff?: (data: DiffData) => void;
   /** Exchange the two sides (the Compare tool window's Swap Sides). */
   swapped?: boolean;
@@ -1218,7 +1239,46 @@ export function ChangesBetweenDialog({
   onFiles?: (files: readonly ComparisonFile[]) => void;
   /** Files only, each diff opening in the editor (the Compare tool window's narrow sidebar). */
   listOnly?: boolean;
+}
+
+type ComparisonContainer =
+  | { kind: "editor" }
+  | { kind: "dialog"; onClose: () => void }
+  | { kind: "window"; onClose: () => void; onCaption?: (caption: string) => void };
+
+export function ChangesBetweenDialog({
+  native = false,
+  onCaption,
+  onClose,
+  ...props
+}: ChangesBetweenProps & {
+  onClose: () => void;
+  /** Content of the comparison window: its caption goes to `onCaption`. */
+  native?: boolean;
+  onCaption?: (caption: string) => void;
 }) {
+  return (
+    <ChangesBetweenPanel
+      {...props}
+      container={native ? { kind: "window", onClose, onCaption } : { kind: "dialog", onClose }}
+    />
+  );
+}
+
+/** Shared branch/commit comparison surface, also used for directory selections. */
+function ChangesBetweenPanel({
+  from,
+  to,
+  scope,
+  repositories,
+  repo: givenRepo,
+  container,
+  onShowDiff,
+  swapped = false,
+  onSelect,
+  onFiles,
+  listOnly = false,
+}: ChangesBetweenProps & { container: ComparisonContainer }) {
   const [repo] = useState(() => repositories?.[0] ?? (givenRepo === undefined ? currentRepo() : givenRepo));
   const [root] = useState(() => repo ?? currentRepoRoot());
   const [result, setResult] = useState<ComparisonResults | null>(null);
@@ -1231,15 +1291,19 @@ export function ChangesBetweenDialog({
   };
   const fromRev = from.rev;
   const toRev = to?.rev ?? null;
+  const editorRepo = container.kind === "editor" ? repo : null;
   const grouped = !!scope || (repositories?.length ?? 0) > 1;
   useEffect(() => {
     let alive = true;
     let pending = true;
     const request = nextRequestId();
     const compareRepo = async (repo: string | null, root: string) => {
-      const changes = await call(
-        toRev ? commands.vcsDiffRevisions(repo, fromRev, toRev) : commands.vcsDiffWithWorktree(repo, fromRev),
-      );
+      const diff = !toRev
+        ? commands.vcsDiffWithWorktree(repo, fromRev)
+        : editorRepo
+          ? commands.vcsCompareRevisions(editorRepo, fromRev, toRev, request)
+          : commands.vcsDiffRevisions(repo, fromRev, toRev);
+      const changes = await call(diff);
       return {
         root,
         files: changes.map((f) => ({ ...f, root, revision: fromRev })),
@@ -1282,9 +1346,9 @@ export function ChangesBetweenDialog({
       });
     return () => {
       alive = false;
-      if (scope && pending) void commands.cancelRequest(request);
+      if ((scope || editorRepo) && pending) void commands.cancelRequest(request);
     };
-  }, [fromRev, toRev, repo, root, scope, repositories, loads]);
+  }, [fromRev, toRev, repo, root, scope, repositories, editorRepo, loads]);
   const files = useMemo(() => result?.repositories.flatMap((repo) => repo.files) ?? null, [result]);
   const tree = useMemo(() => {
     if (!grouped) return buildFileTree(files ?? [], (f) => f.path);
@@ -1305,7 +1369,7 @@ export function ChangesBetweenDialog({
   useEffect(() => {
     onFiles?.(ordered);
   }, [onFiles, ordered]);
-  const diffFor = (f: ComparisonFile): DiffData => comparisonDiffData(f, from, to, swapped);
+  const diffFor = (f: ComparisonFile): DiffData => comparisonDiffData(f, from, to, swapped, editorRepo);
   const input = current ? diffInput(diffFor(current)) : null;
   const title = to
     ? tx`Changes between ${from.label} and ${to.label}`
@@ -1317,16 +1381,17 @@ export function ChangesBetweenDialog({
   const skippedNames = skipped.slice(0, 5).join(", ");
   const skippedLabel = skipped.length > 5 ? tx`${skippedNames} and ${skipped.length - 5} more` : skippedNames;
   const caption = files ? `${title} — ${count}` : title;
+  const onCaption = container.kind === "window" ? container.onCaption : undefined;
   useEffect(() => {
-    if (native) onCaption?.(caption);
-  }, [native, onCaption, caption]);
+    onCaption?.(caption);
+  }, [onCaption, caption]);
   const showFileDiff = (file: ComparisonFile) => {
     const data = chainedDiff(tree, file, diffFor) ?? diffFor(file);
     if (onShowDiff) onShowDiff(data);
     else {
       void openVcsDiff(data);
       // A diff window opens on top of this list (#1863); an editor tab would sit behind it.
-      if (!vcsDiffInFront()) onClose();
+      if (container.kind !== "editor" && !vcsDiffInFront()) container.onClose();
     }
   };
   const showDiff = () => {
@@ -1365,7 +1430,11 @@ export function ChangesBetweenDialog({
           ))
       )}
       {!files && !error ? (
-        <div className={styles.empty}>
+        <div
+          className={styles.empty}
+          role={container.kind === "editor" ? "status" : undefined}
+          aria-label={container.kind === "editor" ? tx("Loading…") : undefined}
+        >
           <Spinner size={14} />
         </div>
       ) : null}
@@ -1384,6 +1453,7 @@ export function ChangesBetweenDialog({
           getColor={(f) => KIND_COLOR[f.kind === "untracked" ? "added" : f.kind]}
           ariaLabel="Changed files"
           inlineDiff={!listOnly}
+          previewPlaceholder={container.kind === "editor"}
           openOnActivate={listOnly}
           onShowDiff={showFileDiff}
           renderDetails={(n) =>
@@ -1401,7 +1471,8 @@ export function ChangesBetweenDialog({
       ) : null}
     </>
   );
-  if (native) {
+  if (container.kind === "editor") return <div className={styles.revisionComparisonEditor}>{contents}</div>;
+  if (container.kind === "window") {
     const diffButton = (
       <Button
         variant={listOnly ? "primary" : "ghost"}
@@ -1427,7 +1498,7 @@ export function ChangesBetweenDialog({
         )}
         <div className={styles.comparisonWindowBody}>{contents}</div>
         <div className={styles.comparisonWindowFooter}>
-          <Button onClick={onClose}>Close</Button>
+          <Button onClick={container.onClose}>Close</Button>
           {listOnly && diffButton}
         </div>
       </div>
@@ -1437,7 +1508,7 @@ export function ChangesBetweenDialog({
     <Dialog
       open
       title={caption}
-      onClose={onClose}
+      onClose={container.onClose}
       width={input ? 1100 : 680}
       resizable="both"
       className={styles.comparisonDialog}

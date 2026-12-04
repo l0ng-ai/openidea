@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 const mocks = vi.hoisted(() => ({
   worktree: vi.fn(),
   revisions: vi.fn(),
+  editorRevisions: vi.fn(),
+  cancel: vi.fn(),
   presentations: vi.fn(),
   openDiff: vi.fn(),
   openFile: vi.fn(),
@@ -21,6 +23,8 @@ vi.mock("@/platform/ipc", async (original) => {
       ...real.commands,
       vcsDiffWithWorktree: mocks.worktree,
       vcsDiffRevisions: mocks.revisions,
+      vcsCompareRevisions: mocks.editorRevisions,
+      cancelRequest: mocks.cancel,
       jvmFilePresentations: mocks.presentations,
     },
   };
@@ -47,7 +51,7 @@ import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { ChangesBetweenDialog, comparisonDiffData, type ComparisonFile } from "../operations";
+import { ChangesBetweenDialog, RevisionComparisonEditor, comparisonDiffData, type ComparisonFile } from "../operations";
 import { CompareToolWindow, useCompareTool } from "../compareTool";
 import { registerVcsActions } from "../actions";
 import { combinedDiffInput, diffInput, type DiffData } from "../diffInput";
@@ -63,6 +67,86 @@ const modified: ComparisonFile = {
   removed: 1,
 };
 const from = { rev: "main", label: "main" };
+
+describe("RevisionComparisonEditor", () => {
+  const left = { rev: "a".repeat(40), label: "main" };
+  const to = { rev: "b".repeat(40), label: "HEAD" };
+  const input = {
+    kind: "revisionComparison",
+    key: "comparison",
+    data: { repo: modified.root, from: left, to },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(cleanup);
+
+  it("previews the selected file and changes the preview with keyboard navigation", async () => {
+    mocks.editorRevisions.mockResolvedValue({
+      status: "ok",
+      data: [
+        { ...modified, path: "src/a.ts", kind: "renamed", oldPath: "src/old-a.ts" },
+        { ...modified, path: "src/b.ts", kind: "deleted" },
+        { ...modified, path: "src/c.ts", kind: "added" },
+      ],
+    });
+    render(<RevisionComparisonEditor input={input} />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    expect(screen.getByText("Select a file to preview its changes")).toBeVisible();
+    fireEvent.mouseDown(within(tree).getByText("a.ts"), { button: 0 });
+    const preview = await screen.findByTestId("diff");
+    expect(JSON.parse(preview.textContent!).data).toMatchObject({
+      left: { path: "/workspace/client/src/old-a.ts", repo: modified.root, rev: left.rev },
+      right: { repo: modified.root, rev: to.rev },
+    });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    expect(await screen.findByTestId("diff")).toHaveTextContent("/workspace/client/src/b.ts");
+    expect(JSON.parse(screen.getByTestId("diff").textContent!).data.right).toMatchObject({
+      label: "(deleted)",
+      absent: true,
+    });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    expect(JSON.parse(screen.getByTestId("diff").textContent!).data.left).toMatchObject({
+      label: "(does not exist)",
+      absent: true,
+    });
+    expect(mocks.editorRevisions).toHaveBeenCalledExactlyOnceWith(modified.root, left.rev, to.rev, expect.any(Number));
+    expect(mocks.revisions).not.toHaveBeenCalled();
+    expect(mocks.openDiff).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows a zero-change result in the editor", async () => {
+    mocks.editorRevisions.mockResolvedValue({ status: "ok", data: [] });
+    render(<RevisionComparisonEditor input={input} />);
+    expect(await screen.findByText("No changes against main in 1 repository")).toBeVisible();
+  });
+
+  it("shows a comparison read error in the editor", async () => {
+    mocks.editorRevisions.mockRejectedValue(new Error("Could not read the commit tree"));
+    render(<RevisionComparisonEditor input={input} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not read the commit tree");
+  });
+
+  it("cancels the editor's pending comparison when it unmounts", async () => {
+    let finish!: () => void;
+    mocks.editorRevisions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "ok", data: [] });
+        }),
+    );
+    const editor = render(<RevisionComparisonEditor input={input} />);
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeVisible();
+    const request = mocks.editorRevisions.mock.calls[0]?.[3];
+    expect(request).toEqual(expect.any(Number));
+    editor.unmount();
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(request);
+    await act(async () => finish());
+  });
+});
 
 describe("comparisonDiffData", () => {
   it("puts the revision on the left and the working tree on the right", () => {

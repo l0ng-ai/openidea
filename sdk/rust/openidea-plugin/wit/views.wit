@@ -1,4 +1,4 @@
-package openidea:plugin@1.21.0;
+package openidea:plugin@1.22.0;
 
 /// Declarative views: tool windows declared
 /// under `[[contributes.views]]` and custom editors under
@@ -180,10 +180,13 @@ interface views {
     /// and deleted files, instead of next to an empty text. Both sides none is
     /// `invalid`.
     open-file-diff: func(diff: file-diff, file-name: option<string>) -> result<_, error>;
-    /// Opens the native changed-file tree and diff viewer (API 1.21) from a
-    /// command or event of a trusted project window. Requires `vcs.read`.
+    /// Opens the native changed-file tree and diff viewer in a separate window
+    /// (API 1.21) from a command or event of a trusted project window. Requires `vcs.read`.
     /// The repository must be a mapped Git root in the invoking project.
     open-revision-comparison: func(comparison: revision-comparison) -> result<_, error>;
+    /// Opens or focuses an editor tab with the native comparison (API 1.22).
+    /// Uses the same Git validation and permissions as `open-revision-comparison`.
+    open-revision-comparison-in-editor: func(comparison: revision-comparison) -> result<_, error>;
 
     /// The view (or every custom editor of that id) shows outdated content:
     /// the IDE renders it again.

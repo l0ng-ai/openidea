@@ -4,8 +4,8 @@ use super::theme::ThemeDef;
 use ide_extension::package::PluginIcon;
 use ide_extension::{CapabilityInfo, ContributionInfo, UiContribution};
 pub use ide_plugin::{
-    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt, StatusItem,
-    WorkbenchEvent,
+    ActionPerformed, ActionSource, CaretMoved, EventKind, NotificationLevel, PickItem, Prompt,
+    RevisionComparisonLocation, StatusItem, WorkbenchEvent,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -588,7 +588,11 @@ pub enum WindowRequest {
     /// Open and acknowledge validation by the shared content editor.
     ContentTab { tab: ide_plugin::ContentTab },
     /// Open the native whole-repository comparison in this window.
-    RevisionComparison { comparison: ide_plugin::RevisionComparison },
+    RevisionComparison {
+        comparison: ide_plugin::RevisionComparison,
+        location: RevisionComparisonLocation,
+        project: String,
+    },
     #[serde(rename_all = "camelCase")]
     Run { operation: String, config: Box<ide_run::RunConfig>, debug: bool },
     #[serde(rename_all = "camelCase")]

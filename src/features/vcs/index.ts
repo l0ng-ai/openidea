@@ -41,6 +41,10 @@ import {
   inProgress,
   installOperationNoticeExpiry,
   openGitRevisionComparison,
+  REVISION_COMPARISON_KIND,
+  RevisionComparisonEditor,
+  revisionComparisonTitle,
+  type RevisionComparisonData,
 } from "./operations";
 import { annotationsShown, blameSlot } from "./blame";
 import { activateRevisionAnnotations } from "./annotateRevisionProvider";
@@ -230,6 +234,14 @@ function registerGitContributions(): () => void {
     registerVcsToolWindow(),
     installVcsArgContext(),
     provideRevisionComparisonService(openGitRevisionComparison),
+    registerEditorKind({
+      kind: REVISION_COMPARISON_KIND,
+      component: RevisionComparisonEditor,
+      title: (input) => revisionComparisonTitle(input.data as RevisionComparisonData),
+      icon: () => "diff",
+      keepAlive: true,
+      singleton: true,
+    }),
     registerEditorContribution({
       id: "vcs.changeMarkers",
       order: 60,

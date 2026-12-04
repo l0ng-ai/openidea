@@ -933,12 +933,22 @@ export function startRuntimeUi(): () => void {
 
 async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowRequest" }>) {
   const r = e.request;
-  try {
-    if (r.kind === "revisionComparison") {
-      await openRevisionComparison(r.comparison);
-      await pluginsBackend().answerCommand(e.requestId, { kind: "value", value: null });
-      return;
+  if (r.kind === "revisionComparison") {
+    let answer: CommandAnswer;
+    try {
+      if (r.location === "editor" && r.project !== useProject.getState().project?.root)
+        throw new Error(tx("Could not open comparison"));
+      await openRevisionComparison(r.comparison, r.location);
+      answer = { kind: "value", value: null };
+    } catch (error) {
+      answer = { kind: "failed", value: String(error) };
     }
+    await pluginsBackend()
+      .answerCommand(e.requestId, answer)
+      .catch((error) => console.warn("cannot answer revision comparison request", error));
+    return;
+  }
+  try {
     if (r.kind === "databaseConnect") {
       if (!getAction("db.pluginConnect")) throw new Error(tx("Database service unavailable"));
       await executeActionOrThrow("db.pluginConnect", r.id);

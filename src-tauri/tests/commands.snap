@@ -891,7 +891,9 @@ vcs_commit_push_target                       always             project_host bin
 vcs_commit_selection_changes                 always             project_host bindings async
 vcs_commits_changes                          always             project_host bindings async
 vcs_compare_paths                            always             project_host bindings async
+vcs_compare_revisions                        trusted            project_host bindings async
 vcs_compare_scope                            always             project_host bindings async
+vcs_comparison_file_at                       trusted            project_host bindings async
 vcs_config_get                               always             project_host bindings async
 vcs_config_get_bool                          always             project_host bindings async
 vcs_conflict_details                         always             project_host bindings async

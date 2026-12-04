@@ -25,6 +25,7 @@ const svgDataUrl = (text: string) => "data:image/svg+xml;charset=utf-8," + encod
 export async function readImageSide(path: string, side: DiffSide): Promise<string | null> {
   if (side.type === "rev") {
     const file = side.path ?? path;
+    if (side.repo) return call(commands.vcsComparisonFileAt(side.repo, file, side.rev, "image"));
     const draft = isIndex(side) && isSvgPath(file) && stagedDocumentAtPath(file);
     if (draft && draft.dirty) return svgDataUrl(draft.status.getState().text);
     return call(commands.vcsImageAt(file, side.rev));

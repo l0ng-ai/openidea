@@ -175,7 +175,11 @@ async fn restricted_vcs_commands_run_no_program_of_the_repository() {
         call!(
             "vcs_diff_entries",
             "",
-            vcs::vcs_diff_entries(host, w, vec![vcs::DiffEntryRequest { path: file.clone().into(), rev: "WT".into() }])
+            vcs::vcs_diff_entries(
+                host,
+                w,
+                vec![vcs::DiffEntryRequest { path: file.clone().into(), rev: "WT".into(), repo: None }],
+            )
         ),
         call!("vcs_blame", "", vcs::vcs_blame(host, w, file.clone(), None, None)),
         call!("vcs_block_history", "", vcs::vcs_block_history(host, w, RequestId(1), file.clone(), None, (0, 1))),

@@ -153,6 +153,8 @@ pub enum DiffSide {
     Rev {
         rev: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
@@ -174,6 +176,8 @@ pub enum DiffSide {
     Text {
         text: String,
         label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        absent: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label_detail: Option<String>,
     },
@@ -2899,7 +2903,7 @@ mod tests {
     fn diff_window_identity_keeps_revisions_distinct_and_ignores_reveal_line() {
         let mut diff = DiffLaunch {
             path: "/p/a.txt".into(),
-            left: DiffSide::Rev { rev: "HEAD".into(), path: None, label: None },
+            left: DiffSide::Rev { rev: "HEAD".into(), repo: None, path: None, label: None },
             middle: None,
             right: DiffSide::Worktree { label: None, label_detail: None },
             line: None,
@@ -2910,10 +2914,10 @@ mod tests {
         let id = diff_window_id(&diff);
         diff.line = Some(12);
         assert_eq!(diff_window_id(&diff), id);
-        diff.middle = Some(DiffSide::Rev { rev: ":0".into(), path: None, label: None });
+        diff.middle = Some(DiffSide::Rev { rev: ":0".into(), repo: None, path: None, label: None });
         assert_ne!(diff_window_id(&diff), id);
         diff.middle = None;
-        diff.right = DiffSide::Rev { rev: ":0".into(), path: None, label: None };
+        diff.right = DiffSide::Rev { rev: ":0".into(), repo: None, path: None, label: None };
         assert_ne!(diff_window_id(&diff), id);
         diff.path = "/p/b.txt".into();
         assert_ne!(diff_window_id(&diff), id);
@@ -2925,6 +2929,8 @@ mod tests {
             serde_json::json!({"type": "worktree", "label": "file.rs", "labelDetail": "src"}),
             serde_json::json!({"type": "text", "text": "let x = 1;", "label": "Selection from file.rs", "labelDetail": ""}),
             serde_json::json!({"type": "text", "text": "let x = 2;", "label": "From Clipboard"}),
+            serde_json::json!({"type": "rev", "rev": "HEAD", "repo": "/p", "path": "/p/child/old.png"}),
+            serde_json::json!({"type": "text", "text": "", "label": "Deleted", "absent": true}),
         ] {
             let parsed = serde_json::from_value::<DiffSide>(side.clone()).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap(), side);

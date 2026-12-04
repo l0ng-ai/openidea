@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
-import { Icon, Tree, fileIconName, lazyComponent } from "@/ui";
+import { EmptyState, Icon, T, Tree, fileIconName, lazyComponent } from "@/ui";
 import { diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { useDiffSource } from "./diffSource";
 import { dirKeys, type FileTreeNode } from "./fileTree";
@@ -38,6 +38,7 @@ export function ComparisonTree<F>({
   getColor,
   onOpen,
   inlineDiff = true,
+  previewPlaceholder = false,
   openDiff = defaultOpenDiff,
   onShowDiff,
 }: {
@@ -53,6 +54,8 @@ export function ComparisonTree<F>({
   onOpen?: () => void;
   /** Show the selected file's diff beside the tree; off where there is no room (a sidebar). */
   inlineDiff?: boolean;
+  /** Reserve the diff pane before a file is selected. */
+  previewPlaceholder?: boolean;
   /** With `openOnActivate`: where a double-clicked file's diff opens (default: an editor tab). */
   openDiff?: (diff: DiffData) => void;
   /**
@@ -87,8 +90,9 @@ export function ComparisonTree<F>({
   const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
   const data = inlineDiff && current && diffFor(current);
   const input = data ? diffInput(data) : null;
+  const hasPreview = inlineDiff && (input || previewPlaceholder);
   return (
-    <div ref={root} className={`${styles.comparison} ${input ? styles.comparisonWithDiff : ""}`}>
+    <div ref={root} className={`${styles.comparison} ${hasPreview ? styles.comparisonWithDiff : ""}`}>
       <Tree<FileTreeNode<F>>
         roots={tree}
         getKey={(n) => n.key}
@@ -124,9 +128,15 @@ export function ComparisonTree<F>({
           </span>
         )}
       />
-      {input && (
+      {hasPreview && (
         <div className={styles.comparisonDiff}>
-          <DiffEditor key={input.key} input={input} />
+          {input ? (
+            <DiffEditor key={input.key} input={input} />
+          ) : (
+            <EmptyState>
+              <T>Select a file to preview its changes</T>
+            </EmptyState>
+          )}
         </div>
       )}
     </div>

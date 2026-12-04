@@ -6,7 +6,7 @@ use crate::runtime::{MAX_TITLE, SettingsTarget, StoreData, clip};
 use crate::sandbox;
 use crate::types::{
     EditorContext, EventKind, HostError, HttpRequest, NotificationLevel, PickItem, ProcessChunk, ProcessCommand,
-    Prompt, StatusItem, net_capability,
+    Prompt, RevisionComparisonLocation, StatusItem, net_capability,
 };
 use ide_core::ipc_path::to_ipc;
 use ide_extension::Capability;
@@ -2366,6 +2366,39 @@ impl process::HostChild for StoreData {
 }
 
 impl StoreData {
+    fn request_revision_comparison(
+        &self,
+        comparison: views::RevisionComparison,
+        location: RevisionComparisonLocation,
+    ) -> Fallible<()> {
+        if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
+            return Ok(Err(e));
+        }
+        let (function, minor) = match location {
+            RevisionComparisonLocation::Window => ("views.open-revision-comparison", 21),
+            RevisionComparisonLocation::Editor => ("views.open-revision-comparison-in-editor", 22),
+        };
+        if let Err(e) = self.host.require_api(function, minor) {
+            return Ok(Err(to_wit(e)));
+        }
+        Ok(self
+            .host
+            .open_revision_comparison(
+                &self.invocation,
+                crate::RevisionComparison {
+                    repository: comparison.repository,
+                    left: comparison.left,
+                    right: comparison.right,
+                    left_label: comparison.left_label,
+                    right_label: comparison.right_label,
+                },
+                location,
+                &self.cancel.token(),
+                self.remaining(),
+            )
+            .map_err(to_wit))
+    }
+
     fn open_keyed_terminal(
         &mut self,
         key: String,
@@ -2457,27 +2490,10 @@ impl views::Host for StoreData {
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
     }
     fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
-        if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
-            return Ok(Err(e));
-        }
-        if let Err(e) = self.host.require_api("views.open-revision-comparison", 21) {
-            return Ok(Err(to_wit(e)));
-        }
-        Ok(self
-            .host
-            .open_revision_comparison(
-                self.invocation.client.as_deref().unwrap(),
-                crate::RevisionComparison {
-                    repository: comparison.repository,
-                    left: comparison.left,
-                    right: comparison.right,
-                    left_label: comparison.left_label,
-                    right_label: comparison.right_label,
-                },
-                &self.cancel.token(),
-                self.remaining(),
-            )
-            .map_err(to_wit))
+        self.request_revision_comparison(comparison, RevisionComparisonLocation::Window)
+    }
+    fn open_revision_comparison_in_editor(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
+        self.request_revision_comparison(comparison, RevisionComparisonLocation::Editor)
     }
     fn reply_content_tab(&mut self, request_id: String, reply: views::ContentTabReply) -> Fallible<()> {
         if let Err(e) = self.require_window() {

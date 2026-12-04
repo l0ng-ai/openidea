@@ -68,7 +68,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.21";
+pub const API_VERSION: &str = "1.22";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -232,8 +232,9 @@ pub trait HostApi: Send + Sync {
     /// Opens the native changed-file tree for a comparison in the invoking window.
     fn open_revision_comparison(
         &self,
-        _client: &str,
+        _invocation: &Invocation,
         _comparison: crate::RevisionComparison,
+        _location: crate::RevisionComparisonLocation,
         _cancel: &CancellationToken,
         _timeout: Duration,
     ) -> Result<(), HostError> {
@@ -3216,6 +3217,35 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revision_comparison_imports_link_at_their_api_versions() {
+        let engine = PluginEngine::new().unwrap();
+        for (version, function) in
+            [("1.21.0", "open-revision-comparison"), ("1.22.0", "open-revision-comparison-in-editor")]
+        {
+            // The 1.21 component imports the released function and its original types.
+            let fixture = format!(
+                r#"(component
+                    (import "openidea:plugin/types@{version}" (instance $types
+                        (type $error (variant (case "denied" string) (case "stale")
+                            (case "not-found" string) (case "invalid" string)
+                            (case "cancelled") (case "failed" string)))
+                        (export "error" (type (eq $error)))))
+                    (alias export $types "error" (type $error))
+                    (import "openidea:plugin/views@{version}" (instance
+                        (export "error" (type $view-error (eq $error)))
+                        (type $comparison (record (field "repository" string)
+                            (field "left" string) (field "right" string)
+                            (field "left-label" (option string)) (field "right-label" (option string))))
+                        (export "revision-comparison" (type $view-comparison (eq $comparison)))
+                        (export "{function}" (func (param "comparison" $view-comparison)
+                            (result (result (error $view-error))))))))"#
+            );
+            let component = engine.compile_bytes(&wat::parse_str(fixture).unwrap()).unwrap();
+            engine.linker.instantiate_pre(&component).unwrap_or_else(|error| panic!("{version} {function}: {error:#}"));
+        }
+    }
 
     /// The second compile of the same component loads the cached one instead of compiling and
     /// writing it again (a failed load deletes and rewrites the file).

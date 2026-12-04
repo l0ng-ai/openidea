@@ -1190,6 +1190,11 @@ pub fn is_valid_reference_name(reference: &str) -> bool {
     gix::validate::reference::name(reference.into()).is_ok()
 }
 
+/// Whether `id` is a complete hexadecimal Git object ID.
+pub fn is_full_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Line hunks of `new_text` against `old_text` (CRLF-normalised, Histogram diff), in the
 /// order [`build_partial_patch`] indexes them.
 pub fn diff_hunks(old_text: &str, new_text: &str) -> Vec<LineHunk> {
@@ -2575,7 +2580,17 @@ impl Repo {
     /// Files that differ between revisions `from` and `to`.
     pub fn diff_revisions(&self, from: &str, to: &str) -> IdeResult<Vec<ChangedFile>> {
         let _scope = self.execution_scope();
-        ops::diff_revisions(self, from, to)
+        ops::diff_revisions(self, from, to, None)
+    }
+    /// Files that differ between two revisions, with cancellation of the Git read.
+    pub fn diff_revisions_cancellable(
+        &self,
+        from: &str,
+        to: &str,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<ChangedFile>> {
+        let _scope = self.execution_scope();
+        ops::diff_revisions(self, from, to, Some(cancel))
     }
     /// Added and deleted lines between `from` and `to`. `paths` limits the diff to those
     /// repository-relative paths (both names of a rename); empty diffs every file.

@@ -161,8 +161,8 @@ pub trait PluginWorkspace: Send + Sync {
     fn repositories(&self, _root: &Path) -> Result<ide_vcs::Repos, HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
-    /// Git roots of the exact invoking window, after checking its Git integration and trust.
-    fn git_repositories_in_window(&self, _window: &str) -> Result<ide_vcs::Repos, HostError> {
+    /// The invoking window's project, mapped Git roots, and project-close token.
+    fn git_comparison_project(&self, _window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
         Err(HostError::NotFound("no open project repositories".into()))
     }
     /// The git executable of the project at `root` (see [`crate::Project::git_executable`]).
@@ -2146,12 +2146,13 @@ impl HostApi for PluginApi {
     }
     fn open_revision_comparison(
         &self,
-        client: &str,
+        invocation: &ide_plugin::Invocation,
         comparison: ide_plugin::RevisionComparison,
+        location: ide_plugin::RevisionComparisonLocation,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> Result<(), HostError> {
-        self.open_git_comparison(client, comparison, cancel, timeout)
+        self.open_git_comparison(invocation, comparison, location, cancel, timeout)
     }
     fn reply_content_tab(
         &self,
@@ -4354,7 +4355,7 @@ impl PluginWorkspace for HostWorkspace {
             .repos())
     }
 
-    fn git_repositories_in_window(&self, window: &str) -> Result<ide_vcs::Repos, HostError> {
+    fn git_comparison_project(&self, window: &str) -> Result<(PathBuf, ide_vcs::Repos, CancellationToken), HostError> {
         let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
         let project = host.project(window).map_err(|error| HostError::NotFound(error.message))?;
         if !project.is_trusted() {
@@ -4363,7 +4364,7 @@ impl PluginWorkspace for HostWorkspace {
         if !project.git_enabled() {
             return Err(HostError::NotFound("Git integration is disabled".into()));
         }
-        Ok(project.repos())
+        Ok((project.root.clone(), project.repos(), project.closed.clone()))
     }
 
     fn git_executable(&self, root: &Path) -> Option<PathBuf> {

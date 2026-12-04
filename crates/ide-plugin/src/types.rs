@@ -64,6 +64,13 @@ pub struct RevisionComparison {
     pub right_label: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum RevisionComparisonLocation {
+    Window,
+    Editor,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ProjectViewNodeKind {

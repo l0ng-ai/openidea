@@ -36,7 +36,7 @@ sdk/rust/openidea-plugin/     # the Rust SDK (host API, Plugin trait, mock host)
 crates/ide-plugin/tests/fixtures/  # test plugins: hello, jobs, language-toy, misbehave, semantic-tokens, hover, commit, inlay-hints, decorations, syntax-decorations
 ```
 
-The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.21.0`, world
+The plugin API is defined in [`wit/`](../wit/) (`openidea:plugin@1.22.0`, world
 `plugin`).
 
 ## 1. Quick start
@@ -2294,11 +2294,31 @@ identify more than one repository. A command run from Find Action or a shortcut
 has no Git menu context, so it can use its usual repository picker.
 
 Use `host::open_revision_comparison(&RevisionComparison)` to open the native
-changed-file tree and Diff preview. Pass the repository root and two full
-commit hashes, optionally with display labels. The IDE checks `vcs.read` and
+changed-file tree and Diff preview in a separate window. API 1.22 adds
+`host::open_revision_comparison_in_editor(&RevisionComparison)` for a tab in
+the invoking project window. Selecting a file updates the Diff beside the tree.
+Opening the same repository and ordered commit pair again focuses the existing
+tab. The editor call returns once the tab is open or focused. The tab loads
+the comparison and displays any subsequent read error.
+
+Both methods take the mapped repository root and two full commit hashes,
+optionally with display labels. The IDE checks `vcs.read`, the commits, and
 that the repository still belongs to the invoking window's trusted project.
 For a three-dot comparison, resolve the merge base and `HEAD` in the plugin
 and pass those two hashes. The comparison reads the committed trees.
+
+```rust
+use openidea_plugin::{host, RevisionComparison};
+
+// Declare engines.openidea = "^1.22" in plugin.toml.
+host::open_revision_comparison_in_editor(&RevisionComparison {
+    repository,
+    left: merge_base,
+    right: head,
+    left_label: Some("Merge base".into()),
+    right_label: Some("HEAD".into()),
+})?;
+```
 
 ### Project view panes
 

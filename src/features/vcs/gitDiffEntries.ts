@@ -18,7 +18,7 @@ export async function loadDiffEntries(entries: DiffEntryRequest[]): Promise<(Dif
 }
 
 function request(path: string, side: DiffSide | undefined): DiffEntryRequest | null {
-  if (side?.type === "rev") return { path: side.path ?? path, rev: side.rev };
+  if (side?.type === "rev") return { path: side.path ?? path, rev: side.rev, ...(side.repo && { repo: side.repo }) };
   if (side?.type === "worktree") return { path, rev: "WT" };
   return null;
 }

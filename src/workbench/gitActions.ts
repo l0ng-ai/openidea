@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { RevisionComparisonLocation } from "@/bindings";
 import { tx } from "@/platform/i18n";
 
 export type GitBranchActionPlace = "git.branches.popup" | "git.branch.context";
@@ -54,7 +55,10 @@ export interface RevisionComparison {
   rightLabel?: string | null;
 }
 
-type RevisionComparisonService = (comparison: RevisionComparison) => Promise<void>;
+type RevisionComparisonService = (
+  comparison: RevisionComparison,
+  location: RevisionComparisonLocation,
+) => Promise<void>;
 let comparisonService: RevisionComparisonService | undefined;
 
 export function provideRevisionComparisonService(open: RevisionComparisonService): () => void {
@@ -64,7 +68,10 @@ export function provideRevisionComparisonService(open: RevisionComparisonService
   };
 }
 
-export async function openRevisionComparison(comparison: RevisionComparison): Promise<void> {
+export async function openRevisionComparison(
+  comparison: RevisionComparison,
+  location: RevisionComparisonLocation = "window",
+): Promise<void> {
   if (!comparisonService) throw new Error(tx("Could not open comparison"));
-  await comparisonService(comparison);
+  await comparisonService(comparison, location);
 }
