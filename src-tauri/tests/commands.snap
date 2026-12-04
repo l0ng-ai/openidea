@@ -474,6 +474,7 @@ lsp_inline_completion                        trusted            project_host bin
 lsp_java_move                                trusted            project_host bindings async
 lsp_java_move_destinations                   trusted            project_host bindings async
 lsp_java_source_types                        trusted            project_host bindings async
+lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
 lsp_move_to_file_targets                     trusted            project_host bindings async
