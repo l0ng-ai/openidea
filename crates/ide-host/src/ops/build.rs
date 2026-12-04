@@ -1602,6 +1602,24 @@ pub async fn build_dotnet_publish(
     run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
 }
 
+/// `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
+/// streaming like a build; cancellable with `cancel_request(request)`.
+#[allow(clippy::too_many_arguments)]
+#[command(trust = trusted)]
+pub async fn build_dotnet_command(
+    host: &Host,
+    window: &str,
+    file: std::path::PathBuf,
+    command: compile::DotnetCommand,
+    options: Vec<String>,
+    request: RequestId,
+    clear: Vec<std::path::PathBuf>,
+    on_event: Channel<BuildEvent>,
+) -> IdeResult<BuildResult> {
+    let plan = move |file: &Path| compile::dotnet_command_plan(file, command, &options);
+    run_dotnet_plan(host, window, file, plan, request, clear, on_event).await
+}
+
 async fn run_dotnet_plan(
     host: &Host,
     window: &str,
@@ -2080,6 +2098,7 @@ mod maven_completion_tests {
 ide_command::domain!(
     build:
     build_compile_file,
+    build_dotnet_command,
     build_dotnet_format,
     build_dotnet_publish,
     build_model,

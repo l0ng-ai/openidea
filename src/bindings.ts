@@ -369,6 +369,11 @@ export const commands = {
 	 */
 	buildCompileFile: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_compile_file", { file, request, clear, onEvent })),
 	/**
+	 *  `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
+	 *  streaming like a build; cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetCommand: (file: string, command: DotnetCommand, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_command", { file, command, options, request, clear, onEvent })),
+	/**
 	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
 	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
 	 */
@@ -9010,6 +9015,9 @@ export type DocumentTextChange = {
 	to: number,
 	insert: string,
 };
+
+/**  A `dotnet` command the .NET tool window runs on a solution or project file. */
+export type DotnetCommand = "build" | "clean" | "restore";
 
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
 export type DownloadProgress = {
