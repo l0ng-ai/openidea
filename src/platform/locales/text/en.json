@@ -1,4 +1,5 @@
 {
+  "Show Individual Folders": "Show Individual Folders",
   "Add File to {system}": "Add File to {system}",
   "Add 1 file to {system}": "Add 1 file to {system}",
   "Add {n} files to {system}": "Add {n} files to {system}",
@@ -5141,6 +5142,7 @@
   "Import Recent Projects from JetBrains IDE": "Import Recent Projects from JetBrains IDE",
   "Import Recent Projects from JetBrains IDE…": "Import Recent Projects from JetBrains IDE…",
   "Recent projects imported": "Recent projects imported",
+  "Recent Projects": "Recent Projects",
   "No new recent projects to import": "No new recent projects to import",
   "Cannot import recent projects": "Cannot import recent projects",
   "Recent projects": "Recent projects",
@@ -5652,6 +5654,9 @@
   "Question": "Question",
   "{count} questions": "{count} questions",
   "{count} fields": "{count} fields",
+  "Included changes": "Included changes",
+  "Changelist": "Changelist",
+  "Changelist:": "Changelist:",
   "Clone Sources": "Clone Sources",
   "Could not load the {label} icon": "Could not load the {label} icon",
   "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"

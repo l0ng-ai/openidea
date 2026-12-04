@@ -2205,6 +2205,7 @@
   "Find in Directory…": "在目录中查找…",
   "Find in Files": "在文件中查找",
   "Find in Files…": "在文件中查找…",
+  "Find in Preview": "在预览中查找",
   "Find in Folder…": "在文件夹中查找…",
   "Find in Terminal": "在终端中查找",
   "Find in console": "在控制台中查找",
@@ -5792,6 +5793,7 @@
   "Show Members": "显示成员",
   "Show Excluded Files": "显示已排除的文件",
   "Compact Middle Packages": "压缩中间软件包",
+  "Show Individual Folders": "逐级显示文件夹",
   "Sort Folders First": "文件夹排在前面",
   "Open Files with Single Click": "单击打开文件",
   "Expand Directories with Single Click": "单击展开目录",
@@ -12558,6 +12560,7 @@
   "Question": "问题",
   "{count} questions": "{count} 个问题",
   "{count} fields": "{count} 个字段",
+  "Included changes": "包含的更改",
   "Clone Sources": "克隆来源",
   "Could not load the {label} icon": "无法加载 {label} 图标",
   "plugin {pluginId}: {e}": "插件 {pluginId}：{e}"

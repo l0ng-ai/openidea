@@ -144,6 +144,7 @@ interface ProjectTreeState {
   listings: ReadonlyMap<string, readonly FileEntry[]>;
   slowListings: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
+  individualFolders: ReadonlySet<string>;
   selected: ReadonlySet<string>;
   lead: string | null;
   options: ViewOptions;
@@ -204,6 +205,7 @@ export const useProjectTree = create<ProjectTreeState>(() => ({
   listings: new Map(),
   slowListings: new Set(),
   expanded: new Set(),
+  individualFolders: new Set(),
   selected: new Set(),
   lead: null,
   options: storedOptions(),
@@ -241,6 +243,7 @@ let memo: {
   projectTypes: ProjectTreeState["projectTypes"];
   listings: ProjectTreeState["listings"];
   options: ViewOptions;
+  individualFolders: ProjectTreeState["individualFolders"];
   editing: Editing | null;
   mode: ViewMode;
   files: readonly string[] | null;
@@ -262,7 +265,7 @@ const filesOf = (s: ProjectTreeState) =>
 function treeOptions(s: ProjectTreeState): TreeOptions {
   if (s.mode === "unity" && s.unity && s.root) return { ...s.options, compact: false, unityRoot: s.root };
   if (s.mode === "unreal" && s.unreal && s.root) return { ...s.options, compact: false, unrealRoot: s.root };
-  return s.options;
+  return s.individualFolders.size ? { ...s.options, individualFolders: s.individualFolders } : s.options;
 }
 
 export function selectModel(s: ProjectTreeState): TreeModel {
@@ -277,6 +280,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
     memo.projectTypes === s.projectTypes &&
     memo.listings === s.listings &&
     memo.options === s.options &&
+    memo.individualFolders === s.individualFolders &&
     memo.editing === s.editing &&
     memo.mode === s.mode &&
     memo.files === files &&
@@ -319,7 +323,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
         EMPTY_MODEL,
         contributed.filter((r) => r.scope === "scratches"),
         s.listings,
-        s.options,
+        options,
         placeholder,
       );
     else if (files)
@@ -363,6 +367,7 @@ export function selectModel(s: ProjectTreeState): TreeModel {
     projectTypes: s.projectTypes,
     listings: s.listings,
     options: s.options,
+    individualFolders: s.individualFolders,
     editing: s.editing,
     mode: s.mode,
     files,
@@ -480,6 +485,7 @@ export function initProjectTree(
     listings: new Map(),
     slowListings: new Set(),
     expanded: initialExpanded(root, mode, members),
+    individualFolders: new Set(),
     selected: new Set(),
     lead: null,
     editing: null,
@@ -592,6 +598,17 @@ export function setChangedFiles(paths: readonly string[]) {
 export function setExpanded(expanded: ReadonlySet<string>) {
   cancelExpansion();
   set({ expanded });
+  persistExpanded();
+}
+
+export function showIndividualFolders(node: ProjectNode) {
+  const { expanded, individualFolders } = get();
+  const ancestorKeys = node.chain.slice(0, -1).map((path) => keyLike(node.key, path));
+  cancelExpansion();
+  set({
+    expanded: new Set([...expanded, ...ancestorKeys]),
+    individualFolders: new Set([...individualFolders, ...node.chain]),
+  });
   persistExpanded();
 }
 

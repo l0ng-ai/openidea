@@ -10,7 +10,7 @@ pub struct NavigationFiles {
     pub indexing: bool,
     pub extensions: Vec<String>,
     /// In-scope files matching `extensions`; `paths` holds the first
-    /// `MAX_NAVIGATION_FILES` of them.
+    /// `MAX_NAVIGATION_FILES` of them by path.
     pub total: u32,
     pub truncated: bool,
 }
@@ -19,9 +19,11 @@ pub struct NavigationFiles {
 /// on the first ones instead of none.
 const MAX_NAVIGATION_FILES: usize = 20_000;
 
-/// The first `limit` files `in_scope` accepts, and how many it accepts in all.
+/// The first `limit` files by path that `in_scope` accepts, and how many it accepts in all.
+/// Sorting keeps the covered files the same across index rebuilds.
 fn first_in_scope(files: Vec<PathBuf>, in_scope: impl Fn(&PathBuf) -> bool, limit: usize) -> (Vec<PathBuf>, usize) {
     let mut files: Vec<_> = files.into_iter().filter(in_scope).collect();
+    files.sort_unstable();
     let total = files.len();
     files.truncate(limit);
     (files, total)
@@ -239,7 +241,7 @@ mod tests {
 
     #[test]
     fn discovery_keeps_the_first_in_scope_files_and_counts_them_all() {
-        let files: Vec<PathBuf> = (0..7).map(|i| PathBuf::from(format!("/p/{}/f{i}.xml", i % 2))).collect();
+        let files: Vec<PathBuf> = (0..7).rev().map(|i| PathBuf::from(format!("/p/{}/f{i}.xml", i % 2))).collect();
         let (kept, total) = first_in_scope(files, |p| p.starts_with("/p/0"), 3);
         // Out-of-scope files neither take a slot nor count toward the total.
         assert_eq!(total, 4);

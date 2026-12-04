@@ -247,7 +247,7 @@ describe("SeController", () => {
     c.run({ query: "a", tab: "all", includeNonProject: false, extra: { files: 15 } });
     await flush();
     expect(findFiles).toHaveBeenCalledTimes(2);
-    expect(findFiles).toHaveBeenLastCalledWith("a", 22);
+    expect(findFiles).toHaveBeenLastCalledWith("a", 31);
     expect(findSymbols).toHaveBeenCalledTimes(2); // classes + symbols once each
   });
 
@@ -301,8 +301,8 @@ describe("SeController", () => {
 
   it("streams text matches up to the limit", async () => {
     const searchText = vi.fn(async (_id: number, q: SearchQuery, onFile: (f: FileMatches) => void) => {
-      expect(q.maxMatches).toBe(7);
-      for (let i = 0; i < 3; i++)
+      expect(q.maxMatches).toBe(16);
+      for (let i = 0; i < 6; i++)
         onFile({
           path: `/p/${i}.kt`,
           relPath: `${i}.kt`,
@@ -313,7 +313,7 @@ describe("SeController", () => {
     c.run({ query: "order", tab: "all", includeNonProject: false, extra: {} });
     await flush();
     const text = last().sections.get("text")!;
-    expect(text.items).toHaveLength(6);
+    expect(text.items).toHaveLength(15);
     expect(text.hasMore).toBe(true);
     expect(text.loading).toBe(false);
   });
