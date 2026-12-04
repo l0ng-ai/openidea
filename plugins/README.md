@@ -451,6 +451,10 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- **Cross-language rename (`rename-provider`).** Declare `"rename"` in
+  `[[contributes.providers]]` and implement `RenameProvider`
+  (`register_plugin!(MyPlugin, rename)`) to participate in `prepare-rename` and
+  cross-file `rename` edits (confined to writable project roots).
 
 ### API 1.19
 
