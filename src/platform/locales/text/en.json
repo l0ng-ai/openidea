@@ -1,4 +1,5 @@
 {
+  "Show Individual Folders": "Show Individual Folders",
   "Add File to {system}": "Add File to {system}",
   "Add 1 file to {system}": "Add 1 file to {system}",
   "Add {n} files to {system}": "Add {n} files to {system}",
@@ -5653,5 +5654,11 @@
   "<no parameters>": "<no parameters>",
   "Question": "Question",
   "{count} questions": "{count} questions",
-  "{count} fields": "{count} fields"
+  "{count} fields": "{count} fields",
+  "Included changes": "Included changes",
+  "Changelist": "Changelist",
+  "Changelist:": "Changelist:",
+  "Clone Sources": "Clone Sources",
+  "Could not load the {label} icon": "Could not load the {label} icon",
+  "plugin {pluginId}: {e}": "plugin {pluginId}: {e}"
 }
