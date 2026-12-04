@@ -289,7 +289,8 @@ pub(crate) fn amend(
         history.ensure_current(repo)?;
         let mut message = format!("amend! {original}\n\n").into_bytes();
         message.extend_from_slice(addition.message());
-        let commit = Commit::write_commit(repo, &addition.tree, &[before.as_str()], &message, addition.encoding(), author)?;
+        let commit =
+            Commit::write_commit(repo, &addition.tree, &[before.as_str()], &message, addition.encoding(), author)?;
         let entries = affected_index_entries(repo, &before, index.as_deref(), &paths)?;
         *repo.amend_recovery.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(PendingAmend { commit: commit.clone(), history, paths, entries });
@@ -319,8 +320,14 @@ fn replay_amend(
     } else {
         commit.tree.clone()
     };
-    let mut rewritten =
-        Commit::write_commit(repo, &tree, &commit.parents.iter().map(String::as_str).collect::<Vec<_>>(), addition.message(), addition.encoding(), author)?;
+    let mut rewritten = Commit::write_commit(
+        repo,
+        &tree,
+        &commit.parents.iter().map(String::as_str).collect::<Vec<_>>(),
+        addition.message(),
+        addition.encoding(),
+        author,
+    )?;
     let mut final_tree = tree;
     for pair in history.commits.windows(2) {
         let next = Commit::read(repo, &pair[1])?;
