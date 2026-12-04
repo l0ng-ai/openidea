@@ -182,7 +182,8 @@ function PopupInner({
     const preservePosition: Middleware = {
       name: "preservePosition",
       options: anchor,
-      fn: () => (fittedPosition.current?.anchor === anchor ? fittedPosition.current : {}),
+      fn: () =>
+        fittedPosition.current?.anchor === anchor ? { x: fittedPosition.current.x, y: fittedPosition.current.y } : {},
     };
     const rememberPosition: Middleware = {
       name: "rememberPosition",
@@ -240,7 +241,14 @@ function PopupInner({
   const ancestry = useMemo(() => [...outer, layerId], [outer]);
   const [size, setSize] = useState(() => (resizable && initialSize) || null);
   const cancelDrag = useRef<(() => void) | null>(null);
-  useEffect(() => () => cancelDrag.current?.(), []);
+  const cancelResize = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      cancelDrag.current?.();
+      cancelResize.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     const layer = openLayer(() => elRef.current, closeOnDeactivate ? () => onCloseRef.current("outside") : undefined);
@@ -334,6 +342,7 @@ function PopupInner({
     const el = elRef.current;
     if (e.button !== 0 || !el) return;
     e.preventDefault();
+    cancelResize.current?.();
     const releaseCursor = lockDragCursor(EDGE_CURSOR[edge]);
     const start = { x: e.clientX, y: e.clientY };
     const rect = el.getBoundingClientRect();
@@ -349,14 +358,23 @@ function PopupInner({
       };
       setSize(last);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
       releaseCursor();
+      cancelResize.current = null;
+    };
+    const up = () => {
+      cleanup();
       if (last) onResized?.(last);
     };
+    cancelResize.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
   };
 
   return createPortal(

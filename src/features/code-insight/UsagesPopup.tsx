@@ -155,6 +155,7 @@ function UsagesPopupInner() {
     },
     [],
   );
+  const [previousFocus] = useState(() => document.activeElement as HTMLElement | null);
   const [savedSize, setSavedSize] = useState(loadUsagesPopupSize);
   const smartSizing = useRef(!loading || all.length > 0);
   const popupElement = useRef<HTMLElement | null>(null);
@@ -170,6 +171,18 @@ function UsagesPopupInner() {
     [all, filter, accessOptions],
   );
   const rowCount = Math.max(1, Math.min(preview ? 20 : 30, items.length));
+  useEffect(
+    () => () => {
+      const active = document.activeElement;
+      if (
+        previousFocus?.isConnected &&
+        (!active || active === document.body || !active.isConnected || popupElement.current?.contains(active))
+      ) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    },
+    [previousFocus],
+  );
   useLayoutEffect(
     () => () => {
       const bounds = popupElement.current?.getBoundingClientRect();
@@ -255,10 +268,7 @@ function UsagesPopupInner() {
       if (!loading || all.length > 0) smartSizing.current = true;
       // AbstractPopup restores both dimensions first; ShowUsagesAction sizes subsequent results.
       const restoreInitial = !smartSizing.current && savedSize !== null;
-      const w = Math.min(
-        restoreInitial ? savedSize.w : Math.min(preferredWidth.current, savedSize?.w ?? Infinity),
-        window.innerWidth - 12,
-      );
+      const w = Math.min(restoreInitial ? savedSize.w : preferredWidth.current, window.innerWidth - 12);
       // Reflow the existing header before calculating the height of its wrapped controls.
       popup.style.setProperty("--usages-width", `${Math.max(1, Math.ceil(w))}px`);
       const bodyStyle = body.current && getComputedStyle(body.current);
@@ -387,6 +397,7 @@ function UsagesPopupInner() {
       anchor={anchor}
       offset={0}
       fitToScreen
+      restoreFocus={false}
       onClose={close}
       aria-label="Usages"
       className={styles.popup}

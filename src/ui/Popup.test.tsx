@@ -137,6 +137,36 @@ describe("Popup", () => {
     expect(onResizeStart).toHaveBeenCalledTimes(3);
   });
 
+  it("releases resize listeners and cursor lock when pointercancel interrupts a resize", () => {
+    const onResized = vi.fn();
+    render(
+      <Popup
+        open
+        anchor={{ x: 0, y: 0 }}
+        onClose={() => {}}
+        aria-label="Branches"
+        resizable="both"
+        minWidth={200}
+        minHeight={100}
+        initialSize={{ w: 400, h: 300 }}
+        onResized={onResized}
+      >
+        <div>rows</div>
+      </Popup>,
+    );
+    const popup = screen.getByRole("dialog", { name: "Branches" });
+    popup.getBoundingClientRect = () =>
+      new DOMRect(0, 0, parseFloat(popup.style.width), parseFloat(popup.style.height));
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), { button: 0, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerCancel(window);
+    expect(onResized).toHaveBeenCalledTimes(1);
+    expect(onResized).toHaveBeenCalledWith({ w: 460, h: 340 });
+    expect(document.querySelector("[data-drag-cursor-surface]")).toBeNull();
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 200, clientY: 200 });
+    expect([popup.style.width, popup.style.height]).toEqual(["460px", "340px"]);
+  });
+
   it("has no resize handles and ignores a remembered size unless resizable", () => {
     render(
       <Popup open anchor={{ x: 0, y: 0 }} onClose={() => {}} aria-label="Menu" initialSize={{ w: 400, h: 300 }}>
