@@ -9,7 +9,7 @@
  */
 import type { BranchInfo } from "@/bindings";
 import { buildFileTree, type FileTreeNode } from "@/features/vcs/fileTree";
-import { fileCount, type EffectiveKind } from "@/features/vcs/model";
+import type { EffectiveKind } from "@/features/vcs/model";
 import { tx, txPart } from "@/platform/i18n";
 import type {
   CodeReviewCIJob,
@@ -376,12 +376,16 @@ export function changesTree(files: readonly GHCommitFile[], groupByDirectory: bo
 }
 
 /**
- * A root node above the changes tree ("N files" in IDEA), selecting it selecting every change
- * so the diff walks the whole pull request (F7). Null for an empty tree (no wrapper row).
+ * The repository's node above the changes tree, named `name` (the repository folder) and showing the
+ * file count like any folder; selecting it selects every change, so the diff walks the whole pull
+ * request (F7). Null for an empty tree (no wrapper row).
  */
-export function withTreeRoot(roots: readonly FileTreeNode<GHCommitFile>[]): FileTreeNode<GHCommitFile> | null {
+export function withTreeRoot(
+  roots: readonly FileTreeNode<GHCommitFile>[],
+  name: string,
+): FileTreeNode<GHCommitFile> | null {
   const count = roots.reduce((n, r) => n + r.count, 0);
-  return count === 0 ? null : { key: "d:", name: fileCount(count), file: null, children: [...roots], count };
+  return count === 0 ? null : { key: "d:", name, file: null, children: [...roots], count };
 }
 
 /** Files of the selected nodes, folders contributing all theirs (`SELECTED_CHANGES`), in tree order. */

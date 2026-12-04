@@ -338,7 +338,8 @@ describe("changes tree", () => {
 
   it("wraps the tree in a root node collecting every file, in both groupings", () => {
     for (const grouped of [true, false]) {
-      const root = withTreeRoot(changesTree(files, grouped))!;
+      const root = withTreeRoot(changesTree(files, grouped), "repo")!;
+      expect(root.name).toBe("repo");
       expect(root.file).toBeNull();
       expect(root.count).toBe(3);
       expect(root.children.map((n) => n.name)).toEqual(changesTree(files, grouped).map((n) => n.name));
@@ -348,7 +349,7 @@ describe("changes tree", () => {
         "README.md",
       ]);
     }
-    expect(withTreeRoot([])).toBeNull();
+    expect(withTreeRoot([], "repo")).toBeNull();
   });
 
   it("colours by VCS status and words the viewed toggle", () => {
