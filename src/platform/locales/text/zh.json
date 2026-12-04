@@ -12547,5 +12547,8 @@
   "An external request from {source} wants to open:": "来自 {source} 的外部请求想要打开：",
   "Allow opening files from this source?": "是否允许此来源打开文件？",
   "Edit Project File": "编辑项目文件",
-  "Edit '{name}'": "编辑 '{name}'"
+  "Edit '{name}'": "编辑 '{name}'",
+  "Rearrange entries": "重新排列条目",
+  "Rearrange code": "重新排列代码",
+  "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "将类成员按排列规则的顺序移动（Python、TypeScript、JavaScript）。"
 }

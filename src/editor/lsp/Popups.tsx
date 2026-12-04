@@ -850,6 +850,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
 function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat" }> }) {
   const [selectionOnly, setSelectionOnly] = useState(popup.hasSelection && popup.initial.selectionOnly);
   const [optimizeImports, setOptimizeImports] = useState(popup.canOptimizeImports && popup.initial.optimizeImports);
+  const [rearrange, setRearrange] = useState(popup.canRearrange && popup.initial.rearrange);
   return (
     <Dialog
       open
@@ -863,7 +864,7 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onRun({ selectionOnly, optimizeImports });
+            popup.onRun({ selectionOnly, optimizeImports, rearrange });
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -897,6 +898,12 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
             disabled={!popup.canOptimizeImports}
             onChange={setOptimizeImports}
             label="Optimize imports"
+          />
+          <Checkbox
+            checked={rearrange && !selectionOnly}
+            disabled={!popup.canRearrange || selectionOnly}
+            onChange={setRearrange}
+            label="Rearrange entries"
           />
         </fieldset>
       </div>

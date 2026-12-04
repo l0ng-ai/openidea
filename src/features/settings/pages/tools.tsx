@@ -493,6 +493,11 @@ const SAVE_ACTIONS = [
     hint: "Uses the language server or a tool such as Ruff to organize imports.",
   },
   {
+    k: "actionsOnSave.rearrange",
+    label: "Rearrange code",
+    hint: "Moves class members into arrangement order (Python, TypeScript, JavaScript).",
+  },
+  {
     k: "actionsOnSave.cleanup",
     label: "Run code cleanup",
     hint: "Applies the language server's fix-all action (source.fixAll).",

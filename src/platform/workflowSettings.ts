@@ -250,6 +250,8 @@ export interface TerminalSettingsValid {
 
 export interface ActionsOnSaveValid {
   optimizeImports: boolean;
+  /** Rearrange Code on save (languages that have it). */
+  rearrange: boolean;
   cleanup: boolean;
 }
 
@@ -484,7 +486,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     fallbackFontFamily: "",
     columnWidth: 1,
   },
-  actionsOnSave: { optimizeImports: false, cleanup: false },
+  actionsOnSave: { optimizeImports: false, rearrange: false, cleanup: false },
   externalTools: [],
   externalDiff: { enabled: false, path: "", parameters: "%1 %2 %3" },
   agentSecurity: {
@@ -763,7 +765,11 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
 export function validateActionsOnSave(raw: unknown): ActionsOnSaveValid {
   const v = obj(raw);
   const d = DEFAULT_WORKFLOW.actionsOnSave;
-  return { optimizeImports: bool(v.optimizeImports, d.optimizeImports), cleanup: bool(v.cleanup, d.cleanup) };
+  return {
+    optimizeImports: bool(v.optimizeImports, d.optimizeImports),
+    rearrange: bool(v.rearrange, d.rearrange),
+    cleanup: bool(v.cleanup, d.cleanup),
+  };
 }
 
 export function validateExternalTools(raw: unknown): ExternalToolValid[] {

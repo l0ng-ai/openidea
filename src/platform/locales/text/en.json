@@ -5641,5 +5641,8 @@
   "Switched {switchTarget} to {targetUrl}": "Switched {switchTarget} to {targetUrl}",
   "Switch Working Copy URL ({repo})": "Switch Working Copy URL ({repo})",
   "Switching…": "Switching…",
-  "To URL": "To URL"
+  "To URL": "To URL",
+  "Rearrange entries": "Rearrange entries",
+  "Rearrange code": "Rearrange code",
+  "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "Moves class members into arrangement order (Python, TypeScript, JavaScript)."
 }

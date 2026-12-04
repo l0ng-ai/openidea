@@ -744,6 +744,8 @@ impl Default for TerminalSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct ActionsOnSaveSettings {
     pub optimize_imports: bool,
+    /// Rearrange code: class members in arrangement order, for the languages that have it.
+    pub rearrange: bool,
     /// Run code cleanup (`source.fixAll`).
     pub cleanup: bool,
 }
