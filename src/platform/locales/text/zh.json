@@ -5793,6 +5793,7 @@
   "Show Members": "显示成员",
   "Show Excluded Files": "显示已排除的文件",
   "Compact Middle Packages": "压缩中间软件包",
+  "Show Individual Folders": "逐级显示文件夹",
   "Sort Folders First": "文件夹排在前面",
   "Open Files with Single Click": "单击打开文件",
   "Expand Directories with Single Click": "单击展开目录",
