@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Anser from "anser";
 import { tx } from "@/platform/i18n";
+import { useMarkdownSoftLineBreaks } from "@/platform/languageSettings";
 import { openExternalUrl } from "@/platform/openUrl";
 import { subscribeTheme } from "@/platform/themeWatch";
 import { editorService, notifications } from "@/workbench/contributions";
@@ -179,7 +180,8 @@ function referencedImages(names: string[], attachments: unknown) {
 
 export function MarkdownCell({ source, attachments, path }: { source: string; attachments: unknown; path: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const parsed = useMemo(() => markdownRoot(source), [source]);
+  const breaks = useMarkdownSoftLineBreaks() === "break";
+  const parsed = useMemo(() => markdownRoot(source, { breaks }), [source, breaks]);
   const names = useMemo(() => markdownAttachmentNames(parsed), [parsed]);
   // Full snapshots carry fresh attachment objects. Rebuilding on identity would
   // re-render every visible preview per commit and drop a reader's selection, so
