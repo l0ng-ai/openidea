@@ -22,6 +22,7 @@ import {
   type BuildMessage,
   type BuildResult,
   type BuildSystem,
+  type DotnetCommand,
   type RequestId,
 } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -92,6 +93,14 @@ export interface BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
   ): Promise<BuildResult>;
+  dotnetCommand(
+    file: string,
+    command: DotnetCommand,
+    options: string[],
+    request: RequestId,
+    clear: string[],
+    onEvent: (e: BuildEvent) => void,
+  ): Promise<BuildResult>;
   cancel(request: RequestId): void;
 }
 
@@ -116,6 +125,11 @@ const tauriBackend: BuildBackend = {
     channel.onmessage = onEvent;
     return call(commands.buildDotnetPublish(file, options, request, clear, channel));
   },
+  dotnetCommand(file, command, options, request, clear, onEvent) {
+    const channel = new Channel<BuildEvent>();
+    channel.onmessage = onEvent;
+    return call(commands.buildDotnetCommand(file, command, options, request, clear, channel));
+  },
   cancel(request) {
     void commands.cancelRequest(request);
   },
@@ -138,6 +152,8 @@ export interface BuildState {
   formatVerify: boolean | null;
   /** Set when the window shows `dotnet publish` of `file`: what followed the project, for Rerun. */
   publishOptions: string[] | null;
+  /** Set when the window shows `dotnet build` / `clean` / `restore` of `file`, for Rerun. */
+  dotnetCommand: { command: DotnetCommand; options: string[] } | null;
   title: string;
   system: BuildSystem | null;
   status: BuildStatus | null;
@@ -162,6 +178,7 @@ const INITIAL: BuildState = {
   cmake: null,
   formatVerify: null,
   publishOptions: null,
+  dotnetCommand: null,
   title: "",
   system: null,
   status: null,
@@ -272,7 +289,7 @@ async function startDotnetTask(
   kind: DotnetTask,
   taskTitle: string,
   file: string,
-  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions">,
+  state: Pick<Partial<BuildState>, "formatVerify" | "publishOptions" | "dotnetCommand">,
   invoke: (request: RequestId, previous: string[], onEvent: (e: BuildEvent) => void) => Promise<BuildResult>,
 ): Promise<BuildResult | null> {
   if (isBuilding() || !useProject.getState().project) return null;
@@ -311,11 +328,31 @@ export function startDotnetPublish(file: string, options: string[]): Promise<Bui
   );
 }
 
+/** Run dotnet build, clean or restore on a solution or project. */
+export function startDotnetCommand(
+  file: string,
+  command: DotnetCommand,
+  options: string[],
+): Promise<BuildResult | null> {
+  return startDotnetTask(
+    command === "build" ? "dotnetBuild" : command === "clean" ? "dotnetClean" : "dotnetRestore",
+    `dotnet ${command}`,
+    file,
+    { dotnetCommand: { command, options } },
+    (request, files, onEvent) => backend.dotnetCommand(file, command, options, request, files, onEvent),
+  );
+}
+
+/** Notification titles of the dotnet tasks; `null` reports errors and warnings like a build. */
 const DOTNET_SUMMARIES = {
   dotnetFormat: ["dotnet format completed", "dotnet format failed"],
   dotnetPublish: ["dotnet publish completed", "dotnet publish failed"],
+  dotnetBuild: null,
+  dotnetClean: ["dotnet clean completed", "dotnet clean failed"],
+  dotnetRestore: ["dotnet restore completed", "dotnet restore failed"],
 } as const;
 type DotnetTask = keyof typeof DOTNET_SUMMARIES;
+const isDotnetTask = (kind: string): kind is DotnetTask => kind in DOTNET_SUMMARIES;
 
 /** The latest build: its channel may still deliver output after its result (see `executeBuild`). */
 let currentBuild: RequestId | null = null;
@@ -379,8 +416,8 @@ async function executeBuild(
       files: messageFiles(result.messages),
       message: null,
     });
-    const dotnet = meta.kind === "dotnetFormat" || meta.kind === "dotnetPublish" ? meta.kind : null;
-    const summary = dotnet ? DOTNET_SUMMARIES[dotnet][result.success ? 0 : 1] : finishSummary(result);
+    const fixed = isDotnetTask(meta.kind) ? DOTNET_SUMMARIES[meta.kind] : null;
+    const summary = fixed ? fixed[result.success ? 0 : 1] : finishSummary(result);
     notifications().notify({
       group: "run",
       level: result.success ? (result.warnings ? "warning" : "info") : "error",
@@ -393,8 +430,8 @@ async function executeBuild(
           : [{ label: "Show Build", run: () => toolWindowService().show("build", true) }],
     });
     if (result.success) {
-      // Formatting and publishing leave nothing for HotSwap and deployment to pick up.
-      if (meta.kind !== "dotnetFormat" && meta.kind !== "dotnetPublish")
+      // The .NET tool window's commands leave nothing for HotSwap and deployment to pick up.
+      if (!isDotnetTask(meta.kind))
         notifyBuildCompleted({
           kind: meta.kind,
           file: meta.file,
@@ -550,9 +587,10 @@ export function stopBuild() {
 
 /** Runs the last build again (the tool window's rerun button). */
 export function rerunBuild() {
-  const { kind, file, cmake, formatVerify, publishOptions } = useBuildRun.getState();
+  const { kind, file, cmake, formatVerify, publishOptions, dotnetCommand } = useBuildRun.getState();
   if (formatVerify !== null && file) return startDotnetFormat(file, formatVerify);
   if (publishOptions && file) return startDotnetPublish(file, publishOptions);
+  if (dotnetCommand && file) return startDotnetCommand(file, dotnetCommand.command, dotnetCommand.options);
   if (!kind) return file ? startCompileFile(file) : startBuild("build", null);
   return startBuild(kind, file, true, cmake);
 }

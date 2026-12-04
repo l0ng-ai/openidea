@@ -4,6 +4,7 @@
  * the build system of the project or module: Maven, Gradle, Cargo, Go,
  * TypeScript, CMake or javac.
  */
+import type { DotnetCommand } from "@/bindings";
 import { getContext, type ContextKeys } from "@/platform/context";
 import { registerActions } from "@/platform/actions";
 import { tx } from "@/platform/i18n";
@@ -22,6 +23,7 @@ import {
   resetBuildRun,
   startBuild,
   startCompileFile,
+  startDotnetCommand,
   startDotnetFormat,
   startDotnetPublish,
   stopBuild,
@@ -173,6 +175,24 @@ export function activate(): () => void {
         run: ({ arg }) => {
           const a = arg as { file: string; options: string[] };
           void startDotnetPublish(a.file, a.options);
+        },
+      },
+      // The .NET tool window's Build, Clean and Restore run this; `onDone` gets whether it succeeded.
+      {
+        id: "build.dotnetCommand",
+        title: "Run dotnet build, clean or restore",
+        category: "Build",
+        hidden: true,
+        when: WHEN,
+        run: async ({ arg }) => {
+          const a = arg as {
+            file: string;
+            command: DotnetCommand;
+            options?: string[];
+            onDone?: (success: boolean) => unknown;
+          };
+          const result = await startDotnetCommand(a.file, a.command, a.options ?? []);
+          if (result) await a.onDone?.(result.success);
         },
       },
       {
