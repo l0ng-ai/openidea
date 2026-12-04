@@ -362,6 +362,11 @@ export const openideaTheme = EditorView.theme({
     backgroundSize: "var(--openidea-guide-sizes, 1px 100%)",
     backgroundRepeat: "no-repeat",
   },
+  // Filled steps are wide, so they go with the row backgrounds, under the selection layer:
+  // a selection, a search match and the caret row keep their own colours across the indentation.
+  ".cm-openidea-guidesFill .cm-openidea-guides::after, .cm-openidea-guidesFill .cm-openidea-lens::after": {
+    zIndex: "-1000",
+  },
 
   // Rainbow brackets (cm/rainbowBrackets.ts); `*` too: the syntax highlighter's span sits inside and would win.
   ...Object.fromEntries(

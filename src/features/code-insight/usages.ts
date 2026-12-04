@@ -538,7 +538,9 @@ async function searchPopup(c: CaretContext, libraries: boolean, widenable: boole
     early = true;
     shown ||= !!found;
     const so = found ?? { groups: [], note: null };
-    useUsagesPopup.setState({ groups: so.groups, note: so.note, loading: true, scope: widenable ? "libraries" : null });
+    // The scope searched: the chooser can have switched a widenable search back to Project Files.
+    const scope = widenable ? (libraries ? "libraries" : "project") : null;
+    useUsagesPopup.setState({ groups: so.groups, note: so.note, loading: true, scope });
   };
   const timer = setTimeout(openEarly, EARLY_POPUP_DELAY_MS);
   const again = shortcutLabel("find.showUsages");
