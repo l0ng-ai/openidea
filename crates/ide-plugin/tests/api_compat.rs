@@ -139,12 +139,13 @@ fn the_version_check_runs_compatible_components_and_explains_the_rest() {
         "1.20.0",
         "1.21.0",
         "1.22.0",
+        "1.23.0",
         "1.0.0-rc.1",
     ] {
         assert_eq!(check_api(&v(ok), &host), Ok(()), "{ok}");
     }
-    let newer = check_api(&v("1.23.0"), &host).unwrap_err();
-    assert!(newer.contains("1.23") && newer.contains("update OpenIDEA"), "{newer}");
+    let newer = check_api(&v("1.24.0"), &host).unwrap_err();
+    assert!(newer.contains("1.24") && newer.contains("update OpenIDEA"), "{newer}");
     assert!(check_api(&v("2.0.0"), &host).unwrap_err().contains("update OpenIDEA"));
     let older = check_api(&v("0.2.0"), &host).unwrap_err();
     assert!(older.contains(&format!("rebuild it with the {API_VERSION} SDK")), "{older}");

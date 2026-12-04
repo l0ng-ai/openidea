@@ -1,13 +1,13 @@
 import { expect, ipcCalls, stubDesktop, test } from "./fixtures";
+import type { Page } from "@playwright/test";
 
-test("revision comparisons reuse the editor tab and preview committed changes beside the tree", async ({
-  workbench: page,
-}) => {
+const repo = "/dev/acme-api";
+const left = "a".repeat(40);
+const right = "b".repeat(40);
+const comparison = { repository: repo, left, right, leftLabel: "Merge base", rightLabel: "Current HEAD" };
+
+async function stubRevisionComparison(page: Page) {
   await stubDesktop(page);
-  const repo = "/dev/acme-api";
-  const left = "a".repeat(40);
-  const right = "b".repeat(40);
-  const comparison = { repository: repo, left, right, leftLabel: "Merge base", rightLabel: "Current HEAD" };
   await page.evaluate(
     ({ repo, left, right }) => {
       const h = window.__ipc.handlers;
@@ -29,17 +29,28 @@ test("revision comparisons reuse the editor tab and preview committed changes be
     },
     { repo, left, right },
   );
+}
 
-  const open = (request: typeof comparison) =>
-    page.evaluate(async (request) => {
+function openComparison(page: Page, request: typeof comparison, location: "editor" | "sidebar") {
+  return page.evaluate(
+    async ({ request, location }) => {
       const storeModule = "/src/features/vcs/store.ts";
       const serviceModule = "/src/workbench/gitActions.ts";
       const { useVcs } = await import(/* @vite-ignore */ storeModule);
       const { openRevisionComparison } = await import(/* @vite-ignore */ serviceModule);
       const repo = request.repository;
       useVcs.setState({ available: true, root: repo, repo, roots: [repo] });
-      await openRevisionComparison(request, "editor");
-    }, request);
+      await openRevisionComparison(request, location);
+    },
+    { request, location },
+  );
+}
+
+test("revision comparisons reuse the editor tab and preview committed changes beside the tree", async ({
+  workbench: page,
+}) => {
+  await stubRevisionComparison(page);
+  const open = (request: typeof comparison) => openComparison(page, request, "editor");
   const compared = async () => {
     const [calls, cancellations] = await Promise.all([
       ipcCalls(page, "vcs_compare_revisions"),
@@ -93,4 +104,31 @@ test("revision comparisons reuse the editor tab and preview committed changes be
   await expect(tab).toHaveCount(1);
   await open(comparison);
   await expect(tab).toHaveAttribute("aria-selected", "true");
+});
+
+test("the Compare sidebar reuses one editor preview as the selected file changes", async ({ workbench: page }) => {
+  await stubRevisionComparison(page);
+  await openComparison(page, comparison, "sidebar");
+
+  const sidebar = page.locator('[data-toolwindow="compare"]');
+  const files = sidebar.getByRole("tree", { name: "Changed files" });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  const diff = page.locator(".cm-content");
+  await expect(files).toBeVisible();
+  await expect(tabs.getByRole("tab")).toHaveCount(0);
+  await files.getByText("new.txt", { exact: true }).click();
+  await expect(tabs.getByRole("tab", { name: /new\.txt/ })).toHaveAttribute("aria-selected", "true");
+  await expect(diff.filter({ hasText: "before the rename" })).toBeVisible();
+  await expect(diff.filter({ hasText: "after the rename" })).toBeVisible();
+
+  await page.keyboard.press("ArrowDown");
+  await expect(tabs.getByRole("tab", { name: /removed\.txt/ })).toHaveAttribute("aria-selected", "true");
+  await expect(diff.filter({ hasText: "removed from HEAD" })).toBeVisible();
+  await expect(tabs.getByRole("tab")).toHaveCount(1);
+  await expect(tabs.getByRole("tab", { name: /new\.txt/ })).toHaveCount(0);
+  await page.setViewportSize({ width: 740, height: 660 });
+  await expect(files).toBeVisible();
+  await expect(diff.filter({ hasText: "removed from HEAD" })).toBeVisible();
+  expect(await ipcCalls(page, "window_open_comparison")).toEqual([]);
+  expect(await ipcCalls(page, "window_open_diff")).toEqual([]);
 });

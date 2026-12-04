@@ -9,9 +9,11 @@ const mocks = vi.hoisted(() => ({
   presentations: vi.fn(),
   openDiff: vi.fn(),
   openFile: vi.fn(),
+  activeInput: vi.fn(),
   openTabs: vi.fn(),
   closeInput: vi.fn(),
   diffWindow: vi.fn(),
+  comparisonWindow: vi.fn(),
 }));
 vi.mock("../DiffWindow", () => ({ showDiffWindow: mocks.diffWindow }));
 vi.mock("@/platform/ipc", async (original) => {
@@ -24,6 +26,7 @@ vi.mock("@/platform/ipc", async (original) => {
       vcsDiffWithWorktree: mocks.worktree,
       vcsDiffRevisions: mocks.revisions,
       vcsCompareRevisions: mocks.editorRevisions,
+      windowOpenComparison: mocks.comparisonWindow,
       cancelRequest: mocks.cancel,
       jvmFilePresentations: mocks.presentations,
     },
@@ -44,17 +47,34 @@ vi.mock("@/workbench/contributions", async (original) => {
   const real = await original<typeof import("@/workbench/contributions")>();
   return {
     ...real,
-    maybeEditorService: () => ({ openFile: mocks.openFile, openTabs: mocks.openTabs, closeInput: mocks.closeInput }),
+    maybeEditorService: () => ({
+      openFile: mocks.openFile,
+      activeInput: mocks.activeInput,
+      openTabs: mocks.openTabs,
+      closeInput: mocks.closeInput,
+    }),
   };
 });
 import { executeAction } from "@/platform/actions";
+import { createMemoryBackend } from "@/editor/core/backend";
+import { EditorController, useTabs } from "@/editor/core/controller";
+import { initialTabsState } from "@/editor/core/model/tabs";
 import { setContext } from "@/platform/context";
 import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
-import { ChangesBetweenDialog, RevisionComparisonEditor, comparisonDiffData, type ComparisonFile } from "../operations";
+import { provideEditorService, useContributions } from "@/workbench/contributions";
+import { isToolWindowVisible } from "@/workbench/toolwindows/store";
+import {
+  ChangesBetweenDialog,
+  RevisionComparisonEditor,
+  comparisonDiffData,
+  openGitRevisionComparison,
+  type ComparisonFile,
+} from "../operations";
 import { CompareToolWindow, useCompareTool } from "../compareTool";
 import { registerVcsActions } from "../actions";
 import { combinedDiffInput, diffInput, type DiffData } from "../diffInput";
+import { activateDiffViewer } from "../diffViewer";
 import { useVcs } from "../store";
 
 const modified: ComparisonFile = {
@@ -67,6 +87,164 @@ const modified: ComparisonFile = {
   removed: 1,
 };
 const from = { rev: "main", label: "main" };
+
+describe("plugin revision comparison sidebar", () => {
+  const comparison = {
+    repository: modified.root,
+    left: "a".repeat(40),
+    right: "b".repeat(40),
+    leftLabel: "Base",
+    rightLabel: "Feature",
+  };
+  const project = { root: "/workspace", name: "workspace" } as never;
+  let controller: EditorController;
+  let stopDiffViewer: () => void;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useProject.setState({ project, opening: false });
+    useVcs.setState({
+      available: true,
+      root: "/workspace",
+      roots: [modified.root, "/workspace/server"],
+      repo: "/workspace/server",
+    });
+    mocks.comparisonWindow.mockResolvedValue({ status: "ok", data: null });
+    mocks.editorRevisions.mockResolvedValue({
+      status: "ok",
+      data: [
+        { ...modified, path: "src/a.ts", kind: "renamed", oldPath: "src/old-a.ts" },
+        { ...modified, path: "src/b.ts", kind: "deleted" },
+        { ...modified, path: "src/c.ts", kind: "added" },
+      ],
+    });
+    controller = new EditorController(createMemoryBackend({}));
+    controller.start();
+    mocks.activeInput.mockImplementation((options) => controller.activeInput(options));
+    mocks.openTabs.mockImplementation(() => controller.openTabs());
+    provideEditorService({
+      openInput: (input, options) => controller.openInput(input, options),
+      openFile: (path, options) => controller.openFile(path, options),
+      activePath: () => null,
+      activeCursor: () => null,
+      saveAll: async () => {},
+    });
+    stopDiffViewer = activateDiffViewer();
+  });
+
+  afterEach(() => {
+    cleanup();
+    mocks.editorRevisions.mockReset();
+    mocks.activeInput.mockReset();
+    mocks.openTabs.mockReset();
+    useProject.setState({ project: null });
+    provideEditorService(undefined);
+    stopDiffViewer();
+    controller.stop();
+    useTabs.setState(initialTabsState(), true);
+  });
+
+  it("uses the requested repository and previews changed files in the same editor tab", async () => {
+    await openGitRevisionComparison(comparison, "sidebar");
+    expect(isToolWindowVisible("compare")).toBe(true);
+    expect(mocks.comparisonWindow).not.toHaveBeenCalled();
+    render(<CompareToolWindow />);
+    const tree = await screen.findByRole("tree", { name: "Changed files" });
+    expect(mocks.editorRevisions).toHaveBeenCalledExactlyOnceWith(
+      comparison.repository,
+      comparison.left,
+      comparison.right,
+      expect.any(Number),
+    );
+    expect(mocks.revisions).not.toHaveBeenCalled();
+    expect(mocks.worktree).not.toHaveBeenCalled();
+    expect(controller.activeInput()).toBeNull();
+
+    tree.focus();
+    fireEvent.mouseDown(within(tree).getByText("a.ts"), { button: 0 });
+    await waitFor(() =>
+      expect(controller.activeInput({ previewOnly: true })?.data).toMatchObject({
+        path: `${modified.root}/src/a.ts`,
+        left: { path: `${modified.root}/src/old-a.ts`, repo: modified.root, rev: comparison.left },
+        right: { repo: modified.root, rev: comparison.right },
+      }),
+    );
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    fireEvent.keyDown(tree, { key: "ArrowDown" });
+    await waitFor(() =>
+      expect(controller.activeInput({ previewOnly: true })?.data).toMatchObject({
+        path: `${modified.root}/src/c.ts`,
+        left: { absent: true },
+        right: { repo: modified.root, rev: comparison.right },
+      }),
+    );
+    expect(controller.openTabs()).toHaveLength(1);
+    expect(tree).toHaveFocus();
+    expect(screen.queryByTestId("diff")).not.toBeInTheDocument();
+    expect(mocks.openDiff).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Swap Sides" }));
+    await waitFor(() =>
+      expect(controller.activeInput({ previewOnly: true })?.data).toMatchObject({
+        left: { repo: modified.root, rev: comparison.right },
+        right: { absent: true },
+      }),
+    );
+    expect(controller.openTabs()).toHaveLength(1);
+    expect(mocks.openDiff).not.toHaveBeenCalled();
+    expect(mocks.closeInput).not.toHaveBeenCalled();
+  });
+
+  it("opens a revision diff for a compiled Java file", async () => {
+    mocks.editorRevisions.mockResolvedValueOnce({ status: "ok", data: [{ ...modified, path: "Main.class" }] });
+    await openGitRevisionComparison(comparison, "sidebar");
+    render(<CompareToolWindow />);
+    fireEvent.mouseDown(await screen.findByText("Main.class"), { button: 0 });
+    await waitFor(() =>
+      expect(controller.activeInput({ previewOnly: true })).toMatchObject({
+        kind: "diff",
+        data: { path: `${modified.root}/Main.class` },
+      }),
+    );
+  });
+
+  it.each([{ key: "F4" }, { key: "ArrowDown", metaKey: true }])(
+    "jumps to the lead file with $key",
+    async (shortcut) => {
+      await openGitRevisionComparison(comparison, "sidebar");
+      render(<CompareToolWindow />);
+      const tree = await screen.findByRole("tree", { name: "Changed files" });
+      tree.focus();
+      fireEvent.mouseDown(within(tree).getByText("b.ts"), { button: 0 });
+      fireEvent.keyDown(tree, shortcut);
+      expect(mocks.openFile).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(tree, { key: "ArrowDown" });
+      fireEvent.keyDown(tree, shortcut);
+      expect(mocks.openFile).toHaveBeenCalledExactlyOnceWith(`${modified.root}/src/c.ts`, { focus: true });
+      expect(mocks.openDiff).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels pending changes and removes the comparison when its project switches", async () => {
+    let finish!: () => void;
+    mocks.editorRevisions.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ status: "ok", data: [modified] });
+        }),
+    );
+    await openGitRevisionComparison(comparison, "sidebar");
+    render(<CompareToolWindow />);
+    expect(screen.getByRole("status", { name: "Loading…" })).toBeVisible();
+    const request = mocks.editorRevisions.mock.calls[0]?.[3];
+    act(() => useProject.setState({ project: { root: "/other", name: "other" } as never }));
+    expect(useContributions.getState().toolWindows.has("compare")).toBe(false);
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(request);
+    await act(async () => finish());
+    expect(screen.queryByRole("tree", { name: "Changed files" })).not.toBeInTheDocument();
+  });
+});
 
 describe("RevisionComparisonEditor", () => {
   const left = { rev: "a".repeat(40), label: "main" };
@@ -206,7 +384,7 @@ describe("CompareToolWindow", () => {
         { path: "src/old.ts", kind: "deleted", oldPath: null, root: "/workspace/client", revision: "aaa" },
       ],
     });
-    useCompareTool.getState().show(from, null);
+    useCompareTool.getState().show({ from, to: null });
   });
   afterEach(() => {
     cleanup();
@@ -241,7 +419,7 @@ describe("CompareToolWindow", () => {
     const roots = ["/workspace/client", "/workspace/server"];
     useVcs.setState({ roots: [...roots, "/workspace/tools"], repo: "/workspace/tools" });
     const ref = { rev: "refs/heads/main", label: "main" };
-    useCompareTool.getState().show(ref, null, roots);
+    useCompareTool.getState().show({ from: ref, to: null, repositories: roots });
     mocks.worktree.mockResolvedValue({ status: "ok", data: [modified] });
     mocks.openDiff.mockResolvedValue(undefined);
     render(<CompareToolWindow />);
@@ -259,17 +437,17 @@ describe("CompareToolWindow", () => {
       }),
     );
 
-    act(() => useCompareTool.getState().show(ref, null, [roots[0]!]));
+    act(() => useCompareTool.getState().show({ from: ref, to: null, repositories: [roots[0]!] }));
     expect(await screen.findAllByText("app.ts")).toHaveLength(1);
     expect(mocks.worktree).toHaveBeenLastCalledWith(roots[0], ref.rev);
 
-    act(() => useCompareTool.getState().show(ref, null, [roots[0]!]));
+    act(() => useCompareTool.getState().show({ from: ref, to: null, repositories: [roots[0]!] }));
     expect(await screen.findAllByText("app.ts")).toHaveLength(1);
     expect(mocks.worktree).toHaveBeenCalledTimes(4);
   });
 
   it("keeps results from repositories it can compare and names the repository that failed", async () => {
-    useCompareTool.getState().show(from, null, ["/workspace/client", "/workspace/server"]);
+    useCompareTool.getState().show({ from, to: null, repositories: ["/workspace/client", "/workspace/server"] });
     mocks.worktree
       .mockResolvedValueOnce({ status: "ok", data: [modified] })
       .mockRejectedValueOnce(new Error("revision unavailable"));
@@ -518,7 +696,7 @@ describe("the Compare trees' Show Diff shortcuts", () => {
       ],
     });
     mocks.openDiff.mockResolvedValue(undefined);
-    useCompareTool.getState().show(from, null);
+    useCompareTool.getState().show({ from, to: null });
     cleanups.push(registerVcsActions(), installKeyboardDispatcher());
   });
   afterEach(() => {

@@ -936,9 +936,13 @@ async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowReques
   if (r.kind === "revisionComparison") {
     let answer: CommandAnswer;
     try {
-      if (r.location === "editor" && r.project !== useProject.getState().project?.root)
-        throw new Error(tx("Could not open comparison"));
+      const { project, opening } = useProject.getState();
+      const inWorkbench = r.location === "editor" || r.location === "sidebar";
+      if (inWorkbench && (opening || r.project !== project?.root)) throw new Error(tx("Could not open comparison"));
       await openRevisionComparison(r.comparison, r.location);
+      const current = useProject.getState();
+      if (inWorkbench && (current.opening || current.project !== project))
+        throw new Error(tx("Could not open comparison"));
       answer = { kind: "value", value: null };
     } catch (error) {
       answer = { kind: "failed", value: String(error) };

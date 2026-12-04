@@ -1098,3 +1098,14 @@ pub struct RevisionComparison {
     pub left_label: Option<String>,
     pub right_label: Option<String>,
 }
+
+/// Where to open a native Git revision comparison (API 1.23).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionComparisonLocation {
+    /// A separate window.
+    Window,
+    /// An editor tab in the invoking window.
+    Editor,
+    /// The revision comparison sidebar in the invoking window.
+    Sidebar,
+}

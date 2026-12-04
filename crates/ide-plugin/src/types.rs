@@ -69,6 +69,7 @@ pub struct RevisionComparison {
 pub enum RevisionComparisonLocation {
     Window,
     Editor,
+    Sidebar,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

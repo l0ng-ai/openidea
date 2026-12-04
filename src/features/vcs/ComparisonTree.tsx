@@ -30,6 +30,8 @@ export function ComparisonTree<F>({
   tree,
   current,
   onSelect,
+  onPreview,
+  onJumpToSource,
   diffFor,
   renderFileIcon,
   renderDetails,
@@ -45,6 +47,8 @@ export function ComparisonTree<F>({
   tree: FileTreeNode<F>[];
   current: F | null;
   onSelect: (entry: F | null) => void;
+  onPreview?: (file: F) => void;
+  onJumpToSource?: (file: F) => void;
   diffFor: (entry: F) => DiffData | null;
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
@@ -102,10 +106,17 @@ export function ComparisonTree<F>({
         expanded={expanded ?? new Set(dirKeys(tree))}
         onExpandedChange={setExpanded}
         selected={selected}
-        onSelectionChange={(sel, lead) => {
+        onSelectionChange={(sel, lead, reason) => {
           setSelected(sel);
           onSelect(lead?.file ?? lead?.directory ?? null);
+          if (!reason && lead?.file != null) onPreview?.(lead.file);
         }}
+        onJumpToSource={
+          onJumpToSource &&
+          ((node) => {
+            if (node.file != null) onJumpToSource(node.file);
+          })
+        }
         onActivate={(n) => {
           const entry = n.file ?? n.directory;
           if (!entry) return;

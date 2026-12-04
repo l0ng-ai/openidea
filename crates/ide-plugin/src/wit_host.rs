@@ -2370,14 +2370,12 @@ impl StoreData {
         &self,
         comparison: views::RevisionComparison,
         location: RevisionComparisonLocation,
+        function: &str,
+        minor: u64,
     ) -> Fallible<()> {
         if let Err(e) = self.require_window().and_then(|()| self.require(Capability::VcsRead)) {
             return Ok(Err(e));
         }
-        let (function, minor) = match location {
-            RevisionComparisonLocation::Window => ("views.open-revision-comparison", 21),
-            RevisionComparisonLocation::Editor => ("views.open-revision-comparison-in-editor", 22),
-        };
         if let Err(e) = self.host.require_api(function, minor) {
             return Ok(Err(to_wit(e)));
         }
@@ -2490,10 +2488,32 @@ impl views::Host for StoreData {
         Ok(self.host.open_diff(self.invocation.client.as_deref().unwrap(), diff.into(), file_name).map_err(to_wit))
     }
     fn open_revision_comparison(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
-        self.request_revision_comparison(comparison, RevisionComparisonLocation::Window)
+        self.request_revision_comparison(
+            comparison,
+            RevisionComparisonLocation::Window,
+            "views.open-revision-comparison",
+            21,
+        )
     }
     fn open_revision_comparison_in_editor(&mut self, comparison: views::RevisionComparison) -> Fallible<()> {
-        self.request_revision_comparison(comparison, RevisionComparisonLocation::Editor)
+        self.request_revision_comparison(
+            comparison,
+            RevisionComparisonLocation::Editor,
+            "views.open-revision-comparison-in-editor",
+            22,
+        )
+    }
+    fn open_revision_comparison_at(
+        &mut self,
+        comparison: views::RevisionComparison,
+        location: views::RevisionComparisonLocation,
+    ) -> Fallible<()> {
+        let location = match location {
+            views::RevisionComparisonLocation::Window => RevisionComparisonLocation::Window,
+            views::RevisionComparisonLocation::Editor => RevisionComparisonLocation::Editor,
+            views::RevisionComparisonLocation::Sidebar => RevisionComparisonLocation::Sidebar,
+        };
+        self.request_revision_comparison(comparison, location, "views.open-revision-comparison-at", 23)
     }
     fn reply_content_tab(&mut self, request_id: String, reply: views::ContentTabReply) -> Fallible<()> {
         if let Err(e) = self.require_window() {

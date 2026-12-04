@@ -129,9 +129,9 @@ it("acknowledges database connection only after the normal project action succee
   );
 });
 
-it.each(["window", "editor"] as const)("answers a revision comparison request after %s opens", async (location) => {
+it.each(["window", "editor", "sidebar"] as const)("answers after a %s comparison opens", async (location) => {
   const project = "/work";
-  useProject.setState({ project: location === "editor" ? ({ root: project } as never) : null });
+  useProject.setState({ project: location === "window" ? null : ({ root: project } as never) });
   let finish!: () => void;
   const open = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
   dispose = provideRevisionComparisonService(open);
@@ -163,7 +163,10 @@ it.each(["window", "editor"] as const)("answers a revision comparison request af
     request: { kind: "revisionComparison", comparison, location, project },
   });
   await waitFor(() =>
-    expect(answerCommand).toHaveBeenCalledWith("failed-compare", { kind: "failed", value: "Error: repository closed" }),
+    expect(answerCommand).toHaveBeenCalledWith("failed-compare", {
+      kind: "failed",
+      value: "Error: repository closed",
+    }),
   );
 });
 
@@ -175,7 +178,7 @@ const sharedComparison = {
   rightLabel: null,
 };
 
-it("rejects a late comparison from another project that shares the repository", async () => {
+it.each(["editor", "sidebar"] as const)("rejects a %s comparison from a different project", async (location) => {
   useProject.setState({ project: { root: "/work/second" } as never });
   const open = vi.fn().mockResolvedValue(undefined);
   dispose = provideRevisionComparisonService(open);
@@ -187,7 +190,7 @@ it("rejects a late comparison from another project that shares the repository", 
     requestId: "late-comparison",
     request: {
       kind: "revisionComparison",
-      location: "editor",
+      location,
       project: "/work/first",
       comparison: sharedComparison,
     },
@@ -196,6 +199,22 @@ it("rejects a late comparison from another project that shares the repository", 
     expect(answerCommand).toHaveBeenCalledWith("late-comparison", { kind: "failed", value: expect.any(String) }),
   );
   expect(open).not.toHaveBeenCalled();
+});
+
+it("opens a legacy comparison request with no location or project in a window", async () => {
+  useProject.setState({ project: { root: "/work" } as never });
+  const open = vi.fn().mockResolvedValue(undefined);
+  dispose = provideRevisionComparisonService(open);
+  const answerCommand = vi.fn().mockResolvedValue(true);
+  setPluginsBackend({ ...createMemoryPluginsBackend(), answerCommand });
+  handleRuntimeEvent({
+    type: "windowRequest",
+    pluginId: "p",
+    requestId: "legacy-comparison",
+    request: { kind: "revisionComparison", comparison: sharedComparison } as never,
+  });
+  await waitFor(() => expect(answerCommand).toHaveBeenCalledWith("legacy-comparison", { kind: "value", value: null }));
+  expect(open).toHaveBeenCalledExactlyOnceWith(sharedComparison, "window");
 });
 
 it("handles a closed window when trying to send a failed revision comparison answer", async () => {

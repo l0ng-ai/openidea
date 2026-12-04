@@ -68,7 +68,7 @@ use views_bindings::exports::openidea::plugin::view_provider as wit_view;
 use views_bindings::openidea::plugin::view_types as wit_vt;
 
 /// The API version of the world above, `major.minor` of [`host_api`].
-pub const API_VERSION: &str = "1.22";
+pub const API_VERSION: &str = "1.23";
 const EPOCH_TICK: Duration = Duration::from_millis(10);
 pub(crate) const MAX_TEXT: usize = 1 << 20;
 /// The most text, and the most PNG bytes, `ui.read-clipboard` returns.
@@ -3221,10 +3221,17 @@ mod tests {
     #[test]
     fn revision_comparison_imports_link_at_their_api_versions() {
         let engine = PluginEngine::new().unwrap();
-        for (version, function) in
-            [("1.21.0", "open-revision-comparison"), ("1.22.0", "open-revision-comparison-in-editor")]
-        {
-            // The 1.21 component imports the released function and its original types.
+        for (version, function, location_type, location_param) in [
+            ("1.21.0", "open-revision-comparison", "", ""),
+            ("1.22.0", "open-revision-comparison-in-editor", "", ""),
+            (
+                "1.23.0",
+                "open-revision-comparison-at",
+                r#"(type $location (enum "window" "editor" "sidebar"))
+                    (export "revision-comparison-location" (type $view-location (eq $location)))"#,
+                r#"(param "location" $view-location)"#,
+            ),
+        ] {
             let fixture = format!(
                 r#"(component
                     (import "openidea:plugin/types@{version}" (instance $types
@@ -3239,7 +3246,8 @@ mod tests {
                             (field "left" string) (field "right" string)
                             (field "left-label" (option string)) (field "right-label" (option string))))
                         (export "revision-comparison" (type $view-comparison (eq $comparison)))
-                        (export "{function}" (func (param "comparison" $view-comparison)
+                        {location_type}
+                        (export "{function}" (func (param "comparison" $view-comparison) {location_param}
                             (result (result (error $view-error))))))))"#
             );
             let component = engine.compile_bytes(&wat::parse_str(fixture).unwrap()).unwrap();

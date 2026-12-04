@@ -1244,6 +1244,19 @@ mod imp {
         wit::views::open_revision_comparison_in_editor(&revision_comparison_to(comparison)).map_err(error)
     }
 
+    pub fn open_revision_comparison_at(
+        comparison: &RevisionComparison,
+        location: RevisionComparisonLocation,
+    ) -> Result<(), Error> {
+        use wit::views::RevisionComparisonLocation as WitLocation;
+        let location = match location {
+            RevisionComparisonLocation::Window => WitLocation::Window,
+            RevisionComparisonLocation::Editor => WitLocation::Editor,
+            RevisionComparisonLocation::Sidebar => WitLocation::Sidebar,
+        };
+        wit::views::open_revision_comparison_at(&revision_comparison_to(comparison), location).map_err(error)
+    }
+
     pub fn open_terminal(title: &str, program: &str, args: &[String]) -> Result<(), Error> {
         wit::views::open_terminal(title, program, args).map_err(error)
     }
@@ -2601,6 +2614,15 @@ pub fn open_revision_comparison(comparison: &RevisionComparison) -> Result<(), E
 /// Requires `vcs.read` and a trusted project window.
 pub fn open_revision_comparison_in_editor(comparison: &RevisionComparison) -> Result<(), Error> {
     imp::open_revision_comparison_in_editor(comparison)
+}
+
+/// Opens the native revision comparison at the selected location (API 1.23).
+/// Requires `vcs.read` and a trusted project window.
+pub fn open_revision_comparison_at(
+    comparison: &RevisionComparison,
+    location: RevisionComparisonLocation,
+) -> Result<(), Error> {
+    imp::open_revision_comparison_at(comparison, location)
 }
 
 /// Registers/replaces a read-only project target. Requires the program's process grant.

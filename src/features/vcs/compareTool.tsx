@@ -1,34 +1,49 @@
-/**
- * The Compare tool window: `Show Diff with Working Tree` shows the worktree diff
- * in the sidebar instead of a dialog, with Jump to Source and Swap Sides (#2442).
- */
 import { useCallback, useEffect, useRef } from "react";
 import { create } from "zustand";
+import { isClassFile } from "@/platform/classFiles";
+import { tx } from "@/platform/i18n";
+import { useProject } from "@/platform/project";
 import { Button } from "@/ui";
-import { maybeEditorService, notifications, registerToolWindow, type OpenEditorTab } from "@/workbench/contributions";
-import { showToolWindow } from "@/workbench/toolwindows/store";
+import {
+  editorService,
+  maybeEditorService,
+  notifications,
+  registerToolWindow,
+  type OpenEditorTab,
+} from "@/workbench/contributions";
+import { hideToolWindow, isToolWindowVisible, showToolWindow } from "@/workbench/toolwindows/store";
 import { COMBINED_DIFF_KIND, type CombinedDiffData } from "./allInOneDiff";
 import { combinedDiffInput, DIFF_KIND, diffInput, openVcsDiff, withChain, type DiffData } from "./diffInput";
-import { ChangesBetweenDialog, comparisonDiffData, type ComparisonFile, type Revision } from "./operations";
+import {
+  ChangesBetweenDialog,
+  comparisonDiffData,
+  type ComparisonFile,
+  type Revision,
+  type RevisionComparisonData,
+} from "./operations";
 import { repositoryPath } from "./repositoryPaths";
 import styles from "./common.module.css";
 
+type CompareTarget =
+  | (RevisionComparisonData & { repositories?: never })
+  | { from: Revision; to: null; repositories?: readonly string[]; repo?: never };
+
 interface CompareToolState {
-  target: { id: number; from: Revision; to: Revision | null; repositories?: readonly string[] } | null;
+  target: (CompareTarget & { id: number }) | null;
   swapped: boolean;
   current: ComparisonFile | null;
-  show: (from: Revision, to: Revision | null, repositories?: readonly string[]) => void;
+  show: (target: CompareTarget) => void;
   close: () => void;
   toggleSwapped: () => void;
   select: (file: ComparisonFile | null) => void;
 }
 
+let targetId = 0;
 export const useCompareTool = create<CompareToolState>()((set) => ({
   target: null,
   swapped: false,
   current: null,
-  show: (from, to, repositories) =>
-    set((s) => ({ target: { id: (s.target?.id ?? 0) + 1, from, to, repositories }, swapped: false, current: null })),
+  show: (target) => set({ target: { ...target, id: ++targetId }, swapped: false, current: null }),
   close: () => set({ target: null, swapped: false, current: null }),
   toggleSwapped: () => set((s) => ({ swapped: !s.swapped })),
   select: (current) => set({ current }),
@@ -37,7 +52,8 @@ export const useCompareTool = create<CompareToolState>()((set) => ({
 let disposeCompareWindow: (() => void) | null = null;
 
 function ensureCompareWindow() {
-  disposeCompareWindow ??= registerToolWindow({
+  if (disposeCompareWindow) return;
+  const unregister = registerToolWindow({
     id: "compare",
     title: "Compare",
     icon: "diff",
@@ -45,16 +61,24 @@ function ensureCompareWindow() {
     order: 2,
     component: CompareToolWindow,
   });
+  const stopProject = useProject.subscribe((s, previous) => {
+    if (s.project !== previous.project && useCompareTool.getState().target?.to) closeCompareWindow();
+  });
+  disposeCompareWindow = () => {
+    stopProject();
+    unregister();
+  };
 }
 
-function disposeCompareWindowNow() {
+function closeCompareWindow() {
+  hideToolWindow("compare");
+  useCompareTool.getState().close();
   disposeCompareWindow?.();
   disposeCompareWindow = null;
 }
 
-/** Worktree diff of `rev` in the sidebar's Compare tool window (no dialog). */
-export function showWorktreeComparison(rev: string, label: string, repositories?: readonly string[]) {
-  useCompareTool.getState().show({ rev, label }, null, repositories);
+function showComparison(target: CompareTarget) {
+  useCompareTool.getState().show(target);
   ensureCompareWindow();
   showToolWindow("compare", true);
 }
@@ -62,14 +86,12 @@ export function showWorktreeComparison(rev: string, label: string, repositories?
 function openComparisonSwaps(
   tabs: readonly OpenEditorTab[],
   files: readonly ComparisonFile[],
-  from: Revision,
-  to: Revision | null,
+  { from, to, repo }: CompareTarget,
   prevSwapped: boolean,
-  nextSwapped: boolean,
 ): { closeKey: string; next: DiffData }[] {
   if (!files.length || !tabs.length) return [];
-  const prevItems = files.map((file) => comparisonDiffData(file, from, to, prevSwapped));
-  const nextItems = files.map((file) => comparisonDiffData(file, from, to, nextSwapped));
+  const prevItems = files.map((file) => comparisonDiffData(file, from, to, prevSwapped, repo));
+  const nextItems = files.map((file) => comparisonDiffData(file, from, to, !prevSwapped, repo));
   const byKey = new Map<string, { next: DiffData; nextKey: string }>();
   for (const [index, prev] of prevItems.entries()) {
     const next = withChain(nextItems, index);
@@ -101,13 +123,25 @@ function openComparisonSwaps(
   return swaps;
 }
 
+/** Worktree diff of `rev` in the sidebar's Compare tool window (no dialog). */
+export function showWorktreeComparison(rev: string, label: string, repositories?: readonly string[]) {
+  showComparison({ from: { rev, label }, to: null, repositories });
+}
+
+export function showRevisionComparison(data: RevisionComparisonData) {
+  showComparison(data);
+  if (!isToolWindowVisible("compare")) {
+    closeCompareWindow();
+    throw new Error(tx("Could not open comparison"));
+  }
+}
+
 export function CompareToolWindow() {
   const target = useCompareTool((s) => s.target);
   const swapped = useCompareTool((s) => s.swapped);
   const current = useCompareTool((s) => s.current);
   const toggleSwapped = useCompareTool((s) => s.toggleSwapped);
   const select = useCompareTool((s) => s.select);
-  const close = useCompareTool((s) => s.close);
   const filesRef = useRef<readonly ComparisonFile[]>([]);
   const handleFiles = useCallback((files: readonly ComparisonFile[]) => {
     filesRef.current = files;
@@ -116,23 +150,27 @@ export function CompareToolWindow() {
     filesRef.current = [];
   }, [target?.id]);
   if (!target) return null;
-  const jumpToSource = () => {
-    if (!current || current.kind === "deleted") return;
-    void maybeEditorService()?.openFile(repositoryPath(current.root, current.path), { focus: true });
+  const jumpToSource = (file: ComparisonFile | null) => {
+    if (!file || file.kind === "deleted") return;
+    void maybeEditorService()?.openFile(repositoryPath(file.root, file.path), { focus: true });
   };
-  const showDiff = (data: DiffData) => {
-    void openVcsDiff(data).catch((error) =>
-      notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
-    );
+  const reportDiffError = (error: unknown) => {
+    notifications().notify({ level: "error", title: "Could not show diff", body: String(error) });
   };
   const handleSwapSides = () => {
-    const prevSwapped = swapped;
     const nextSwapped = !swapped;
     toggleSwapped();
     const editor = maybeEditorService();
     const tabs = editor?.openTabs?.();
     if (!editor || !tabs?.length) return;
-    const swaps = openComparisonSwaps(tabs, filesRef.current, target.from, target.to, prevSwapped, nextSwapped);
+    // The comparison panel refreshes its preview after the swap.
+    const previewKey = target.to ? editor.activeInput?.({ previewOnly: true })?.key : undefined;
+    const swaps = openComparisonSwaps(
+      tabs.filter(({ input }) => input.key !== previewKey),
+      filesRef.current,
+      target,
+      swapped,
+    );
     if (!swaps.length) return;
     const targetId = target.id;
     void (async () => {
@@ -146,18 +184,24 @@ export function CompareToolWindow() {
           await editor.closeInput?.(closeKey);
         }
       }
-    })().catch((error) =>
-      notifications().notify({ level: "error", title: "Could not show diff", body: String(error) }),
-    );
+    })().catch(reportDiffError);
   };
-  const handleClose = () => {
-    close();
-    disposeCompareWindowNow();
+  const showDiff = (data: DiffData) => void openVcsDiff(data).catch(reportDiffError);
+  const previewDiff = async (data: DiffData) => {
+    if (useCompareTool.getState().target !== target || useProject.getState().opening) return;
+    try {
+      const input = diffInput(data);
+      // The editor routes a .class file path to decompilation; the diff itself still has both revisions' paths.
+      if (isClassFile(data.path)) delete input.path;
+      await editorService().openInput(input, { preview: true, focus: false });
+    } catch (error) {
+      if (useCompareTool.getState().target === target && !useProject.getState().opening) reportDiffError(error);
+    }
   };
   return (
     <div className={styles.comparisonWindow}>
       <div className={styles.compareToolbar}>
-        <Button size="small" onClick={jumpToSource} disabled={!current || current.kind === "deleted"}>
+        <Button size="small" onClick={() => jumpToSource(current)} disabled={!current || current.kind === "deleted"}>
           Jump to Source
         </Button>
         <Button size="small" variant={swapped ? "primary" : "secondary"} onClick={handleSwapSides}>
@@ -170,13 +214,16 @@ export function CompareToolWindow() {
           from={target.from}
           to={target.to}
           repositories={target.repositories}
+          repo={target.repo}
           native
           listOnly
           swapped={swapped}
           onSelect={select}
           onFiles={handleFiles}
           onShowDiff={showDiff}
-          onClose={handleClose}
+          onPreviewDiff={target.to ? previewDiff : undefined}
+          onJumpToSource={target.to ? jumpToSource : undefined}
+          onClose={closeCompareWindow}
         />
       </div>
     </div>
