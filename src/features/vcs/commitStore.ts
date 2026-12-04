@@ -80,6 +80,8 @@ interface CommitState extends CommitAuthorDetails {
   unstagedSelection: string[];
   /** Bumped to focus the message field. */
   focusTick: number;
+  /** Commit… asked for the message: the Commit window gives it the focus on activation instead of the changes tree. */
+  messageFocus: boolean;
   /** Bumped to open the commit message history popup. */
   historyTick: number;
   checkResult: (CommitCheckRun & { stale?: boolean }) | null;
@@ -126,6 +128,7 @@ export const useCommit = create<CommitState>(() => ({
   selectionKeys: [],
   unstagedSelection: [],
   focusTick: 0,
+  messageFocus: false,
   historyTick: 0,
   checkResult: null,
   operation: null,

@@ -1550,15 +1550,19 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  focusOnRequest,
 }: {
   runner: CommitRunner;
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
+  focusOnRequest?: boolean;
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
+  const messageFocus = useCommit((s) => s.messageFocus);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
@@ -1643,7 +1647,10 @@ export function CommitMessageField({
       </div>
       <textarea
         ref={ref}
-        data-autofocus
+        data-autofocus={!focusOnRequest || messageFocus || undefined}
+        onBlur={() => {
+          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
+        }}
         className={clsx(styles.message, !showMargin && styles.noMargin, emptyError && styles.messageError)}
         aria-invalid={emptyError || undefined}
         style={{
@@ -1789,7 +1796,7 @@ function CommitPanel({ included }: { included: number }) {
 
   return (
     <div className={styles.commit}>
-      <CommitMessageField runner={runner} chooseAmendTarget />
+      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest />
       {(author || authorDate) && (
         <div className={styles.commitAuthor}>
           {author && (
