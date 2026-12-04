@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -1270,6 +1271,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;

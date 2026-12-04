@@ -451,6 +451,7 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- `run.output` & `ui.set-console-links`: real-time `run-output` event subscription (`EventKind::RunOutput`, `RunOutputEvent { runId, configId, stream, text }`) in trusted projects, and clickable console link rules (`host::set_console_links`, `ConsoleLinkRule`) invoking the plugin's declared commands.
 
 ### API 1.19
 

@@ -308,6 +308,12 @@ pub fn plugin_console_rules(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<i
     plugins.console_rules()
 }
 
+/// Every plugin's clickable console link rules (later changes arrive as `consoleLinksChanged`, API 1.21).
+#[command(trust = trusted)]
+pub fn plugin_console_links(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+    plugins.console_links()
+}
+
 /// Reports exactly one completion from the operation's launching window.
 #[command(trust = trusted)]
 pub fn plugin_finish_operation(
@@ -473,6 +479,7 @@ ide_command::domain!(
     plugin_answer_prompt,
     plugin_cancel_task,
     plugin_choose_program,
+    plugin_console_links,
     plugin_console_rules,
     plugin_content_tab_action,
     plugin_context_keys,
