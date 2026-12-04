@@ -12768,6 +12768,8 @@ export type MarkdownSettings = {
 	previewLayout?: MarkdownPreviewLayout,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
+	/**  How single newlines inside a paragraph are rendered in the Markdown preview. */
+	softLineBreaks?: MarkdownSoftLineBreaks,
 	/**
 	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
 	 *  trusted projects, or stay in static safe mode.
@@ -12781,6 +12783,12 @@ export type MarkdownSettings = {
 	/**  Where those commands run; unset asks when the project and the file's folder differ. */
 	commandDirectory?: MarkdownCommandDirectory | null,
 };
+
+export type MarkdownSoftLineBreaks = 
+/**  Standard Markdown: a single newline collapses into a space. */
+"standard" | 
+/**  Render each single newline inside a paragraph as a line break (`<br>`). */
+"break";
 
 /**  A marketplace entry with what is installed. */
 export type MarketPlugin = MarketPlugin_Serialize | MarketPlugin_Deserialize;
