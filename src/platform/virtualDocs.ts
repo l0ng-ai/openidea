@@ -154,24 +154,17 @@ const jarCandidates = (jar: string, stem: string, archives: readonly string[]) =
   return candidates;
 };
 
-const archiveEntryPaths = (jar: string, entry: string, archives: readonly string[], binary?: string | null) => {
-  const exact = `${jar}!/${entry}`;
-  const stem = entry.replace(/\.[^./]*$/, "");
-  const known = binary && /\.jar$/i.test(binary) ? [`${binary}!/${stem}.class`] : [];
-  return [...new Set([exact, ...known, ...jarCandidates(jar, stem, archives)])];
-};
-
 /**
- * Where a file in java-analyzer's cache lies in External Libraries, from its `sourceOrigin`:
- * the entry itself, then the class in the binary jar of a sources jar. The JDK's binary
- * archive (`lib/modules`, `ct.sym`) is not a listed root.
+ * Where a file in java-analyzer's cache lies in External Libraries, from its `sourceOrigin`.
+ * Like jdtls, a class with a binary jar (`rt.jar` on JDK 8) is its `.class` there, before the
+ * sources entry; the JDK 9+ image (`lib/modules`, `ct.sym`) is no listed root, so its module
+ * entry in `src.zip` is used.
  */
-export function sourceOriginEntryPaths(
-  origin: { archive: string; entry: string; binaryArchive: string | null },
-  archives: readonly string[] = [],
-): string[] {
+export function sourceOriginEntryPaths(origin: { archive: string; entry: string; binaryArchive: string | null }) {
+  const exact = `${ipcPath(origin.archive)}!/${origin.entry}`;
   const binary = origin.binaryArchive && ipcPath(origin.binaryArchive);
-  return archiveEntryPaths(ipcPath(origin.archive), origin.entry, archives, binary);
+  if (!binary || !/\.jar$/i.test(binary)) return [exact];
+  return [`${binary}!/${origin.entry.replace(/\.[^./]*$/, "")}.class`, exact];
 }
 
 /**
@@ -188,7 +181,11 @@ export function libraryEntryPaths(uri: string, archives: readonly string[] = [])
   if (scheme === "jar") {
     const m = /^jar:(?:file:)?(?:\/\/)?(.*?)!\/(.*)$/.exec(base);
     if (!m) return [];
-    return archiveEntryPaths(uriFsPath(decode(m[1]!)), decode(m[2]!), archives);
+    const jar = uriFsPath(decode(m[1]!));
+    const entry = decode(m[2]!);
+    const exact = `${jar}!/${entry}`;
+    const stem = entry.replace(/\.[^./]*$/, "");
+    return [exact, ...jarCandidates(jar, stem, archives).filter((p) => p !== exact)];
   }
   if (scheme !== "jdt") return [];
   // jdt://contents/<jar or module>/<package>/<Class.class>?=<project>/<escaped jar path><package(Class.class

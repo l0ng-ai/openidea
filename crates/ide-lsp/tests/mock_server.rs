@@ -10243,8 +10243,9 @@ async fn library_source_origin_asks_running_java_analyzer_only() {
         |_| {},
     );
     let cached = h.root.join("cache dir/sources/src/0123456789abcdef/org/demo/Foo.java");
-    // Revealing a cached file never starts a server.
+    // Revealing a cached file neither starts a server nor adds a route.
     assert_eq!(h.mgr.java_source_origin(&cached).await.unwrap(), None);
+    assert!(h.mgr.servers().is_empty());
 
     h.open("Main.java", "class Main {}\n");
     for name in ["jdtls", "java-analyzer"] {

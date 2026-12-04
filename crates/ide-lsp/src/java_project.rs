@@ -94,17 +94,30 @@ impl LspManager {
     /// The archive entry behind a library file that a running java-analyzer materialized in its
     /// cache. `None` when no running server advertises the request or the file isn't in its cache.
     pub async fn java_source_origin(&self, path: &Path) -> IdeResult<Option<LibrarySourceOrigin>> {
-        // The cache lies outside the project: ask the project's servers, without starting one.
-        for server in self.servers_for(&LanguageId::new("java"), &self.project_root) {
-            let Some(run) = server.running() else { continue };
-            if run.caps.read().raw["experimental"][SOURCE_ORIGIN] != true {
-                continue;
-            }
-            let target = Target::new(server.clone(), run);
+        // The cache lies outside every server's root: ask the running instances that advertise
+        // the request, without routing (which may create an instance for the path).
+        let running: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter_map(|s| s.running().map(|run| (s.clone(), run)))
+            .filter(|(_, run)| run.caps.read().raw["experimental"][SOURCE_ORIGIN] == true)
+            .collect();
+        for (server, run) in running {
+            let target = Target::new(server, run);
             let params = json!({ "uri": uri::path_to_uri_string(path) });
-            let origin: Option<RawSourceOrigin> =
-                self.call(&target, SOURCE_ORIGIN, params, None, ORIGIN_TIMEOUT).await?;
-            let Some(origin) = origin else { continue };
+            // Another instance (a different module's server) may have materialized the file.
+            let origin = match self
+                .call::<_, Option<RawSourceOrigin>>(&target, SOURCE_ORIGIN, params, None, ORIGIN_TIMEOUT)
+                .await
+            {
+                Ok(Some(origin)) => origin,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::debug!(server = target.server.name, "{SOURCE_ORIGIN}: {e}");
+                    continue;
+                }
+            };
             let file = |u: &str| {
                 uri::uri_to_path(u).map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| {
                     IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}"))

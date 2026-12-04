@@ -320,11 +320,13 @@ describe("library files in java-analyzer's cache", () => {
   const LIST = `${CACHE}/src/0123456789abcdef/java/util/List.java`;
   const FOO = `${CACHE}/src/fedcba9876543210/org/demo/Foo.java`;
   const BAR = `${CACHE}/stubs/00112233aabbccdd/org/demo/Bar.java`;
+  // A sources jar attached in Project Structure is listed too; jdtls still selects the class.
   const ROOTS = [
     "/jdk17/lib/src.zip!",
     "/jdk21/lib/src.zip!",
     "/m2/foo-1.0.jar!",
     "/m2/foo-2.0.jar!",
+    "/m2/foo-2.0-sources.jar!",
     "/m2/bar-1.0.jar!",
   ];
   type Origin = { archive: string; entry: string; binaryArchive: string | null };
@@ -402,6 +404,16 @@ describe("library files in java-analyzer's cache", () => {
     finish(ORIGINS[FOO]!);
     await new Promise((r) => setTimeout(r, 0));
     expect(useProjectTree.getState().revealRequest?.path).toBe("/p/pom.xml");
+  });
+
+  it("drops an answer that arrives after the project changed", async () => {
+    let finish!: (o: Origin) => void;
+    answer(() => new Promise((resolve) => (finish = resolve)));
+    revealPath(FOO);
+    initProjectTree("/p", "proj");
+    finish(ORIGINS[FOO]!);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useProjectTree.getState().revealRequest).toBeNull();
   });
 
   it("resolves jdtls and jar URIs without asking", () => {

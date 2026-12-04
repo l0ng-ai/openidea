@@ -151,24 +151,17 @@ describe("sourceOriginEntryPaths", () => {
   it("keeps a JDK 9+ module entry in its own JDK's src.zip, not the binary image", () => {
     expect(
       sourceOriginEntryPaths(origin("/jdk21/lib/src.zip", "java.base/java/util/List.java", "/jdk21/lib/modules")),
-    ).toEqual([
-      "/jdk21/lib/src.zip!/java.base/java/util/List.java",
-      "/jdk21/lib/src.zip!/java.base/java/util/List.class",
-    ]);
+    ).toEqual(["/jdk21/lib/src.zip!/java.base/java/util/List.java"]);
   });
 
-  it("goes from a sources jar to its binary jar, the reported one first", () => {
-    const gradle = "/g/caches/modules-2/files-2.1/org.example/a/1.0";
-    expect(
-      sourceOriginEntryPaths(origin(`${gradle}/s1/a-1.0-sources.jar`, "org/x/Y.java", `${gradle}/b2/a-1.0.jar`), [
-        `${gradle}/b1/a-1.0.jar!`,
-        `${gradle}/b2/a-1.0.jar!`,
-      ]),
-    ).toEqual([
-      `${gradle}/s1/a-1.0-sources.jar!/org/x/Y.java`,
-      `${gradle}/b2/a-1.0.jar!/org/x/Y.class`,
-      `${gradle}/s1/a-1.0.jar!/org/x/Y.class`,
-      `${gradle}/b1/a-1.0.jar!/org/x/Y.class`,
+  it("puts the class in the reported binary jar before the sources entry, as jdtls does", () => {
+    expect(sourceOriginEntryPaths(origin("/g/s1/a-1.0-sources.jar", "org/x/Y.java", "/g/b2/a-1.0.jar"))).toEqual([
+      "/g/b2/a-1.0.jar!/org/x/Y.class",
+      "/g/s1/a-1.0-sources.jar!/org/x/Y.java",
+    ]);
+    expect(sourceOriginEntryPaths(origin("/jdk8/src.zip", "java/lang/String.java", "/jdk8/jre/lib/rt.jar"))).toEqual([
+      "/jdk8/jre/lib/rt.jar!/java/lang/String.class",
+      "/jdk8/src.zip!/java/lang/String.java",
     ]);
   });
 
@@ -178,8 +171,8 @@ describe("sourceOriginEntryPaths", () => {
 
   it("uses the UI's form of Windows paths", () => {
     expect(sourceOriginEntryPaths(origin("C:\\m2\\a-sources.jar", "x/Y.java", "C:\\m2\\a.jar"))).toEqual([
-      "C:/m2/a-sources.jar!/x/Y.java",
       "C:/m2/a.jar!/x/Y.class",
+      "C:/m2/a-sources.jar!/x/Y.java",
     ]);
   });
 });

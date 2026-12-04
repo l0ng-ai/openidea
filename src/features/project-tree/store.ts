@@ -447,6 +447,7 @@ export function initProjectTree(
   unity: UnityProjectInfo | null = null,
   unreal: UnrealProjectInfo | null = null,
 ) {
+  originSeq++;
   cancelExpansion();
   generation++;
   inflight.clear();
@@ -1093,7 +1094,7 @@ export function dropOutlines(paths: readonly string[]) {
 // Reveal / expand
 
 let revealSeq = 0;
-/** Bumped by every reveal, so a late `sourceOrigin` answer for an earlier file is dropped. */
+/** Bumped by every reveal and project change, so a late `sourceOrigin` answer for an earlier file is dropped. */
 let originSeq = 0;
 
 type SourceOrigin = { archive: string; entry: string; binaryArchive: string | null };
@@ -1137,9 +1138,7 @@ function resolveRevealTarget(
     return fallback ? { root: fallback } : null;
   };
   // Library documents (`jdt://`, `jar:` URIs) are shown as entries of their archive under External Libraries.
-  const candidates = origin
-    ? sourceOriginEntryPaths(origin, archives)
-    : [requested, ...libraryEntryPaths(requested, archives)];
+  const candidates = origin ? sourceOriginEntryPaths(origin) : [requested, ...libraryEntryPaths(requested, archives)];
   for (const p of candidates) {
     const target = rootOf(p);
     if (target) return { path: p, ...target };
