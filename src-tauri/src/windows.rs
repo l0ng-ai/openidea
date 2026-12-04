@@ -1187,6 +1187,11 @@ fn hex_color(hex: &str) -> Option<Color> {
 /// Builds a project window painted in the saved theme's frame colour, so it
 /// doesn't flash the light default before its page (and splash) loads.
 fn build_project_window(app: &AppHandle, mut config: WindowConfig) -> IdeResult<WebviewWindow> {
+    // Clicking back from a native preview must reach the editor WebView on the first press.
+    #[cfg(target_os = "macos")]
+    {
+        config.accept_first_mouse = true;
+    }
     let visible = cfg!(target_os = "macos") && config.visible;
     let focused = config.focus;
     if visible {
