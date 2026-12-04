@@ -36,6 +36,8 @@ import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
 import { setPluginConsoleRules } from "./consoleRules";
+import { openConsole, openConsoleWith } from "@/features/database/store";
+import { openTableData } from "@/features/database/treeActions";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -702,6 +704,13 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);
+      return true;
+    case "openDatabaseConsole":
+      if (e.sql) void openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void openConsole(e.sourceId, e.schema ?? undefined);
+      return true;
+    case "openDatabaseTable":
+      openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
       return true;
     case "editorOpen": {
       const r = e.selection;

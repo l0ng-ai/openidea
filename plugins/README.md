@@ -451,6 +451,9 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- `Project::database_open_table_data(&table)` (`database.open-table-data`, `database.query`): opens the IDE's native table data grid for `table` in the invoking window.
+- `Project::database_open_console(source_id, sql, schema)` (`database.open-console`, `database.schema`): opens the IDE's native Query Console for `source_id` in the invoking window, optionally targeting `schema` and seeding `sql`.
+- Database context menus `database.source.context`, `database.schema.context`, and `database.column.context` join `database.table.context` and pass non-secret JSON payloads (`{ "sources": [...] }`, `{ "schemas": [...] }`, `{ "columns": [...] }`).
 
 ### API 1.19
 

@@ -209,6 +209,8 @@ struct State {
     database_schema_names: BTreeMap<(String, String), Vec<String>>,
     database_tables: BTreeMap<(String, String, String), Vec<DatabaseTableSummary>>,
     database_query_results: BTreeMap<(String, String, String), DatabaseQueryResult>,
+    opened_db_consoles: Vec<(String, String, Option<String>, Option<String>)>,
+    opened_db_tables: Vec<(String, DatabaseTableRef)>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
@@ -575,6 +577,14 @@ impl MockHost {
     /// The rules of the last successful [`crate::host::set_console_rules`].
     pub fn console_rules(&self) -> Vec<ConsoleRule> {
         self.state.borrow().console_rules.clone()
+    }
+
+    pub fn opened_db_consoles(&self) -> Vec<(String, String, Option<String>, Option<String>)> {
+        self.state.borrow().opened_db_consoles.clone()
+    }
+
+    pub fn opened_db_tables(&self) -> Vec<(String, DatabaseTableRef)> {
+        self.state.borrow().opened_db_tables.clone()
     }
 
     pub fn context_keys(&self) -> BTreeMap<String, ContextValue> {
@@ -2919,6 +2929,36 @@ pub mod current {
                 return Err(Error::NotFound("no owned data source with this id".into()));
             }
             s.database_connections.push(key);
+            Ok(())
+        })
+    }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_consoles.push((
+                project.root.clone(),
+                source_id.into(),
+                sql.map(str::to_owned),
+                schema.map(str::to_owned),
+            ));
+            Ok(())
+        })
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.query")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_tables.push((project.root.clone(), table.clone()));
             Ok(())
         })
     }

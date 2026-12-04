@@ -1856,6 +1856,72 @@ impl HostApi for PluginApi {
         let (host, db) = self.database_for_client(root, client, Some(source_id))?;
         host.runtime.block_on(super::database::execute_query(&db, source_id, sql, max_rows, cancel, timeout))
     }
+    fn database_open_console(
+        &self,
+        root: &Path,
+        client: &str,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), HostError> {
+        self.require_api("database open console", 21)?;
+        if source_id.is_empty()
+            || source_id.len() > 256
+            || source_id.contains('\0')
+            || schema.is_some_and(|s| s.len() > 256 || s.contains('\0'))
+            || sql.is_some_and(|s| s.len() > (1 << 20) || s.contains('\0'))
+        {
+            return Err(HostError::Invalid("invalid database console request".into()));
+        }
+        let (_, db) = self.database_for_client(root, Some(client), Some(source_id))?;
+        let exists = db.sources().map_err(super::database::error)?.iter().any(|s| s.id == source_id);
+        if !exists {
+            return Err(HostError::NotFound(format!("unknown data source `{source_id}`")));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenDatabaseConsole {
+                plugin_id: self.id().to_owned(),
+                source_id: source_id.to_owned(),
+                sql: sql.map(str::to_owned),
+                schema: schema.map(str::to_owned),
+            },
+        );
+        Ok(())
+    }
+    fn database_open_table_data(
+        &self,
+        root: &Path,
+        client: &str,
+        table: &ide_plugin::PluginDatabaseTableRef,
+    ) -> Result<(), HostError> {
+        self.require_api("database open table data", 21)?;
+        if table.source_id.is_empty()
+            || table.table.is_empty()
+            || [&table.source_id, &table.schema, &table.table]
+                .into_iter()
+                .chain(table.catalog.iter())
+                .any(|v| v.len() > 256 || v.contains('\0'))
+        {
+            return Err(HostError::Invalid("invalid database table reference".into()));
+        }
+        let (_, db) = self.database_for_client(root, Some(client), Some(&table.source_id))?;
+        let exists = db.sources().map_err(super::database::error)?.iter().any(|s| s.id == table.source_id);
+        if !exists {
+            return Err(HostError::NotFound(format!("unknown data source `{}`", table.source_id)));
+        }
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenDatabaseTable {
+                plugin_id: self.id().to_owned(),
+                source_id: table.source_id.clone(),
+                catalog: table.catalog.clone(),
+                schema: table.schema.clone(),
+                table: table.table.clone(),
+            },
+        );
+        Ok(())
+    }
     fn database_upsert(&self, root: &Path, source: ide_plugin::PluginDataSource) -> Result<(), HostError> {
         let (host, db) = self.database_host(root)?;
         let id = source.id.clone();
