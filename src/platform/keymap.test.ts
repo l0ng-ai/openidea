@@ -394,6 +394,64 @@ describe("keymap", () => {
       }
     });
 
+    it("moves lists and text fields with a rebound caret key when no text editor takes it (#7714)", async () => {
+      registerAction({ id: "editor.down", title: "down", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.left", title: "left", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.lineStartWithSelection", title: "home", when: "editorTextFocus", run: vi.fn() });
+      useKeymap.setState({
+        overrides: {
+          "editor.down": ["Meta+J"],
+          "editor.left": ["Ctrl+H"],
+          "editor.lineStartWithSelection": ["Meta+Shift+H"],
+        },
+      });
+      uninstall = installKeyboardDispatcher(window);
+      const list = document.createElement("div");
+      list.tabIndex = 0;
+      const keys: string[] = [];
+      list.addEventListener("keydown", (e) => {
+        keys.push(`${e.shiftKey ? "Shift+" : ""}${e.key}`);
+        if (e.key === "ArrowDown") e.preventDefault();
+      });
+      const field = document.createElement("input");
+      field.value = "hello";
+      document.body.append(list, field);
+      try {
+        const j = new KeyboardEvent("keydown", {
+          key: "j",
+          code: "KeyJ",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        list.dispatchEvent(j);
+        expect(keys).toEqual(["ArrowDown"]);
+        expect(j.defaultPrevented).toBe(true);
+
+        field.focus();
+        field.setSelectionRange(3, 3);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "h", code: "KeyH", ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+        expect([field.selectionStart, field.selectionEnd]).toEqual([2, 2]);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "H",
+            code: "KeyH",
+            metaKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([0, 2, "backward"]);
+      } finally {
+        list.remove();
+        field.remove();
+        useKeymap.setState({ overrides: {} });
+      }
+    });
+
     it("runs only the actions a component limits a keystroke to (#7889)", async () => {
       const terminalNew = vi.fn();
       const reopen = vi.fn();
