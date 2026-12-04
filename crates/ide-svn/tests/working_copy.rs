@@ -459,7 +459,11 @@ fn lines_of_development_properties_locks_and_changelists() {
     let lines = std::sync::Mutex::new(Vec::new());
     Backend::update(&wc, &[], &cancel, &|line| lines.lock().unwrap().push(line)).unwrap();
     assert_eq!(std::fs::read_to_string(&a).unwrap(), "from other\n");
-    assert_eq!(lines.into_inner().unwrap(), ["Updated to revision 5."]);
+    // svn's own output, the file it changed included.
+    let lines = lines.into_inner().unwrap();
+    assert!(lines.first().is_some_and(|l| l.starts_with("Updating ")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("U ") && l.ends_with("a.txt")), "{lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("Updated to revision 5."));
 
     // Properties.
     wc.set_property(&a, "review", Some("needed\nby ann")).unwrap();
