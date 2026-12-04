@@ -124,10 +124,10 @@ pub fn mark_used(cfg: &LanguageServerConfig) {
 /// How much of the end of jdtls' log is read for the last session.
 const LOG_TAIL: u64 = 512 * 1024;
 
-/// Eclipse failed to open the workspace: its saved resource tree no longer matches itself
-/// (`ObjectNotFoundException: Tree element … not found` from `SaveManager.restore`), and every
-/// later start exits with code 13 the same way.
-const UNREADABLE_WORKSPACE: &str = "Exception in org.eclipse.core.resources.ResourcesPlugin.start()";
+/// Eclipse failed to restore the workspace's saved resource tree (`ObjectNotFoundException: Tree
+/// element … not found`, `Could not read metadata for '….tree'`): a frame of every such failure,
+/// after which each start exits with code 13 the same way.
+const UNREADABLE_WORKSPACE: &str = "org.eclipse.core.internal.resources.SaveManager.restore";
 
 /// Removes the saved resource tree of a workspace that the last jdtls start could not open, so
 /// the next start rebuilds it (jdtls imports the projects again; JDT's own index is kept).
@@ -251,7 +251,8 @@ mod tests {
         }
         let failed = "!SESSION 2026-12-04 10:00:00\n!ENTRY org.eclipse.osgi 4 0\n!MESSAGE An error occurred\n\
                       org.osgi.framework.BundleException: Exception in org.eclipse.core.resources.ResourcesPlugin.start() of bundle org.eclipse.core.resources.\n\
-                      Caused by: org.eclipse.core.internal.dtree.ObjectNotFoundException: Tree element '/app/target/classes' not found.\n";
+                      Caused by: org.eclipse.core.internal.dtree.ObjectNotFoundException: Tree element '/app/target/classes' not found.\n\
+                      \tat org.eclipse.core.internal.resources.SaveManager.restore(SaveManager.java:830)\n";
         // An earlier failure followed by a good start: nothing to repair.
         std::fs::write(ws.join(".metadata/.log"), format!("{failed}!SESSION 2026-12-04 11:00:00\n!MESSAGE started\n"))
             .unwrap();
