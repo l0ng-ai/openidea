@@ -129,6 +129,20 @@ describe("Git Log branches pane", () => {
     }
   });
 
+  it("right click selects the branch without changing the log filter when branchClickFilters is enabled", () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      render(<BranchesPanel />);
+      fireEvent.mouseDown(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("main"), { button: 2 });
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      expect(screen.getByText("main").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
   it("collapses and expands every group from the toolbar", () => {
     render(<BranchesPanel />);
     expect(screen.getByText("feature")).toBeInTheDocument();

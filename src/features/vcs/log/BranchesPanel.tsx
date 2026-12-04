@@ -477,9 +477,9 @@ export function BranchesPanel() {
           }}
           getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
           selected={selected}
-          onSelectionChange={(sel) => {
+          onSelectionChange={(sel, _lead, reason) => {
             setSelected(sel);
-            if (!branchClickFilters) return;
+            if (!branchClickFilters || reason === "contextMenu") return;
             const branchTargets = refs.filter((r) => sel.has(r.key)).map(({ ref, repo }) => ({ ref, repo }));
             if (!branchTargets.length) return;
             setLogFilters({
