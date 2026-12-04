@@ -474,6 +474,11 @@ impl PluginHost {
         self.shared.console_rules()
     }
 
+    /// Every plugin's clickable console link rules, for windows opening after they were set (API 1.21).
+    pub fn console_links(&self) -> std::collections::BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+        self.shared.console_links()
+    }
+
     /// Creates the host; call [`load_all`](Self::load_all) to load installed plugins.
     pub fn new(plugins_dir: PathBuf, sink: Arc<dyn PluginEventSink>, limits: Limits) -> IdeResult<Self> {
         std::fs::create_dir_all(&plugins_dir)?;
@@ -2269,6 +2274,7 @@ impl PluginHost {
                     !matches!(
                         e,
                         WorkbenchEvent::RunStarted(_)
+                            | WorkbenchEvent::RunOutput(_)
                             | WorkbenchEvent::RunExited(_)
                             | WorkbenchEvent::TerminalExited(_)
                             | WorkbenchEvent::ContentTabAction(_)
@@ -2632,6 +2638,7 @@ impl PluginHost {
                     matches!(
                         k,
                         EventKind::RunStarted
+                            | EventKind::RunOutput
                             | EventKind::RunExited
                             | EventKind::TerminalExited
                             | EventKind::ContentTabAction

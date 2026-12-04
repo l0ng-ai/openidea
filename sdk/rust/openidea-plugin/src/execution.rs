@@ -285,6 +285,10 @@ impl crate::Event {
     pub fn run_started(&self) -> Option<RunStarted> {
         self.execution_event("run-started")
     }
+    /// Real-time Run/Debug console output chunk (`run.output`, API 1.21).
+    pub fn run_output(&self) -> Option<crate::RunOutputEvent> {
+        self.execution_event("run-output")
+    }
     /// Completion of a run started by this plugin, even after idle reclamation.
     pub fn run_exited(&self) -> Option<RunExited> {
         self.execution_event("run-exited")

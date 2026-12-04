@@ -112,6 +112,20 @@ pub struct ConsoleRule {
     pub enabled: bool,
 }
 
+/// A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsoleLinkRule {
+    pub pattern: String,
+    pub ignore_case: bool,
+    pub command: String,
+    pub argument: Option<String>,
+    pub tooltip: Option<String>,
+    pub foreground: Option<String>,
+    pub styles: Vec<String>,
+    pub enabled: bool,
+}
+
 /// An entry of a plugin's `pick` or `pick-many`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +173,7 @@ pub enum EventKind {
     SettingsChanged,
     InputModeChanged,
     RunStarted,
+    RunOutput,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -180,13 +195,14 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
         Self::SettingsChanged,
         Self::InputModeChanged,
         Self::RunStarted,
+        Self::RunOutput,
         Self::RunExited,
         Self::TerminalExited,
         Self::ContentTabAction,
@@ -212,6 +228,7 @@ impl EventKind {
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
             Self::RunStarted => "run-started",
+            Self::RunOutput => "run-output",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -239,6 +256,7 @@ impl EventKind {
     pub fn capability(self) -> Option<ide_extension::Capability> {
         match self {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
+            Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::Scheduled
             | Self::RunStarted
             | Self::RunExited
@@ -364,6 +382,38 @@ pub struct WebSocketBatch {
     pub closed: bool,
 }
 
+/// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunOutputEvent {
+    pub run_id: String,
+    pub config_id: Option<String>,
+    pub stream: String,
+    pub text: String,
+}
+
+/// A completion item paired with its optional opaque `resolve` token (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCompletionItemRef {
+    pub item: CompletionItem,
+    pub data: Option<String>,
+}
+
+/// Completion list returned by `completion-resolve-provider` (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginResolvableCompletionList {
+    pub items: Vec<PluginCompletionItemRef>,
+    pub incomplete: bool,
+}
+
+/// Target range and optional placeholder returned by `rename-provider.prepare-rename` (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareRenameResult {
+    pub range: ide_core::Range,
+    pub placeholder: Option<String>,
+}
+
 /// A workbench event delivered to plugins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -371,6 +421,7 @@ pub enum WorkbenchEvent {
     DocumentChanged(DocumentChanged),
     WebsocketReady(WebsocketReady),
     RunStarted(crate::RunStarted),
+    RunOutput(RunOutputEvent),
     RunExited(crate::RunExited),
     TerminalExited(crate::TerminalExited),
     ContentTabAction(crate::ContentTabAction),
@@ -402,6 +453,7 @@ impl WorkbenchEvent {
             Self::DocumentChanged(_) => EventKind::DocumentChanged,
             Self::WebsocketReady(_) => EventKind::WebsocketReady,
             Self::RunStarted(_) => EventKind::RunStarted,
+            Self::RunOutput(_) => EventKind::RunOutput,
             Self::RunExited(_) => EventKind::RunExited,
             Self::TerminalExited(_) => EventKind::TerminalExited,
             Self::ContentTabAction(_) => EventKind::ContentTabAction,

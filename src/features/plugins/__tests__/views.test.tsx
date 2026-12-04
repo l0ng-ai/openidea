@@ -234,6 +234,58 @@ describe("plugin menus", () => {
     off();
   });
 
+  it("evaluates resource when keys for projectView, editorTab, and openIn", () => {
+    const off = registerAction({ id: "plugin.res.gen", title: "Generate XML", run: () => {} });
+    const plugin = { id: "res", name: "Res", status: "active", enabled: true } as unknown as Parameters<
+      typeof syncUiContributions
+    >[1][number];
+    syncUiContributions(
+      [
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "projectView.context/xml",
+          decl: {
+            menu: "projectView.context",
+            command: "gen",
+            when: "resourceExtname == .xml && !resourceIsDir && resourceSelectionCount == 1",
+          },
+        },
+        {
+          pluginId: "res",
+          point: "menus",
+          key: "editorTab.context/mapper",
+          decl: {
+            menu: "editorTab.context",
+            command: "gen",
+            when: "resourceFilename == UserMapper.xml && resourceDir == /p/mappers",
+          },
+        },
+      ],
+      [plugin],
+    );
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml"], undefined, [true])).toEqual([]);
+    expect(
+      pluginMenuItems("projectView", ["/p/mappers/UserMapper.xml", "/p/mappers/Other.xml"], undefined, [false, false]),
+    ).toEqual([]);
+    expect(pluginMenuItems("editorTab", ["/p/mappers/UserMapper.xml"], undefined, [false])).toEqual([
+      {
+        kind: "action",
+        action: "plugin.res.gen",
+        arg: { path: "/p/mappers/UserMapper.xml", paths: ["/p/mappers/UserMapper.xml"] },
+      },
+    ]);
+    expect(pluginMenuItems("editorTab", ["/p/other/UserMapper.xml"], undefined, [false])).toEqual([]);
+    off();
+  });
+
   it("projects view item menu entries with the item key as argument", () => {
     const off = registerAction({ id: "plugin.k.logs", title: "Logs", run: () => {} });
     syncUiContributions(

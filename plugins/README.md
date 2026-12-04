@@ -451,6 +451,33 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- **Cross-language rename (`rename-provider`).** Declare `"rename"` in
+  `[[contributes.providers]]` and implement `RenameProvider`
+  (`register_plugin!(MyPlugin, rename)`) to participate in `prepare-rename` and
+  cross-file `rename` edits (confined to writable project roots).
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused.
+- **Read-only semantic language server queries (`code.semantics`).** From a
+  trusted project, query `Project::lsp_definition`, `lsp_type_definition`,
+  `lsp_implementations`, `lsp_references`, `lsp_hover_info`, and
+  `lsp_document_symbols` (including read-only `jdt://` URIs) via running native
+  language servers.
+- **Run/Debug real-time output stream (`run.output`) and clickable console links
+  (`ui.set-console-links`).** Subscribe to `EventKind::RunOutput` (with the
+  `run.output` capability) to receive `run-output` chunks (`{ runId, configId,
+  stream, text }`), and call `host::set_console_links(&[ConsoleLinkRule])` to
+  turn matching Run/Debug output spans into clickable plugin command links.
+- **File-level context `when` keys for `projectView.context`,
+  `editorTab.context`, and `openIn`.** Expressions in those menus receive
+  `resourcePath`, `resourceFilename`, `resourceExtname`, `resourceDir`,
+  `resourceIsDir`, and `resourceSelectionCount`.
+- **Granular database menus & native console/grid opening.** Contribute to
+  `database.source.context`, `database.schema.context`, and
+  `database.column.context` alongside `database.table.context`, and call
+  `Project::database_open_console` (`database.schema`) or
+  `Project::database_open_table_data` (`database.query`).
 
 ### API 1.19
 
@@ -1343,6 +1370,9 @@ API 1.21 extends `database` with schema discovery under `database.schema`:
 API 1.21 also adds SQL statement execution under the separate high-risk `database.query` capability in trusted projects:
 
 - `Project::database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): runs SQL on an already-connected source (clamping `max_rows` to `1..=1000`, cell text to `8192` UTF-16 units, honoring `read_only` sources, cancellation, and I/O timeout). Neither schema discovery nor query execution ever connects a disconnected source or returns credentials.
+- `Project::database_open_table_data(&table)` (`database.open-table-data`, `database.query`): opens the IDE's native table data grid for `table` in the invoking window.
+- `Project::database_open_console(source_id, sql, schema)` (`database.open-console`, `database.schema`): opens the IDE's native Query Console for `source_id` in the invoking window, optionally targeting `schema` and seeding `sql`.
+- Database context menus `database.source.context`, `database.schema.context`, and `database.column.context` join `database.table.context` and pass non-secret JSON payloads (`{ "sources": [...] }`, `{ "schemas": [...] }`, `{ "columns": [...] }`).
 
 ### Syntax decorations (API 1.20)
 
