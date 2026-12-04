@@ -10232,3 +10232,137 @@ async fn extract_interface_falls_back_to_jdtls_without_capability() {
     assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hierarchy_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/pullUpInfo": true,
+        "java-analyzer/pullUp": true,
+        "java-analyzer/pushDownInfo": true,
+        "java-analyzer/pushDown": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, path) = h.open(
+        "Dog.java",
+        "package app;\npublic class Dog extends Animal {\n    int tail;\n    int wag() { return tail; }\n}\n",
+    );
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(1, 13);
+
+    ja.respond(
+        "java-analyzer/pullUpInfo",
+        json!({
+            "className": "Dog",
+            "targets": [{
+                "id": "app.Animal", "name": "Animal", "qualifiedName": "app.Animal", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let info = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PullUp, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Dog");
+    assert_eq!(info.members[0].id, "method:wag()");
+    assert_eq!(
+        ja.requested("java-analyzer/pullUpInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 13 } })
+    );
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+
+    ja.respond(
+        "java-analyzer/pullUp",
+        json!({
+            "edit": { "changes": {
+                uri_of(&path): [{
+                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
+                    "newText": "",
+                }],
+            } },
+            "problems": [],
+        }),
+    );
+    let res = h
+        .mgr
+        .hierarchy_refactor(
+            doc,
+            caret,
+            HierarchyRefactoring::PullUp,
+            Some("app.Animal".to_owned()),
+            vec![HierarchyChoice { id: "method:wag()".to_owned(), make_abstract: false }],
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert!(res.problems.is_empty());
+    assert!(res.edit.is_some());
+    assert_eq!(
+        ja.requested("java-analyzer/pullUp")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 13 },
+            "target": "app.Animal",
+            "members": [{ "id": "method:wag()", "makeAbstract": false }],
+        })
+    );
+
+    ja.respond(
+        "java-analyzer/pushDownInfo",
+        json!({
+            "className": "Animal",
+            "targets": [{
+                "id": "app.Dog", "name": "Dog", "qualifiedName": "app.Dog", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let pushed = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PushDown, Default::default()).await.unwrap();
+    assert_eq!(pushed.class_name, "Animal");
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+
+    ja.respond(
+        "java-analyzer/pushDown",
+        json!({
+            "edit": { "changes": {} },
+            "problems": [{ "severity": "warning", "message": "Review the subclasses" }],
+        }),
+    );
+    let res = h
+        .mgr
+        .hierarchy_refactor(
+            doc,
+            caret,
+            HierarchyRefactoring::PushDown,
+            None,
+            vec![HierarchyChoice { id: "method:wag()".to_owned(), make_abstract: false }],
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert_eq!(
+        ja.requested("java-analyzer/pushDown")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 13 },
+            "target": null,
+            "members": [{ "id": "method:wag()", "makeAbstract": false }],
+        })
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PullUp, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+    h.mgr.shutdown_all().await;
+}
