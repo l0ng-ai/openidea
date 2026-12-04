@@ -6827,6 +6827,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "specta",

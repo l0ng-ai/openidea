@@ -22,7 +22,7 @@ import {
   selectLineStart,
 } from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
-import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
+import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
 import { focusedCellEditor } from "@/editor/api";
@@ -919,6 +919,7 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
     return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
@@ -1266,14 +1267,33 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
-    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
-      category: "Editor Actions",
-      keywords: ["up", "cursorUp"],
-    }),
-    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
-      category: "Editor Actions",
-      keywords: ["down", "cursorDown"],
-    }),
+    // With the completion popup open, Up / Down move its selection, as the arrow keys do there.
+    caret(
+      "editor.up",
+      "Move Caret Up",
+      (v) =>
+        (completionOpen(v) ? moveCompletionSelection(false) : isStickySelection(v.state) ? selectLineUp : cursorLineUp)(
+          v,
+        ),
+      {
+        category: "Editor Actions",
+        keywords: ["up", "cursorUp"],
+      },
+    ),
+    caret(
+      "editor.down",
+      "Move Caret Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true)
+          : isStickySelection(v.state)
+            ? selectLineDown
+            : cursorLineDown)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["down", "cursorDown"],
+      },
+    ),
     caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
       category: "Editor Actions",
       keywords: ["left", "cursorLeft"],

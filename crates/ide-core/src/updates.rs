@@ -30,6 +30,38 @@ impl UpdateSource {
     }
 }
 
+/// System Settings › Updates › Update channel: which release line updates come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateChannel {
+    /// `releases/latest`, never a prerelease, mirrored on CNB.
+    Stable,
+    /// The rolling `nightly` release (nightly.yml), on GitHub only.
+    Nightly,
+}
+
+impl UpdateChannel {
+    /// The channel a build of `version` updates from unless the setting says otherwise.
+    pub fn of_version(version: &str) -> Self {
+        if version.contains("-nightly.") { Self::Nightly } else { Self::Stable }
+    }
+
+    /// The `general.updateChannel` setting; anything else follows this build.
+    pub fn resolve(preference: &str) -> Self {
+        match preference {
+            "stable" => Self::Stable,
+            "nightly" => Self::Nightly,
+            _ => Self::of_version(env!("CARGO_PKG_VERSION")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Nightly => "nightly",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
@@ -106,6 +138,20 @@ mod tests {
             ("cnb", "en", "en-US", UpdateSource::Cnb),
         ] {
             assert_eq!(UpdateSource::resolve(preference, locale, system), expected);
+        }
+    }
+
+    #[test]
+    fn channel_follows_the_build_unless_chosen() {
+        assert_eq!(UpdateChannel::of_version("0.1.57"), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::of_version("0.1.58-nightly.20261203"), UpdateChannel::Nightly);
+        assert_eq!(UpdateChannel::of_version("0.1.58-nightly.20261203.2"), UpdateChannel::Nightly);
+        assert_eq!(UpdateChannel::of_version("0.2.0-beta.1"), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::resolve("stable"), UpdateChannel::Stable);
+        assert_eq!(UpdateChannel::resolve("nightly"), UpdateChannel::Nightly);
+        let build = UpdateChannel::of_version(env!("CARGO_PKG_VERSION"));
+        for other in ["", "auto", "Nightly", "eap"] {
+            assert_eq!(UpdateChannel::resolve(other), build);
         }
     }
 
