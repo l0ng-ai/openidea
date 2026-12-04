@@ -37,6 +37,7 @@ import { confirmLeftOutOfMerge, leftOutOfMerge } from "./mergeCommitLeftOut";
 import { controlLabel, controlOperation } from "./operations";
 import { FileChecklist } from "./shelf";
 import { reloadLog } from "./logStore";
+import { closeCommittedDiffs } from "./committedDiffs";
 import { currentRepo, loadStashes, refreshNow, repoName, repoOf, rootOfKind, useVcs, vcsKindOf } from "./store";
 import styles from "./common.module.css";
 import rollbackStyles from "./RollbackDialog.module.css";
@@ -462,7 +463,10 @@ async function prepareAndCommit(
     },
   );
   if (testSelection?.enabled && testTargets.length && projectIsOpen()) startPostCommitTests(testTargets, testSelection);
-  if (committed !== undefined) finishCommitDraft(messageDraft, plan.included, clearMessage);
+  if (committed !== undefined) {
+    finishCommitDraft(messageDraft, plan.included, clearMessage);
+    void closeCommittedDiffs(plan.included.map((file) => file.path));
+  }
   // A Git commit moves HEAD, which reloads the Log; another system's working copy has no HEAD to watch.
   if (committed?.some(({ repo }) => vcsKindOf(repo ?? useVcs.getState().root) !== "git"))
     void reloadLog({ preserve: true });

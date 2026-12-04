@@ -463,11 +463,19 @@ pub struct PluginEditor {
     pub path: String,
     pub language: String,
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen (0-based, inclusive); absent from older clients.
+    #[serde(default)]
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 impl PluginEditor {
     pub fn context(self) -> ide_plugin::EditorContext {
-        ide_plugin::EditorContext { path: self.path.into(), language: self.language, selections: self.selections }
+        ide_plugin::EditorContext {
+            path: self.path.into(),
+            language: self.language,
+            selections: self.selections,
+            visible_lines: self.visible_lines,
+        }
     }
 }
 

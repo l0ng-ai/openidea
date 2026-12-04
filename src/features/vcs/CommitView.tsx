@@ -1357,6 +1357,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                 className={clsx(styles.nodeRow, n.type === "group" && dropTarget === n.changelist && styles.dropTarget)}
                 {...dnd}
                 {...tooltipAttrs(n.warning)}
+                data-tooltip-clipped={n.type === "file" ? n.relPath : undefined}
               >
                 {checkable(n) && (
                   <CheckMark

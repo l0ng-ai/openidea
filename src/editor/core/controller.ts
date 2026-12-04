@@ -2477,14 +2477,20 @@ export class EditorController implements SlotHost {
     const kinds = useContributions.getState().editorKinds;
     const out = new Map<string, OpenEditorTab>();
     for (const id of paneIds(s))
-      for (const t of s.panes[id]?.tabs ?? [])
-        if (!out.has(t.input.key))
-          out.set(t.input.key, {
-            input: t.input,
-            title: tabTitle(t.input, kinds),
-            icon: tabIcon(t.input, kinds),
-            lastActive: this.lastActive.get(t.input.key) ?? 0,
-          });
+      for (const t of s.panes[id]?.tabs ?? []) {
+        const seen = out.get(t.input.key);
+        if (seen) {
+          if (t.pinned) seen.pinned = true;
+          continue;
+        }
+        out.set(t.input.key, {
+          input: t.input,
+          title: tabTitle(t.input, kinds),
+          icon: tabIcon(t.input, kinds),
+          lastActive: this.lastActive.get(t.input.key) ?? 0,
+          pinned: !!t.pinned,
+        });
+      }
     return [...out.values()].sort((a, b) => b.lastActive - a.lastActive);
   }
 
