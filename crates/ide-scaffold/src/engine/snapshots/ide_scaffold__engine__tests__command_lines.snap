@@ -8,6 +8,8 @@ angular:
 astro:
   - npx --yes create-astro@latest my-app --template basics --no-install --no-git --skip-houston --yes
   - npm install
+cakephp:
+  - composer create-project cakephp/app my-app --prefer-dist --no-interaction
 codeigniter:
   - composer create-project codeigniter4/appstarter my-app --prefer-dist --no-interaction
 dart:

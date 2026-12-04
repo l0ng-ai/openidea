@@ -90,6 +90,7 @@ smoke! {
     laravel: "laravel", [], ["php", "artisan", "--version"];
     symfony: "symfony", [], ["php", "bin/console", "about"];
     codeigniter: "codeigniter", [], ["php", "spark", "--version"];
+    cakephp: "cakephp", [], ["bin/cake", "--version"];
     ruby: "ruby", [], ["ruby", "main.rb"];
     rails: "rails", [], ["bin/rails", "about"];
     dart: "dart", [], ["dart", "analyze"];

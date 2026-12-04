@@ -9362,6 +9362,8 @@
   "Adding the web application packages": "正在添加 Web 应用相关包",
   "A CodeIgniter application from composer create-project.": "用 composer create-project 创建的 CodeIgniter 应用。",
   "Running composer create-project codeigniter4/appstarter": "正在运行 composer create-project codeigniter4/appstarter",
+  "A CakePHP application from composer create-project.": "用 composer create-project 创建的 CakePHP 应用。",
+  "Running composer create-project cakephp/app": "正在运行 composer create-project cakephp/app",
   "A front-end app from create-vite: React, Vue, Svelte, Solid and more.": "用 create-vite 创建的前端应用：React、Vue、Svelte、Solid 等。",
   "Running create-vite": "正在运行 create-vite",
   "A Vue app from create-vue, with optional router, Pinia, Vitest and ESLint.": "用 create-vue 创建的 Vue 应用，可选路由、Pinia、Vitest 和 ESLint。",
