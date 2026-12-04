@@ -418,12 +418,17 @@ function MetricChartCard({
 }
 
 export interface ContainerStatsChartsProps {
+  bannerTitle?: React.ReactNode;
+  statusMeta?: React.ReactNode;
+  /** True when CPU% sums multiple containers without a known shared CPU cap. */
+  multiContainer?: boolean;
   samples: readonly StatsSample[];
   running: boolean;
   paused: boolean;
   statsLoading: boolean;
   onTogglePause: () => void;
   onClear: () => void;
+  onActiveTimestampChange?: (timestampMs: number | null) => void;
   cpuLimit: number | null;
   cpuLimitText: string | null;
   vmCpuText: string | null;
@@ -439,12 +444,16 @@ export interface ContainerStatsChartsProps {
  * responsive 2×2 synchronized metrics grid (CPU, Memory, Disk I/O, Network I/O).
  */
 export function ContainerStatsCharts({
+  bannerTitle,
+  statusMeta,
+  multiContainer = false,
   samples,
   running,
   paused,
   statsLoading,
   onTogglePause,
   onClear,
+  onActiveTimestampChange,
   cpuLimit,
   cpuLimitText,
   vmCpuText,
@@ -463,6 +472,34 @@ export function ContainerStatsCharts({
   const [keyboardIndex, setKeyboardIndex] = useState<number | null>(null);
 
   const { points } = useMemo(() => deriveStatsSeries(samples, TIME_WINDOW_MS[timeWindow]), [samples, timeWindow]);
+
+  const notifyScrub = useCallback(
+    (nextHover: number | null, nextKey: number | null) => {
+      if (!onActiveTimestampChange) return;
+      const idx = nextHover ?? nextKey;
+      const ts = idx !== null && idx >= 0 && idx < points.length ? points[idx]!.sample.timestampMs : null;
+      onActiveTimestampChange(ts);
+    },
+    [onActiveTimestampChange, points],
+  );
+
+  const handleHoverIndex = useCallback(
+    (idx: number | null) => {
+      setHoverIndex(idx);
+      notifyScrub(idx, keyboardIndex);
+    },
+    [keyboardIndex, notifyScrub],
+  );
+
+  const handleTimeWindowChange = useCallback(
+    (next: StatsTimeWindow) => {
+      setHoverIndex(null);
+      setKeyboardIndex(null);
+      onActiveTimestampChange?.(null);
+      setStatsTimeWindow(next);
+    },
+    [onActiveTimestampChange],
+  );
 
   const rawActiveIndex = hoverIndex ?? keyboardIndex;
   const activeIndex =
@@ -494,7 +531,9 @@ export function ContainerStatsCharts({
       ? (displaySample.cpuPercent / cpuCapPct) * 100
       : displaySample.onlineCpus
         ? (displaySample.cpuPercent / (displaySample.onlineCpus * 100)) * 100
-        : displaySample.cpuPercent
+        : multiContainer
+          ? 0
+          : displaySample.cpuPercent
     : 0;
   const cpuLevel = pressureForRatio(cpuPressureRatio);
   const cpuValueText = displaySample
@@ -622,27 +661,27 @@ export function ContainerStatsCharts({
     if (e.key === "Escape") {
       setKeyboardIndex(null);
       setHoverIndex(null);
+      onActiveTimestampChange?.(null);
       return;
     }
+    let nextKey: number | null = null;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
-      setKeyboardIndex((prev) => {
-        const base = prev ?? points.length - 1;
-        return Math.max(0, base - 1);
-      });
+      nextKey = Math.max(0, (keyboardIndex ?? points.length - 1) - 1);
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
-      setKeyboardIndex((prev) => {
-        if (prev === null) return points.length - 1;
-        return Math.min(points.length - 1, prev + 1);
-      });
+      nextKey = keyboardIndex === null ? points.length - 1 : Math.min(points.length - 1, keyboardIndex + 1);
     } else if (e.key === "Home") {
       e.preventDefault();
-      setKeyboardIndex(0);
+      nextKey = 0;
     } else if (e.key === "End") {
       e.preventDefault();
-      setKeyboardIndex(points.length - 1);
+      nextKey = points.length - 1;
+    } else {
+      return;
     }
+    setKeyboardIndex(nextKey);
+    notifyScrub(hoverIndex, nextKey);
   };
 
   const scrubbedClock = activeIndex !== null && displaySample ? formatLocalClock(displaySample.timestampMs) : null;
@@ -661,13 +700,12 @@ export function ContainerStatsCharts({
     <>
       <div className={clsx(styles.sectionBanner, styles.resourceBanner)}>
         <span className={styles.resourceBannerLeft}>
-          <span>
-            <T>Resource Usage</T>
-          </span>
+          <span>{bannerTitle ?? <T>Resource Usage</T>}</span>
           <span className={styles.statsStatusBadge}>
             <span className={clsx(styles.statusDot, statusTone)} aria-hidden="true" />
             <span>{!running ? <T>Last session</T> : paused ? <T>Paused</T> : <T>Live</T>}</span>
           </span>
+          {statusMeta && <span className={styles.mutedMeta}>{statusMeta}</span>}
           {pids && <span className={clsx(styles.mutedMeta, styles.mono)}>{tx`PIDs ${pids}`}</span>}
           {scrubbedClock && (
             <span className={styles.statsScrubTime} aria-live="polite">
@@ -682,7 +720,7 @@ export function ContainerStatsCharts({
             aria-label="Time window"
             value={timeWindow}
             options={WINDOW_OPTIONS}
-            onChange={setStatsTimeWindow}
+            onChange={handleTimeWindowChange}
           />
           <SegmentedControl
             className={styles.statsSegmented}
@@ -719,6 +757,7 @@ export function ContainerStatsCharts({
             onClick={() => {
               setHoverIndex(null);
               setKeyboardIndex(null);
+              onActiveTimestampChange?.(null);
               onClear();
             }}
           />
@@ -741,7 +780,10 @@ export function ContainerStatsCharts({
           role="region"
           aria-label={txFn("Container resource metrics")}
           onKeyDown={handleGridKeyDown}
-          onBlur={() => setKeyboardIndex(null)}
+          onBlur={() => {
+            setKeyboardIndex(null);
+            notifyScrub(hoverIndex, null);
+          }}
         >
           <div className={styles.statsGrid}>
             <MetricChartCard
@@ -755,7 +797,7 @@ export function ContainerStatsCharts({
               formatTick={(v) => `${Number(v.toFixed(1))}%`}
               referenceLine={cpuCapPct ? { value: cpuCapPct, label: txFn("Limit"), level: cpuLevel } : null}
               activeIndex={activeIndex}
-              onHoverIndex={setHoverIndex}
+              onHoverIndex={handleHoverIndex}
             />
 
             <MetricChartCard
@@ -771,7 +813,7 @@ export function ContainerStatsCharts({
                 effectiveMemLimit > 0 ? { value: effectiveMemLimit, label: txFn("Limit"), level: memLevel } : null
               }
               activeIndex={activeIndex}
-              onHoverIndex={setHoverIndex}
+              onHoverIndex={handleHoverIndex}
             />
 
             <MetricChartCard
@@ -790,7 +832,7 @@ export function ContainerStatsCharts({
               ticks={diskTicks}
               formatTick={ioMode === "rate" ? formatThroughputRate : formatDecimalBytes}
               activeIndex={activeIndex}
-              onHoverIndex={setHoverIndex}
+              onHoverIndex={handleHoverIndex}
             />
 
             <MetricChartCard
@@ -809,7 +851,7 @@ export function ContainerStatsCharts({
               ticks={netTicks}
               formatTick={ioMode === "rate" ? formatThroughputRate : formatDecimalBytes}
               activeIndex={activeIndex}
-              onHoverIndex={setHoverIndex}
+              onHoverIndex={handleHoverIndex}
             />
           </div>
         </div>

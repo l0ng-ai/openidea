@@ -38,6 +38,13 @@ export const MAX_CONTINUOUS_GAP_MS = 15_000;
 /** Default polling fallback delay (`top` interval) when streaming is unavailable. */
 export const STATS_FALLBACK_POLL_MS = 3000;
 
+export interface PrecomputedIoRates {
+  diskRead: number | null;
+  diskWrite: number | null;
+  netRx: number | null;
+  netTx: number | null;
+}
+
 export interface StatsSample {
   timestampMs: number;
   cpuPercent: number;
@@ -53,6 +60,8 @@ export interface StatsSample {
   approximateIo: boolean;
   /** Original CLI strings when sampled via legacy one-shot `docker stats` fallback. */
   raw?: DockerContainerStats;
+  /** Optional pre-aggregated I/O rates (used by Compose stacks to sum per-container rates cleanly). */
+  rates?: PrecomputedIoRates;
 }
 
 export interface DerivedStatsPoint {
@@ -332,12 +341,13 @@ export function deriveStatsSeries(
       return ((b - a) * 1000) / dtMs;
     };
     if (i >= firstVisible) {
+      const pre = !gapBefore ? curr.rates : undefined;
       points.push({
         sample: curr,
-        diskReadRate: rate(prev?.diskReadBytes ?? 0, curr.diskReadBytes),
-        diskWriteRate: rate(prev?.diskWriteBytes ?? 0, curr.diskWriteBytes),
-        netRxRate: rate(prev?.netRxBytes ?? 0, curr.netRxBytes),
-        netTxRate: rate(prev?.netTxBytes ?? 0, curr.netTxBytes),
+        diskReadRate: pre ? pre.diskRead : rate(prev?.diskReadBytes ?? 0, curr.diskReadBytes),
+        diskWriteRate: pre ? pre.diskWrite : rate(prev?.diskWriteBytes ?? 0, curr.diskWriteBytes),
+        netRxRate: pre ? pre.netRx : rate(prev?.netRxBytes ?? 0, curr.netRxBytes),
+        netTxRate: pre ? pre.netTx : rate(prev?.netTxBytes ?? 0, curr.netTxBytes),
         gapBefore: i > firstVisible && gapBefore,
       });
     }
