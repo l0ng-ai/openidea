@@ -108,7 +108,10 @@ test("the Center group is centred in the main toolbar", async ({ workbench: page
   }
   // The old 900px width: no room to centre, so the group is pushed left of the right group, never over it.
   await page.setViewportSize({ width: 900, height: 700 });
-  const rightGroup = bar.locator("[data-toolbar-center] ~ :not([data-toolbar-spacer])").first();
+  const rightGroup = bar
+    .locator("[data-toolbar-center] ~ :not([data-toolbar-spacer])")
+    .filter({ visible: true })
+    .first();
   await expect(async () => {
     const [barBox, groupBox, rightBox] = await Promise.all([
       bar.boundingBox(),
