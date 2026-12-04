@@ -129,14 +129,21 @@ const ALLOWED_ACTION_IDS = new Set([
   "terminal.closeSession",
   "terminal.splitRight",
   "terminal.splitDown",
+  "editor.nextTab",
+  "editor.prevTab",
 ]);
+
+/** Next / Previous Tab keys a shell uses to move the cursor by a word (Windows and Linux bind them). */
+const SHELL_WORD_KEYS = new Set(["Alt+Left", "Alt+Right"]);
 
 /** Whether action `id` may take `stroke` from the terminal. */
 export function isAllowedIdeAction(id: string, stroke: string, inEditorTab = false): boolean {
   if (id === "terminal.newInEditor" && !inEditorTab) return false;
   if (id === "terminal.new" && inEditorTab) return false;
   // Ctrl+E stays with the shell (end of line), as in IDEA.
-  return ALLOWED_ACTION_IDS.has(id) && !(id === "navigate.recentFiles" && stroke === "Ctrl+E");
+  if (id === "navigate.recentFiles" && stroke === "Ctrl+E") return false;
+  if ((id === "editor.nextTab" || id === "editor.prevTab") && SHELL_WORD_KEYS.has(stroke)) return false;
+  return ALLOWED_ACTION_IDS.has(id);
 }
 
 /** Whether `stroke` starts a binding of an allowed action. */
