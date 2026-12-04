@@ -1,6 +1,7 @@
 /**
  * "kotlin-lsp has expired — Update": JetBrains preview builds stop starting once their date
- * passes, and the backend then stops restarting them. Offer the latest release instead.
+ * passes, and the backend then stops restarting them. One already running keeps its process but
+ * stops serving after a short grace period; its status says so. Offer the latest release instead.
  * A managed copy comes before `PATH` (Homebrew), so installing it also replaces one found there.
  */
 import { executeAction } from "@/platform/actions";
@@ -13,7 +14,8 @@ export const isExpiredBuild = (message: string | null) => !!message && /This bui
 
 export const expiredKey = (name: string) => `lsp-expired-${name}`;
 
-export async function promptUpdateExpired(name: string) {
+/** `running`: the build expired while running, so it still serves for a short while. */
+export async function promptUpdateExpired(name: string, running = false) {
   await refreshTools();
   const tool = toolByName(name);
   const display = tool?.displayName ?? name;
@@ -23,11 +25,17 @@ export async function promptUpdateExpired(name: string) {
     group: "lsp",
     level: "warning",
     title: tx`${display} has expired`,
-    body: !installable
-      ? tx`This build of ${display} no longer starts. Choose a newer build in Language Servers.`
-      : tool.status === "installed"
-        ? tx`This build of ${display} no longer starts. Update it to the latest release?`
-        : tx`This build of ${display} no longer starts. Install the latest release for the IDE? It is used instead of ${tool.path ?? tool.command}.`,
+    body: running
+      ? !installable
+        ? tx`This build of ${display} has expired and stops working soon. Choose a newer build in Language Servers.`
+        : tool.status === "installed"
+          ? tx`This build of ${display} has expired and stops working soon. Update it to the latest release?`
+          : tx`This build of ${display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of ${tool.path ?? tool.command}.`
+      : !installable
+        ? tx`This build of ${display} no longer starts. Choose a newer build in Language Servers.`
+        : tool.status === "installed"
+          ? tx`This build of ${display} no longer starts. Update it to the latest release?`
+          : tx`This build of ${display} no longer starts. Install the latest release for the IDE? It is used instead of ${tool.path ?? tool.command}.`,
     key,
     sticky: true,
     actions: [
@@ -45,7 +53,15 @@ export async function promptUpdateExpired(name: string) {
 }
 
 export function installExpiredServerPrompts(): () => void {
+  // A running instance's status repeats its message on every Ready ⇄ Busy change: ask once.
+  const asked = new Set<number>();
   return onIdeEvent("languageServer", (e) => {
-    if (e.status === "crashed" && isExpiredBuild(e.message)) void promptUpdateExpired(e.name);
+    if (e.status === "starting") asked.delete(e.server);
+    if (!isExpiredBuild(e.message)) return;
+    if (e.status === "crashed") void promptUpdateExpired(e.name);
+    else if ((e.status === "ready" || e.status === "busy") && !asked.has(e.server)) {
+      asked.add(e.server);
+      void promptUpdateExpired(e.name, true);
+    }
   });
 }
