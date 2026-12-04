@@ -12551,5 +12551,8 @@
   "Rearrange entries": "重新排列条目",
   "Rearrange code": "重新排列代码",
   "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "将类成员按排列规则的顺序移动（Python、TypeScript、JavaScript）。",
-  "<no parameters>": "<无形参>"
+  "<no parameters>": "<无形参>",
+  "Question": "问题",
+  "{count} questions": "{count} 个问题",
+  "{count} fields": "{count} 个字段"
 }
