@@ -179,3 +179,29 @@ it("leaves actions inert from an edit until the plugin answers for the new text"
   view.dom.querySelector<HTMLButtonElement>(".cm-plugin-gutter-action")!.click();
   expect(ipc.lspExecuteCommand).toHaveBeenCalledWith(7, expect.objectContaining({ arguments: ['"test"'] }));
 });
+
+it("shows gutter commands while navigation providers keep changing (#8056)", async () => {
+  vi.useFakeTimers();
+  const visual = {
+    version: 1,
+    injections: [],
+    colors: [],
+    gutterActions: [["test", { line: 0, icon: "run", tooltip: "Run test", command: "run", argument: null }]],
+  };
+  // Each answer takes longer than the gap between two notifications.
+  ipc.pluginLanguageVisuals.mockImplementation(
+    () => new Promise((resolve) => setTimeout(() => resolve({ status: "ok", data: visual }), 400)),
+  );
+  const view = new EditorView({
+    state: EditorState.create({ doc: "test one", extensions: [iconAreaExtension, pluginLanguageVisuals(ctx)] }),
+    parent: document.body,
+  });
+  views.push(view);
+  // Indexing a large project notifies about every 250 ms for a long time.
+  for (let i = 0; i < 20 && !view.dom.querySelector(".cm-plugin-gutter-action"); i++) {
+    invalidateNavigationProviders();
+    await vi.advanceTimersByTimeAsync(250);
+  }
+  expect(ipc.pluginLanguageVisuals).toHaveBeenCalled();
+  expect(view.dom.querySelector(".cm-plugin-gutter-action")).not.toBeNull();
+});

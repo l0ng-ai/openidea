@@ -394,7 +394,17 @@ fn a_full_graph_keeps_updating_its_files_and_skips_others_without_running_the_pl
     let f = Fixture::new();
     let source = f.index("source.idx", SOURCE, &[method()], Some(1), "");
     for i in 1..MAX_FILES {
-        f.index(&format!("filler/{i}.idx"), "", &[], None, "");
+        let p = f.root.join(format!("filler/{i}.idx"));
+        let txt = format!("def filler:{i}\n");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, &txt).unwrap();
+        f.host
+            .index_navigation(
+                &f.root,
+                Snapshot { path: &p, version: None, text: &txt, symbols: &[], scope: "" },
+                Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            )
+            .unwrap();
     }
     let calls = f.host.info_of("test.indexer").unwrap().stats.calls;
     let mapping = f.index("mapping.idx", MAPPING, &[], Some(1), "");
@@ -403,4 +413,99 @@ fn a_full_graph_keeps_updating_its_files_and_skips_others_without_running_the_pl
     f.index("source.idx", SOURCE, &[method()], Some(2), "");
     assert_eq!(f.host.info_of("test.indexer").unwrap().stats.calls, calls + 1, "covered files still update");
     assert!(f.host.navigation_at(&f.root, &source, 2, Pos::new(1, 5), None, |_| None).is_none());
+
+    // Batch indexing on the same full graph also skips uncovered files before invoking WASM.
+    let calls_before_batch = f.host.info_of("test.indexer").unwrap().stats.calls;
+    std::fs::write(&source, SOURCE).unwrap();
+    f.host
+        .index_navigation_batch(
+            &f.root,
+            &[
+                Snapshot { path: &mapping, version: Some(2), text: MAPPING, symbols: &[], scope: "" },
+                Snapshot { path: &source, version: Some(3), text: SOURCE, symbols: &[], scope: "" },
+            ],
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        f.host.info_of("test.indexer").unwrap().stats.calls,
+        calls_before_batch + 1,
+        "batch only invokes WASM for the already-covered file"
+    );
+}
+
+#[test]
+fn empty_edges_do_not_consume_graph_slots_and_batch_isolates_invalid_documents() {
+    let f = Fixture::new();
+    let source = f.index("src/source.idx", SOURCE, &[method()], Some(1), "app");
+    let mapping = f.index("resources/mapping.idx", MAPPING, &[], Some(1), "app");
+    assert!(f.host.navigation_at(&f.root, &mapping, 1, reference_pos(), None, |_| None).is_some());
+
+    // Re-indexing `source` with empty content evicts its previous anchors cleanly.
+    std::fs::write(&source, "").unwrap();
+    f.host
+        .index_navigation(
+            &f.root,
+            Snapshot { path: &source, version: Some(2), text: "", symbols: &[], scope: "app" },
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+        )
+        .unwrap();
+    assert!(f.host.navigation_at(&f.root, &mapping, 1, reference_pos(), None, |_| None).is_none());
+    assert!(f.host.navigation_markers(&f.root, std::slice::from_ref(&mapping), None, |_| None).is_empty());
+
+    // Mixed batch containing 200 empty files, one invalid document, and two valid connected files:
+    // the invalid document is skipped/evicted while valid documents still commit cleanly.
+    let mut empty_paths = Vec::with_capacity(200);
+    for i in 0..200 {
+        let p = f.root.join(format!("empty/E{i}.idx"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "// nothing\n").unwrap();
+        empty_paths.push(p);
+    }
+    let bad = f.root.join("batch/bad.idx");
+    let connected_a = f.root.join("batch/source.idx");
+    let connected_b = f.root.join("batch/mapping.idx");
+    std::fs::create_dir_all(bad.parent().unwrap()).unwrap();
+    std::fs::write(&bad, "invalid key\n").unwrap();
+    std::fs::write(&connected_a, SOURCE).unwrap();
+    std::fs::write(&connected_b, MAPPING).unwrap();
+
+    let mut snapshots: Vec<Snapshot<'_>> = empty_paths
+        .iter()
+        .map(|p| Snapshot { path: p, version: None, text: "// nothing\n", symbols: &[], scope: "app" })
+        .collect();
+    snapshots.push(Snapshot { path: &bad, version: Some(1), text: "invalid key\n", symbols: &[], scope: "app" });
+    snapshots.push(Snapshot { path: &connected_a, version: Some(1), text: SOURCE, symbols: &[], scope: "app" });
+    snapshots.push(Snapshot { path: &connected_b, version: Some(1), text: MAPPING, symbols: &[], scope: "app" });
+
+    let summary = f
+        .host
+        .index_navigation_batch(
+            &f.root,
+            &snapshots,
+            Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+            None,
+        )
+        .unwrap();
+    assert_eq!(summary.skipped_invalid, 1);
+
+    let res = f.host.navigation_at(&f.root, &connected_b, 1, reference_pos(), None, |_| None).unwrap();
+    assert_eq!(res.targets[0].path.0, connected_a);
+    let markers = f.host.navigation_markers(&f.root, &[connected_a.clone(), connected_b.clone()], None, |_| None);
+    assert_eq!(markers.len(), 2);
+
+    // Pre-cancelled batch aborts without publishing or modifying entries.
+    let cancelled_file = f.root.join("batch/cancelled.idx");
+    std::fs::write(&cancelled_file, SOURCE).unwrap();
+    let token = ide_core::CancellationToken::new();
+    token.cancel();
+    let cancelled_res = f.host.index_navigation_batch(
+        &f.root,
+        &[Snapshot { path: &cancelled_file, version: Some(1), text: SOURCE, symbols: &[], scope: "app" }],
+        Invocation { workspace_root: Some(f.root.clone()), ..Default::default() },
+        Some(&token),
+    );
+    assert!(cancelled_res.is_err());
+    assert!(f.host.navigation_markers(&f.root, &[cancelled_file], None, |_| None).is_empty());
 }
