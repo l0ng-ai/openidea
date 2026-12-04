@@ -451,6 +451,10 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
   fills its URL field and switches to its normal form, so git runs only when the
   user confirms. See _Clone sources_.
+- **File-level context `when` keys for `projectView.context`,
+  `editorTab.context`, and `openIn`.** Expressions in those menus receive
+  `resourcePath`, `resourceFilename`, `resourceExtname`, `resourceDir`,
+  `resourceIsDir`, and `resourceSelectionCount`.
 
 ### API 1.19
 

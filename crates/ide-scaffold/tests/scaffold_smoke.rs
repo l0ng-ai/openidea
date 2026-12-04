@@ -85,6 +85,7 @@ smoke! {
     cpp_static_library: "cpp", [("kind", "library")], ["cmake", "-S", ".", "-B", "build"];
     cpp_c_shared_library: "cpp", [("lang", "c"), ("kind", "library"), ("libtype", "shared")], ["cmake", "-S", ".", "-B", "build"];
     zig: "zig", [], ["zig", "build"];
+    odin: "odin", [], ["odin", "build", ".", "-o:minimal"];
     dotnet: "dotnet", [], ["dotnet", "build"];
     php: "php", [], ["php", "public/index.php"];
     laravel: "laravel", [], ["php", "artisan", "--version"];

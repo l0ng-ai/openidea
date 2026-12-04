@@ -1,4 +1,5 @@
 {
+  "Group by Project": "Group by Project",
   "Copy string concatenation text to the clipboard": "Copy string concatenation text to the clipboard",
   "Copy string literal text to the clipboard": "Copy string literal text to the clipboard",
   "GitHub Issues": "GitHub Issues",
@@ -2564,6 +2565,8 @@
   "A Zig package from zig init.": "A Zig package from zig init.",
   "Only build.zig and build.zig.zon, without sample code.": "Only build.zig and build.zig.zon, without sample code.",
   "Install Zig 0.14 or later: https://ziglang.org/download/": "Install Zig 0.14 or later: https://ziglang.org/download/",
+  "An Odin package with a main procedure, set up for OLS.": "An Odin package with a main procedure, set up for OLS.",
+  "Install Odin: https://odin-lang.org/docs/install/": "Install Odin: https://odin-lang.org/docs/install/",
   "Running zig init": "Running zig init",
   "Downloading the project": "Downloading the project",
   "Extracting": "Extracting",

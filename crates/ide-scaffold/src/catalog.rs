@@ -44,6 +44,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "rust",
     "cpp",
     "zig",
+    "odin",
     // .NET
     "dotnet",
     // PHP
