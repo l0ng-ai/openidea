@@ -1499,13 +1499,15 @@ fn repository_scan_skips(settings: &ide_core::settings::Settings) -> impl Fn(&Pa
 /// Whether a scan of the project at `root` would look for a repository at `dir` and keep it.
 fn repository_searched(root: &Path, dir: &Path, settings: &ide_core::settings::Settings) -> bool {
     settings.vcs.git.enabled
-        && !settings
-            .vcs
-            .mappings
-            .excluded
-            .iter()
-            .any(|p| dunce::canonicalize(VcsMappings::resolve(root, p)).is_ok_and(|e| e == dir))
+        && !repository_excluded(root, dir, &settings.vcs.mappings)
         && Repos::searched(root, dir, &repository_scan_skips(settings))
+}
+
+fn repository_excluded(project_root: &Path, repo_root: &Path, mappings: &VcsMappings) -> bool {
+    mappings.excluded.iter().any(|entry| {
+        let excluded = VcsMappings::resolve(project_root, entry);
+        excluded == repo_root || dunce::canonicalize(excluded).is_ok_and(|path| path == repo_root)
+    })
 }
 
 /// When `dir`'s working-copy marker last changed.
@@ -1816,6 +1818,71 @@ impl Project {
             return f(backend.as_ref());
         }
         self.with_repo_of(path, |r| f(r as &dyn Backend))
+    }
+
+    /// Read-only editor commands can use the worktree reached through a project symlink
+    /// without registering it for status, staging or other repository operations.
+    pub(crate) fn with_editor_backend_of<T>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&dyn Backend, &Path) -> IdeResult<T>,
+    ) -> IdeResult<T> {
+        let Some(target) = self.linked_file_target(path) else {
+            return self.with_backend_of(path, |backend| f(backend, path));
+        };
+        let unavailable = || IdeError::unavailable(format!("{} is not in a git repository", path.display()));
+        if !self.git_enabled() {
+            let backend = self.backend_of(path).ok_or_else(unavailable)?;
+            return f(backend.as_ref(), path);
+        }
+        let Some(repo) = self.linked_editor_repo(path, &target)? else {
+            return self.with_backend_of(path, |backend| f(backend, path));
+        };
+        f(repo.as_ref(), &target)
+    }
+
+    pub(crate) fn linked_file_has_history(&self, path: &Path) -> IdeResult<bool> {
+        if !self.git_enabled() {
+            return Ok(false);
+        }
+        let Some(target) = self.linked_file_target(path) else {
+            return Ok(false);
+        };
+        let Some(repo) = self.linked_editor_repo(path, &target)? else {
+            return Ok(false);
+        };
+        Ok(repo.file_mode_at(&target, None)?.is_some_and(|mode| mode.starts_with("100")))
+    }
+
+    fn linked_editor_repo(&self, path: &Path, target: &Path) -> IdeResult<Option<Arc<Repo>>> {
+        let Some(repo) = Repo::discover(target)? else {
+            return Ok(None);
+        };
+        let mappings = self.settings.read_effective(|settings| settings.vcs.mappings.clone());
+        if repository_excluded(&self.root, repo.root(), &mappings) {
+            return Err(IdeError::unavailable(format!("{} is not in a git repository", path.display())));
+        }
+        // An unregistered target may have its own Git filters and executable settings.
+        // Use the restricted read policy even when the editor's project is trusted.
+        Ok(Some(self.repos().at_root(repo.root()).cloned().unwrap_or_else(|| Arc::new(repo))))
+    }
+
+    /// Resolves a file reached through a symlink under one of the workspace project folders.
+    pub(crate) fn linked_file_target(&self, path: &Path) -> Option<PathBuf> {
+        let project_root = self.root_of(path);
+        let relative = path.strip_prefix(&project_root).ok()?;
+        if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+            return None;
+        }
+        let target = dunce::canonicalize(path).ok()?;
+        if target == path || !target.is_file() {
+            return None;
+        }
+        // A different spelling of the same path is not by itself evidence of a symlink.
+        path.ancestors()
+            .take_while(|ancestor| *ancestor != project_root.as_path())
+            .any(|ancestor| ancestor.symlink_metadata().is_ok_and(|metadata| metadata.is_symlink()))
+            .then_some(target)
     }
 
     fn run_in<T>(&self, repo: &Repo, f: impl FnOnce(&Repo) -> IdeResult<T>) -> IdeResult<T> {
