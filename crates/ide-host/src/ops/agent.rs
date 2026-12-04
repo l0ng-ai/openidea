@@ -101,8 +101,10 @@ pub async fn agent_hermes_profiles(host: &Host, window: &str) -> IdeResult<Vec<i
 }
 
 /// Refreshes the model catalog; force bypasses freshness, not the cooldown.
+/// Reads provider config and resolves the agent executable on PATH, so it runs on the
+/// blocking pool.
 #[command(trust = trusted)]
-pub fn agent_refresh_models(
+pub async fn agent_refresh_models(
     host: &Host,
     window: &str,
     provider: String,
@@ -111,7 +113,8 @@ pub fn agent_refresh_models(
 ) -> IdeResult<AgentModelCatalog> {
     // Refreshes the selected agent's model catalog without sending a prompt.
     host.require_trust(window)?;
-    host.project(window)?.agents.refresh_models(&provider, force, model.as_deref())
+    let agents = host.project(window)?.agents.clone();
+    host.blocking(move || agents.refresh_models(&provider, force, model.as_deref())).await
 }
 
 /// Probes Copilot's model catalog for a staged GitHub account without persisting until Apply.

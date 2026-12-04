@@ -33,6 +33,7 @@ import {
   stepCommit,
   unresolvedThreadsByPath,
   viewedToggleText,
+  withTreeRoot,
 } from "./model";
 
 const user = (login: string, name: string | null = null): GHUser => ({
@@ -333,6 +334,22 @@ describe("changes tree", () => {
       "src/b.ts",
     ]);
     expect(selectedFiles(roots, new Set(["f:README.md"])).map((f) => f.filename)).toEqual(["README.md"]);
+  });
+
+  it("wraps the tree in a root node collecting every file, in both groupings", () => {
+    for (const grouped of [true, false]) {
+      const root = withTreeRoot(changesTree(files, grouped), "repo")!;
+      expect(root.name).toBe("repo");
+      expect(root.file).toBeNull();
+      expect(root.count).toBe(3);
+      expect(root.children.map((n) => n.name)).toEqual(changesTree(files, grouped).map((n) => n.name));
+      expect(selectedFiles([root], new Set([root.key])).map((f) => f.filename)).toEqual([
+        "src/a.ts",
+        "src/b.ts",
+        "README.md",
+      ]);
+    }
+    expect(withTreeRoot([], "repo")).toBeNull();
   });
 
   it("colours by VCS status and words the viewed toggle", () => {
