@@ -471,6 +471,12 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   plugin's declared commands. With the `run.output` capability, plugins
   subscribed to `run-output` receive the program's output in trusted projects.
   See _Console links and run output_.
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused;
+  the label and what the item inserts stay as listed, as with LSP
+  `completionItem/resolve`.
 
 ### API 1.19
 

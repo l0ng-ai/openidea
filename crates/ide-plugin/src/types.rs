@@ -382,6 +382,20 @@ pub struct WebSocketBatch {
     pub closed: bool,
 }
 
+/// A completion item paired with its optional opaque `resolve` token (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginCompletionItemRef {
+    pub item: CompletionItem,
+    pub data: Option<String>,
+}
+
+/// Completion list returned by `completion-resolve-provider` (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginResolvableCompletionList {
+    pub items: Vec<PluginCompletionItemRef>,
+    pub incomplete: bool,
+}
+
 /// Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
