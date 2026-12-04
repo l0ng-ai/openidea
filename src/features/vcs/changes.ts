@@ -53,6 +53,8 @@ export interface ChangeNode {
   module?: string;
   /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
   detail?: string;
+  /** A file's path relative to its root, shown when its row is cut off. */
+  relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
   detailIcon?: "branch" | "commit";
   /** Change list id (change list groups and their descendants). */
@@ -145,6 +147,7 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     files: [fs],
     kind,
     path,
+    relPath: rel,
     detail: !fs.renamedFrom
       ? flat
         ? dir
