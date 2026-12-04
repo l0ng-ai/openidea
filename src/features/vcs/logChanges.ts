@@ -372,46 +372,62 @@ export function canOpenRepositoryVersion(changes: readonly LogChange[]): boolean
   return changes.some((change) => !!change.after && change.link !== "dir" && !!(change.repo ?? currentRepoRoot()));
 }
 
+/** A working file and the revision content it takes; none: the file is deleted. */
+export interface RevisionFile {
+  path: string;
+  from?: { path: string; rev: string };
+}
+
 /**
  * Get from Revision: the working files take their content after the change; a file the
  * change deleted is deleted.
  */
 export async function getFromRevision(changes: readonly LogChange[]) {
   if (changes.some((c) => c.readOnly)) return;
-  if (!changes.length) return;
+  await getFilesFromRevision(
+    changes.map((c) => {
+      const path = absolutePath(c.path, c.repo);
+      return { path, from: c.after ? { path, rev: c.after } : undefined };
+    }),
+  );
+}
+
+/** Replaces working files with revision content after a confirmation; true when it ran. */
+export async function getFilesFromRevision(files: readonly RevisionFile[]): Promise<boolean> {
+  if (!files.length) return false;
   const ok = await confirmDialog({
     title: "Get from Revision",
     message:
-      changes.length === 1
-        ? tx`Replace '${baseName(changes[0]!.path)}' with its content from the revision? Local changes to it are lost.`
-        : tx`Replace ${changes.length} files with their content from the revision? Local changes to them are lost.`,
+      files.length === 1
+        ? tx`Replace '${baseName(files[0]!.path)}' with its content from the revision? Local changes to it are lost.`
+        : tx`Replace ${files.length} files with their content from the revision? Local changes to them are lost.`,
     okLabel: "Get",
     danger: true,
   });
-  if (!ok) return;
+  if (!ok) return false;
   await saveAll();
   await runOp(
     tx("Get from Revision"),
     async () => {
-      for (const c of changes) {
-        const path = absolutePath(c.path, c.repo);
-        if (!c.after) {
+      for (const f of files) {
+        if (!f.from) {
           // oxlint-disable-next-line no-await-in-loop -- a deleted file is removed only after checking it still exists; working-tree operations stay ordered
-          if ((await readWorkingText(path)) !== null) await call(commands.fsDelete(path));
+          if ((await readWorkingText(f.path)) !== null) await call(commands.fsDelete(f.path));
           continue;
         }
         // oxlint-disable-next-line no-await-in-loop -- the file's revision text must be read before it can be written to the working tree
-        const text = await call(commands.vcsFileAt(path, c.after));
+        const text = await call(commands.vcsFileAt(f.from.path, f.from.rev));
         if (text === null) continue;
         // oxlint-disable-next-line no-await-in-loop -- a missing working file is created before its content is written, one file at a time
-        if ((await readWorkingText(path)) === null) await call(commands.fsCreateFile(path));
+        if ((await readWorkingText(f.path)) === null) await call(commands.fsCreateFile(f.path));
         // oxlint-disable-next-line no-await-in-loop -- files are written in selection order so the working tree is updated deterministically
-        await writeFileText(path, text, { save: true });
+        await writeFileText(f.path, text, { save: true });
       }
-      return changes.length;
+      return files.length;
     },
     { success: (n) => (n === 1 ? tx("Got 1 file from revision") : tx`Got ${n} files from revision`) },
   );
+  return true;
 }
 
 /** Revert Selected Changes: applies the reverse of the selected files' changes to the working tree. */

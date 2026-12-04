@@ -24,6 +24,7 @@ import { showHint } from "./hint";
 import { renderMarkup, isEmptyMarkup } from "./markdown";
 import { editorPrefs } from "@/platform/editorSettings";
 import { inplaceRenameActive } from "./inplaceRename";
+import { tx } from "@/platform/i18n";
 
 interface SigState {
   pos: number;
@@ -51,6 +52,57 @@ export function splitSignature(label: string, params: ReadonlyArray<[number, num
 }
 
 type Sig = { label: string; parameters: ReadonlyArray<[number, number]> };
+
+const OPEN = "([{";
+const CLOSE = ")]}";
+
+/** The `(` before `at` that opens the list it is in, skipping nested brackets; -1 when there is none. */
+function listOpen(label: string, at: number): number {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i--) {
+    const c = label[i]!;
+    if (CLOSE.includes(c)) depth++;
+    else if (OPEN.includes(c) && depth-- === 0) return c === "(" ? i : -1;
+  }
+  return -1;
+}
+
+/** The `)` at or after `at` that closes the list it is in, skipping nested brackets; -1 when there is none. */
+function listClose(label: string, at: number): number {
+  let depth = 0;
+  for (let i = at; i < label.length; i++) {
+    const c = label[i]!;
+    if (OPEN.includes(c)) depth++;
+    else if (CLOSE.includes(c) && depth-- === 0) return c === ")" ? i : -1;
+  }
+  return -1;
+}
+
+/**
+ * What a row shows: the parameter list alone, without the name and return type, its ranges
+ * moved along; `<no parameters>` for none. Shown whole when the parameters aren't in it.
+ */
+export function parameterList(sig: Sig): Sig {
+  const ranges = sig.parameters;
+  if (!ranges.length) return { label: tx("<no parameters>"), parameters: [] };
+  const first = ranges[0]![0];
+  const last = ranges[ranges.length - 1]![1];
+  if (ranges.some(([s, e]) => e <= s || s < first || e > last)) return sig;
+  const open = listOpen(sig.label, first);
+  const close = open < 0 ? -1 : listClose(sig.label, last);
+  const from = close < 0 ? first : open + 1;
+  const to = close < 0 ? last : close;
+  return { label: sig.label.slice(from, to), parameters: ranges.map(([s, e]) => [s - from, e - from]) };
+}
+
+/**
+ * Where to ask for the signature: right after a `(` followed by blanks, past them. There jdtls
+ * answers for the enclosing call (`outer(inner(⏎ args))` gave `outer`).
+ */
+export function signatureOffset(doc: Text, head: number): number {
+  if (head === 0 || doc.sliceString(head - 1, head) !== "(") return head;
+  return head + /^\s*/.exec(doc.sliceString(head, head + 1000))![0].length;
+}
 
 /**
  * The parameter that takes argument `index`: a variadic last one (`...`, `*args`, C# `params`)
@@ -87,7 +139,8 @@ function signatureTooltip(s: SigState): Tooltip {
           row.setAttribute("aria-current", "true");
           active = row;
         } else if (!acceptsParameter(sig, activeParameter)) row.classList.add("cm-lsp-signature-disabled");
-        const parts = splitSignature(sig.label, sig.parameters, parameterAt(sig, activeParameter));
+        const shown = parameterList(sig);
+        const parts = splitSignature(shown.label, shown.parameters, parameterAt(sig, activeParameter));
         row.append(parts.before);
         if (parts.param) {
           const b = document.createElement("b");
@@ -162,7 +215,9 @@ async function fetchSignature(view: EditorView, explicit: boolean) {
     );
   };
   try {
-    const help = await lspRequest(() => commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, head)));
+    const help = await lspRequest(() =>
+      commands.lspSignatureHelp(doc.doc, offsetToPos(state.doc, signatureOffset(state.doc, head))),
+    );
     if (view.state.doc !== state.doc && !explicit) return;
     if (superseded()) return;
     const current = view.state.field(signatureField, false);
@@ -242,9 +297,6 @@ const signaturePlugin = ViewPlugin.fromClass(
 
 // ---------------------------------------------------------------------------
 // ⇥ / ⇧⇥: next / previous argument while parameter info is shown
-
-const OPEN = "([{";
-const CLOSE = ")]}";
 
 /** Skips a string literal starting at `i` (its quote); returns the index after it. */
 function skipString(text: string, i: number): number {

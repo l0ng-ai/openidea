@@ -172,6 +172,10 @@ interface editor {
         /// Selections when the command was invoked (a cursor is an empty
         /// range). Requires `editor.read`.
         selections: func() -> result<list<range>, error>;
+        /// First and last document line (0-based, inclusive) on screen in this
+        /// editor when the command or event was invoked; `none` when the editor
+        /// is not shown. Requires `editor.read` (API 1.21).
+        visible-lines: func() -> result<option<tuple<u32, u32>>, error>;
         /// Applies `edits` as one undoable change, only if the document is
         /// still at `version` (else `stale`, and nothing changes). Ranges are
         /// in that version and must not overlap. Returns the new version.

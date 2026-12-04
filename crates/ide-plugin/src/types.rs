@@ -20,6 +20,8 @@ pub struct EditorContext {
     pub language: String,
     /// Selections when the command was invoked (cursors are empty ranges).
     pub selections: Vec<ide_core::Range>,
+    /// First and last document line on screen when the command was invoked.
+    pub visible_lines: Option<(u32, u32)>,
 }
 
 /// Where a command or event batch comes from: the window and its project.
