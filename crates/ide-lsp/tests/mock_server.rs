@@ -10252,7 +10252,8 @@ async fn library_source_origin_asks_running_java_analyzer_only() {
         h.wait_status(name, ServerStatus::Ready).await;
     }
     let server = h.launcher.state("java-analyzer");
-    let (sources, jar) = (h.root.join("m2/foo-1.0-sources.jar"), h.root.join("m2/foo-1.0.jar"));
+    let m2 = h.root.join("m2");
+    let (sources, jar) = (m2.join("foo-1.0-sources.jar"), m2.join("foo-1.0.jar"));
     server.respond(
         METHOD,
         json!({"archive":uri_of(&sources), "entry":"org/demo/Foo.java", "binaryArchive":uri_of(&jar), "decompiled":false}),
