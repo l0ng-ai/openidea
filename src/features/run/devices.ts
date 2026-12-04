@@ -96,7 +96,7 @@ export function selectDevice(provider: DeviceProvider, device: Device): void {
   if (root) storeSelection(root, selected);
 }
 
-/** What a provider's `applies-to` is matched against. */
+/** What a provider's `appliesTo` is matched against. */
 function commandLine(config: RunConfig): string {
   return [config.command, ...config.args, ...Object.values(config.params ?? {})].join(" ");
 }

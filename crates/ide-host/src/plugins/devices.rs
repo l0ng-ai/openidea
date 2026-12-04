@@ -8,8 +8,8 @@
 //! name = "iOS Simulators"
 //! command = "/usr/bin/python3"            # prints a JSON array of devices
 //! args = ["-I", "./devices/ios.py"]      # `./x` is relative to the package
-//! applies-to = "net\\d+\\.\\d+-ios"     # regex over a configuration's command line
-//! run-args = ["--device", "${device.id}"]
+//! appliesTo = "net\\d+\\.\\d+-ios"      # regex over a configuration's command line
+//! runArgs = ["--device", "${device.id}"]
 //! env = { SIMULATOR_UDID = "${device.id}" }
 //! prepare = ["/usr/bin/python3", "-I", "./devices/boot.py", "${device.id}"]
 //! ```
@@ -44,7 +44,7 @@ const MAX_OUTPUT: u64 = 4 << 20;
 const MAX_ARGS: usize = 64;
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Decl {
     /// Unique within the plugin.
     pub id: String,
@@ -151,13 +151,14 @@ impl ExtensionPoint for DevicesPoint {
     }
 
     fn prepare(&self, pkg: &Package, decl: toml::Value) -> Result<Prepared, String> {
+        pkg.manifest.needs_api("contributes.devices", 21)?;
         let d: Decl = decode(POINT_ID, decl)?;
         validate_item_id(&d.id, "device provider id")?;
         if d.name.trim().is_empty() || d.name.len() > 128 {
             return Err(format!("device provider {:?}: `name` must be 1–128 bytes", d.id));
         }
         if d.applies_to.trim().is_empty() {
-            return Err(format!("device provider {:?} needs `applies-to`", d.id));
+            return Err(format!("device provider {:?} needs `appliesTo`", d.id));
         }
         if d.args.len() > MAX_ARGS || d.prepare.len() > MAX_ARGS || d.run_args.len() > MAX_ARGS {
             return Err(format!("device provider {:?}: at most {MAX_ARGS} arguments", d.id));
@@ -400,21 +401,26 @@ mod tests {
     }
 
     #[test]
-    fn declarations_need_capabilities_and_ship_their_files() {
+    fn declarations_need_api_1_21_capabilities_and_their_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("devices")).unwrap();
         std::fs::write(dir.path().join("devices/list.py"), "").unwrap();
-        let manifest = ide_extension::Manifest::parse(
-            "id = \"sims\"\nname = \"Sims\"\nversion = \"0.1.0\"\nopenidea-api = \"0.1\"\n",
-        )
-        .unwrap();
-        let pkg = Package::new(manifest, dir.path().to_path_buf());
+        let package = |engine: &str| {
+            let src = format!("id = \"sims\"\nname = \"Sims\"\nversion = \"0.1.0\"\nengines.openidea = \"{engine}\"\n");
+            Package::new(ide_extension::Manifest::parse(&src).unwrap(), dir.path().to_path_buf())
+        };
+        let pkg = package("^1.21");
         let point = DevicesPoint::new(Arc::default());
         let toml = |s: &str| -> toml::Value { toml::from_str(s).unwrap() };
+        let minimal = "id = \"x\"\nname = \"X\"\ncommand = \"/bin/sh\"\nappliesTo = \"x\"\n";
+        let old = point.prepare(&package("^1.20"), toml(minimal)).unwrap_err();
+        assert!(old.contains("contributes.devices is new in plugin API 1.21"), "{old}");
+        let kebab = point.prepare(&pkg, toml("id = \"x\"\nname = \"X\"\ncommand = \"/bin/sh\"\napplies-to = \"x\"\n"));
+        assert!(kebab.is_err(), "unknown fields are refused");
         let ok = point
             .prepare(
                 &pkg,
-                toml("id = \"ios\"\nname = \"iOS\"\ncommand = \"/usr/bin/python3\"\nargs = [\"-I\", \"./devices/list.py\"]\napplies-to = \"-ios$\"\nprepare = [\"/bin/sh\", \"./devices/list.py\"]\n"),
+                toml("id = \"ios\"\nname = \"iOS\"\ncommand = \"/usr/bin/python3\"\nargs = [\"-I\", \"./devices/list.py\"]\nappliesTo = \"-ios$\"\nprepare = [\"/bin/sh\", \"./devices/list.py\"]\n"),
             )
             .unwrap();
         assert_eq!(
@@ -423,11 +429,11 @@ mod tests {
         );
         assert_eq!(ok.files, [PathBuf::from("devices/list.py"), PathBuf::from("devices/list.py")]);
         let script =
-            point.prepare(&pkg, toml("id = \"x\"\nname = \"X\"\ncommand = \"./list.sh\"\napplies-to = \"x\"\n"));
+            point.prepare(&pkg, toml("id = \"x\"\nname = \"X\"\ncommand = \"./list.sh\"\nappliesTo = \"x\"\n"));
         assert!(script.unwrap_err().contains("one installed program"));
         let escape = point.prepare(
             &pkg,
-            toml("id = \"x\"\nname = \"X\"\ncommand = \"/bin/sh\"\nargs = [\"./../x\"]\napplies-to = \"x\"\n"),
+            toml("id = \"x\"\nname = \"X\"\ncommand = \"/bin/sh\"\nargs = [\"./../x\"]\nappliesTo = \"x\"\n"),
         );
         assert!(escape.is_err());
     }
