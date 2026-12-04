@@ -2639,6 +2639,150 @@ fn linked_development_plugins() {
     assert!(again.info_of("language-toy").is_err());
 }
 
+/// Drives the event flush the app runs every 250 ms until `f` holds.
+fn flushing(host: &PluginHost, mut f: impl FnMut() -> bool) -> bool {
+    eventually(|| {
+        host.flush_events();
+        f()
+    })
+}
+
+/// Plugin changes announced since the last call (each reload announces one).
+fn announced_changes(f: &Fixture) -> usize {
+    f.take_events().iter().filter(|(_, e)| matches!(e, PluginEvent::CommandsChanged)).count()
+}
+
+/// Lets the watch of a just-linked folder go quiet: macOS reports the files written right
+/// before the watch started as a first change, which reloads the plugin once.
+fn settle(f: &Fixture) {
+    changes_within(f, Duration::from_millis(600));
+    f.host.event_wake().wait(Duration::ZERO);
+}
+
+/// Runs the flush for `span` and counts the plugin changes announced meanwhile.
+fn changes_within(f: &Fixture, span: Duration) -> usize {
+    let until = Instant::now() + span;
+    while Instant::now() < until {
+        f.host.flush_events();
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    announced_changes(f)
+}
+
+fn night_tokens(f: &Fixture) -> Option<String> {
+    let active = f.host.active_theme()?;
+    active.theme.tokens.get("--bg-frame").cloned()
+}
+
+fn night_json(color: &str) -> String {
+    format!(r##"{{"id":"night","name":"Night","kind":"dark","tokens":{{"--bg-frame":"{color}"}}}}"##)
+}
+
+#[test]
+fn linked_plugins_reload_when_their_files_change() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    f.host.grant("theme-pair", &Consent::default()).unwrap();
+    f.host.set_theme(Some(("theme-pair", "night"))).unwrap();
+    assert_eq!(night_tokens(&f).as_deref(), Some("#111111"));
+    settle(&f);
+
+    // A script regenerates the theme: temp file, rename, then touches it again.
+    let theme = pkg.join("t/night.json");
+    for color in ["#222222", "#333333", "#444444"] {
+        let tmp_file = pkg.join("t/night.json.tmp");
+        std::fs::write(&tmp_file, night_json(color)).unwrap();
+        std::fs::rename(&tmp_file, &theme).unwrap();
+    }
+    let mut reloads = 0;
+    let loaded = flushing(&f.host, || {
+        reloads += announced_changes(&f);
+        night_tokens(&f).as_deref() == Some("#444444")
+    });
+    assert!(loaded, "the final write is loaded");
+    reloads += changes_within(&f, Duration::from_millis(600));
+    assert_eq!(reloads, 1, "the whole burst is one batch and reloads once");
+
+    // A change that doesn't load shows its error; the next valid write recovers.
+    std::fs::write(&theme, "{ not json").unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Failed));
+    assert!(f.host.info_of("theme-pair").unwrap().error.is_some());
+    std::fs::write(&theme, night_json("#555555")).unwrap();
+    assert!(flushing(&f.host, || f.status("theme-pair") == PluginStatus::Static));
+    assert_eq!(night_tokens(&f).as_deref(), Some("#555555"), "the selected theme survives the failed reload");
+
+    // Build output and VCS metadata are not part of the package.
+    f.take_events();
+    std::fs::create_dir_all(pkg.join("target/debug")).unwrap();
+    std::fs::create_dir_all(pkg.join(".git")).unwrap();
+    std::fs::write(pkg.join("target/debug/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join(".git/index"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+}
+
+#[test]
+fn a_change_to_a_linked_plugin_wakes_the_event_pump() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("pair");
+    write_theme_pair(&pkg);
+    f.host.link(&pkg).unwrap();
+    settle(&f);
+    let wake = f.host.event_wake();
+    assert!(!wake.wait(Duration::from_millis(50)), "idle until something changes");
+
+    std::fs::write(pkg.join("t/night.json"), night_json("#666666")).unwrap();
+    assert!(wake.wait(Duration::from_secs(5)), "the pump is woken without waiting for its period");
+    f.host.flush_events();
+    assert_eq!(announced_changes(&f), 1, "the woken flush reloads the plugin");
+
+    // Files that are not part of the package leave the pump asleep.
+    std::fs::create_dir_all(pkg.join("target")).unwrap();
+    std::fs::write(pkg.join("target/out.bin"), "x").unwrap();
+    std::fs::write(pkg.join("t/night.json~"), "x").unwrap();
+    assert!(!wake.wait(Duration::from_millis(600)));
+}
+
+#[test]
+fn only_linked_plugins_are_watched() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let linked = tmp.path().join("linked");
+    write_theme_pair(&linked);
+    f.host.link(&linked).unwrap();
+    let copied = tmp.path().join("copied");
+    write_theme_pair(&copied);
+    std::fs::write(
+        copied.join("plugin.toml"),
+        std::fs::read_to_string(copied.join("plugin.toml")).unwrap().replace("theme-pair", "theme-copy"),
+    )
+    .unwrap();
+    f.install(&copied);
+    let installed = f.installed("theme-copy");
+    settle(&f);
+
+    // The installed copy is not read in place again: editing it changes nothing.
+    std::fs::write(installed.join("t/night.json"), night_json("#999999")).unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+
+    // Unlinking ends the watch (and the plugin): later edits don't bring it back.
+    std::fs::write(linked.join("t/day.json"), r##"{"id":"day","name":"Day","kind":"light","tokens":{}}"##).unwrap();
+    assert!(flushing(&f.host, || announced_changes(&f) > 0), "a linked plugin is watched");
+    f.host.unlink("theme-pair").unwrap();
+    f.take_events();
+    std::fs::write(
+        linked.join("t/day.json"),
+        r##"{"id":"day","name":"Day","kind":"light","tokens":{"--bg-frame":"#fff"}}"##,
+    )
+    .unwrap();
+    assert_eq!(changes_within(&f, Duration::from_millis(600)), 0);
+    assert!(f.host.info_of("theme-pair").is_err());
+}
+
 #[test]
 fn catalog_lists_sample_packages() {
     let f = fixture(Limits::default());
