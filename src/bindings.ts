@@ -9138,6 +9138,8 @@ export type EditorAppearanceSettings = {
 	indentGuides?: boolean,
 	/**  Colour indent guides by depth (`--syn-rainbow-*`), while `indent_guides` is on. */
 	rainbowIndentGuides?: boolean,
+	/**  Also tint each indent level's whitespace in its rainbow colour, while `rainbow_indent_guides` is on. */
+	rainbowIndentGuidesFill?: boolean,
 	/**  Right margin and visual guides from Code Style. */
 	hardWrapGuides?: boolean,
 	intentionBulb?: boolean,
