@@ -5648,5 +5648,8 @@
   "Rearrange entries": "Rearrange entries",
   "Rearrange code": "Rearrange code",
   "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "Moves class members into arrangement order (Python, TypeScript, JavaScript).",
-  "<no parameters>": "<no parameters>"
+  "<no parameters>": "<no parameters>",
+  "Question": "Question",
+  "{count} questions": "{count} questions",
+  "{count} fields": "{count} fields"
 }
