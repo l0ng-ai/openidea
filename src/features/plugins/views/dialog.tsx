@@ -3,6 +3,7 @@
  * with the platform's title bar, after IntelliJ's DialogWrapper. The plugin's code opens it with
  * `views.reveal(id)` in the invoking window; the user resizes it (the size is remembered) and
  * closes it with the close button or Escape, or the page closes it with `openidea.dialog.close()`.
+ * A `popup` dialog (API 1.21) is a lightweight popup instead, closed by a click outside it too.
  * The plugin hears of the close as a `closed` view event. Messages travel as in any web view.
  */
 import { useMemo, useState } from "react";
@@ -20,6 +21,8 @@ export interface DialogDecl {
   /** Pixels, 320–1600 and 200–1200 (checked by the backend). */
   width: number;
   height: number;
+  /** API 1.21: popup chrome; closes on a click outside it or when the window loses focus. */
+  popup?: boolean;
 }
 
 const MIN_WIDTH = 320;
@@ -100,6 +103,7 @@ function OpenPluginDialog({
       open
       title={decl.title}
       onClose={close}
+      popup={decl.popup}
       resizable="both"
       width={initialSize.w}
       initialSize={initialSize}
