@@ -96,17 +96,13 @@ test("Branch comparison reuses one editor tab and keeps both commit ranges indep
   await expect(incoming.getByRole("option")).toBeVisible();
   await expect(outgoing.getByRole("option")).toBeVisible();
   await page.getByRole("button", { name: "Show Branch Diff", exact: true }).click();
-  await expect
-    .poll(() => ipcCalls(page, "window_open_comparison"))
-    .toMatchObject([
-      {
-        comparison: {
-          from: { rev: `refs/heads/${branch}` },
-          to: { rev: `refs/heads/${current}` },
-          repo: "/dev/acme-api",
-        },
-      },
-    ]);
+  // The comparison opens as a tab of the Compare tool window, not a separate window.
+  await expect(
+    page
+      .getByRole("tablist", { name: "Comparisons" })
+      .getByRole("tab", { name: new RegExp(`^Changes between .*${branch}`) }),
+  ).toBeVisible();
+  expect(await ipcCalls(page, "window_open_comparison")).toEqual([]);
   await page.getByRole("tablist", { name: "Editor tabs" }).getByRole("button", { name: "Close Tab" }).click();
   await expect(incomingPane).toHaveCount(0);
   await expect(outgoingPane).toHaveCount(0);

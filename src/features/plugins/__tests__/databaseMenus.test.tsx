@@ -97,4 +97,101 @@ describe("database table plugin menu", () => {
       ),
     ).toBe(false);
   });
+
+  it("supports database.source.context, database.schema.context, and database.column.context without mixing kinds", () => {
+    offs.push(registerAction({ id: "plugin.mapper.srcCmd", title: "Source Cmd", run: () => {} }));
+    offs.push(registerAction({ id: "plugin.mapper.schemaCmd", title: "Schema Cmd", run: () => {} }));
+    offs.push(registerAction({ id: "plugin.mapper.colCmd", title: "Column Cmd", run: () => {} }));
+    syncUiContributions(
+      [
+        {
+          pluginId: "mapper",
+          point: "menus",
+          key: "database.source.context/srcCmd",
+          decl: {
+            menu: "database.source.context",
+            command: "srcCmd",
+            when: "databaseDriver == postgres && !databaseReadOnly",
+          },
+        },
+        {
+          pluginId: "mapper",
+          point: "menus",
+          key: "database.schema.context/schemaCmd",
+          decl: {
+            menu: "database.schema.context",
+            command: "schemaCmd",
+            when: "databaseSchema == public",
+          },
+        },
+        {
+          pluginId: "mapper",
+          point: "menus",
+          key: "database.column.context/colCmd",
+          decl: {
+            menu: "database.column.context",
+            command: "colCmd",
+            when: "databaseTable == users && databaseColumn == id",
+          },
+        },
+      ],
+      [plugin],
+    );
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Primary", driver: "postgres", readOnly: false }],
+    });
+
+    const srcNode: DbNode = {
+      kind: "source",
+      key: "pg",
+      source: { id: "pg", name: "Primary", driver: "postgres", readOnly: false },
+    };
+    const schemaNode: DbNode = { kind: "schema", key: "pg/public", id: "pg", schema: "public" };
+    const colNode: DbNode = {
+      kind: "column",
+      key: "pg/public/users/id",
+      id: "pg",
+      schema: "public",
+      table: "users",
+      column: { name: "id", dataType: "bigint", nullable: false, default: null, primaryKey: true },
+      foreignKey: false,
+    };
+
+    expect(nodeMenu(srcNode, [srcNode]).at(-1)).toMatchObject({
+      kind: "action",
+      action: "plugin.mapper.srcCmd",
+      arg: JSON.stringify({ sources: [{ sourceId: "pg", name: "Primary", driver: "postgres", readOnly: false }] }),
+    });
+    expect(nodeMenu(schemaNode, [schemaNode]).at(-1)).toMatchObject({
+      kind: "action",
+      action: "plugin.mapper.schemaCmd",
+      arg: JSON.stringify({
+        schemas: [{ sourceId: "pg", catalog: null, schema: "public", kind: "schema", driver: "postgres" }],
+      }),
+    });
+    expect(nodeMenu(colNode, [colNode]).at(-1)).toMatchObject({
+      kind: "action",
+      action: "plugin.mapper.colCmd",
+      arg: JSON.stringify({
+        columns: [
+          {
+            sourceId: "pg",
+            catalog: null,
+            schema: "public",
+            table: "users",
+            column: "id",
+            typeName: "bigint",
+            nullable: false,
+            primaryKey: true,
+            foreignKey: false,
+            driver: "postgres",
+          },
+        ],
+      }),
+    });
+    // Mixed selection should suppress all plugin items.
+    expect(
+      nodeMenu(colNode, [colNode, schemaNode]).some((i) => i.kind === "action" && i.action.startsWith("plugin.")),
+    ).toBe(false);
+  });
 });

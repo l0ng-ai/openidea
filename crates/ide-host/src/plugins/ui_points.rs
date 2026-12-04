@@ -110,8 +110,11 @@ pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
+/// Entries of the Clone Repository dialog's source list, each a web page.
+pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 6] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES];
+pub const WEB_POINTS: [&str; 7] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -128,9 +131,13 @@ const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 const OPEN_IN_MENU: &str = "openIn";
 /// Context menu of tables/views in the Database tool window (API 1.20).
 const DATABASE_TABLE_MENU: &str = "database.table.context";
+/// Context menus of data sources, schemas/databases, and columns in the Database tool window (API 1.21).
+const DATABASE_SOURCE_MENU: &str = "database.source.context";
+const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
+const DATABASE_COLUMN_MENU: &str = "database.column.context";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
-const MENU_IDS: [&str; 15] = [
+const MENU_IDS: [&str; 18] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -145,6 +152,9 @@ const MENU_IDS: [&str; 15] = [
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
     DATABASE_TABLE_MENU,
+    DATABASE_SOURCE_MENU,
+    DATABASE_SCHEMA_MENU,
+    DATABASE_COLUMN_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -215,6 +225,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == DATABASE_TABLE_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
+    }
+    if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
     }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
@@ -1537,6 +1550,48 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     Ok(out)
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSourceDecl {
+    id: String,
+    label: String,
+    /// An IDE icon name (`branch`, `git-pull`) or a package SVG (`icons/gitee.svg`),
+    /// as on a view: the pane lists the service's own logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    /// The page that lists repositories and posts the chosen clone URL.
+    /// Required: the dialog has nothing else to show for a source.
+    web: String,
+}
+
+pub(super) fn clone_source(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: CloneSourceDecl = decode(CLONE_SOURCES, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{CLONE_SOURCES}"), 21)?;
+    validate_item_id(&d.id, "clone source id")?;
+    title(CLONE_SOURCES, &d.label)?;
+    let what = format!("clone source {:?}", d.id);
+    if d.icon.as_ref().is_some_and(|i| i.len() > 64) {
+        return Err(format!("clone source {:?}: icon names are up to 64 bytes", d.id));
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    // The key is namespaced with the point: a source's page is served, messaged
+    // and sent view events under it, and it cannot collide with a view's id.
+    let mut out = UiDecl::new(format!("{CLONE_SOURCES}/{}", d.id), d.label.clone(), json(&d)?);
+    out.files = files;
+    if let Some(icon) = d.icon.as_deref().filter(|i| i.ends_with(".svg")) {
+        let path = std::path::PathBuf::from(icon);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        out.assets.push((clone_source_icon_asset(&d.id), svg));
+        out.files.push(path);
+    }
+    Ok(out)
+}
+
+/// Asset id of a clone source's SVG icon, fetched by the workbench for the dialog.
+pub fn clone_source_icon_asset(id: &str) -> String {
+    format!("cloneSourceIcon/{id}")
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct FileIconDecl {
@@ -1896,6 +1951,21 @@ mod tests {
             assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
             let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
             assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
+
+    #[test]
+    fn database_granular_menus_require_api21() {
+        use ide_extension::{Manifest, Package};
+        for location in ["database.source.context", "database.schema.context", "database.column.context"] {
+            for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+                let source = format!(
+                    "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='inspect'\ntitle='Inspect'"
+                );
+                let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+                let decl = toml::from_str(&format!("menu='{location}'\ncommand='inspect'")).unwrap();
+                assert_eq!(super::menu(&pkg, decl).is_ok(), valid, "{api}:{location}");
+            }
         }
     }
     use super::*;

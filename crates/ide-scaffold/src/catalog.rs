@@ -35,6 +35,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "astro",
     "nestjs",
     "express",
+    "fastify",
     "vue",
     "expo",
     "electron",
@@ -43,12 +44,15 @@ pub(crate) const SOURCES: &[(&str, &str)] = generators![
     "rust",
     "cpp",
     "zig",
+    "odin",
     // .NET
     "dotnet",
     // PHP
     "php",
     "laravel",
     "symfony",
+    "codeigniter",
+    "cakephp",
     // Ruby
     "ruby",
     "rails",

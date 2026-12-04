@@ -51,6 +51,8 @@ pub struct AdapterSpec {
     pub pinned: Option<ProgramPin>,
     /// See [`DebuggerConfig::resolve_lazy_variables`].
     pub resolve_lazy_variables: bool,
+    /// Connect to the one lldb-dap server every such session shares ([`crate::lldb_server`]).
+    pub shared: bool,
 }
 
 /// Built-in adapters used when no language definition names `adapter`.
@@ -193,6 +195,7 @@ pub fn resolve(config: &DebuggerConfig, cwd: PathBuf) -> AdapterSpec {
         connect: config.connect.clone(),
         pinned: config.pinned.clone(),
         resolve_lazy_variables: config.resolve_lazy_variables,
+        shared: false,
     }
 }
 
@@ -298,7 +301,7 @@ fn managed_dirs(root: &Path) -> Vec<PathBuf> {
 /// The `PATH` an adapter runs with, unless its launch sets one: the search path language servers
 /// get, so what it starts in turn (js-debug's wrapper runs `node`, Delve runs `go build`) is
 /// found like Run finds it, even when the login shell's `PATH` didn't reach the app.
-fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
+pub(crate) fn adapter_path(env: &[(String, String)], cwd: &Path) -> Option<std::ffi::OsString> {
     let own = env.iter().any(|(k, _)| if cfg!(windows) { k.eq_ignore_ascii_case("PATH") } else { k == "PATH" });
     (!own).then(|| ide_core::tool_path::search_path_in(cwd))
 }
@@ -744,6 +747,18 @@ impl AdapterLauncher for ProcessLauncher {
                         .ok_or_else(|| missing(&spec))?
                 }
             };
+            #[cfg(target_os = "macos")]
+            if spec.shared && spec.transport == Transport::Stdio && spec.connect.is_none() && spec.args.is_empty() {
+                match crate::lldb_server::connect(&spec, &binary).await {
+                    Ok(Some(io)) => return Ok(io),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(
+                        target: "ide_dap::adapter",
+                        "no shared lldb-dap server ({}); starting one for this session",
+                        e.message
+                    ),
+                }
+            }
             let launch_after_configuration =
                 if spec.adapter == "gdb" { prepare_gdb(&spec, &binary).await? } else { false };
             let base_args = substitute_root(&spec.args, &spec.cwd);
@@ -891,7 +906,7 @@ fn is_port_race(err: &IdeError) -> bool {
         || message.contains("exited before accepting connections")
 }
 
-fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
+pub(crate) fn pump_lines<R: AsyncRead + Unpin + Send + 'static>(
     stream: R,
     name: String,
     sink: Arc<parking_lot::Mutex<Vec<String>>>,

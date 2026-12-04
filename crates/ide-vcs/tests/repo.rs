@@ -3005,6 +3005,75 @@ fn reword_keeps_local_changes_and_can_be_undone() {
 }
 
 #[test]
+fn reword_merge_commit_at_head_preserves_parents_and_local_changes() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("topic.txt", "topic\n");
+    let topic = fx.commit_all("topic work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("main.txt", "main\n");
+    let main_tip = fx.commit_all("main work");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'topic'", "topic"]);
+    let merge = fx.git(&["rev-parse", "HEAD"]);
+    let merge_tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    fx.write("main.txt", "local\n");
+    fx.write("staged.txt", "s\n");
+    fx.git(&["add", "staged.txt"]);
+
+    let repo = fx.repo();
+    let change = repo.reword(&merge, "Custom merge summary\n\nDetails").unwrap();
+    assert_eq!(change.before, merge);
+    assert_ne!(change.after, merge);
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), change.after);
+    assert_eq!(fx.git(&["log", "-1", "--format=%B", "HEAD"]), "Custom merge summary\n\nDetails");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1"]), main_tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), topic);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), merge_tree);
+    assert_eq!(fx.read("main.txt"), "local\n");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only"]), "staged.txt");
+
+    repo.restore_head(&change.before, &change.after).unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), merge);
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD"]), "Merge branch 'topic'");
+}
+
+#[test]
+fn reword_merge_commit_with_descendants_and_later_merge_preserves_dag() {
+    let fx = Fixture::new();
+    fx.write("base.txt", "base\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("topic.txt", "topic\n");
+    let topic = fx.commit_all("topic work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.git(&["checkout", "-q", "-b", "other"]);
+    fx.write("other.txt", "other\n");
+    let other = fx.commit_all("other work");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("main.txt", "main\n");
+    let main_tip = fx.commit_all("main work");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'topic'", "topic"]);
+    let first_merge = fx.git(&["rev-parse", "HEAD"]);
+    fx.write("after.txt", "after\n");
+    fx.commit_all("after merge");
+    fx.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'other'", "other"]);
+    let final_tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+
+    let repo = fx.repo();
+    let change = repo.reword(&first_merge, "Reworded topic merge").unwrap();
+    assert_eq!(fx.git(&["rev-parse", "HEAD"]), change.after);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), final_tree);
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD"]), "Merge branch 'other'");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^2"]), other, "second merge keeps side branch parent");
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD^1"]), "after merge");
+    assert_eq!(fx.git(&["log", "-1", "--format=%s", "HEAD^1^1"]), "Reworded topic merge");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1^1^1"]), main_tip);
+    assert_eq!(fx.git(&["rev-parse", "HEAD^1^1^2"]), topic);
+}
+
+#[test]
 fn amend_earlier_commit_replays_descendants_and_preserves_the_remaining_index() {
     let fx = Fixture::new();
     fx.write("target.txt", "original\n");

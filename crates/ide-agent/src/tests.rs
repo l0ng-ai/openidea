@@ -49,6 +49,8 @@ struct FakeAgent {
     /// Hold the late mode reply until the prompt's permission request is already waiting.
     hold_late_mode: bool,
     empty_config: AtomicBool,
+    /// Text sent as an agent message when a session opens, before any prompt (pi-acp's startup info).
+    startup_notice: Mutex<Option<String>>,
     /// Blocks `session/new` until discovery times out (see `acp::discover` test timeout).
     hold_session_new: AtomicBool,
     /// Sleeps this long at the start of `session/set_config_option`, after noting the time.
@@ -220,6 +222,9 @@ impl Handler for FakeAgent {
                     while !peer.is_closed() && std::time::Instant::now() < deadline {
                         std::thread::sleep(Duration::from_millis(10));
                     }
+                }
+                if let Some(notice) = self.startup_notice.lock().clone() {
+                    self.say("s1", &notice);
                 }
                 if self.empty_config.load(Ordering::Acquire) {
                     return Ok(json!({"sessionId": "s1"}));
@@ -919,6 +924,37 @@ async fn an_ephemeral_task_is_not_saved_and_asks_for_an_unsaved_session() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.startup_notice.lock() = Some("pi v1.5.2\n---\n## Context\n- AGENTS.md\n".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let replies: Vec<String> = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.last().map(String::as_str), Some("second turn"));
+    assert!(replies.iter().any(|t| t.starts_with("pi v1.5.2")));
+    shut_down(&mgr, &agent).await;
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn claude_commands_share_catalog_discovery_and_persist_results() {
@@ -1393,6 +1429,31 @@ async fn commands_are_remembered_per_project_and_merged_with_skills_on_disk() {
     assert!(mgr_b.commands("claude", None).await.unwrap().is_empty());
     let mgr_a = manager_at(&a, &models, Arc::new(FakeAgent::default()));
     assert_eq!(names(mgr_a.providers().into_iter().find(|p| p.id == "claude").unwrap().commands), ["review"]);
+}
+
+fn instance_of(id: &str, base: &str) -> crate::CustomAgentInput {
+    crate::CustomAgentInput {
+        id: id.into(),
+        name: id.into(),
+        base: Some(base.into()),
+        command: String::new(),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_offer_the_commands_of_their_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager_at(tmp.path(), &tmp.path().join("models.json"), agent);
+    mgr.save_custom_agent(instance_of("codex-work", "codex")).unwrap();
+    mgr.reload_providers();
+    assert_eq!((mgr.base_provider_id("codex-work"), mgr.base_provider_id("custom")), ("codex".into(), "custom".into()));
+    let names = |commands: Vec<AgentCommand>| commands.into_iter().map(|c| c.name).collect::<Vec<_>>();
+    let instance = names(mgr.commands("codex-work", None).await.unwrap());
+    assert!(instance.iter().any(|name| name == "review"), "{instance:?}");
+    assert_eq!(instance, names(mgr.commands("codex", None).await.unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2272,14 +2333,25 @@ async fn a_session_that_fails_to_load_is_reported_and_replaced_only_when_sent_ag
     assert_eq!(calls(&agent), ["session/load", "session/new", "session/prompt"]);
 }
 
-/// A locked Codex recording can be forked without resuming it or moving its writer between tasks.
+/// A locked Codex recording can be forked without resuming it or moving its writer between tasks,
+/// also when the task runs an instance of Codex.
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_writer_conflict_can_retry_or_fork_on_a_new_connection() {
+    for provider in ["codex", "codex-work"] {
+        codex_writer_conflict_forks_on_a_new_connection(provider).await;
+    }
+}
+
+async fn codex_writer_conflict_forks_on_a_new_connection(provider: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let task = {
         let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        if provider != "codex" {
+            mgr.save_custom_agent(instance_of(provider, "codex")).unwrap();
+            mgr.reload_providers();
+        }
         let task = mgr
-            .create(NewAgentTask { prompt: text("again"), provider: "codex".into(), ..Default::default() })
+            .create(NewAgentTask { prompt: text("again"), provider: provider.into(), ..Default::default() })
             .await
             .unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
@@ -4227,6 +4299,59 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     mgr.cancel(&other.id, None).unwrap();
     wait_for(&mgr, &other.id, AgentStatus::Ready).await;
     mgr.shutdown();
+}
+
+/// Saving or dropping a Cursor instance on disk is reflected on the very first `providers()` call.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_cursor_instance_has_approval_option_on_first_providers_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    // Saved through the API: base_provider_id and providers() see it immediately without reload_providers().
+    mgr.save_custom_agent(instance_of("cursor-work", "cursor")).unwrap();
+    assert_eq!(mgr.base_provider_id("cursor-work"), "cursor");
+    // Hand-written on disk: providers() updates its cache before mapping per-provider options.
+    std::fs::write(tmp.path().join("agents/cursor-disk.toml"), "base = \"cursor\"\nname = \"Cursor Disk\"\n").unwrap();
+    let list = mgr.providers();
+    for id in ["cursor-work", "cursor-disk"] {
+        let info = list.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}"));
+        assert!(info.config.iter().any(|o| o.id == config::CURSOR_APPROVAL), "{id}: {:?}", info.config);
+    }
+}
+
+/// An instance of Cursor offers Cursor's client-side approval option, and a scheduled turn
+/// clamps it as it clamps Cursor's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_take_the_approval_options_and_automation_clamp_of_their_base() {
+    for provider in ["cursor", "cursor-work"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let _down = ShutDown(&mgr);
+        mgr.save_custom_agent(instance_of("cursor-work", "cursor")).unwrap();
+        mgr.reload_providers();
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: provider.into(),
+                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let approval = || {
+            let snapshot = mgr.task_snapshot(&task.id).unwrap();
+            snapshot.config.iter().find(|o| o.id == config::CURSOR_APPROVAL).and_then(|o| o.current.clone())
+        };
+        assert_eq!(approval().as_deref(), Some("bypass"), "{provider}");
+        let meta = ScheduledTurnMeta {
+            permissions: Some(automation::AutomationPermissionMode::Default),
+            ..Default::default()
+        };
+        mgr.prompt_scheduled(&task.id, text("again"), meta).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        assert_eq!(approval().as_deref(), Some("ask"), "{provider}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

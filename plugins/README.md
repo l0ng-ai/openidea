@@ -161,6 +161,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
+| `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                               | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -381,6 +382,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -437,6 +440,51 @@ are always available. Calling a gated function without its capability returns
 (Git Toolbox still shows the branch without `vcs.write`).
 
 ## 3. Writing code (Rust SDK)
+
+### API 1.21
+
+API 1.21.0 is in development on `main`. Use `engines.openidea = "^1.21"` and the
+matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
+
+- **Clone sources (`[[contributes.cloneSources]]`).** An entry in the Clone
+  Repository dialog's source list: `id`, `label`, `icon?` (an icon name or a
+  package SVG) and a required `web` page, served and messaged like a web view
+  under the key `cloneSources/<id>`. The page lists the service's repositories
+  and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
+  fills its URL field and switches to its normal form, so git runs only when the
+  user confirms. See _Clone sources_.
+- **File-level context `when` keys for `projectView.context`,
+  `editorTab.context`, and `openIn`.** Expressions in those menus receive
+  `resourcePath`, `resourceFilename`, `resourceExtname`, `resourceDir`,
+  `resourceIsDir`, and `resourceSelectionCount`.
+- **Cross-language rename (`rename-provider`).** Declare `"rename"` in
+  `[[contributes.providers]]` and implement `RenameProvider`
+  (`register_plugin!(MyPlugin, rename)`) to participate in `prepare-rename` and
+  cross-file `rename` edits (confined to writable project roots).
+- **Read-only code semantics (`code.semantics`).** In trusted projects,
+  `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
+  `lsp_references` (capped by `limit`), `lsp_hover_info` and
+  `lsp_document_symbols` ask the running language servers, also for read-only
+  `jdt://` documents. Results outside the project's roots are dropped.
+- **Console links and run output.** `host::set_console_links` makes regex
+  matches in Run and Debug console output clickable; a click runs one of the
+  plugin's declared commands. With the `run.output` capability, plugins
+  subscribed to `run-output` receive the program's output in trusted projects.
+  See _Console links and run output_.
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused;
+  the label and what the item inserts stay as listed, as with LSP
+  `completionItem/resolve`.
+- **Database menus and opening.** Plugins can add items to the context menus
+  of data sources (`database.source.context`), schemas and databases
+  (`database.schema.context`) and columns (`database.column.context`), next to
+  `database.table.context`; each item receives the selected nodes.
+  `Project::database_open_console(source_id, sql, schema)` (`database.schema`)
+  opens the IDE's Query Console with `sql` filled in, not run, and
+  `Project::database_open_table_data(&table)` (`database.query`) opens a
+  table's data grid; both only from a command the user invoked.
 
 ### API 1.19
 
@@ -1284,6 +1332,36 @@ host::set_console_rules(&[
 In tests, `MockHost::console_rules()` returns the last list set. The mock checks
 the count and pattern length only, not the complexity.
 
+### Console links and run output (API 1.21)
+
+**Links.** `host::set_console_links(&[ConsoleLinkRule])` (WIT
+`ui.set-console-links`) turns matches of each rule into a link in Run and Debug
+console output, the way IDEA's console filters do. Clicking one runs the rule's
+`command`, which must be one the plugin declares under
+`[[contributes.commands]]`, with the JSON argument
+`{ "text": <the match>, "line": <the whole line>, "argument": <the rule's argument or null> }`.
+
+```rust
+host::set_console_links(&[
+    ConsoleLinkRule::new(r"sqlId=\w+", "show-sql").tooltip("Show the SQL").style("underline"),
+])?;
+```
+
+Patterns, colours and styles follow the highlight rules above (at most 100
+rules, the shared regex syntax, palette colour names). A built-in link (a file
+path or URL) wins where a plugin match overlaps it. Like highlight rules, links
+need no capability and go away when the plugin stops; `&[]` removes them.
+
+**Output.** A plugin granted the `run.output` capability that subscribes to
+`EventKind::RunOutput` receives `run-output` events (JSON
+`{ runId, configId, stream, text }`) for runs and debug sessions started in
+trusted projects. For a run, `runId` is `run-<n>`, `configId` its
+configuration and `stream` `stdout`, `stderr` or `system`; for a debug session,
+`runId` is `debug-<n>`, `configId` is null and `stream` is the debug adapter's
+output category (`stdout`, `stderr`, `console`, …). Each chunk is
+cut to 16 KiB. Runs started before any plugin subscribed are not followed, and a
+run whose plugin never subscribes costs nothing.
+
 ### Forking agent sessions (API 1.18)
 
 `host::fork_agent_session(agent, session_id, cwd)` (`agents.fork-session`) continues a
@@ -1319,6 +1397,16 @@ management continues to require `database.sources` independently. Requests are
 cancellable, bounded by the I/O timeout and limited to 4096 entries per collection.
 See the [database guide](../docs/en/plugins/guides/database.mdx) for a complete manifest
 and Rust example; generating files additionally requires `project.write`.
+
+API 1.21 extends `database` with schema discovery under `database.schema`:
+
+- `Project::connected_data_sources()` (`database.connected-sources`): non-secret identity of currently connected project sources in the invoking window.
+- `Project::database_schemas(source_id)` (`database.list-schemas`): schemas of an already-connected source.
+- `Project::database_tables(source_id, schema)` (`database.list-tables`): table/view summaries (`name`, `kind`, `comment`) of an already-connected schema.
+
+API 1.21 also adds SQL statement execution under the separate high-risk `database.query` capability in trusted projects:
+
+- `Project::database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): runs SQL on an already-connected source (clamping `max_rows` to `1..=1000`, cell text to `8192` UTF-16 units, honoring `read_only` sources, cancellation, and I/O timeout). Neither schema discovery nor query execution ever connects a disconnected source or returns credentials.
 
 ### Syntax decorations (API 1.20)
 
@@ -2139,6 +2227,27 @@ name and merged with that server's other diagnostics for the host file. They
 clear when the range disappears. Formatting and rename use the host server.
 Remote projects use this same host-side LSP lifecycle and routing.
 
+### Rename participation (API 1.21)
+
+Declare `"rename"` in `[[contributes.providers]]` for the languages whose
+symbols the plugin can rename, implement `RenameProvider` and register it with
+`register_plugin!(MyPlugin, rename)` (WIT: `rename-provider`, world
+`plugin-rename`).
+
+- `prepare_rename(doc, at)` is asked only when the language server has no
+  rename target there (no server, or it answers none). The first plugin range
+  is the editable range.
+- `rename(doc, at, new_name)` returns edits per file. When the language server
+  renames, plugin edits are added to its edit (an edit overlapping one already
+  there is dropped), so a plugin can update references the server doesn't know
+  about, such as a mapper XML naming a Java method. Without a server, the
+  plugins' edits are the whole rename.
+- Edit paths must resolve inside the project's writable roots; any other path
+  fails the rename. When plugin edits join a server's rename, or the rename
+  spans more than one file, the preview opens.
+- Calls use the command budget and honour cancellation. Host imports keep
+  their normal capability checks.
+
 ### Snippets (API 1.4)
 
 Contribution-only or code plugins can package read-only live templates:
@@ -2268,6 +2377,47 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+### Clone sources (API 1.21)
+
+`[[contributes.cloneSources]]` adds an entry to the source list of **Get from
+VCS** — the Clone Repository dialog of the welcome screen and of
+`File › New` — so a hosting service the plugin knows can list its repositories
+next to the built-in GitHub one.
+
+```toml
+engines.openidea = "^1.21"
+
+[[contributes.cloneSources]]
+id = "gitee"
+label = "Gitee"
+icon = "branch"
+web = "clone/index.html"
+```
+
+`label` is localized through `locales/<tag>.json` like other contribution titles,
+and `icon` takes an IDE icon name or a package SVG (`icon = "icons/gitee.svg"`),
+as on a view.
+`web` is required: a source without a page would show an empty pane, so
+`openidea-plugin check` rejects it. The page lives in a directory of the
+package, like a view's `web`, and may load only the files in it (4096 files,
+256 MiB, no links leaving the package).
+
+The page runs in the same sandboxed frame as a web view — an opaque origin with
+no network and no IDE API — and talks to the plugin's code with
+`openidea.postMessage` / `openidea.onMessage`. The plugin receives that text as
+a `message` view event for the key `cloneSources/<id>` (so
+`register_plugin!(MyPlugin, views)` handles it like any view event) and answers
+with `views.post_message("cloneSources/<id>", …)`. To hand a repository to the
+dialog:
+
+```js
+openidea.postMessage(JSON.stringify({ op: "clone-url", url: "https://gitee.com/acme/widgets.git" }));
+```
+
+The dialog fills its URL field with it and switches to its normal form (target
+directory, shallow clone), so git only runs what the user confirms. Any other
+text reaches the plugin unchanged.
 
 ### Views and custom editors
 

@@ -86,7 +86,7 @@ import { useChangeModules } from "./changeModules";
 import { commitChanges, deleteFiles } from "./changeOps";
 import { CommitOptionsPopup } from "./CommitOptions";
 import { CommitCheckSummary } from "./CommitCheckSummary";
-import { DEFAULT_LIST_NAME, useChangelists, withListDefaults } from "./changelists";
+import { DEFAULT_LIST_NAME, dialogListChecks, inDialogList, useChangelists, withListDefaults } from "./changelists";
 import {
   bulkStagePaths,
   inclusionChecks,
@@ -706,20 +706,29 @@ function useCommitChecks() {
   const status = useVcs((s) => s.status);
   const root = useVcs((s) => s.root) ?? "";
   const userChecks = useCommit((s) => s.checks);
+  const dialogList = useCommit((s) => s.dialogList);
   const lists = useChangelists((s) => s.state);
   const staging = useStagingArea();
   const allowCommitAll = useWorkflowSettings((s) => s.vcs.commit.commitAllWhenNothingStaged);
   // Which roots have an index decides how their files are included.
   const kinds = useVcs((s) => s.kinds);
   return useMemo(
-    () => inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
+    () =>
+      dialogList
+        ? dialogListChecks(status, root, lists, userChecks, dialogList)
+        : inclusionChecks(status, root, lists, userChecks, staging, allowCommitAll),
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- inclusionChecks reads the kinds from the store
-    [status, root, lists, userChecks, staging, allowCommitAll, kinds],
+    [status, root, lists, userChecks, staging, allowCommitAll, kinds, dialogList],
   );
 }
 
 /** Number of changes the commit would include. */
 export function useIncludedCount(): number {
+  return useIncludedFiles().length;
+}
+
+/** The changes the commit would include. */
+export function useIncludedFiles(): readonly FileStatus[] {
   const status = useVcs((s) => s.status);
   const roots = useVcs((s) => s.roots);
   const scope = useStagedRepositoryScope();
@@ -727,7 +736,7 @@ export function useIncludedCount(): number {
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   return useMemo(
-    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included.length,
+    () => planCommit(statusForCommit(status, roots, scope, excluded), checks, includeByDefault).included,
     [status, roots, scope, excluded, checks, includeByDefault],
   );
 }
@@ -870,7 +879,17 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
-  const lists = staging ? undefined : changelists;
+  // The Commit Changes dialog shows the changelist chosen above it, and the unversioned files.
+  const dialogList = useCommit((s) => (mode === "dialog" ? s.dialogList : null));
+  const chosen = dialogList ? changelists.lists.find((l) => l.id === dialogList) : undefined;
+  const lists = useMemo(
+    () => (staging ? undefined : chosen ? { ...changelists, lists: [chosen], active: chosen.id } : changelists),
+    [staging, chosen, changelists],
+  );
+  const shown = useMemo(
+    () => (chosen ? status.filter((f) => inDialogList(f, root, changelists, chosen.id)) : status),
+    [chosen, status, root, changelists],
+  );
   const checks = useCommitChecks();
   const includeByDefault = useWorkflowSettings((s) => s.vcs.commit.includeChangesByDefault);
   const checkboxes = mode !== "local" && !staging;
@@ -903,7 +922,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const buildPresentation = useProjectPresentation();
   const roots = useMemo(() => {
     const changes = buildChangeTree(
-      status,
+      shown,
       root,
       groupByDir,
       lists,
@@ -919,7 +938,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
     );
     return amended ? [amended, ...changes] : changes;
   }, [
-    status,
+    shown,
     root,
     groupByDir,
     lists,
@@ -1304,7 +1323,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
                   styles.label,
                   n.type === "group" && styles.groupLabel,
                   staging && n.type === "group" && styles.stageGroupLabel,
-                  n.type === "group" && n.changelist && !n.active && styles.inactiveList,
+                  n.type === "group" && n.changelist && n.active && styles.activeList,
                 )}
                 style={n.type === "file" && n.kind ? { color: KIND_COLOR[n.kind] } : undefined}
                 {...(n.type === "file" && n.kind && tooltipAttrs(KIND_LABEL[n.kind]))}
@@ -1531,15 +1550,19 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  focusOnRequest,
 }: {
   runner: CommitRunner;
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
+  focusOnRequest?: boolean;
 }) {
   const git = useCommitTargetsGit();
   const message = useCommit((s) => s.message);
   const amend = useCommit((s) => s.amend);
   const focusTick = useCommit((s) => s.focusTick);
+  const messageFocus = useCommit((s) => s.messageFocus);
   const ref = useRef<HTMLTextAreaElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyTick = useCommit((s) => s.historyTick);
@@ -1624,7 +1647,10 @@ export function CommitMessageField({
       </div>
       <textarea
         ref={ref}
-        data-autofocus
+        data-autofocus={!focusOnRequest || messageFocus || undefined}
+        onBlur={() => {
+          if (useCommit.getState().messageFocus) useCommit.setState({ messageFocus: false });
+        }}
         className={clsx(styles.message, !showMargin && styles.noMargin, emptyError && styles.messageError)}
         aria-invalid={emptyError || undefined}
         style={{
@@ -1770,7 +1796,7 @@ function CommitPanel({ included }: { included: number }) {
 
   return (
     <div className={styles.commit}>
-      <CommitMessageField runner={runner} chooseAmendTarget />
+      <CommitMessageField runner={runner} chooseAmendTarget focusOnRequest />
       {(author || authorDate) && (
         <div className={styles.commitAuthor}>
           {author && (

@@ -1,0 +1,12 @@
+id = "test.completion-resolve"
+name = "Completion resolve fixture"
+version = "0.1.0"
+engines.openidea = "^1.21"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["project.read"]
+
+[[contributes.providers]]
+kinds = ["completion"]
+languages = ["plaintext", "text"]
