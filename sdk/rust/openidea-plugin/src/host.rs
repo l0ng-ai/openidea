@@ -191,6 +191,23 @@ mod imp {
         wit::ui::set_console_rules(&rules).map_err(error)
     }
 
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        let rules: Vec<_> = rules
+            .iter()
+            .map(|r| wit::ui::ConsoleLinkRule {
+                pattern: r.pattern.clone(),
+                ignore_case: r.ignore_case,
+                command: r.command.clone(),
+                argument: r.argument.clone(),
+                tooltip: r.tooltip.clone(),
+                foreground: r.foreground.clone(),
+                styles: r.styles.clone(),
+                enabled: r.enabled,
+            })
+            .collect();
+        wit::ui::set_console_links(&rules).map_err(error)
+    }
+
     pub fn set_context(key: &str, value: ContextValue) -> Result<(), Error> {
         let value = match value {
             ContextValue::Flag(b) => wit::ui::ContextValue::Flag(b),
@@ -1087,6 +1104,65 @@ mod imp {
     pub fn lsp_notify(project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
         wit::language_servers::notify(project, server, method, params).map_err(error)
     }
+    pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_type_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::type_definition(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_implementations(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        wit::language_servers::implementations(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_references(project: &ProjectRes, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        wit::language_servers::references(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+            limit,
+        )
+        .map(|locs| locs.into_iter().map(|l| Location { path: l.path, range: range_from(l.range) }).collect())
+        .map_err(error)
+    }
+    pub fn lsp_hover_info(project: &ProjectRes, path: &str, at: Position) -> Result<Option<String>, Error> {
+        wit::language_servers::hover_info(
+            project,
+            path,
+            wit::types::Position { line: at.line, character: at.character },
+        )
+        .map_err(error)
+    }
+    pub fn lsp_document_symbols(project: &ProjectRes, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        wit::language_servers::document_symbols(project, path)
+            .map(|syms| {
+                syms.into_iter()
+                    .map(|s| SymbolInfo {
+                        name: s.name,
+                        kind: s.kind,
+                        container: s.container,
+                        location: Location { path: s.location.path, range: range_from(s.location.range) },
+                    })
+                    .collect()
+            })
+            .map_err(error)
+    }
     pub fn build_dependencies(project: &ProjectRes, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
         use wit::build::DependencyStatus as S;
         wit::build::dependencies(project, module)
@@ -1519,6 +1595,31 @@ impl Project {
     /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
     pub fn database_open_table_data(&self, table: &DatabaseTableRef) -> Result<(), Error> {
         imp::database_open_table_data(&self.inner, table)
+    }
+
+    /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_definition(&self.inner, path, at)
+    }
+    /// Queries type definition targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_type_definition(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_type_definition(&self.inner, path, at)
+    }
+    /// Queries implementation targets at `at` through running language servers (`code.semantics`, API 1.21).
+    pub fn lsp_implementations(&self, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        imp::lsp_implementations(&self.inner, path, at)
+    }
+    /// Queries references at `at`, capped at `limit` (`code.semantics`, API 1.21).
+    pub fn lsp_references(&self, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        imp::lsp_references(&self.inner, path, at, limit)
+    }
+    /// Reads resolved hover/type signature Markdown at `at` (`code.semantics`, API 1.21).
+    pub fn lsp_hover_info(&self, path: &str, at: Position) -> Result<Option<String>, Error> {
+        imp::lsp_hover_info(&self.inner, path, at)
+    }
+    /// Reads document outline symbols for a project file or read-only `jdt://` URI (`code.semantics`, API 1.21).
+    pub fn lsp_document_symbols(&self, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        imp::lsp_document_symbols(&self.inner, path)
     }
 
     /// Sends `method` to the language server named `server` (its name in the language
@@ -2164,6 +2265,11 @@ pub fn remove_status_item(id: &str) {
 /// and keeps the previous rules. They go away when the plugin stops. Needs no capability.
 pub fn set_console_rules(rules: &[ConsoleRule]) -> Result<(), Error> {
     imp::set_console_rules(rules)
+}
+
+/// Replaces the plugin's clickable console link rules for Run and Debug consoles (API 1.21).
+pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+    imp::set_console_links(rules)
 }
 
 /// Sets the plugin's context key that `when` clauses test as `plugin.<id>.<key>`, in

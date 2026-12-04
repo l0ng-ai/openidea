@@ -168,16 +168,42 @@ function flattenSingleGroups(items: MenuItem[]): MenuItem[] {
   );
 }
 
+function resourceWhenContext(
+  paths: readonly string[],
+  dirs?: readonly boolean[],
+): Record<string, string | boolean | number> | undefined {
+  const path = paths[0];
+  if (!path) return undefined;
+  const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const resourceFilename = slash >= 0 ? path.slice(slash + 1) : path;
+  const resourceDir = slash > 0 ? path.slice(0, slash) : slash === 0 ? path.slice(0, 1) : "";
+  const resourceIsDir = Boolean(dirs?.[0]);
+  const dot = resourceIsDir ? -1 : resourceFilename.lastIndexOf(".");
+  const resourceExtname = dot > 0 ? resourceFilename.slice(dot) : "";
+  return {
+    resourcePath: path,
+    resourceFilename,
+    resourceExtname,
+    resourceDir,
+    resourceIsDir,
+    resourceSelectionCount: paths.length,
+  };
+}
+
 /** Plugin items of a context menu: their command's action with the menu's file as argument. */
 export function pluginMenuItems(
   menu: ContextMenuId,
   paths: readonly string[],
   position?: { line: number; column: number },
+  dirs?: readonly boolean[],
 ): MenuItem[] {
   const out: MenuItem[] = [];
   const groups = new Map<string, MenuItem[]>();
+  const resource =
+    menu === "projectView" || menu === "editorTab" || menu === "openIn" ? resourceWhenContext(paths, dirs) : undefined;
+  const evalCtx = resource ? { ...getContext(), ...resource } : undefined;
   for (const { pluginId, decl } of contextItems.values()) {
-    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined)) continue;
+    if (CONTEXT_MENUS[decl.menu] !== menu || !evaluateWhen(decl.when ?? undefined, evalCtx)) continue;
     const action = pluginActionId(pluginId, decl.command);
     if (!getAction(action)) continue;
     // The editor menu runs with the focused editor; the others name their file.
@@ -895,6 +921,7 @@ export function startViewUi(openInput: (input: ReturnType<typeof customEditorInp
           menu,
           ctx.paths,
           ctx.line === undefined ? undefined : { line: ctx.line, column: ctx.column ?? 0 },
+          ctx.dirs,
         );
         const path = ctx.paths[0];
         if ((menu === "projectView" || menu === "editorTab") && path && !ctx.dirs?.[0]) {

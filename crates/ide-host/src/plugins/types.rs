@@ -283,6 +283,9 @@ pub enum PluginEvent {
     /// Open the IDE's native table data grid in the invoking window (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Complete replacement of one plugin's clickable console link rules (API 1.21).
+    #[serde(rename_all = "camelCase")]
+    ConsoleLinksChanged { plugin_id: String, rules: Vec<ide_plugin::ConsoleLinkRule> },
     /// Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it.
     #[serde(rename_all = "camelCase")]
     EditorOpen { path: ide_core::IpcPath, selection: Option<ide_core::Range>, as_text: bool },

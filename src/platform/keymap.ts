@@ -23,6 +23,10 @@ import { eclipseMacos } from "./keymaps/eclipse-macos";
 import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { netbeansMacos } from "./keymaps/netbeans-macos";
 import { netbeansWindows } from "./keymaps/netbeans-windows";
+import { visualStudioMacos } from "./keymaps/visualstudio-macos";
+import { visualStudioWindows } from "./keymaps/visualstudio-windows";
+import { resharperMacos } from "./keymaps/resharper-macos";
+import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
@@ -47,6 +51,10 @@ export const PRESETS: Record<string, Keymap> = {
   "eclipse-windows": eclipseWindows,
   "netbeans-macos": netbeansMacos,
   "netbeans-windows": netbeansWindows,
+  "visualstudio-macos": visualStudioMacos,
+  "visualstudio-windows": visualStudioWindows,
+  "resharper-macos": resharperMacos,
+  "resharper-windows": resharperWindows,
 };
 
 /** Display names of the presets, in menu order. */
@@ -59,6 +67,10 @@ export const PRESET_TITLES: Record<string, string> = {
   "eclipse-windows": "Eclipse",
   "netbeans-macos": "NetBeans (macOS)",
   "netbeans-windows": "NetBeans",
+  "visualstudio-macos": "Visual Studio (macOS)",
+  "visualstudio-windows": "Visual Studio",
+  "resharper-macos": "ReSharper (macOS)",
+  "resharper-windows": "ReSharper",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */

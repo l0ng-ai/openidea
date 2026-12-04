@@ -200,7 +200,11 @@ export const commands = {
 	 *  recovery policy and safety guardrails.
 	 */
 	agentReconcileInterrupted: () => typedError<AgentRecoveryReport, IdeError>(__TAURI_INVOKE("agent_reconcile_interrupted")),
-	/**  Refreshes the model catalog; force bypasses freshness, not the cooldown. */
+	/**
+	 *  Refreshes the model catalog; force bypasses freshness, not the cooldown.
+	 *  Reads provider config and resolves the agent executable on PATH, so it runs on the
+	 *  blocking pool.
+	 */
 	agentRefreshModels: (provider: string, force: boolean, model: string | null) => typedError<AgentModelCatalog, IdeError>(__TAURI_INVOKE("agent_refresh_models", { provider, force, model })),
 	/**
 	 *  Installs the registry's current version of agent `id` (also to update it), streaming
@@ -1593,6 +1597,8 @@ export const commands = {
 	 *  `request` is cancelled.
 	 */
 	pluginCommitChecks: (selection: CommitSelection_Deserialize, checks: PluginCommitCheckRef[], request: RequestId) => typedError<PluginCommitCheckResult[], IdeError>(__TAURI_INVOKE("plugin_commit_checks", { selection, checks, request })),
+	/**  Every plugin's clickable console link rules (later changes arrive as `consoleLinksChanged`, API 1.21). */
+	pluginConsoleLinks: () => __TAURI_INVOKE<{ [key in string]: ConsoleLinkRule[] }>("plugin_console_links"),
 	/**  Every plugin's console highlight rules (later changes arrive as `consoleRulesChanged`). */
 	pluginConsoleRules: () => __TAURI_INVOKE<{ [key in string]: ConsoleRule[] }>("plugin_console_rules"),
 	/**  Dispatches a wasm content editor action through the owning plugin's event handler. */
@@ -7115,6 +7121,18 @@ export type Consent = {
 	signerChange?: boolean,
 };
 
+/**  A clickable link rule for Run and Debug console output (API 1.21, `ui.set-console-links`). */
+export type ConsoleLinkRule = {
+	pattern: string,
+	ignoreCase: boolean,
+	command: string,
+	argument: string | null,
+	tooltip: string | null,
+	foreground: string | null,
+	styles: string[],
+	enabled: boolean,
+};
+
 /**  A plugin's highlight rule for Run and Debug console output (API 1.12, `ui.set-console-rules`). */
 export type ConsoleRule = {
 	pattern: string,
@@ -9494,7 +9512,7 @@ export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "inv
 "unavailable" | "io" | "protocol" | "internal";
 
 /**  Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`). */
-export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-started" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-started" | "run-output" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**  A project was closed (or its window closed): the project root path. */
@@ -14214,6 +14232,8 @@ export type PluginEvent_Deserialize =
 ({ type: "openDatabaseConsole"; pluginId: string; sourceId: string; sql: string | null; schema: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Open the IDE's native table data grid in the invoking window (API 1.21). */
 ({ type: "openDatabaseTable"; pluginId: string; sourceId: string; catalog: string | null; schema: string; table: string }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; sql?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
+/**  Complete replacement of one plugin's clickable console link rules (API 1.21). */
+({ type: "consoleLinksChanged"; pluginId: string; rules: ConsoleLinkRule[] }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it. */
 ({ type: "editorOpen"; path: IpcPath; selection: Range | null; asText: boolean }) & { actions?: never; arg?: never; args?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Change selection or scrolling only in this window's already open editor. */
@@ -14333,6 +14353,8 @@ export type PluginEvent_Serialize =
 ({ type: "openDatabaseConsole"; pluginId: string; sourceId: string; sql: string | null; schema: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Open the IDE's native table data grid in the invoking window (API 1.21). */
 ({ type: "openDatabaseTable"; pluginId: string; sourceId: string; catalog: string | null; schema: string; table: string }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; sql?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
+/**  Complete replacement of one plugin's clickable console link rules (API 1.21). */
+({ type: "consoleLinksChanged"; pluginId: string; rules: ConsoleLinkRule[] }) & { actions?: never; arg?: never; args?: never; asText?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it. */
 ({ type: "editorOpen"; path: IpcPath; selection: Range | null; asText: boolean }) & { actions?: never; arg?: never; args?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; done?: never; fileName?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; permissions?: never; pluginId?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never } | 
 /**  Change selection or scrolling only in this window's already open editor. */
@@ -16328,6 +16350,14 @@ export type RunInfo = {
 	running: boolean,
 	/**  Runs on a pseudo-terminal: output is raw terminal data, input goes in keystroke by keystroke. */
 	pty: boolean,
+};
+
+/**  Stdout/stderr output chunk delivered to `run-output` event subscribers (API 1.21). */
+export type RunOutputEvent = {
+	runId: string,
+	configId: string | null,
+	stream: string,
+	text: string,
 };
 
 /**  Run/Debug configuration behaviour. */
@@ -18977,7 +19007,7 @@ export type WindowTab_Serialize = {
 };
 
 /**  A workbench event delivered to plugins. */
-export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runOutput"; value: RunOutputEvent } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
 { kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */

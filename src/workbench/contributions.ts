@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -1111,6 +1112,18 @@ export interface CommitChanges {
   patch: string;
 }
 
+/** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
+export interface DatabaseService {
+  openConsole(sourceId: string, schema?: string): Promise<void>;
+  /** The console with `sql` filled in, not run. */
+  openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
+  openTableData(sourceId: string, schema: string, table: string, catalog?: string): void;
+}
+
+let databaseServiceImpl: DatabaseService | undefined;
+export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
+export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
@@ -1337,6 +1350,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;

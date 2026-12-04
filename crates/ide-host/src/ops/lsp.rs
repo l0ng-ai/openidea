@@ -93,7 +93,7 @@ pub async fn lsp_completion(
             .await
             .unwrap_or_default();
         let mut items = kept;
-        items.extend(answer.items.into_iter().map(|(_, item)| plugin_completion(item)));
+        items.extend(answer.items.into_iter().map(|(plugin, item, data)| plugin_completion(plugin, item, data)));
         let mut session = project.completion_session.lock();
         if let Some(s) = session.as_mut().filter(|s| s.incomplete == only) {
             s.incomplete = answer.incomplete.clone();
@@ -121,9 +121,10 @@ pub async fn lsp_completion(
     let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
     let server_complete = !list.is_incomplete;
     let mut fresh = Vec::new();
-    for (id, item) in answer.items {
-        let item = plugin_completion(item);
-        if answer.incomplete.contains(&id) { fresh.push(item) } else { list.items.push(item) }
+    for (id, item, data) in answer.items {
+        let incomplete_plugin = answer.incomplete.contains(&id);
+        let item = plugin_completion(id, item, data);
+        if incomplete_plugin { fresh.push(item) } else { list.items.push(item) }
     }
     if !answer.incomplete.is_empty() {
         // Only a complete server list can be kept; else typing on asks everyone, as before.
@@ -262,6 +263,12 @@ struct PluginActionRef {
     file: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PluginCompletionRef {
+    plugin: String,
+    data: String,
+}
+
 /// A plugin's `completion-item.kind` (wit/providers.wit lists them).
 fn plugin_completion_kind(kind: &str) -> Option<CompletionKind> {
     Some(match kind {
@@ -294,7 +301,37 @@ fn plugin_completion_kind(kind: &str) -> Option<CompletionKind> {
     })
 }
 
-fn plugin_completion(item: ide_plugin::CompletionItem) -> CompletionItem {
+fn completion_kind_to_plugin(kind: CompletionKind) -> &'static str {
+    match kind {
+        CompletionKind::Text => "text",
+        CompletionKind::Method => "method",
+        CompletionKind::Function => "function",
+        CompletionKind::Constructor => "constructor",
+        CompletionKind::Field => "field",
+        CompletionKind::Variable => "variable",
+        CompletionKind::Class => "class",
+        CompletionKind::Interface => "interface",
+        CompletionKind::Module => "module",
+        CompletionKind::Property => "property",
+        CompletionKind::Unit => "unit",
+        CompletionKind::Value => "value",
+        CompletionKind::Enum => "enum",
+        CompletionKind::Keyword => "keyword",
+        CompletionKind::Snippet => "snippet",
+        CompletionKind::Color => "color",
+        CompletionKind::File => "file",
+        CompletionKind::Reference => "reference",
+        CompletionKind::Folder => "folder",
+        CompletionKind::EnumMember => "enum-member",
+        CompletionKind::Constant => "constant",
+        CompletionKind::Struct => "struct",
+        CompletionKind::Event => "event",
+        CompletionKind::Operator => "operator",
+        CompletionKind::TypeParameter => "type-parameter",
+    }
+}
+
+fn plugin_completion(plugin: String, item: ide_plugin::CompletionItem, data: Option<String>) -> CompletionItem {
     let kind = item.kind.as_deref().and_then(plugin_completion_kind);
     CompletionItem {
         label: item.label,
@@ -314,7 +351,7 @@ fn plugin_completion(item: ide_plugin::CompletionItem) -> CompletionItem {
         additional_edits: item.additional_edits,
         commit_characters: Vec::new(),
         command: None,
-        data: None,
+        data: data.and_then(|d| serde_json::to_value(PluginCompletionRef { plugin, data: d }).ok()),
         server: PLUGIN_SERVER,
     }
 }
@@ -376,6 +413,51 @@ pub async fn lsp_resolve_completion(
     doc: DocId,
     item: CompletionItem,
 ) -> IdeResult<CompletionItem> {
+    if item.server == PLUGIN_SERVER {
+        let Some(r) = item.data.clone().and_then(|d| serde_json::from_value::<PluginCompletionRef>(d).ok()) else {
+            return Ok(item);
+        };
+        let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else {
+            return Ok(item);
+        };
+        let item_ref = ide_plugin::PluginCompletionItemRef {
+            item: ide_plugin::CompletionItem {
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                kind: item.kind.map(completion_kind_to_plugin).map(str::to_owned),
+                insert_text: item.insert_text.clone(),
+                snippet: item.is_snippet,
+                replace: item.replace_range,
+                sort_text: item.sort_text.clone(),
+                filter_text: item.filter_text.clone(),
+                documentation: item.documentation.as_ref().map(|m| m.value.clone()),
+                additional_edits: item.additional_edits.clone(),
+            },
+            data: Some(r.data),
+        };
+        let plugin = r.plugin.clone();
+        let invocation = ide_plugin::Invocation {
+            client: Some(window.to_owned()),
+            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
+            ..Default::default()
+        };
+        let resolved = blocking(move || plugins.resolve_completion_item(&plugin, &d, item_ref, invocation)).await?;
+        // Like LSP `completionItem/resolve`: only the details are filled in; what the item inserts
+        // stays as listed, since the user may already be choosing it.
+        let resolved = plugin_completion(r.plugin, resolved, None);
+        return Ok(CompletionItem {
+            detail: resolved.detail.or(item.detail),
+            documentation: resolved.documentation.or(item.documentation),
+            additional_edits: if resolved.additional_edits.is_empty() {
+                item.additional_edits
+            } else {
+                resolved.additional_edits
+            },
+            // Resolved: nothing left to ask the plugin for.
+            data: None,
+            ..item
+        });
+    }
     host.project(window)?.lsp.resolve_completion(doc, item).await
 }
 
@@ -1528,7 +1610,24 @@ pub async fn lsp_prepare_rename(host: &Host, window: &str, doc: DocId, pos: Pos)
         })
         .await;
     }
-    host.project(window)?.lsp.prepare_rename(doc, pos).await
+    let result = host.project(window)?.lsp.prepare_rename(doc, pos).await;
+    let should_query_plugin = matches!(&result, Ok(None))
+        || matches!(
+            &result,
+            Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::Protocol)
+        );
+    if should_query_plugin && let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+        let invocation = ide_plugin::Invocation {
+            client: Some(window.to_owned()),
+            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
+            ..Default::default()
+        };
+        let found = plugin_call(move || plugins.provide_prepare_rename(&d, pos, invocation)).await.unwrap_or_default();
+        if let Some((_, first)) = found.into_iter().next() {
+            return Ok(Some(first.range));
+        }
+    }
+    result
 }
 
 /// The Throwable class the caret at `pos` names, for the exception breakpoint intention.
@@ -1833,6 +1932,41 @@ pub async fn lsp_rename(
                 }
                 Renamed { incomplete, ..Default::default() }
             }
+            Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::Unavailable | ErrorKind::Protocol) => {
+                if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+                    let cancel_ref = cancel.clone();
+                    let name_clone = new_name.clone();
+                    let invocation = ide_plugin::Invocation {
+                        client: Some(window.to_owned()),
+                        workspace_root: Some(project.root.clone()),
+                        ..Default::default()
+                    };
+                    let plugin_answers =
+                        plugin_call(move || plugins.provide_rename(&d, pos, &name_clone, invocation, &cancel_ref))
+                            .await
+                            .unwrap_or_default();
+                    let mut plugin_renamed = Renamed::default();
+                    if merge_plugin_rename(&project, &mut plugin_renamed, plugin_answers)? {
+                        let plugin_docs = project.clone();
+                        let cancel_post = cancel.clone();
+                        return blocking(move || {
+                            if plugin_docs.documents.version(doc)? != version {
+                                return Err(ide_core::IdeError::new(
+                                    ErrorKind::OutOfSync,
+                                    "document changed while computing rename; request it again",
+                                ));
+                            }
+                            plugin_docs.documents.prepare_workspace_edit(&mut plugin_renamed.edit)?;
+                            if cancel_post.is_cancelled() {
+                                return Err(ide_core::IdeError::cancelled());
+                            }
+                            Ok(plugin_renamed)
+                        })
+                        .await;
+                    }
+                }
+                return Err(e);
+            }
             Err(e) => return Err(e),
         };
         if native_owned
@@ -1843,6 +1977,20 @@ pub async fn lsp_rename(
         {
             return Err(ide_core::IdeError::invalid("Native server declined rename"));
         }
+        let plugin_answers = if let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Rename) {
+            let cancel_ref = cancel.clone();
+            let name_clone = new_name.clone();
+            let invocation = ide_plugin::Invocation {
+                client: Some(window.to_owned()),
+                workspace_root: Some(project.root.clone()),
+                ..Default::default()
+            };
+            plugin_call(move || plugins.provide_rename(&d, pos, &name_clone, invocation, &cancel_ref))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         blocking(move || {
             if project.documents.version(doc)? != version {
                 return Err(ide_core::IdeError::new(
@@ -1853,6 +2001,7 @@ pub async fn lsp_rename(
             if let Some(symbol) = &symbol {
                 merge_indexed_rename(&mut renamed, symbol, &new_name, &project.documents);
             }
+            merge_plugin_rename(&project, &mut renamed, plugin_answers)?;
             project.documents.prepare_workspace_edit(&mut renamed.edit)?;
             if let Some(symbol) = &symbol {
                 validate_indexed_symbol(&project, symbol, Some(&cancel))?;
@@ -1900,6 +2049,47 @@ async fn indexed_code_identifier(
         ))))
     })
     .await
+}
+
+fn merge_plugin_rename(
+    project: &crate::Project,
+    renamed: &mut Renamed,
+    answers: Vec<(String, crate::plugins::RenameEdits)>,
+) -> IdeResult<bool> {
+    use ide_core::FileEdit;
+    let roots = plugin_edit_roots(project);
+    let had_existing = !renamed.edit.files.is_empty();
+    let mut added = false;
+    for (_plugin, files) in answers {
+        for (raw_path, edits) in files {
+            if edits.is_empty() {
+                continue;
+            }
+            let path = ide_plugin::resolve_writable_in_roots(&roots, &raw_path.to_string_lossy())
+                .map_err(IdeError::invalid)?;
+            let simplified = dunce::simplified(&path).to_path_buf();
+            if let Some(FileEdit::Edit { edits: existing, .. }) = renamed.edit.files.iter_mut().find(|op| {
+                matches!(op, FileEdit::Edit { path: target, .. } if dunce::simplified(target) == simplified.as_path())
+            }) {
+                for edit in edits {
+                    let overlaps = existing.iter().any(|e| {
+                        edit.range.start < e.range.end && e.range.start < edit.range.end || (edit.range == e.range)
+                    });
+                    if !overlaps {
+                        existing.push(edit);
+                        added = true;
+                    }
+                }
+            } else {
+                renamed.edit.files.push(FileEdit::Edit { path: path.into(), edits, version: None });
+                added = true;
+            }
+        }
+    }
+    if added && (had_existing || renamed.edit.files.len() > 1) {
+        renamed.preview = true;
+    }
+    Ok(added)
 }
 
 fn merge_indexed_rename(

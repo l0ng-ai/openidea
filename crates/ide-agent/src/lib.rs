@@ -1499,10 +1499,18 @@ impl AgentManager {
         // Commands the agent implements itself and never lists (its CLI builtins):
         // merged without duplicating what `availableCommands` or the disk offer.
         let mut offered = offered;
-        if task.is_none()
-            && let Some(spec) = self.shared.paths.provider_specs().into_iter().find(|spec| spec.id == provider)
-        {
-            let (_, flight) = self.shared.paths.catalogs.request(&self.shared, spec, false, None);
+        if task.is_none() {
+            let shared = self.shared.clone();
+            let provider_id = provider.clone();
+            let flight = blocking(move || {
+                Ok(shared
+                    .paths
+                    .provider_specs()
+                    .into_iter()
+                    .find(|spec| spec.id == provider_id)
+                    .and_then(|spec| shared.paths.catalogs.request(&shared, spec, false, None).1))
+            })
+            .await?;
             if let Some(mut ready) = flight {
                 while !*ready.borrow_and_update() {
                     if ready.changed().await.is_err() {
@@ -2638,11 +2646,18 @@ impl AgentManager {
     }
 
     async fn probe_once(&self, spec: &provider::ProviderSpec) -> Result<Value, (String, bool)> {
+        let spec = {
+            let spec = spec.clone();
+            let cwd = self.shared.paths.project_root.clone();
+            tokio::task::spawn_blocking(move || spec.resolve_for_launch(&cwd))
+                .await
+                .map_err(|e| (e.to_string(), false))?
+        };
         let stderr: Arc<Mutex<Vec<String>>> = Arc::default();
         let lines = stderr.clone();
         let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(move |l| lines.lock().push(l));
         let started = (self.shared.connector)(
-            spec,
+            &spec,
             &self.shared.paths.project_root,
             Arc::new(ide_jsonrpc::NoopHandler),
             on_stderr,
@@ -5456,6 +5471,7 @@ impl Task {
             content
         };
         let mut content = with_shell(self.content(&live, prompt).await);
+        self.state.lock().history.conversation.main.seal();
         let mut result: Result<Value, RpcError> =
             live.peer.request("session/prompt", json!({ "sessionId": live.session, "prompt": content }), None).await;
         if live.driver == provider::Driver::Copilot

@@ -35,9 +35,7 @@ import { useRef, useState } from "react";
 import { EditorSelection } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { setPluginDecorations } from "./decorations";
-import { setPluginConsoleRules } from "./consoleRules";
-import { openConsole, openConsoleWith } from "@/features/database/store";
-import { openTableData } from "@/features/database/treeActions";
+import { setPluginConsoleLinks, setPluginConsoleRules } from "./consoleRules";
 import { editorsFor, onEditorEvent, useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { executeAction, executeActionOrThrow, getAction, onActionExecuted } from "@/platform/actions";
 import { clearContext, setContext, type ContextValue } from "@/platform/context";
@@ -51,7 +49,13 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
+import {
+  notifications,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
@@ -706,11 +710,14 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       setPluginConsoleRules(e.pluginId, e.rules);
       return true;
     case "openDatabaseConsole":
-      if (e.sql) void openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
-      else void openConsole(e.sourceId, e.schema ?? undefined);
+      if (e.sql) void maybeDatabaseService()?.openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void maybeDatabaseService()?.openConsole(e.sourceId, e.schema ?? undefined);
       return true;
     case "openDatabaseTable":
-      openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "consoleLinksChanged":
+      setPluginConsoleLinks(e.pluginId, e.rules);
       return true;
     case "editorOpen": {
       const r = e.selection;
