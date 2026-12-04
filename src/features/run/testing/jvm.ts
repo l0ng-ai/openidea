@@ -131,13 +131,15 @@ export function jvmParser(): TestOutputParser {
         const failed = Number(m[2]) + Number(m[3]);
         const run = Number(m[1]);
         const skipped = Number(m[4]);
+        failure = null;
+        // Surefire reports empty suites (e.g. containers of nested tests); they are not ignored tests.
+        if (run === 0 && failed === 0 && skipped === 0) return events;
         events.push({
           type: "result",
           path: [m[6]!],
           status: failed > 0 ? "failed" : skipped === run ? "skipped" : "passed",
           durationMs: parseDuration(m[5]),
         });
-        failure = null;
         return events;
       }
       if ((m = SUREFIRE_TOTAL_RE.exec(line))) {
