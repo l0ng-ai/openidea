@@ -429,6 +429,52 @@ fn undo_initial_commit_on_detached_head_is_refused() {
 }
 
 #[test]
+fn reword_merge_tip_keeps_both_parents() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "1\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("t.txt", "t\n");
+    fx.commit_all("topic");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("m.txt", "m\n");
+    fx.commit_all("main");
+    fx.git(&["merge", "-q", "--no-edit", "topic"]);
+    let merge = fx.head();
+    let tree = fx.git(&["rev-parse", "HEAD^{tree}"]);
+    let parents = fx.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    let change = fx.repo().reword(&merge, "reworded merge").unwrap();
+    assert_eq!(change.after, fx.head());
+    assert_eq!(fx.git(&["log", "-1", "--format=%B"]), "reworded merge");
+    assert_eq!(fx.git(&["rev-parse", "HEAD^{tree}"]), tree);
+    let rewritten = fx.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    let (_, before) = parents.split_once(' ').unwrap();
+    let (_, after) = rewritten.split_once(' ').unwrap();
+    assert_eq!(before, after, "the merge keeps both of its parents");
+    assert_eq!(fx.subjects(), vec!["reworded merge", "main", "topic", "base"]);
+}
+
+#[test]
+fn reword_merge_below_tip_is_refused() {
+    let fx = Fixture::new();
+    fx.write("a.txt", "1\n");
+    fx.commit_all("base");
+    fx.git(&["checkout", "-q", "-b", "topic"]);
+    fx.write("t.txt", "t\n");
+    fx.commit_all("topic");
+    fx.git(&["checkout", "-q", "main"]);
+    fx.write("m.txt", "m\n");
+    fx.commit_all("main");
+    fx.git(&["merge", "-q", "--no-edit", "topic"]);
+    let merge = fx.head();
+    fx.write("n.txt", "n\n");
+    let after = fx.commit_all("after the merge");
+    let err = fx.repo().reword(&merge, "nope").unwrap_err();
+    assert!(err.message.contains("merge commit"), "{}", err.message);
+    assert_eq!(fx.head(), after);
+}
+
+#[test]
 fn undo_merge_commit_is_refused() {
     let fx = Fixture::new();
     fx.write("a.txt", "1\n");

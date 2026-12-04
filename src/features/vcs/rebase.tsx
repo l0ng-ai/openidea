@@ -285,6 +285,10 @@ async function runRebase(range: RewriteRange, entries: RebaseEntry[], done: stri
 
 /** Edit Commit Message…: rewords one commit of the current branch. */
 export async function editCommitMessage(commit: Commit) {
+  // A merge commit can only be reworded at the tip of the branch, where no
+  // descendant has to be replayed onto its parents (the tip merge is rebuilt
+  // with both parents kept, not just the first).
+  if (commit.parents.length > 1) return editMergeHeadMessage(commit);
   const range = await rangeFrom(commit, "edit commit message");
   if (!range) return;
   // A paged log only carries the summary line: load the full message so the
@@ -310,6 +314,57 @@ export async function editCommitMessage(commit: Commit) {
     title: tx`Commit message of ${short(commit.id)} changed`,
     actions: undoLink(range.repo, change.before, change.after, tx("Commit message change undone"), key),
   });
+}
+
+/**
+ * Rewording a merge commit, which is only possible when it is the tip of the
+ * branch: nothing has to be replayed, so both parents are kept as they are.
+ */
+async function editMergeHeadMessage(commit: Commit) {
+  const repo = commitRepo(commit) ?? currentRepo();
+  const refusal = tx(rewriteRefusals["edit commit message"]);
+  await refreshNow();
+  try {
+    const branch = await call(commands.vcsBranchInfo(repo));
+    const op = inProgress(branch.operation);
+    if (op) return refuse(refusal, `A ${op} is in progress`);
+    if (branch.headCommit !== commit.id)
+      return refuse(refusal, "A merge commit can only be edited while it is the tip of the current branch.");
+    const problem = await protectedHistoryProblem(repo, commit.id);
+    if (problem) return refuse(refusal, problem);
+    if (await rangeTouchesUpstream(branch, { base: null, commits: [commit] }, repo)) {
+      const ok = await confirmDialog({
+        title: "Edit Commit Message",
+        message: pushedWarning("Editing the message", branch),
+        okLabel: "Continue",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    // A paged log only carries the summary line: load the full message so the
+    // dialog edits subject and body, not the subject alone (#2238).
+    const initial = commit.messageTruncated ? (await loadLogDetails(commit)).message : commit.message;
+    const hash = short(commit.id);
+    const author = commit.author || commit.email;
+    const label = author ? tx`Edit message for commit ${hash} by ${author}` : tx`Edit message for commit ${hash}`;
+    const message = await promptCommitMessage("Edit Commit Message", label, initial);
+    if (message === null || message.trim() === initial.trim()) return;
+    const change = await runOp(tx`Edit commit message of ${short(commit.id)}`, () =>
+      call(commands.vcsReword(repo, commit.id, message)),
+    );
+    if (!change) return;
+    await refreshNow();
+    const key = `vcs.reword:${change.after}`;
+    notifications().notify({
+      group: "vcs",
+      level: "info",
+      key,
+      title: tx`Commit message of ${short(commit.id)} changed`,
+      actions: undoLink(repo, change.before, change.after, tx("Commit message change undone"), key),
+    });
+  } catch (error) {
+    refuse(refusal, errorMessage(error));
+  }
 }
 
 function selectedCommitPaths(commit: Commit, changes: LogChange[]): string[] | null {
