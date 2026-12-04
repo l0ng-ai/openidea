@@ -129,6 +129,30 @@ pub enum PluginDebugger {
     AttachChild { kind: String, command_contains: Option<String> },
 }
 
+/// RunStarted data exchanged with the IDE (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStarted {
+    pub id: String,
+    pub config: String,
+    pub debug: bool,
+}
+
+/// Draft passed to `run.upsert-configuration` (API 1.21).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunConfigDraft {
+    pub id: Option<String>,
+    pub type_id: String,
+    pub name: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+    pub params: Vec<(String, String)>,
+    pub allow_parallel: bool,
+}
+
 /// RunExited data exchanged with the IDE.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]

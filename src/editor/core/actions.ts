@@ -5,6 +5,8 @@ import { EditorView } from "@codemirror/view";
 import {
   cursorCharLeft,
   cursorCharRight,
+  cursorDocEnd,
+  cursorDocStart,
   cursorLineBoundaryBackward,
   cursorLineBoundaryForward,
   cursorLineStart,
@@ -13,6 +15,8 @@ import {
   moveLineUp,
   selectCharLeft,
   selectCharRight,
+  selectDocEnd,
+  selectDocStart,
   selectLineBoundaryBackward,
   selectLineBoundaryForward,
   selectLineStart,
@@ -153,12 +157,18 @@ import { useProject } from "@/platform/project";
 import { call, commands } from "@/platform/ipc";
 import { editorPrefs } from "@/platform/editorSettings";
 import { notifications } from "@/workbench/contributions";
-import { togglePinSelectedContent } from "@/workbench/toolwindows/content";
+import {
+  canSelectAdjacentContent,
+  selectAdjacentContent,
+  togglePinSelectedContent,
+} from "@/workbench/toolwindows/content";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import { setLineSeparators, toggleReadOnly } from "./fileAttributes";
 import { codeVisionShown, toggleCodeVision } from "./codeVision";
 import { breadcrumbsShown, toggleBreadcrumbs } from "./breadcrumbs";
 import { appearanceSwitches, localAppearanceSwitches, toggleAppearance, type AppearanceSwitch } from "./gutterMenu";
+import { HIGHLIGHTING_LEVEL_ITEMS } from "./cm/localAppearance";
+import { showContextMenu } from "@/ui";
 import { openNavBarPopup } from "./view/NavBarPopup";
 import {
   cachedStructureQueries,
@@ -184,6 +194,12 @@ import { shortcutLabel } from "@/platform/keymap";
 export const TEXT_WHEN = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
+/** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
+const TAB_CYCLE_WHEN = `(${TABS_WHEN}) || toolWindowFocus`;
+const canCycleTabs = () => {
+  const tw = useToolWindowLayout.getState().focused;
+  return tw ? canSelectAdjacentContent(tw) : true;
+};
 
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
@@ -875,6 +891,11 @@ const schemeSwitch = (id: string, title: string, key: SchemeSwitch, keywords: st
 
 export function registerEditorActions(): () => void {
   const ctrl = editorController();
+  const cycleTabs = (delta: 1 | -1) => {
+    const tw = useToolWindowLayout.getState().focused;
+    if (tw) selectAdjacentContent(tw, delta);
+    else ctrl.cycle(delta);
+  };
   const text = (
     id: string,
     title: string,
@@ -994,6 +1015,31 @@ export function registerEditorActions(): () => void {
     localAppearanceSwitch("editor.toggleLocalWhitespaces", "whitespaces"),
     localAppearanceSwitch("editor.toggleLocalGutterIcons", "gutterIcons"),
     localAppearanceSwitch("editor.toggleLocalIndentGuides", "indentGuides"),
+    {
+      // IDEA's PopupHector: the highlighting level of the current file's editor.
+      id: "editor.highlightingLevel",
+      title: "Configure Current File Analysis…",
+      description:
+        "Choose what the active editor highlights: None, Syntax (colouring without problems) or All Problems.",
+      category: "View",
+      keywords: ["highlighting level", "inspections", "syntax", "none", "problems", "hector"],
+      when: "textEditorActive",
+      enabled: () => !focusedCellEditor() && !!activeSlot(),
+      run: () => {
+        const slot = activeSlot();
+        if (!slot) return;
+        const current = slot.highlightingLevel();
+        showContextMenu(
+          "center",
+          HIGHLIGHTING_LEVEL_ITEMS.map((item) => ({
+            label: item.label,
+            checked: item.id === current,
+            run: () => slot.setHighlightingLevel(item.id),
+          })),
+          { title: "Highlighting Level" },
+        );
+      },
+    },
     {
       id: "editor.toggleBreadcrumbs",
       title: "Show Breadcrumbs",
@@ -1277,6 +1323,22 @@ export function registerEditorActions(): () => void {
     caret("editor.lineEndWithSelection", "Move Caret to Line End with Selection", (v) => selectLineBoundaryForward(v), {
       category: "Editor Actions",
       keywords: ["line end with selection", "end", "cursorEndSelect"],
+    }),
+    caret("editor.textStart", "Move Caret to Text Start", (v) => cursorDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start", "home", "cursorHome"],
+    }),
+    caret("editor.textEnd", "Move Caret to Text End", (v) => cursorDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end", "end", "cursorEnd"],
+    }),
+    caret("editor.textStartWithSelection", "Move Caret to Text Start with Selection", (v) => selectDocStart(v), {
+      category: "Editor Actions",
+      keywords: ["text start with selection", "home", "cursorHomeSelect"],
+    }),
+    caret("editor.textEndWithSelection", "Move Caret to Text End with Selection", (v) => selectDocEnd(v), {
+      category: "Editor Actions",
+      keywords: ["text end with selection", "end", "cursorEndSelect"],
     }),
     caret("editor.scrollToCenter", "Scroll to Center", (v) => scrollToCenter(v), { category: "Editor Actions" }),
     caret("editor.scrollUp", "Scroll Up", (v) => scrollUp(v), { category: "Editor Actions" }),
@@ -1807,13 +1869,21 @@ export function registerEditorActions(): () => void {
       category: "Window",
       run: () => ctrl.reopenClosed(),
     },
-    { id: "editor.nextTab", title: "Select Next Tab", category: "Window", when: TABS_WHEN, run: () => ctrl.cycle(1) },
+    {
+      id: "editor.nextTab",
+      title: "Select Next Tab",
+      category: "Window",
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(1),
+    },
     {
       id: "editor.prevTab",
       title: "Select Previous Tab",
       category: "Window",
-      when: TABS_WHEN,
-      run: () => ctrl.cycle(-1),
+      when: TAB_CYCLE_WHEN,
+      enabled: canCycleTabs,
+      run: () => cycleTabs(-1),
     },
     {
       id: "editor.splitRight",

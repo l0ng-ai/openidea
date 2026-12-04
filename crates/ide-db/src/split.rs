@@ -1,5 +1,7 @@
 //! Splitting SQL scripts into statements (`;`-terminated), aware of string
 //! literals, quoted identifiers, comments and PostgreSQL dollar quoting.
+//! MySQL strings take backslash escapes (no `NO_BACKSLASH_ESCAPES`) and double
+//! quotes (no `ANSI_QUOTES`), its defaults; the console's lexer.ts reads them alike.
 //! Offsets are UTF-16 code units, like everything on the IPC boundary.
 
 use crate::DbDriver;
@@ -22,12 +24,13 @@ enum State {
     Single,
     Double,
     Backtick,
+    Bracket,
     LineComment,
     BlockComment,
 }
 
-// Starts just after the opening `/*`. ClickHouse supports nested block comments.
-fn after_clickhouse_block_comment(mut text: &str) -> &str {
+// Starts just after the opening `/*`.
+fn after_nested_block_comment(mut text: &str) -> &str {
     let mut depth = 1usize;
     while let Some(at) = text.find(['/', '*']) {
         text = &text[at..];
@@ -55,7 +58,7 @@ pub(super) fn clickhouse_keyword<'a>(sql: &mut &'a str) -> Option<&'a str> {
         if let Some(comment) = text.strip_prefix('#').or_else(|| text.strip_prefix("--")) {
             text = comment.split_once('\n').map_or("", |(_, rest)| rest);
         } else if let Some(comment) = text.strip_prefix("/*") {
-            text = after_clickhouse_block_comment(comment);
+            text = after_nested_block_comment(comment);
         } else {
             break;
         }
@@ -76,6 +79,10 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
     // PL/SQL: `;` inside BEGIN…END / DECLARE…END blocks does not terminate a statement.
     let plsql = driver == DbDriver::Oracle;
     let snowflake = driver == DbDriver::Snowflake;
+    let postgres = driver == DbDriver::Postgres;
+    let sqlite = driver == DbDriver::Sqlite;
+    let sql_server = driver == DbDriver::SqlServer;
+    let nested_comments = clickhouse || postgres || sql_server;
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     // UTF-16 offset of each char index (plus the end).
     let mut u16_at = Vec::with_capacity(chars.len() + 1);
@@ -105,6 +112,8 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
     let mut script = false;
     // The segment may carry a Scripting block as its body (`CREATE TASK … AS BEGIN … END`).
     let mut defines = false;
+    // The open string is PostgreSQL's `E'…'`.
+    let mut escape_string = false;
     let push = |out: &mut Vec<SqlStatement>, s: usize, e: usize, has_code: bool| {
         if !has_code {
             return;
@@ -164,6 +173,18 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                     defines = false;
                 }
                 ';' => has_code = true,
+                // Words are read whole: the `E` of `E'…'` starts one, and a `$` inside one quotes nothing.
+                _ if postgres && (c.is_alphabetic() || c == '_') => {
+                    has_code = true;
+                    if matches!(c, 'E' | 'e') && next == Some('\'') {
+                        (state, escape_string) = (State::Single, true);
+                        i += 1;
+                    } else {
+                        while chars.get(i + 1).is_some_and(|&(_, c)| c.is_alphanumeric() || matches!(c, '_' | '$')) {
+                            i += 1;
+                        }
+                    }
+                }
                 '\'' => {
                     state = State::Single;
                     has_code = true;
@@ -172,13 +193,17 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                     state = State::Double;
                     has_code = true;
                 }
-                '`' if mysql || clickhouse => {
+                '`' if mysql || clickhouse || sqlite => {
                     state = State::Backtick;
                     has_code = true;
                 }
+                '[' if sqlite || sql_server => {
+                    state = State::Bracket;
+                    has_code = true;
+                }
                 '/' if next == Some('*') => {
-                    if clickhouse {
-                        let rest = after_clickhouse_block_comment(&text[byte_at(i + 2)..]);
+                    if nested_comments {
+                        let rest = after_nested_block_comment(&text[byte_at(i + 2)..]);
                         let end = text.len() - rest.len();
                         i = chars.partition_point(|&(offset, _)| offset < end);
                         continue;
@@ -199,7 +224,10 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                     block = false;
                     package = false;
                 }
-                '-' if next == Some('-') => {
+                // MySQL reads `5--1` as a subtraction.
+                '-' if next == Some('-')
+                    && (!mysql || chars.get(i + 2).is_none_or(|&(_, c)| c == ' ' || c.is_ascii_control())) =>
+                {
                     state = State::LineComment;
                     i += 1;
                 }
@@ -213,7 +241,7 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                     state = State::LineComment;
                     i += 1;
                 }
-                '$' if driver == DbDriver::Postgres || snowflake => {
+                '$' if postgres || snowflake => {
                     // `$tag$ … $tag$` (tag may be empty); `$1` parameters are not quotes.
                     let rest = &text[byte_at(i)..];
                     let tag_len = rest[1..].find('$').filter(|&n| {
@@ -289,18 +317,18 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                 _ => {}
             },
             State::Single => {
-                if (mysql || clickhouse || snowflake) && c == '\\' {
+                if (mysql || clickhouse || snowflake || escape_string) && c == '\\' {
                     i += 1;
                 } else if c == '\'' {
                     if next == Some('\'') {
                         i += 1;
                     } else {
-                        state = State::Code;
+                        (state, escape_string) = (State::Code, false);
                     }
                 }
             }
             State::Double => {
-                if clickhouse && c == '\\' {
+                if (mysql || clickhouse) && c == '\\' {
                     i += 1;
                 } else if c == '"' {
                     if next == Some('"') {
@@ -314,6 +342,13 @@ pub fn split(text: &str, driver: DbDriver) -> Vec<SqlStatement> {
                 if clickhouse && (c == '\\' || (c == '`' && next == Some('`'))) {
                     i += 1;
                 } else if c == '`' {
+                    state = State::Code;
+                }
+            }
+            State::Bracket => {
+                if sql_server && c == ']' && next == Some(']') {
+                    i += 1;
+                } else if c == ']' {
                     state = State::Code;
                 }
             }
@@ -508,6 +543,76 @@ mod tests {
                 "do $x$ begin; end $x$"
             ]
         );
+    }
+
+    #[test]
+    fn postgres_and_sql_server_nest_block_comments() {
+        let sql = "/* outer /* inner */ ; DELETE FROM b; */ SELECT 1";
+        for driver in [DbDriver::Postgres, DbDriver::SqlServer] {
+            assert_eq!(texts(&format!("{sql}; SELECT 2"), driver), vec![sql, "SELECT 2"]);
+            assert_eq!(statement_at(sql, 25, driver).map(|s| s.text).as_deref(), Some(sql));
+            assert_eq!(texts("/* open /* ; */ ; DELETE FROM b", driver), Vec::<String>::new());
+        }
+        for driver in [DbDriver::Mysql, DbDriver::Sqlite, DbDriver::Oracle, DbDriver::Snowflake] {
+            assert_eq!(texts("/* a /* b */ SELECT 1; SELECT 2", driver), vec!["/* a /* b */ SELECT 1", "SELECT 2"]);
+        }
+    }
+
+    #[test]
+    fn postgres_escape_strings_and_dollars_in_names() {
+        for sql in [r"SELECT E'it\'s; DELETE FROM b; --'", r"SELECT e'a\\', E'it''s; \';'"] {
+            assert_eq!(texts(&format!("{sql}; SELECT 2"), DbDriver::Postgres), vec![sql, "SELECT 2"]);
+            assert_eq!(statement_at(sql, 22, DbDriver::Postgres).map(|s| s.text).as_deref(), Some(sql));
+        }
+        // A backslash is plain in other strings, also after a word that ends in `e`.
+        for sql in [r"SELECT 'a\'", r"SELECT date'\'", r"SELECT U&'\'", r#"SELECT "a\""#] {
+            assert_eq!(texts(&format!("{sql}; SELECT 2"), DbDriver::Postgres), vec![sql, "SELECT 2"]);
+        }
+        // A `$` inside a name opens no dollar quote.
+        assert_eq!(
+            texts("SELECT a$b$ FROM t; SELECT b$b$ FROM t", DbDriver::Postgres),
+            vec!["SELECT a$b$ FROM t", "SELECT b$b$ FROM t"]
+        );
+    }
+
+    #[test]
+    fn mysql_double_quoted_strings_and_dashes() {
+        let sql = r#"SELECT "say \"hi; DELETE FROM b; \"", 'a''b;', "c"";", `d``;`"#;
+        assert_eq!(texts(&format!("{sql}; SELECT 2"), DbDriver::Mysql), vec![sql, "SELECT 2"]);
+        assert_eq!(statement_at(sql, 24, DbDriver::Mysql).map(|s| s.text).as_deref(), Some(sql));
+        // `--` starts a comment only before whitespace, a control character or the end.
+        assert_eq!(texts("SELECT 5--1; SELECT 2", DbDriver::Mysql), vec!["SELECT 5--1", "SELECT 2"]);
+        for comment in ["-- a;", "--\ta;", "--"] {
+            assert_eq!(texts(&format!("SELECT 5 {comment}\n+ 1; SELECT 2"), DbDriver::Mysql).len(), 2);
+            assert_eq!(texts(&format!("SELECT 1; {comment}"), DbDriver::Mysql), vec!["SELECT 1"]);
+        }
+        for driver in [DbDriver::Postgres, DbDriver::Sqlite, DbDriver::SqlServer, DbDriver::Oracle] {
+            assert_eq!(texts("SELECT 5--1; SELECT 2", driver), vec!["SELECT 5--1; SELECT 2"]);
+        }
+    }
+
+    #[test]
+    fn bracketed_and_backtick_names() {
+        for (sql, driver) in [
+            ("SELECT * FROM [a;b]", DbDriver::SqlServer),
+            ("SELECT * FROM [a]];'b]", DbDriver::SqlServer),
+            ("SELECT * FROM `a;b`, `c``;'d`", DbDriver::Sqlite),
+            ("SELECT * FROM [c;d], [it's]", DbDriver::Sqlite),
+            ("SELECT * FROM [e[;]", DbDriver::Sqlite),
+        ] {
+            assert_eq!(texts(&format!("{sql}; SELECT 2"), driver), vec![sql, "SELECT 2"]);
+            assert_eq!(statement_at(sql, 16, driver).map(|s| s.text).as_deref(), Some(sql));
+        }
+        // Array subscripts and literals elsewhere.
+        assert_eq!(texts("SELECT a[1; SELECT 2", DbDriver::Postgres), vec!["SELECT a[1", "SELECT 2"]);
+        assert_eq!(texts("SELECT [1; SELECT 2", DbDriver::Clickhouse), vec!["SELECT [1", "SELECT 2"]);
+    }
+
+    #[test]
+    fn a_selection_keeps_literals_whole() {
+        let sql = "SELECT 0; SELECT E'\\';'; SELECT 2";
+        let s = statements_in(sql, 10, sql.len() as u32, DbDriver::Postgres);
+        assert_eq!(s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), vec!["SELECT E'\\';'", "SELECT 2"]);
     }
 
     #[test]

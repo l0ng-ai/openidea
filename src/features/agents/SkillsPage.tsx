@@ -1,23 +1,27 @@
 /**
- * Settings › Agents › Skills: every skill the CLI folders expose in one list, grouped by the
- * source it was discovered in (workspace, user, and each CLI's own folders, symlinked copies
- * collapsed by the backend), with the auto / slash-only / off modes settable globally or per
- * workspace, and an expandable inspector showing the canonical path and SKILL.md validation.
+ * Settings › Agents › Skills: JetBrains Master-Detail view of discovered SKILL.md
+ * folders across workspace, user, agent plugins, and CLI agent folders, honoring
+ * the Settings dialog's native Global / This project ScopeSwitch.
  */
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { AgentSkillMode, AgentSkillState, McpScope } from "@/bindings";
-import { closeSettings, pendingChanges, useSettingsDialog } from "@/features/settings/model/staging";
-import { settingsWindowParent } from "@/features/settings/window/bridge";
-import { executeAction, getAction } from "@/platform/actions";
+import { executeAction } from "@/platform/actions";
 import { revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
-import { Button, Icon, IconButton, SearchField, Select, Tabs, T } from "@/ui";
-import { editorService } from "@/workbench/contributions";
+import { Button, EmptyState, Icon, IconButton, SearchField, Select, T, copyText } from "@/ui";
+import {
+  AgentMasterDetailShell,
+  MasterGroup,
+  MasterRow,
+  masterStyles,
+  openAgentSettingsFile,
+  useSettingsMcpScope,
+} from "./AgentMasterDetail";
 import { InstallSkillDialog } from "./InstallSkillDialog";
-import { providerIcon } from "./model";
+import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import {
   SKILL_SOURCE_GROUPS,
   defaultSkillsBackend,
@@ -25,14 +29,11 @@ import {
   useSkillsCatalog,
   type SkillsBackend,
 } from "./skillsModel";
-import page from "./SettingsPage.module.css";
 import styles from "./SkillsPage.module.css";
 
 export { defaultSkillsBackend, type SkillsBackend };
 
-type SourceTab = "all" | "workspace" | "user" | "plugin" | "cli";
-
-/** A key of the source-group table (and so, a skill source). */
+type SourceFilter = "all" | "workspace" | "user" | "plugin" | "cli";
 type SkillSource = keyof typeof SKILL_SOURCE_GROUPS;
 
 const MODE_OPTIONS: ReadonlyArray<{ value: AgentSkillMode; label: string }> = [
@@ -41,30 +42,38 @@ const MODE_OPTIONS: ReadonlyArray<{ value: AgentSkillMode; label: string }> = [
   { value: "off", label: "Off" },
 ];
 
-/** Groups a tab shows, in source precedence order. */
-function groupsForTab(tab: SourceTab): readonly SkillSource[] {
+function groupsForFilter(filter: SourceFilter): readonly SkillSource[] {
   const order = Object.keys(SKILL_SOURCE_GROUPS) as SkillSource[];
-  if (tab === "all") return order;
-  if (tab === "workspace") return order.filter((s) => s === "workspace" || s.endsWith("Workspace"));
-  if (tab === "user") return order.filter((s) => s === "user" || s.endsWith("User"));
-  if (tab === "plugin") return ["plugin"];
+  if (filter === "all") return order;
+  if (filter === "workspace") return order.filter((s) => s === "workspace" || s.endsWith("Workspace"));
+  if (filter === "user") return order.filter((s) => s === "user" || s.endsWith("User"));
+  if (filter === "plugin") return ["plugin"];
   return order.filter(isDiscoveredSource);
+}
+
+function skillKey(state: AgentSkillState): string {
+  return `${state.skill.source}:${state.skill.name}`;
+}
+
+function modeLabel(mode: AgentSkillMode, tx: (s: string) => string): string {
+  return tx(MODE_OPTIONS.find((o) => o.value === mode)?.label ?? mode);
 }
 
 export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: SkillsBackend }) {
   const tx = useTx();
-  const hasProject = useProject((s) => !!s.project?.root);
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
-  const [tab, setTab] = useState<SourceTab>("all");
-  const [skills, setSkills] = useState<AgentSkillState[]>([]);
+  const settingsScope = useSettingsMcpScope();
+
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [skills, setSkills] = useState<AgentSkillState[]>(() =>
+    backend === defaultSkillsBackend && useSkillsCatalog.getState().loaded ? useSkillsCatalog.getState().skills : [],
+  );
   const [query, setQuery] = useState("");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [busyName, setBusyName] = useState<string | null>(null);
   const [installOpen, setInstallOpen] = useState(false);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  // The scope the row's mode selector writes to; defaults follow where the mode came from.
-  const [scopes, setScopes] = useState<Record<string, McpScope>>({});
 
   const syncCatalog = useCallback(
     (next: AgentSkillState[]) => {
@@ -89,11 +98,20 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
   useEffect(() => {
     load();
     if (backend !== defaultSkillsBackend || !isTauri() || typeof onIdeEvent !== "function") return;
-    return onIdeEvent("settingsChanged", (e) => {
+    const offSettings = onIdeEvent("settingsChanged", (e) => {
       if (!e.key || e.key.startsWith("agents.skills")) {
         load();
       }
     });
+    const offIndex = onIdeEvent("indexState", (e) => {
+      if (!e.indexing) {
+        load();
+      }
+    });
+    return () => {
+      offSettings();
+      offIndex();
+    };
   }, [load, backend]);
 
   const filtered = useMemo(() => {
@@ -108,8 +126,8 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
   }, [skills, query]);
 
   const grouped = useMemo(() => {
-    const order = groupsForTab(tab);
-    const map = new Map<SkillSource, AgentSkillState[]>();
+    const order = groupsForFilter(sourceFilter);
+    const out: Array<[SkillSource, AgentSkillState[]]> = [];
     for (const source of order) {
       const items = filtered.filter((s) => s.skill.source === source);
       if (source === "copilotUser") {
@@ -118,165 +136,109 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
             (a.skill.pluginId ?? "").localeCompare(b.skill.pluginId ?? "") || a.skill.name.localeCompare(b.skill.name),
         );
       }
-      if (items.length > 0) map.set(source, items);
+      if (items.length > 0) out.push([source, items]);
     }
-    return [...map.entries()];
-  }, [filtered, tab]);
+    return out;
+  }, [filtered, sourceFilter]);
 
-  const tabCount = (tab: SourceTab): number => {
-    if (tab === "all") return skills.length;
-    const sources = groupsForTab(tab);
-    return skills.filter((s) => (sources as readonly SkillSource[]).includes(s.skill.source)).length;
-  };
+  const flatFiltered = useMemo(() => grouped.flatMap(([, items]) => items), [grouped]);
+  const selectedSkill = useMemo(
+    () => flatFiltered.find((s) => skillKey(s) === selectedKey) ?? flatFiltered[0] ?? null,
+    [flatFiltered, selectedKey],
+  );
 
   const setMode = async (state: AgentSkillState, scope: McpScope, mode: AgentSkillMode) => {
     setBusyName(state.skill.name);
     setError(null);
     try {
-      const next = await backend.setMode(state.skill.name, scope, mode);
-      syncCatalog(next);
+      syncCatalog(await backend.setMode(state.skill.name, scope, mode));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
-      load();
     } finally {
       setBusyName(null);
     }
   };
 
-  const scopeOf = (state: AgentSkillState): McpScope =>
-    scopes[state.skill.name] ?? (state.origin === "workspace" || state.origin === "trust" ? "workspace" : "user");
-
-  const openSkillFile = useCallback((skillPath: string) => {
-    const filePath = `${skillPath.replace(/[\\/]+$/, "")}/SKILL.md`;
-    const { project, lightEdit } = useProject.getState();
-    const inSeparateWindow = !!settingsWindowParent();
-    setError(null);
-    void (async () => {
-      if (!project && !lightEdit && !inSeparateWindow && getAction("file.openPaths")) {
-        await executeAction("file.openPaths", [filePath]);
-      } else {
-        await editorService().openFile(filePath, { focus: true });
-      }
-      const dialog = useSettingsDialog.getState();
-      if (
-        dialog.open &&
-        !inSeparateWindow &&
-        pendingChanges(dialog).length === 0 &&
-        Object.keys(dialog.stagedSecrets).length === 0 &&
-        Object.keys(dialog.stagedExternal).length === 0
-      ) {
-        closeSettings();
-      }
-    })().catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  const openSkillFile = useCallback((skillDir: string) => {
+    const clean = skillDir.replace(/[\\/]+$/, "");
+    const sep = clean.includes("\\") && !clean.includes("/") ? "\\" : "/";
+    const filePath = `${clean}${sep}SKILL.md`;
+    void openAgentSettingsFile(filePath).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
   }, []);
 
+  const canInstall = !!(backend.browse && backend.preview && backend.install);
+
   return (
-    <div className={page.page}>
-      <p className={page.lead}>
-        <T>SKILL.md folders that agents load. Modes set here never edit the skill's files.</T>
-      </p>
-
-      <div className={page.topControls}>
-        <div className={page.tabBar}>
-          <Tabs
-            variant="compact"
-            aria-label={tx("Skill sources")}
-            activeId={tab}
-            onSelect={(id) => setTab(id as SourceTab)}
-            items={[
-              {
-                id: "all",
-                label: tx("All Sources"),
-                text: tx("All Sources"),
-                trailing: <span className={page.badge}>{skills.length}</span>,
-              },
-              {
-                id: "workspace",
-                label: tx("Workspace"),
-                text: tx("Workspace"),
-                trailing: <span className={page.badge}>{tabCount("workspace")}</span>,
-              },
-              {
-                id: "user",
-                label: tx("User"),
-                text: tx("User"),
-                trailing: <span className={page.badge}>{tabCount("user")}</span>,
-              },
-              {
-                id: "plugin",
-                label: tx("Plugins"),
-                text: tx("Plugins"),
-                trailing: <span className={page.badge}>{tabCount("plugin")}</span>,
-              },
-              {
-                id: "cli",
-                label: tx("Agent Folders"),
-                text: tx("Agent Folders"),
-                trailing: <span className={page.badge}>{tabCount("cli")}</span>,
-              },
-            ]}
-          />
-        </div>
-
-        <div className={page.searchRow}>
-          <SearchField
-            className={page.search}
-            value={query}
-            onChange={setQuery}
-            placeholder={tx("Type to search...")}
-            aria-label={tx("Search skills")}
-          />
-          {backend.browse && backend.preview && backend.install && (
-            <Button onClick={() => setInstallOpen(true)}>
-              <T>Install Skill…</T>
-            </Button>
-          )}
-          <IconButton icon="refresh" title={tx("Rescan")} onClick={load} />
-        </div>
-      </div>
-
-      {error && (
-        <div className={page.error} role="alert">
-          <Icon name="error" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className={page.sections}>
-        {grouped.map(([source, items]) => {
-          const group = SKILL_SOURCE_GROUPS[source];
-          const isCollapsed = collapsed[source];
-          return (
-            <section key={source} className={page.section} aria-label={tx(group.label)}>
-              <div className={page.sectionBar}>
-                <button
-                  type="button"
-                  className={page.sectionToggle}
-                  aria-expanded={!isCollapsed}
-                  onClick={() =>
-                    setCollapsed((prev) => ({
-                      ...prev,
-                      [source]: !prev[source],
-                    }))
-                  }
+    <>
+      <AgentMasterDetailShell
+        id="agent-skills"
+        error={error}
+        footerNote={tx("Skill mode changes apply immediately without modifying SKILL.md files.")}
+        listToolbar={
+          <>
+            <div className={masterStyles.toolbarRow}>
+              <SearchField
+                className={masterStyles.searchField}
+                value={query}
+                onChange={setQuery}
+                placeholder={tx("Search skills...")}
+                aria-label={tx("Search skills")}
+              />
+              {canInstall && (
+                <IconButton
+                  icon="plus"
+                  title={tx("Install Skill…")}
+                  aria-label={tx("Install Skill…")}
+                  onClick={() => setInstallOpen(true)}
+                />
+              )}
+              <IconButton icon="refresh" title={tx("Rescan")} onClick={load} />
+            </div>
+            <div className={masterStyles.filterRow}>
+              <Select
+                className={styles.filterSelect}
+                aria-label={tx("Filter by source")}
+                value={sourceFilter}
+                options={[
+                  { value: "all", label: tx("All sources") },
+                  { value: "workspace", label: tx("Workspace") },
+                  { value: "user", label: tx("User") },
+                  { value: "plugin", label: tx("Agent Plugins") },
+                  { value: "cli", label: tx("Agent Folders") },
+                ]}
+                onChange={(v) => setSourceFilter(v as SourceFilter)}
+              />
+            </div>
+          </>
+        }
+        listContent={
+          grouped.length === 0 ? (
+            <div className={masterStyles.emptyList}>
+              <T>No skills found in .agents/skills, ~/.agents/skills or the agents' own folders.</T>
+            </div>
+          ) : (
+            grouped.map(([source, items]) => {
+              const group = SKILL_SOURCE_GROUPS[source];
+              const isCollapsed = !!collapsed[source];
+              return (
+                <MasterGroup
+                  key={source}
+                  title={tx(group.label)}
+                  count={items.length}
+                  collapsed={isCollapsed}
+                  titleTooltip={group.paths}
+                  onToggle={() => setCollapsed((prev) => ({ ...prev, [source]: !prev[source] }))}
                 >
-                  <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                  <span className={page.sectionTitle}>{tx(group.label)}</span>
-                  <span className={page.badge}>{items.length}</span>
-                  <span className={page.sectionHint}>{group.paths}</span>
-                </button>
-              </div>
-
-              {!isCollapsed && (
-                <div className={page.sectionBody} role="list">
                   {items.map((state, index) => {
                     const previous = items[index - 1];
                     const showPluginHeader =
                       source === "copilotUser" &&
                       state.skill.pluginId != null &&
                       previous?.skill.pluginId !== state.skill.pluginId;
+                    const key = skillKey(state);
+                    const hasWarn = !state.skill.valid || state.origin === "trust";
                     return (
-                      <div key={`${state.skill.source}:${state.skill.name}`}>
+                      <div key={key}>
                         {showPluginHeader && (
                           <div
                             className={styles.pluginGroupHeader}
@@ -287,43 +249,64 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
                             })}
                           </div>
                         )}
-                        <SkillCard
-                          state={state}
-                          scope={scopeOf(state)}
-                          hasProject={hasProject}
-                          busy={busyName === state.skill.name}
-                          isExpanded={!!expanded[`${state.skill.source}:${state.skill.name}`]}
-                          onToggleExpand={() =>
-                            setExpanded((prev) => ({
-                              ...prev,
-                              [`${state.skill.source}:${state.skill.name}`]:
-                                !prev[`${state.skill.source}:${state.skill.name}`],
-                            }))
+                        <MasterRow
+                          selected={selectedSkill ? skillKey(selectedSkill) === key : false}
+                          disabled={state.mode === "off"}
+                          icon={<Icon name={group.agent ? providerIcon(group.agent) : "file-md"} size={14} />}
+                          title={state.skill.name}
+                          subtitle={state.skill.description}
+                          trailing={
+                            <>
+                              {hasWarn && (
+                                <span
+                                  className={clsx(masterStyles.statusDot, masterStyles.statusDotWarn)}
+                                  title={!state.skill.valid ? tx("Invalid SKILL.md") : tx("Untrusted workspace")}
+                                />
+                              )}
+                              <span
+                                className={clsx(
+                                  masterStyles.pill,
+                                  state.origin === "workspace" && masterStyles.pillAccent,
+                                )}
+                              >
+                                {modeLabel(state.mode, tx)}
+                              </span>
+                            </>
                           }
-                          onScopeChange={(scope) =>
-                            setScopes((prev) => ({
-                              ...prev,
-                              [state.skill.name]: scope,
-                            }))
-                          }
-                          onModeChange={(mode) => void setMode(state, scopeOf(state), mode)}
-                          onOpenSkillFile={() => openSkillFile(state.skill.path)}
+                          onSelect={() => setSelectedKey(key)}
                         />
                       </div>
                     );
                   })}
-                </div>
-              )}
-            </section>
-          );
-        })}
-
-        {grouped.length === 0 && !error && (
-          <div className={page.emptyBox}>
-            <T>No skills found in .agents/skills, ~/.agents/skills or the agents' own folders.</T>
-          </div>
-        )}
-      </div>
+                </MasterGroup>
+              );
+            })
+          )
+        }
+        detailContent={
+          selectedSkill ? (
+            <SkillDetail
+              state={selectedSkill}
+              activeScope={settingsScope}
+              busy={busyName === selectedSkill.skill.name}
+              onModeChange={(mode) => void setMode(selectedSkill, settingsScope, mode)}
+              onOpenSkillFile={() => openSkillFile(selectedSkill.skill.path)}
+            />
+          ) : (
+            <EmptyState
+              title={tx("No skill selected")}
+              icon="file"
+              actions={
+                canInstall ? (
+                  <Button size="small" variant="primary" onClick={() => setInstallOpen(true)}>
+                    <T>Install Skill…</T>
+                  </Button>
+                ) : undefined
+              }
+            />
+          )
+        }
+      />
 
       {installOpen && (
         <InstallSkillDialog
@@ -336,171 +319,162 @@ export function SkillsPage({ backend = defaultSkillsBackend }: { backend?: Skill
           onClose={() => setInstallOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }
 
-function SkillCard({
+function SkillDetail({
   state,
-  scope,
-  hasProject,
+  activeScope,
   busy,
-  isExpanded,
-  onToggleExpand,
-  onScopeChange,
   onModeChange,
   onOpenSkillFile,
 }: {
   state: AgentSkillState;
-  scope: McpScope;
-  hasProject: boolean;
+  activeScope: McpScope;
   busy: boolean;
-  isExpanded: boolean;
-  onToggleExpand: () => void;
-  onScopeChange: (scope: McpScope) => void;
   onModeChange: (mode: AgentSkillMode) => void;
   onOpenSkillFile: () => void;
 }) {
   const tx = useTx();
   const { skill } = state;
   const group = SKILL_SOURCE_GROUPS[skill.source];
+
   return (
-    <div role="listitem" className={page.card}>
-      <div className={clsx(page.cardHeader, styles.row)}>
-        <button type="button" className={page.cardExpandBtn} aria-expanded={isExpanded} onClick={onToggleExpand}>
-          <Icon name={isExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-          <span className={styles.skillName}>{skill.name}</span>
-          {skill.pluginId && (
-            <span className={page.tag}>
-              {formatMessage(tx("from plugin {id}"), { id: skill.pluginName ?? skill.pluginId })}
-            </span>
-          )}
-          {skill.description && (
-            <span className={styles.subtitle} title={skill.description}>
-              {skill.description}
-            </span>
-          )}
-          {state.origin === "workspace" && (
-            <span className={page.tag}>
-              <T>Workspace</T>
-            </span>
-          )}
-          {state.origin === "trust" && (
-            <span className={clsx(page.tag, page.tagWarning)}>
-              <T>Untrusted workspace</T>
-            </span>
-          )}
-          {!skill.valid && (
-            <span className={clsx(page.tag, page.tagWarning)}>
-              <T>Invalid SKILL.md</T>
-            </span>
-          )}
-        </button>
-        <Select
-          className={styles.modeSelect}
-          variant="ghost"
-          aria-label={tx`Mode for ${skill.name}`}
-          value={state.mode}
-          disabled={busy}
-          options={MODE_OPTIONS.map((o) => ({
-            value: o.value,
-            label: tx(o.label),
-          }))}
-          onChange={onModeChange}
-        />
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={masterStyles.detailHeading}>
+          <div className={masterStyles.detailTitleLine}>
+            <h3 className={masterStyles.detailTitle}>{skill.name}</h3>
+            {state.origin === "workspace" && (
+              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                <T>Project override</T>
+              </span>
+            )}
+          </div>
+          <div className={masterStyles.detailMeta}>
+            {group.agent && <Icon name={providerIcon(group.agent)} size={13} />}
+            <span>{tx(group.label)}</span>
+            {skill.pluginId && (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  className={masterStyles.linkButton}
+                  onClick={() => void executeAction("file.settings", AGENT_PLUGINS_PAGE)}
+                >
+                  {formatMessage(tx("from plugin {id}"), { id: skill.pluginName ?? skill.pluginId })}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className={masterStyles.detailActions}>
+          <Select
+            className={styles.modeSelect}
+            aria-label={tx`Mode for ${skill.name}`}
+            value={state.mode}
+            disabled={busy}
+            options={MODE_OPTIONS.map((o) => ({ value: o.value, label: tx(o.label) }))}
+            onChange={onModeChange}
+          />
+        </div>
       </div>
 
-      {isExpanded && (
-        <div className={page.cardDrawer}>
-          <div className={page.metaGrid}>
-            <span className={page.metaLabel}>
-              <T>Mode applies to</T>
-            </span>
-            <span>
-              <Select
-                className={styles.scopeSelect}
-                aria-label={tx`Scope for ${skill.name}`}
-                value={scope}
-                disabled={busy}
-                options={[
-                  { value: "user", label: tx("Global") },
-                  ...(hasProject ? [{ value: "workspace" as McpScope, label: tx("Workspace") }] : []),
-                ]}
-                onChange={onScopeChange}
-              />
-            </span>
-            <span className={page.metaLabel}>
-              <T>Path</T>
-            </span>
-            <span className={page.metaValue}>{skill.path}</span>
-            {(skill.alsoIn?.length ?? 0) > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Also linked in</T>
-                </span>
-                <span className={page.metaValue}>
-                  {skill.alsoIn
-                    ?.map((s) => `${tx(SKILL_SOURCE_GROUPS[s].label)} (${SKILL_SOURCE_GROUPS[s].paths})`)
-                    .join(" · ")}
-                </span>
-              </>
-            )}
-            {(skill.paths?.length ?? 0) > 0 && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Paths</T>
-                </span>
-                <span className={page.metaValue}>{skill.paths?.join(", ")}</span>
-              </>
-            )}
-            {skill.contextFork && (
-              <>
-                <span className={page.metaLabel}>
-                  <T>Context</T>
-                </span>
-                <span className={page.metaValue}>{tx("Runs in a subagent where supported (context: fork)")}</span>
-              </>
-            )}
-            <span className={page.metaLabel}>
-              <T>Validation</T>
-            </span>
-            <span className={page.metaValue}>
-              {skill.valid
-                ? tx("SKILL.md is valid")
-                : (skill.warnings.length > 0 ? skill.warnings : [tx("SKILL.md failed validation")]).join("; ")}
-            </span>
-          </div>
+      {state.origin === "trust" && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>
+            <T>Untrusted workspace: trust this project before enabling workspace skills.</T>
+          </span>
+        </div>
+      )}
 
-          {isDiscoveredSource(skill.source) && group.agent && (
-            <span className={styles.hint}>
-              <Icon name={providerIcon(group.agent)} size={12} />{" "}
+      {!skill.valid && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>{(skill.warnings.length > 0 ? skill.warnings : [tx("SKILL.md failed validation")]).join("; ")}</span>
+        </div>
+      )}
+
+      {skill.description && <p className={masterStyles.detailDescription}>{skill.description}</p>}
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Details</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          <span className={masterStyles.metaLabel}>
+            <T>Editing scope</T>
+          </span>
+          <span className={masterStyles.metaValue}>
+            {activeScope === "workspace" ? tx("This project") : tx("Global")}
+          </span>
+          <span className={masterStyles.metaLabel}>
+            <T>Location</T>
+          </span>
+          <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{skill.path}</span>
+          {(skill.alsoIn?.length ?? 0) > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Also linked in</T>
+              </span>
+              <span className={masterStyles.metaValue}>
+                {skill.alsoIn
+                  ?.map((s) => `${tx(SKILL_SOURCE_GROUPS[s].label)} (${SKILL_SOURCE_GROUPS[s].paths})`)
+                  .join(" · ")}
+              </span>
+            </>
+          )}
+          {(skill.paths?.length ?? 0) > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Applies to</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{skill.paths?.join(", ")}</span>
+            </>
+          )}
+          {skill.contextFork && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Context</T>
+              </span>
+              <span className={masterStyles.metaValue}>{tx("Runs in a subagent where supported (context: fork)")}</span>
+            </>
+          )}
+          <span className={masterStyles.metaLabel}>
+            <T>Validation</T>
+          </span>
+          <span className={masterStyles.metaValue}>
+            {skill.valid
+              ? tx("SKILL.md is valid")
+              : (skill.warnings.length > 0 ? skill.warnings : [tx("SKILL.md failed validation")]).join("; ")}
+          </span>
+        </div>
+
+        {isDiscoveredSource(skill.source) && group.agent && (
+          <span className={styles.nativeHint}>
+            <Icon name={providerIcon(group.agent)} size={12} />
+            <span>
               <T>
                 The agent finds this folder itself. Off hides the skill from the / menu; the agent may still load it.
               </T>
             </span>
-          )}
+          </span>
+        )}
+      </div>
 
-          <div className={page.drawerFooter}>
-            <div className={page.drawerButtons}>
-              <Button size="small" onClick={onOpenSkillFile}>
-                <T>Open SKILL.md</T>
-              </Button>
-              <Button size="small" onClick={() => void revealInFileManager(skill.path)}>
-                {tx(revealInFileManagerLabel())}
-              </Button>
-            </div>
-            <IconButton
-              icon="copy"
-              size="small"
-              title={tx("Copy path")}
-              aria-label={formatMessage(tx("Copy the path of {name}"), {
-                name: skill.name,
-              })}
-              onClick={() => void navigator.clipboard.writeText(skill.path)}
-            />
-          </div>
-        </div>
-      )}
-    </div>
+      <div className={masterStyles.actionBar}>
+        <Button size="small" variant="primary" onClick={onOpenSkillFile}>
+          <T>Open SKILL.md</T>
+        </Button>
+        <Button size="small" onClick={() => void revealInFileManager(skill.path)}>
+          {tx(revealInFileManagerLabel())}
+        </Button>
+        <Button size="small" onClick={() => void copyText(skill.path)}>
+          <T>Copy Path</T>
+        </Button>
+      </div>
+    </>
   );
 }

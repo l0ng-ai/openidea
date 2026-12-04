@@ -43,6 +43,10 @@ pub struct MavenModel {
     /// Build files changed since that sync.
     pub stale: bool,
     pub sync_error: Option<String>,
+    /// The `<activation><jdk>` values of the projects' own POMs that the JDK matches.
+    #[serde(skip)]
+    #[specta(skip)]
+    pub(crate) jdk_activations: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -89,6 +93,100 @@ pub struct MavenProject {
 impl MavenProject {
     pub fn key(&self) -> String {
         format!("{}:{}", self.group_id, self.artifact_id)
+    }
+}
+
+/// All projects belonging to the Maven reactor rooted at `top`, traversed through `<modules>`.
+pub(crate) fn reactor_projects<'a>(m: &'a MavenModel, top: &'a MavenProject) -> Vec<&'a MavenProject> {
+    let mut projects = Vec::new();
+    let mut pending = vec![top];
+    let mut seen = HashSet::new();
+    while let Some(p) = pending.pop() {
+        if !seen.insert(&p.pom) {
+            continue;
+        }
+        projects.push(p);
+        pending.extend(m.projects.iter().filter(|child| p.modules.contains(&child.pom)));
+    }
+    projects
+}
+
+fn reactor_for<'a>(m: &'a MavenModel, target: &'a MavenProject) -> &'a MavenProject {
+    if !target.aggregated {
+        return target;
+    }
+    let mut matches =
+        m.projects.iter().filter(|top| !top.aggregated && reactor_projects(m, top).iter().any(|p| p.pom == target.pom));
+    let first = matches.next();
+    let ancestor = first
+        .into_iter()
+        .chain(matches)
+        .filter(|top| top.dir.is_empty() || target.dir == top.dir || target.dir.starts_with(&format!("{}/", top.dir)))
+        .max_by_key(|top| top.dir.len());
+    ancestor.or(first).unwrap_or(target)
+}
+
+/// The linked reactor root owning the project at `pom` (project-relative).
+pub(crate) fn reactor_for_pom<'a>(m: &'a MavenModel, pom: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.pom == pom).map(|target| reactor_for(m, target))
+}
+
+/// The linked reactor root owning the project at `dir` (project-relative).
+pub(crate) fn reactor_for_dir<'a>(m: &'a MavenModel, dir: &str) -> Option<&'a MavenProject> {
+    m.projects.iter().find(|p| p.dir == dir).map(|target| reactor_for(m, target))
+}
+
+/// `/`-separated relative path from `from` to `to`, supporting sibling (`../app`) and parent (`..`)
+/// module layouts. Returns `None` when the paths do not share a root/drive.
+pub(crate) fn relative_module_path(from: &Path, to: &Path) -> Option<String> {
+    use std::path::Component;
+    let from = crate::gradle::normalize(from);
+    let to = crate::gradle::normalize(to);
+    let from_comps: Vec<_> = from.components().collect();
+    let to_comps: Vec<_> = to.components().collect();
+    let common = from_comps.iter().zip(&to_comps).take_while(|(a, b)| a == b).count();
+    let mut parts = Vec::new();
+    for comp in &from_comps[common..] {
+        match comp {
+            Component::Normal(_) => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    for comp in &to_comps[common..] {
+        match comp {
+            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
+            Component::ParentDir => parts.push("..".into()),
+            Component::CurDir => {}
+            Component::Prefix(_) | Component::RootDir => return None,
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Maven `-pl` selector for `module` when invoked from reactor `top` (`None` when `module` is `top`).
+pub(crate) fn module_selector(root: &Path, top: &MavenProject, module: &MavenProject) -> Option<String> {
+    if top.pom == module.pom {
+        return None;
+    }
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let resolve_dir = |dir: &str| {
+        let raw = if dir.is_empty() { base.clone() } else { base.join(dir) };
+        dunce::canonicalize(&raw).unwrap_or(raw)
+    };
+    let from = resolve_dir(&top.dir);
+    let to = resolve_dir(&module.dir);
+    if let Some(rel) = relative_module_path(&from, &to)
+        && !rel.is_empty()
+    {
+        return Some(rel);
+    }
+    if !module.group_id.is_empty() && !module.artifact_id.is_empty() {
+        Some(format!("{}:{}", module.group_id, module.artifact_id))
+    } else if !module.artifact_id.is_empty() {
+        Some(format!(":{}", module.artifact_id))
+    } else {
+        None
     }
 }
 
@@ -1340,6 +1438,22 @@ pub fn external_pom_dirs(root: &Path, linked: &[String]) -> Vec<PathBuf> {
     out
 }
 
+/// Linked POMs inside the opened root that a folder scan doesn't reach: it stops at the
+/// first folder with a `pom.xml` and follows only that project's modules, so a POM linked
+/// below another Maven project's folder (a deployable module its parent doesn't list) is
+/// never found. jdtls imports this way.
+pub fn linked_poms_below_projects(root: &Path, linked: &[String]) -> Vec<PathBuf> {
+    let base = dunce::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    linked_poms(root, linked)
+        .into_iter()
+        .filter(|pom| {
+            let Some(dir) = pom.parent() else { return false };
+            dir.starts_with(&base)
+                && dir.ancestors().skip(1).take_while(|d| d.starts_with(&base)).any(|d| is_pom_file(&d.join("pom.xml")))
+        })
+        .collect()
+}
+
 type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
 
 fn file_stamp(path: &Path) -> FileStamp {
@@ -1510,6 +1624,8 @@ pub fn load_with_linked_jdk(
         for p in resolver.active(&pom.profiles) {
             module_names.extend(p.modules.iter().cloned());
         }
+        let jdks = pom.profiles.iter().filter_map(|p| p.activation_jdk.as_ref());
+        model.jdk_activations.extend(jdks.filter(|spec| jdk_matches(spec, jdk_version)).cloned());
         let mut modules: Vec<PathBuf> = Vec::new();
         for m in module_names {
             let mut mp = crate::gradle::normalize(&dir.join(i(&m)));

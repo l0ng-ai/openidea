@@ -16,6 +16,7 @@ import { notifications } from "@/workbench/contributions";
 import { pluginsBackend, type PluginsBackend } from "./backend";
 import { editorContext } from "./editorContext";
 import { iconThemeKey, selectedIconTheme, selectIconTheme } from "./iconThemes";
+import { translatorOf, usePluginCatalogs } from "./pluginText";
 
 export const SETTINGS_PAGE_ID = "plugins";
 /** `plugins#permissions:<id>`: the Plugins page selects that plugin with its permissions in view. */
@@ -137,6 +138,28 @@ export async function refreshPlugins(): Promise<void> {
   }
 }
 
+/** Written after a change to the installed plugins, so the other windows read them again. */
+const CHANGED_KEY = "openidea.plugins.changed.v1";
+
+function announcePluginsChanged() {
+  try {
+    localStorage.setItem(CHANGED_KEY, String(Date.now()));
+  } catch {
+    // Storage unavailable: other windows catch up on their next refresh.
+  }
+}
+
+/** Takes in plugins another window installed, updated, rolled back, removed or switched. */
+export function syncPluginsAcrossWindows(): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== CHANGED_KEY) return;
+    void refreshPlugins();
+    if (usePlugins.getState().market) void refreshMarket(false);
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 async function withBusy(id: string, title: string, op: () => Promise<unknown>): Promise<boolean> {
   usePlugins.setState((s) => ({ busy: { ...s.busy, [id]: true } }));
   try {
@@ -152,6 +175,7 @@ async function withBusy(id: string, title: string, op: () => Promise<unknown>): 
       return { busy };
     });
     await refreshPlugins();
+    announcePluginsChanged();
   }
 }
 
@@ -309,6 +333,7 @@ export async function rollBackPlugin(id: string): Promise<void> {
     notifications().notify({ group: "plugins", level: "error", title: "Could not roll back", body: errorText(e) });
   } finally {
     await refreshPlugins();
+    announcePluginsChanged();
   }
 }
 
@@ -410,6 +435,7 @@ export async function installFromDisk(
   } finally {
     usePlugins.setState({ installing: false });
     await refreshPlugins();
+    if (installed) announcePluginsChanged();
     if (installed) await adoptIconTheme(installed);
   }
 }
@@ -422,13 +448,14 @@ export async function selectPluginTheme(pluginId: string | null, themeId: string
   }
 }
 
-/** Title of a plugin command from its UI contribution. */
+/** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {
   const item = usePlugins
     .getState()
     .ui.find((c) => c.point === "commands" && c.pluginId === pluginId && c.key === commandId);
   const title = (item?.decl as { title?: unknown } | undefined)?.title;
-  return typeof title === "string" ? title : commandId;
+  if (typeof title !== "string") return commandId;
+  return translatorOf(usePluginCatalogs.getState().catalogs, pluginId)(title);
 }
 
 /** Runs a plugin command from an action; failures become notifications. */

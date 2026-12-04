@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { closeSelectedContent, contentTabRegistry, togglePinSelectedContent } from "./content";
+import {
+  canSelectAdjacentContent,
+  closeSelectedContent,
+  contentTabRegistry,
+  selectAdjacentContent,
+  togglePinSelectedContent,
+} from "./content";
 
 describe("tool window content tabs", () => {
   it("closes the selected tab of the first strip that can, else reports false", () => {
@@ -25,6 +31,26 @@ describe("tool window content tabs", () => {
     expect(pinned).toEqual(["b"]);
     disposeB();
     expect(togglePinSelectedContent("find")).toBe(false);
+    disposeA();
+  });
+
+  it("selects the next or previous tab of the first strip with more than one", () => {
+    const moves: number[] = [];
+    const register = contentTabRegistry("terminal");
+    const single = { closeSelected: () => false, togglePinSelected: () => false, canSelectAdjacent: () => false };
+    const disposeA = register({ ...single, selectAdjacent: () => false });
+    expect(canSelectAdjacentContent("terminal")).toBe(false);
+    expect(selectAdjacentContent("terminal", 1)).toBe(false);
+    const disposeB = register({
+      ...single,
+      canSelectAdjacent: () => true,
+      selectAdjacent: (delta) => (moves.push(delta), true),
+    });
+    expect(canSelectAdjacentContent("terminal")).toBe(true);
+    expect(selectAdjacentContent("terminal", 1)).toBe(true);
+    expect(selectAdjacentContent("terminal", -1)).toBe(true);
+    expect(moves).toEqual([1, -1]);
+    disposeB();
     disposeA();
   });
 });

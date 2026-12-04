@@ -123,7 +123,7 @@ mac = "Meta+Alt+C"        # optional; macOS uses `key` as written when it is mis
 - Modifiers: `Meta`, `Ctrl`, `Alt`, `Shift`. Keys: `A`–`Z`, `0`–`9`, `F1`–`F24`, `Enter`,
   `Escape`, `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`,
   `PageDown`, `Up`, `Down`, `Left`, `Right`, `Minus`, `Equal`, `Comma`, `Period`, `Slash`,
-  `Semicolon`, `Quote`.
+  `Semicolon`, `Quote`, and from API 1.21 `Backslash`, `Backquote`.
 - A chord is two strokes separated by a space: `Meta+K Meta+C`.
 - Every stroke except a function key needs `Ctrl`, `Alt` or `Meta`: plain keys are for typing.
 - Without `mac`, macOS gets `key` unchanged, so `Ctrl` stays `Ctrl`. Give `mac` with `Meta`
@@ -174,6 +174,7 @@ when = "editorLangId == markdown"   # optional
 | `services.context`      | Right-click menu of the IDE's own Services nodes (run configurations, Docker) | 1.18 |
 | `services.toolbar`      | Services toolbar, for the selected IDE-owned nodes                            | 1.18 |
 | `openIn`                | **Open In** submenu of the editor, editor tab and Project view menus          | 1.19 |
+| `runConsole.toolbar`    | Toolbar of the Run and Debug consoles                                         | 1.21 |
 
 Using a menu newer than 1.0 means declaring at least that API in `engines.openidea`.
 Every entry names a command the plugin declares. The menu's `when` applies alongside the

@@ -543,15 +543,11 @@ fn java_sources(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<Vec<Pa
     Ok(out)
 }
 
-/// `-g`, `-g:lines,vars` or `-g:none`, as maven-compiler-plugin passes them.
-fn debug_args(c: &CompilerConfig) -> Vec<String> {
-    if c.debug == Some(false) {
-        return vec!["-g:none".into()];
-    }
-    match c.debuglevel.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-        Some(level) => vec![format!("-g:{level}")],
-        None => vec!["-g".into()],
-    }
+/// A javac debug-info option (`-g`, `-g:none`, `-g:lines,vars`). The IDE's build always
+/// compiles with `-g`: breakpoints need line numbers and local variables, whatever
+/// maven-compiler-plugin's `<debug>` / `<debuglevel>` ask of Maven's own build (#7786).
+fn is_debug_option(arg: &str) -> bool {
+    arg == "-g" || arg.starts_with("-g:")
 }
 
 /// The JDK feature version of `release` / `source` (`1.8` → 8).
@@ -587,7 +583,7 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
     if let Some(proc) = c.proc.as_deref().filter(|p| !p.is_empty()) {
         args.push(format!("-proc:{proc}"));
     }
-    args.extend(debug_args(&c));
+    args.push("-g".into());
     if c.parameters == Some(true) {
         args.push("-parameters".into());
     }
@@ -616,15 +612,19 @@ fn javac_options(set: &SourceSet, classpath: &[PathBuf], generated: &Path, jdk_m
         }
     }
     for (key, value) in &c.compiler_arguments {
-        args.push(if key.starts_with('-') { key.clone() } else { format!("-{key}") });
+        let key = if key.starts_with('-') { key.clone() } else { format!("-{key}") };
+        if is_debug_option(&key) {
+            continue;
+        }
+        args.push(key);
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
             args.push(value.clone());
         }
     }
     if let Some(argument) = &c.compiler_argument {
-        args.extend(argument.split_whitespace().map(str::to_owned));
+        args.extend(argument.split_whitespace().filter(|a| !is_debug_option(a)).map(str::to_owned));
     }
-    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty()).cloned());
+    args.extend(c.compiler_args.iter().filter(|a| !a.is_empty() && !is_debug_option(a)).cloned());
     args
 }
 
@@ -960,6 +960,7 @@ impl JavaBuild<'_> {
         for project in &reactor_model.projects {
             for test in [false, true] {
                 let stamp = resource_stamp(project.set(test), cancel)?;
+                self.prune_resources(dir, project, test, cancel)?;
                 model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
             }
         }
@@ -1027,9 +1028,40 @@ impl JavaBuild<'_> {
             }));
         }
         for (project, test, stamp) in changed {
+            self.prune_resources(dir, project, test, cancel)?;
             model::write_json(&state_path(dir, project, test, "resources"), &stamp)?;
         }
         Ok(None)
+    }
+
+    /// Removes what the sources no longer have from a source set's output: the resources step
+    /// copies and overwrites, it never deletes, so a file deleted from the sources would stay on
+    /// the launch's classpath (a stale `META-INF/spring.factories` then fails the application).
+    fn prune_resources(
+        &self,
+        dir: &Path,
+        project: &ProjectModel,
+        test: bool,
+        cancel: &CancellationToken,
+    ) -> IdeResult<()> {
+        let set = project.set(test);
+        let expected = resource_outputs(set, cancel)?;
+        let recorded: BTreeSet<PathBuf> = std::fs::read(state_path(dir, project, test, "resource-outputs"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        for stale in recorded.difference(&expected) {
+            let _ = std::fs::remove_file(stale);
+            // The folders a removed resource leaves empty are not part of the output either.
+            let mut parent = stale.parent();
+            while let Some(folder) = parent.filter(|d| d.starts_with(&set.output) && *d != set.output) {
+                if std::fs::remove_dir(folder).is_err() {
+                    break;
+                }
+                parent = folder.parent();
+            }
+        }
+        model::write_json(&state_path(dir, project, test, "resource-outputs"), &expected)
     }
 
     /// Removes the classes of a source set and its record: the next build compiles it from scratch.
@@ -1222,6 +1254,36 @@ fn resource_stamp(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTre
                 } else if let Some(stamp) = file_stamp(&path) {
                     out.insert(path, stamp);
                 }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Where `process-resources` puts each file of a source set's resource folders: the output folder,
+/// the root's target path, then the path under the root, filtered by its includes and excludes.
+fn resource_outputs(set: &SourceSet, cancel: &CancellationToken) -> IdeResult<BTreeSet<PathBuf>> {
+    let mut out = BTreeSet::new();
+    for root in &set.resources {
+        let mut pending = vec![root.directory.clone()];
+        while let Some(dir) = pending.pop() {
+            if cancel.is_cancelled() {
+                return Err(IdeError::cancelled());
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    pending.push(path);
+                    continue;
+                }
+                let rel = path.strip_prefix(&root.directory).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+                let included = root.includes.is_empty() || root.includes.iter().any(|p| ant_match(p, &rel));
+                if !included || root.excludes.iter().any(|p| ant_match(p, &rel)) {
+                    continue;
+                }
+                let target = root.target_path.as_deref().unwrap_or("").replace('\\', "/");
+                out.insert(set.output.join(target.trim_matches('/')).join(&rel));
             }
         }
     }

@@ -71,6 +71,7 @@ const sym = (name: string, kind: SymbolMatch["kind"], path: string, container: s
   path,
   relPath: path.slice(1),
   range: r(3, 4, 4 + name.length),
+  definition: true,
   score: 1,
   indices: [],
 });
@@ -198,7 +199,9 @@ describe("declarationFallback", () => {
     expect(cmd.findSymbols).toHaveBeenCalledWith("foo", "all", 500);
     expect(res).toEqual({
       kind: "targets",
-      targets: [{ path: "/p/b.ts", range: r(3, 4, 7), name: "foo", kind: "function", container: "util" }],
+      targets: [
+        { path: "/p/b.ts", range: r(3, 4, 7), name: "foo", kind: "function", container: "util", definition: true },
+      ],
       ambiguous: false,
     });
   });

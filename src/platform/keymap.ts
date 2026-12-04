@@ -324,7 +324,10 @@ function usableExtensionBindings(extensions: Keymap | undefined = {}): Keymap {
  * Returns a disposer.
  */
 export function registerExtensionBindings(actionId: string, bindings: string[]): () => void {
-  const valid = bindings.filter(isValidBinding);
+  // A declaration spells keys by their event code (`Backslash`); a keystroke resolves to the
+  // character it types (`\`). Without this, `Ctrl+Backslash` from a plugin never matched the key
+  // pressed and the binding looked like it was being dropped.
+  const valid = bindings.filter(isValidBinding).map(spellAsKeystroke);
   useKeymap.setState((s) => ({ extensions: { ...(s.extensions ?? {}), [actionId]: valid } }));
   return () =>
     useKeymap.setState((s) => {
@@ -332,6 +335,25 @@ export function registerExtensionBindings(actionId: string, bindings: string[]):
       const { [actionId]: _, ...rest } = s.extensions ?? {};
       return { extensions: rest };
     });
+}
+
+/**
+ * `Ctrl+Backslash` → `Ctrl+\`: the spelling `keyFromEvent` produces for the same key. A plugin
+ * names keys by their event code because that is what is stable across layouts; the keymap
+ * compares keystrokes by the character they type. Without this translation the two never meet.
+ */
+function spellAsKeystroke(binding: string): string {
+  return binding
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part || /^\s+$/.test(part) || part.includes("+") === false) return part;
+      const plus = part.lastIndexOf("+");
+      const head = part.slice(0, plus + 1);
+      const key = part.slice(plus + 1);
+      const typed = CODE_NAMES[key as keyof typeof CODE_NAMES];
+      return typed ? head + typed : part;
+    })
+    .join("");
 }
 
 const MOD_ORDER = MODIFIERS;
@@ -742,6 +764,17 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const restrictedKeys = new WeakSet<Event>();
+/** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
+const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+
+/**
+ * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
+ * keystroke on for one of its allowed actions (the terminal's New Tab) uses it so that
+ * another action sharing the key, such as a user's binding without a context, doesn't run there.
+ */
+export function limitKeyActions(e: Event, allowed: (id: string) => boolean): void {
+  keyActionLimits.set(e, allowed);
+}
 
 function isForwardableAction(id: string, target: EventTarget | null): boolean {
   if (FORWARDABLE_ACTIONS.has(id)) return true;
@@ -854,6 +887,7 @@ export function installKeyboardDispatcher(
       return;
     }
     const restricted = restrictedKeys.has(e);
+    const limit = keyActionLimits.get(e);
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -915,7 +949,12 @@ export function installKeyboardDispatcher(
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
-      if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
+      if (
+        action &&
+        (!limit || limit(id)) &&
+        actionEnabledForKey(action, e) &&
+        (!restricted || isForwardableAction(id, e.target))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         reset();

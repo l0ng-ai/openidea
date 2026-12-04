@@ -1,12 +1,19 @@
-import { registerActions } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { lazyComponent } from "@/ui";
-import { registerMenuGroup, registerToolWindow, toolWindowService } from "@/workbench/contributions";
+import type { MenuItem } from "@/ui/Menu";
+import {
+  maybeEditorService,
+  registerMenuGroup,
+  registerToolWindow,
+  toolWindowService,
+} from "@/workbench/contributions";
 import {
   useDotnet,
   buildDotnet,
   cancelDotnet,
   changePackage,
+  contextTarget,
   discoverTests,
   installTrx,
   listPackages,
@@ -29,7 +36,7 @@ import {
   removeProjectFromSolution,
   removeProjectReference,
 } from "./edit";
-import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
+import { isDotnetFormatPath, isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 import { activateTree } from "./tree";
 
 const NUGET = "nuget";
@@ -39,7 +46,7 @@ export function activate() {
     registerToolWindow({
       id: NUGET,
       title: "NuGet Packages",
-      icon: "library",
+      icon: "toolwindow-nuget",
       anchor: "bottom",
       // Listed under the stripe's "…" until first opened: most projects are not .NET ones.
       stripe: "onUse",
@@ -88,6 +95,15 @@ export function activate() {
         },
       },
       {
+        id: "dotnet.project.editFile",
+        title: "Edit Project File",
+        category: "File",
+        hidden: true,
+        run: async ({ arg }) => {
+          if (typeof arg === "string") await maybeEditorService()?.openFile(arg, { focus: true });
+        },
+      },
+      {
         id: "dotnet.project.addReference",
         title: "Add Project Reference",
         category: "Build",
@@ -123,6 +139,16 @@ export function activate() {
         category: "Build",
         when: "projectOpen",
         run: ({ arg }: { arg?: unknown }) => buildDotnet(op, arg, runAudit),
+      })),
+      ...[false, true].map((verify) => ({
+        id: verify ? "dotnet.formatVerify" : "dotnet.format",
+        title: verify ? "Verify dotnet format (No Changes)" : "Run dotnet format",
+        category: "Build",
+        when: "projectOpen",
+        run: async ({ arg }: { arg?: unknown }) => {
+          const file = await contextTarget(arg);
+          if (file && isDotnetFormatPath(file)) await executeAction("build.dotnetFormat", { file, verify });
+        },
       })),
       {
         id: "dotnet.audit",
@@ -207,23 +233,6 @@ export function activate() {
         },
       },
       {
-        id: "dotnet.sources",
-        title: "Refresh NuGet Package Sources",
-        category: "Build",
-        hidden: true,
-        run: () => loadSources(),
-      },
-      {
-        id: "dotnet.sourceChange",
-        title: "Change NuGet Package Source",
-        category: "Build",
-        hidden: true,
-        run: ({ arg }) => {
-          const a = arg as { op: SourceOperation; name: string; url?: string };
-          return changeSource(a.op, a.name, a.url);
-        },
-      },
-      {
         id: "dotnet.discover",
         title: "Discover .NET Tests",
         category: "Run",
@@ -267,6 +276,13 @@ export function activate() {
           { kind: "action", action: "dotnet.build", arg: path },
           { kind: "action", action: "dotnet.restore", arg: path },
           { kind: "action", action: "dotnet.clean", arg: path },
+          ...(isDotnetFormatPath(path)
+            ? (["dotnet.format", "dotnet.formatVerify"] as const).map((action): MenuItem => ({
+                kind: "action",
+                action,
+                arg: path,
+              }))
+            : []),
           ...editItems(path),
         ];
       },

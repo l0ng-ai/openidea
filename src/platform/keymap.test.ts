@@ -10,9 +10,12 @@ import {
   isAltGrTyping,
   isValidBinding,
   letterOf,
+  limitKeyActions,
   normalizeBinding,
   parseDoubleModifier,
+  PRESETS,
   presetBindings,
+  registerExtensionBindings,
   strokeOf,
   useKeymap,
   withBindings,
@@ -26,6 +29,19 @@ describe("keymap", () => {
   it("normalizes modifier order and case", () => {
     expect(normalizeBinding("Shift+Meta+o")).toBe("Shift+Meta+O");
     expect(normalizeBinding("meta+K  meta+c")).toBe("Meta+K Meta+C");
+  });
+
+  it("reads a plugin's key names the way a keystroke is spelled", () => {
+    // A plugin names keys by event code because that is what survives a layout; the dispatcher
+    // compares the character typed. Without the translation `Ctrl+Backslash` never matched the
+    // press, so the binding looked like it was being dropped as already-taken.
+    const initial = useKeymap.getState();
+    const dispose = registerExtensionBindings("plugin.acme.go", ["Meta+Shift+Backslash"]);
+    expect(bindingsFor("plugin.acme.go")).toEqual(["Meta+Shift+\\"]);
+    expect(effectiveBindings()).toContainEqual(["Shift+Meta+\\", "plugin.acme.go"]);
+    dispose();
+    expect(bindingsFor("plugin.acme.go")).toEqual([]);
+    useKeymap.setState({ overrides: initial.overrides, extensions: initial.extensions });
   });
 
   it("serves the effective pairs from cache until the keymap changes", () => {
@@ -375,6 +391,55 @@ describe("keymap", () => {
         expect(general).not.toHaveBeenCalled();
       } finally {
         clearContext("projectViewFocus");
+      }
+    });
+
+    it("runs only the actions a component limits a keystroke to (#7889)", async () => {
+      const terminalNew = vi.fn();
+      const reopen = vi.fn();
+      registerAction({ id: "t.terminalNewTab", title: "new tab", keyWhen: "terminalFocus", run: terminalNew });
+      registerAction({ id: "t.reopenClosedTab", title: "reopen", run: reopen });
+      PRESETS["__test-keymap-7889"] = { "t.terminalNewTab": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.reopenClosedTab": ["Ctrl+Shift+T"] } });
+      setContext("terminalFocus", true);
+      uninstall = installKeyboardDispatcher(window);
+      const press = (limited: boolean) => {
+        const e = new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true });
+        if (limited) limitKeyActions(e, (id) => id === "t.terminalNewTab");
+        window.dispatchEvent(e);
+      };
+      try {
+        press(true);
+        await Promise.resolve();
+        expect(terminalNew).toHaveBeenCalledOnce();
+        expect(reopen).not.toHaveBeenCalled();
+        // Without a limit the user's binding wins, as everywhere else.
+        press(false);
+        await Promise.resolve();
+        expect(reopen).toHaveBeenCalledOnce();
+      } finally {
+        clearContext("terminalFocus");
+        delete PRESETS["__test-keymap-7889"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
+      }
+    });
+
+    it("keeps a context-free user binding ahead of a preset guarded only by !popupOpen", async () => {
+      const guarded = vi.fn();
+      const user = vi.fn();
+      registerAction({ id: "t.presetBroadGuard", title: "broad", keyWhen: "!popupOpen", run: guarded });
+      registerAction({ id: "t.userOverBroad", title: "user", run: user });
+      PRESETS["__test-keymap-broad"] = { "t.presetBroadGuard": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-broad", overrides: { "t.userOverBroad": ["Ctrl+Shift+T"] } });
+      uninstall = installKeyboardDispatcher(window);
+      try {
+        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        await Promise.resolve();
+        expect(user).toHaveBeenCalledOnce();
+        expect(guarded).not.toHaveBeenCalled();
+      } finally {
+        delete PRESETS["__test-keymap-broad"];
+        useKeymap.setState({ preset: useKeymap.getInitialState().preset, overrides: {} });
       }
     });
 

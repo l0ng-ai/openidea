@@ -268,6 +268,25 @@ export function isAutomationActivelyScheduled(a: AgentAutomation_Serialize): boo
   return true;
 }
 
+/**
+ * Orders schedules as an upcoming timeline:
+ * 1. Enabled schedules with an upcoming `nextRunMs` (soonest first),
+ * 2. Enabled idle/manual schedules with no `nextRunMs` (most recently updated first),
+ * 3. Paused automations (most recently updated first).
+ */
+export function compareAutomationsBySchedule(a: AgentAutomation_Serialize, b: AgentAutomation_Serialize): number {
+  const tier = (x: AgentAutomation_Serialize) => (!x.enabled ? 2 : x.nextRunMs != null ? 0 : 1);
+  const tDiff = tier(a) - tier(b);
+  if (tDiff !== 0) return tDiff;
+  if (a.enabled && b.enabled && a.nextRunMs != null && b.nextRunMs != null) {
+    const nextDiff = a.nextRunMs - b.nextRunMs;
+    if (nextDiff !== 0) return nextDiff;
+  }
+  const updDiff = (b.updatedMs ?? 0) - (a.updatedMs ?? 0);
+  if (updDiff !== 0) return updDiff;
+  return a.name.localeCompare(b.name);
+}
+
 export function triggersEqual(a: AutomationTrigger, b: AutomationTrigger): boolean {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
@@ -309,7 +328,7 @@ function buildFallbackSnapshot(remote: boolean): AutomationSnapshot_Serialize {
   }
   const bootRegistered = fallbackState.autoStartService && activeSchedules > 0;
   return {
-    automations: [...fallbackState.automations],
+    automations: [...fallbackState.automations].sort(compareAutomationsBySchedule),
     runs: [...fallbackState.runs],
     runsNextCursor: null,
     sessionSchedules: [...fallbackState.sessionSchedules],
@@ -636,12 +655,17 @@ export const defaultAutomationsBackend: AutomationsBackend = {
 // Store & Navigation
 // ---------------------------------------------------------------------------
 
+type AutomationSettingsPrefill = Pick<
+  AgentTask,
+  "projectRoot" | "isolation" | "base" | "provider" | "config" | "mcpOverrides" | "skillOverrides" | "memoryOverrides"
+>;
+
 export interface AutomationDialogRequest {
   open: boolean;
   editing: AgentAutomation_Serialize | null;
   prefillPrompt: string;
   prefillName: string;
-  prefillTask: AgentTask | null;
+  prefillSettings: AutomationSettingsPrefill | null;
 }
 
 interface AutomationsState {
@@ -666,7 +690,7 @@ export const useAutomations = create<AutomationsState>(() => ({
     editing: null,
     prefillPrompt: "",
     prefillName: "",
-    prefillTask: null,
+    prefillSettings: null,
   },
 }));
 
@@ -701,7 +725,7 @@ export function openAutomationDialog(opts?: {
   editing?: AgentAutomation_Serialize | null;
   prefillPrompt?: string;
   prefillName?: string;
-  prefillTask?: AgentTask | null;
+  prefillSettings?: AutomationSettingsPrefill | null;
 }): void {
   useAutomations.setState({
     dialog: {
@@ -709,7 +733,7 @@ export function openAutomationDialog(opts?: {
       editing: opts?.editing ?? null,
       prefillPrompt: opts?.prefillPrompt ?? "",
       prefillName: opts?.prefillName ?? "",
-      prefillTask: opts?.prefillTask ?? null,
+      prefillSettings: opts?.prefillSettings ?? null,
     },
   });
 }

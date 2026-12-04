@@ -314,6 +314,7 @@ impl TerminalManager {
         on_exit: Option<TerminalExitHook>,
         exact: bool,
     ) -> IdeResult<TerminalInfo> {
+        let spawn_started = Instant::now();
         let size = pty_size(options.cols, options.rows);
         let pair = native_pty_system().openpty(size).map_err(|e| IdeError::internal(format!("openpty failed: {e}")))?;
 
@@ -331,7 +332,7 @@ impl TerminalManager {
             env.insert("CHERE_INVOKING".to_owned(), "1".to_owned());
         }
         if options.shell_integration && !exact {
-            integration::apply(&shell_title(&shell), &mut args, &mut env);
+            integration::apply(&shell_kind(&shell), &mut args, &mut env);
         }
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
@@ -442,7 +443,9 @@ impl TerminalManager {
         }
         // Info level, with the first output and input below: a session that starts but never shows a
         // prompt can then be told apart in a user's log (no output, or no reply to the shell's query).
-        tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, "terminal spawned");
+        // `ms`: the PTY and the shell process (not the shell's own start-up, see "first output").
+        let ms = spawn_started.elapsed().as_millis();
+        tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, ms, "terminal spawned");
         Ok(info)
     }
 
@@ -1058,7 +1061,7 @@ pub fn resolve_shell(shell: Option<&str>, args: &[String]) -> (String, Vec<Strin
         return (shell, args.to_vec());
     }
     let login = std::env::var_os("OPENIDEA_SKIP_SHELL_ENV").is_none()
-        && matches!(shell_title(&shell).as_str(), "zsh" | "bash" | "sh" | "fish" | "ksh" | "dash" | "tcsh" | "csh");
+        && matches!(shell_kind(&shell).as_str(), "zsh" | "bash" | "sh" | "fish" | "ksh" | "dash" | "tcsh" | "csh");
     let args = if login { vec!["-l".to_owned()] } else { Vec::new() };
     (shell, args)
 }
@@ -1109,8 +1112,18 @@ fn find_in_path(exe: &str) -> Option<PathBuf> {
 /// Shell basename without extension, e.g. `zsh`, `pwsh`.
 fn shell_title(shell: &str) -> String {
     let name = shell.rsplit(['/', '\\']).next().unwrap_or(shell);
-    let name = name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name);
+    let name = match name.len().checked_sub(4) {
+        Some(stem) if name.is_char_boundary(stem) && name[stem..].eq_ignore_ascii_case(".exe") => &name[..stem],
+        _ => name,
+    };
     if name.is_empty() { shell.to_owned() } else { name.to_owned() }
+}
+
+/// `shell_title` to compare with a known shell's name: Windows file names ignore case
+/// (`Bash.exe` is bash).
+fn shell_kind(shell: &str) -> String {
+    let title = shell_title(shell);
+    if cfg!(windows) { title.to_ascii_lowercase() } else { title }
 }
 
 /// Variables layered over the inherited process environment.
@@ -1148,7 +1161,7 @@ fn apply_powershell_env(shell: &str, cmd: &mut CommandBuilder) {
 /// `None` for other shells and on Unix, or when the user or the launching
 /// process already set `MSYSTEM`.
 fn default_msystem(shell: &str, user: &BTreeMap<String, String>, inherited: Option<&str>) -> Option<&'static str> {
-    if !cfg!(windows) || !matches!(shell_title(shell).as_str(), "bash" | "sh") {
+    if !cfg!(windows) || !matches!(shell_kind(shell).as_str(), "bash" | "sh") {
         return None;
     }
     let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
@@ -1164,7 +1177,7 @@ fn default_msystem(shell: &str, user: &BTreeMap<String, String>, inherited: Opti
 /// instead of the project. `false` for other shells and on Unix, or when the
 /// user or the launching process already set it.
 fn default_chere_invoking(shell: &str, user: &BTreeMap<String, String>, inherited: Option<&str>) -> bool {
-    if !cfg!(windows) || !matches!(shell_title(shell).as_str(), "bash" | "sh") {
+    if !cfg!(windows) || !matches!(shell_kind(shell).as_str(), "bash" | "sh") {
         return false;
     }
     let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
@@ -1833,5 +1846,211 @@ mod shell_start_on_every_platform {
         // On Unix there is no MSYS2 login cd: never defaulted.
         let (inherited, want) = if cfg!(windows) { (None, true) } else { (Some("1"), false) };
         assert_eq!(default_chere_invoking("bash.exe", &none, inherited), want);
+    }
+
+    /// Windows file names ignore case: a shell path typed as `Bash.EXE` is still bash.
+    #[test]
+    #[cfg(windows)]
+    fn windows_shell_names_ignore_case() {
+        let none: BTreeMap<String, String> = BTreeMap::new();
+        for shell in [r"C:\Program Files\Git\bin\Bash.EXE", "BASH.exe", r"D:\msys64\usr\bin\SH.Exe"] {
+            assert_eq!(resolve_shell(Some(shell), &[]).1, vec!["-l".to_owned()], "{shell}");
+            assert_eq!(default_msystem(shell, &none, None), Some("MINGW64"), "{shell}");
+            assert!(default_chere_invoking(shell, &none, None), "{shell}");
+        }
+        assert_eq!(shell_title(r"C:\Program Files\PowerShell\7\PwSh.Exe"), "PwSh");
+    }
+}
+
+/// Real ConPTY sessions on Windows.
+#[cfg(all(test, windows))]
+mod windows_sessions {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    fn options(shell: String, args: Vec<String>, shell_integration: bool) -> TerminalOptions {
+        TerminalOptions {
+            cwd: std::env::temp_dir().into(),
+            shell: Some(shell),
+            args,
+            env: BTreeMap::new(),
+            cols: 120,
+            rows: 30,
+            shell_integration,
+        }
+    }
+
+    fn spawn(manager: &TerminalManager, opts: TerminalOptions) -> (TerminalInfo, Receiver<String>) {
+        let (tx, rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(|_| {});
+        let on_output = Box::new(move |s| {
+            let _ = tx.send(s);
+        });
+        (manager.spawn(opts, "test".into(), sink, on_output, None).unwrap(), rx)
+    }
+
+    /// Output until `needle`, answering ConPTY's start-up queries as xterm.js does: it
+    /// waits up to a second for the cursor position and the device attributes.
+    fn read_until(
+        manager: &TerminalManager,
+        id: TerminalId,
+        rx: &Receiver<String>,
+        needle: &str,
+        trace: Option<Instant>,
+    ) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut out = String::new();
+        while !out.contains(needle) && Instant::now() < deadline {
+            let Ok(chunk) = rx.recv_timeout(Duration::from_millis(20)) else { continue };
+            if chunk.contains("\x1b[6n") {
+                let _ = manager.write(id, "\x1b[1;1R");
+            }
+            if chunk.contains("\x1b[c") {
+                let _ = manager.write(id, "\x1b[?1;2c");
+            }
+            if let Some(started) = trace {
+                println!("{:>5}ms {chunk:?}", started.elapsed().as_millis());
+            }
+            out.push_str(&chunk);
+        }
+        out
+    }
+
+    fn powershell() -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe")
+    }
+
+    /// `Clear-Host` / `cls` still clear the scrollback with shell integration on.
+    #[test]
+    fn powershell_clear_host_clears_the_scrollback() {
+        let manager = TerminalManager::new();
+        // No arguments: explicit ones (`-NoProfile`) would turn the integration off.
+        let (info, rx) = spawn(&manager, options(powershell(), Vec::new(), true));
+        read_until(&manager, info.id, &rx, "PS ", None);
+        manager.write(info.id, "cls\r").unwrap();
+        let out = read_until(&manager, info.id, &rx, "OpenIDEA;ClearScrollback", None);
+        let _ = manager.kill(info.id);
+        assert!(out.contains("\x1b]133;OpenIDEA;ClearScrollback\x07"), "{out:?}");
+    }
+
+    /// How long a process's first terminal takes to show its first line (`cmd /c echo`) or,
+    /// with `OPENIDEA_PTY_SHELL=powershell.exe`, its prompt. Run in a fresh process each time:
+    /// `cargo test -p ide-terminal --lib -- --ignored --nocapture first_terminal_latency`.
+    /// `OPENIDEA_PTY_INTEGRATION=1`: with shell integration. `OPENIDEA_PTY_TRACE=1`: each chunk.
+    #[test]
+    #[ignore = "prints the first terminal's latency"]
+    fn first_terminal_latency() {
+        let (shell, args, needle) = match std::env::var("OPENIDEA_PTY_SHELL") {
+            Ok(shell) => (shell, Vec::new(), "PS "),
+            Err(_) => (
+                std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
+                vec!["/d".into(), "/c".into(), "echo ready".into()],
+                "ready",
+            ),
+        };
+        let integration = std::env::var_os("OPENIDEA_PTY_INTEGRATION").is_some();
+        let manager = TerminalManager::new();
+        let started = Instant::now();
+        let (info, rx) = spawn(&manager, options(shell, args, integration));
+        let spawned = started.elapsed();
+        let trace = std::env::var_os("OPENIDEA_PTY_TRACE").is_some().then_some(started);
+        let out = read_until(&manager, info.id, &rx, needle, trace);
+        println!(
+            "integration={integration} spawn={}ms until {needle:?}={}ms",
+            spawned.as_millis(),
+            started.elapsed().as_millis()
+        );
+        let _ = manager.kill(info.id);
+        assert!(out.contains(needle), "{out:?}");
+    }
+}
+
+/// The environment of real ConPTY sessions on Windows.
+#[cfg(all(test, windows))]
+mod windows_environment {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    fn cmd(script: &str) -> TerminalOptions {
+        TerminalOptions {
+            cwd: std::env::temp_dir().into(),
+            shell: Some(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())),
+            args: vec!["/d".into(), "/c".into(), script.into()],
+            env: BTreeMap::new(),
+            cols: 120,
+            rows: 30,
+            shell_integration: false,
+        }
+    }
+
+    /// Spawns `opts` and answers ConPTY's cursor-position query, as xterm.js does.
+    fn spawn(manager: &TerminalManager, opts: TerminalOptions) -> (TerminalInfo, Receiver<String>) {
+        let (tx, rx) = mpsc::channel();
+        let sink: SharedSink = Arc::new(|_| {});
+        let info = manager
+            .spawn(
+                opts,
+                "test".into(),
+                sink,
+                Box::new(move |s| {
+                    let _ = tx.send(s);
+                }),
+                None,
+            )
+            .unwrap();
+        (info, rx)
+    }
+
+    fn read_until(manager: &TerminalManager, id: TerminalId, rx: &Receiver<String>, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut out = String::new();
+        while Instant::now() < deadline && !out.contains(needle) {
+            if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
+                if chunk.contains("\x1b[6n") {
+                    let _ = manager.write(id, "\x1b[1;1R");
+                }
+                out.push_str(&chunk);
+            }
+        }
+        out
+    }
+
+    /// Removes a `HKCU\Environment` value when the test ends.
+    struct UserVariable(String);
+
+    impl UserVariable {
+        fn set(name: &str, value: &str) -> Self {
+            let status = std::process::Command::new("reg")
+                .args(["add", r"HKCU\Environment", "/v", name, "/t", "REG_SZ", "/d", value, "/f"])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Self(name.to_owned())
+        }
+    }
+
+    impl Drop for UserVariable {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", r"HKCU\Environment", "/v", &self.0, "/f"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+
+    /// A program installed while the IDE runs sets its variables in the registry: a new
+    /// terminal must see them without restarting the IDE.
+    #[test]
+    fn a_new_terminal_sees_variables_set_after_the_ide_started() {
+        ide_core::process::record_startup_registry_env();
+        let name = format!("OPENIDEA_TERMINAL_ENV_TEST_{}", std::process::id());
+        let _var = UserVariable::set(&name, "installed-later");
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, cmd(&format!("echo value=%{name}%")));
+        let out = read_until(&manager, info.id, &rx, "value=installed-later");
+        assert!(out.contains("value=installed-later"), "{out:?}");
     }
 }

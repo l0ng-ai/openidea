@@ -319,6 +319,18 @@ impl AutomationService {
         self.has_enabled_schedules() || self.has_running_runs()
     }
 
+    /// Whether the local desktop host should stay alive in the background when editor windows close.
+    ///
+    /// Independent of `auto_start_service` (the opt-in OS login service that runs `--scheduler`
+    /// after the desktop app quits). Covers both active schedules and in-flight runs (such as a
+    /// manual run or an already-fired one-shot run) so closing the last window does not abort them.
+    pub fn keeps_local_host_alive(&self, host: &Host) -> bool {
+        if !host.global_settings.effective().agents.automations.keep_alive_in_background {
+            return false;
+        }
+        self.has_enabled_schedules() || self.has_running_runs()
+    }
+
     pub fn has_running_runs(&self) -> bool {
         self.reconcile_abandoned_claims(None);
         self.reload_from_disk();
@@ -603,7 +615,7 @@ impl AutomationService {
             })
             .cloned()
             .collect();
-        out.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+        out.sort_by(compare_automations_by_schedule);
         out
     }
 
@@ -3144,6 +3156,32 @@ fn is_actively_scheduled(a: &AgentAutomation) -> bool {
             AutomationTrigger::OneShot { .. } => a.next_run_ms.is_some() || a.next_run_override_ms.is_some(),
             _ => true,
         }
+}
+
+/// Orders automations as an upcoming schedule queue:
+/// 1. Enabled schedules with a future `next_run_ms` (soonest first),
+/// 2. Enabled idle/manual schedules with no upcoming firing (most recently updated first),
+/// 3. Paused automations (most recently updated first).
+fn compare_automations_by_schedule(a: &AgentAutomation, b: &AgentAutomation) -> std::cmp::Ordering {
+    let tier = |x: &AgentAutomation| -> u8 {
+        if !x.enabled {
+            2
+        } else if x.next_run_ms.is_some() {
+            0
+        } else {
+            1
+        }
+    };
+    tier(a)
+        .cmp(&tier(b))
+        .then_with(|| {
+            match (a.enabled.then_some(a.next_run_ms).flatten(), b.enabled.then_some(b.next_run_ms).flatten()) {
+                (Some(na), Some(nb)) => na.total_cmp(&nb),
+                _ => std::cmp::Ordering::Equal,
+            }
+        })
+        .then_with(|| b.updated_ms.total_cmp(&a.updated_ms))
+        .then_with(|| a.name.cmp(&b.name))
 }
 
 /// Disables a `OneShot` automation whose seed timestamp has elapsed once no active run remains

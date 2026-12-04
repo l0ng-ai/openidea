@@ -223,7 +223,20 @@ export function followThemeSetting(): () => void {
     void selectPluginTheme(want && target ? want.pluginId : null, want && target ? want.themeId : null);
   };
   reconcile();
+  // A reloaded plugin replaces its theme (removed, then added again within one synchronous
+  // sync): looking in between would read the selected theme as gone and deselect it.
+  let scheduled = false;
+  let stopped = false;
+  const reconcileSoon = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (!stopped) reconcile();
+    });
+  };
   const disposers = [
+    () => (stopped = true),
     // Not on the host's theme changing: another window selects it before this one's settings
     // say so, and selecting this window's choice back would flip it until they agree.
     usePlugins.subscribe((s, prev) => {
@@ -233,7 +246,7 @@ export function followThemeSetting(): () => void {
       if (s.settings?.appearance !== prev.settings?.appearance) reconcile();
     }),
     useThemeOverride.subscribe(reconcile),
-    useContributedThemes.subscribe(reconcile),
+    useContributedThemes.subscribe(reconcileSoon),
     subscribeScheme(reconcile),
   ];
   return () => disposers.forEach((d) => d());

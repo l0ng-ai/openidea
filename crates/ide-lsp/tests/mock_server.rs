@@ -1941,6 +1941,23 @@ async fn a_cancelled_pull_is_retried_and_a_refresh_pulls_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pull_rejected_with_content_modified_is_retried() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    let h = harness(&[("mock", caps)]);
+    let s = h.launcher.state("mock");
+    *s.responder.lock() = Some(pull_responder());
+    // An edit landed while the server was answering (rust-analyzer): ask again.
+    s.errors.lock().insert("textDocument/diagnostic".into(), (-32801, "content modified".into()));
+    let (_doc, path) = h.open("a.mk", "bad\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    eventually(|| s.requested("textDocument/diagnostic").len() >= 2).await;
+    assert_eq!(shown(&h, &path, "mock"), None);
+    s.errors.lock().clear();
+    eventually(|| shown(&h, &path, "mock") == Some(vec!["bad".into()])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn show_message_request_unknown_action_replies_null() {
     let h = harness(&[("mock", incremental_caps())]);
     h.open("dismiss.mk", "abc\n");
@@ -8444,6 +8461,142 @@ fn debug_server_requests(s: &MockState) -> Vec<Value> {
     s.requested("workspace/executeCommand")
 }
 
+/// One line of kotlin-lsp's `intellij/importLog` (the build tool's output while importing),
+/// then a `window/showMessage` waited for: the handler has seen the line once it shows.
+async fn import_log(h: &Harness, s: &MockState, line: &str) {
+    static SYNC: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let sync = format!("sync {}", SYNC.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let peer = s.peer();
+    peer.notify("intellij/importLog", json!({ "type": 3, "message": line })).unwrap();
+    peer.notify("window/showMessage", json!({ "type": 2, "message": sync })).unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Notify { body: Some(b), .. } if *b == sync)))
+        .await;
+}
+
+/// The messages of the open "Importing" task's events, in order.
+fn import_task_messages(h: &Harness) -> Vec<Option<String>> {
+    h.events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::Task { title, message, done: false, .. } if title == "Importing" => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn kotlin_import_output_keeps_the_import_task_alive_and_names_the_gradle_step() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    // Output before any import task: nothing to update.
+    import_log(&h, &s, "> Task :app:preBuild UP-TO-DATE").await;
+    assert!(import_task_messages(&h).is_empty());
+
+    import_progress(&s, json!({ "kind": "begin", "title": "Importing" }));
+    h.wait_status("kotlin-lsp", ServerStatus::Busy).await;
+    import_log(&h, &s, "> Task :feature-home:compileReleaseJavaWithJavac").await;
+    assert_eq!(
+        import_task_messages(&h).last(),
+        Some(&Some("> Task :feature-home:compileReleaseJavaWithJavac".to_owned()))
+    );
+    import_log(&h, &s, "> Configure project :feature-home").await;
+    assert_eq!(import_task_messages(&h).last(), Some(&Some("> Configure project :feature-home".to_owned())));
+
+    // Other output sends no event but counts as activity: the task outlives the stale window.
+    let events = import_task_messages(&h).len();
+    for _ in 0..3 {
+        tokio::time::advance(Duration::from_secs(100)).await;
+        import_log(&h, &s, "Note: Some input files use unchecked or unsafe operations.").await;
+    }
+    assert_eq!(import_task_messages(&h).len(), events, "a plain output line sends no task event");
+    assert_eq!(h.statuses("kotlin-lsp").last(), Some(&ServerStatus::Busy));
+    assert!(!import_task_messages(&h).iter().flatten().any(|m| m.contains("no progress")));
+
+    // No output at all: marked stuck, keeping the last step.
+    tokio::time::advance(Duration::from_secs(200)).await;
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let stalled = import_task_messages(&h).last().cloned().flatten().unwrap();
+    assert_eq!(stalled, "> Configure project :feature-home — no progress for 180 s");
+
+    // Output again clears the mark, even without a step.
+    import_log(&h, &s, "BUILD SUCCESSFUL in 12m 3s").await;
+    h.wait_status("kotlin-lsp", ServerStatus::Busy).await;
+    assert_eq!(import_task_messages(&h).last(), Some(&Some("> Configure project :feature-home".to_owned())));
+
+    // The import finishes normally; output after it touches no task.
+    import_progress(&s, json!({ "kind": "end" }));
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let events = import_task_messages(&h).len();
+    import_log(&h, &s, "> Task :app:late").await;
+    assert_eq!(import_task_messages(&h).len(), events);
+    assert_eq!(h.statuses("kotlin-lsp").last(), Some(&ServerStatus::Ready));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gradle_running_out_of_heap_during_a_kotlin_import_warns_once() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    let warnings = |h: &Harness| -> Vec<String> {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|e| match e {
+                IdeEvent::Notify { level: ide_core::event::NotifyLevel::Warning, title, body: Some(b) }
+                    if title == "Gradle ran out of memory" =>
+                {
+                    Some(b.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for line in ["> Task :app:compileKotlin", "BUILD SUCCESSFUL", "Daemon will be stopped at the end of the build"] {
+        import_log(&h, &s, line).await;
+    }
+    assert!(warnings(&h).is_empty(), "ordinary output warns about nothing");
+
+    // Gradle's message, line by line, as kotlin-lsp forwards it; then the same again and a
+    // stack trace from another worker.
+    for _ in 0..2 {
+        for line in [
+            "The Daemon will expire after the build after running out of JVM heap space.",
+            "The project memory settings are likely not configured or are configured to an insufficient value.",
+            "These settings can be adjusted by setting 'org.gradle.jvmargs' in 'gradle.properties'.",
+            "The currently configured max heap space is '4 GiB' and the configured max metaspace is '384 MiB'.",
+        ] {
+            import_log(&h, &s, line).await;
+        }
+    }
+    import_log(&h, &s, "Caused by: java.lang.OutOfMemoryError: Java heap space").await;
+    let warnings = warnings(&h);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("(configured max heap: 4 GiB)"), "{}", warnings[0]);
+    assert!(warnings[0].contains("org.gradle.jvmargs in gradle.properties"), "{}", warnings[0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gradle_out_of_memory_without_the_heap_line_still_warns() {
+    let (h, s) = kotlin_lsp_harness();
+    h.open("Main.kt", "fun main() {}");
+    h.wait_status("kotlin-lsp", ServerStatus::Ready).await;
+    s.peer()
+        .notify(
+            "intellij/importLog",
+            json!({ "type": 2, "message": "java.lang.OutOfMemoryError: GC overhead limit exceeded" }),
+        )
+        .unwrap();
+    eventually(|| {
+        h.events.lock().iter().any(|e| {
+            matches!(e, IdeEvent::Notify { title, body: Some(b), .. }
+                if title == "Gradle ran out of memory" && !b.contains("configured max heap") && b.contains("gradle.properties"))
+        })
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn waits_for_the_import_before_starting_the_debug_server() {
     // kotlin-lsp sends the progress end and FINISHED within the same millisecond, in either order.
@@ -9810,4 +9963,82 @@ async fn razor_registrations_apply_to_razor_documents_and_not_to_csharp_ones_on_
         assert!(h.mgr.format(doc, Some(rng(0, 0, 0, 1)), options()).await.is_err());
     }
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_bean_markers_come_from_the_server_that_declares_them() {
+    let mut caps = incremental_caps();
+    caps["positionEncoding"] = json!("utf-8");
+    caps["experimental"] = json!({ "java-analyzer/springBeanMarkers": true });
+    let h = harness(&[("beans", caps), ("plain", incremental_caps())]);
+    // "é😀" is 3 UTF-16 units and 6 bytes before `clock`.
+    let (doc, path) = h.open("a.mk", "é😀clock;\nclass App {}\n");
+    for name in ["beans", "plain"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (beans, plain) = (h.launcher.state("beans"), h.launcher.state("plain"));
+    eventually(|| !beans.notified("textDocument/didOpen").is_empty()).await;
+    let init = &beans.requested("initialize")[0];
+    assert_eq!(init["capabilities"]["experimental"]["java-analyzer/springBeanMarkersChanged"], true);
+    let at = |l: u32, c0: u32, c1: u32| json!({"start":{"line":l,"character":c0},"end":{"line":l,"character":c1}});
+    beans.respond(
+        "java-analyzer/springBeanMarkers",
+        json!({ "markers": [
+            { "range": at(0, 6, 11), "name": "clock", "direction": "toBean", "targets": [
+                { "location": { "uri": uri_of(&path), "range": at(1, 6, 9) }, "label": "App", "resolution": "resolved" },
+                { "location": { "uri": uri_of(&path), "range": at(0, 0, 2) }, "label": "é", "resolution": "candidate" },
+            ] },
+            { "range": at(1, 6, 9), "name": "App", "direction": "toInjectionPoint", "targets": [] },
+        ] }),
+    );
+    let markers = h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap().unwrap();
+    assert_eq!(
+        beans.requested("java-analyzer/springBeanMarkers")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) } })
+    );
+    assert!(plain.requested("java-analyzer/springBeanMarkers").is_empty());
+    // The marker without targets is dropped; positions are UTF-16 in every file.
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].range, rng(0, 3, 0, 8));
+    assert_eq!(markers[0].direction, SpringBeanDirection::ToBean);
+    assert_eq!(markers[0].targets[0].location.range, rng(1, 6, 1, 9));
+    assert_eq!(markers[0].targets[1].location.range, rng(0, 0, 0, 1));
+    assert_eq!(markers[0].targets[1].resolution, SpringBeanResolution::Candidate);
+
+    let refreshes = || {
+        h.events
+            .lock()
+            .iter()
+            .filter(|e| matches!(e, IdeEvent::LspRefresh { kind: LspRefreshKind::SpringBeanMarkers, .. }))
+            .count()
+    };
+    beans.peer().notify("java-analyzer/springBeanMarkersChanged", json!({})).unwrap();
+    eventually(|| refreshes() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_bean_markers_ask_no_server_without_the_capability() {
+    let h = harness(&[("plain", incremental_caps())]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    // Not ready yet: no wait for it to start.
+    assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
+    h.wait_status("plain", ServerStatus::Ready).await;
+    let plain = h.launcher.state("plain");
+    eventually(|| !plain.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(plain.requested("java-analyzer/springBeanMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spring_bean_markers_follow_the_servers_features() {
+    let mut caps = incremental_caps();
+    caps["experimental"] = json!({ "java-analyzer/springBeanMarkers": true });
+    // Used for diagnostics only: no navigation from it, bean markers included.
+    let h = harness_configured("mock", "mk", &[("beans", caps)], |cfg| cfg.features = vec!["diagnostics".into()]);
+    let (doc, _) = h.open("a.mk", "class App {}\n");
+    h.wait_status("beans", ServerStatus::Ready).await;
+    let beans = h.launcher.state("beans");
+    eventually(|| !beans.notified("textDocument/didOpen").is_empty()).await;
+    assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
+    assert!(beans.requested("java-analyzer/springBeanMarkers").is_empty());
 }

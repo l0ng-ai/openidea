@@ -46,6 +46,34 @@ test("a single click shows the file in the preview tab, which the next one reuse
   await expect(tabs.getByRole("tab", { name: "README.md" })).toHaveCount(0);
 });
 
+test("Always Select Opened File keeps the clicked row in place for the second click", async ({ workbench: page }) => {
+  await page.setViewportSize({ width: 1200, height: 440 });
+  const tree = page.getByRole("tree", { name: "Project" });
+  const tabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await page.evaluate(async () => {
+    const storeModule = "/src/features/project-tree/store.ts";
+    const { expandAll, setViewOption } = await import(/* @vite-ignore */ storeModule);
+    setViewOption("autoscrollFromSource", true);
+    await expandAll();
+  });
+  const file = tree.getByRole("treeitem", { name: "OrderDto.kt", exact: true });
+  await expect(file).toBeVisible();
+  await tree.evaluate((el) => (el.scrollTop = 60));
+  await settle(page);
+  const open = tree.locator('[aria-expanded="true"]');
+  const folders = await open.count();
+
+  const label = (await file.getByText("OrderDto.kt").boundingBox())!;
+  const at = [label.x + label.width / 2, label.y + label.height / 2] as const;
+  await page.mouse.click(...at);
+  await expect(tabs.getByRole("tab", { name: "OrderDto.kt" })).toHaveAttribute("aria-selected", "true");
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
+  await expect(file).toHaveAttribute("aria-selected", "true");
+  await expect(open).toHaveCount(folders);
+  expect(await tree.evaluate((el) => el.scrollTop)).toBe(60);
+});
+
 test("Rename targets a file or folder directly from its context menu", async ({ workbench: page }) => {
   await page.setViewportSize({ width: 720, height: 480 });
   const menu = page.getByRole("menu", { name: "Context menu" });

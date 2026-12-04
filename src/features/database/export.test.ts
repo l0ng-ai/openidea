@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DbDriver } from "@/platform/ipc";
 import { exportData, selectionWhere, type ExportData, type ExportFormat } from "./export";
+import { editStatements } from "./resultEditing";
 
 const data = (value: string, type = "NUMERIC", driver: DbDriver = "postgres"): ExportData => ({
   columns: [{ name: "value", type }],
@@ -257,5 +258,65 @@ describe("SQL statements of rows (#6143)", () => {
       driver: "clickhouse",
     };
     expect(exportData("sql", d)).toBe(`INSERT INTO t (p) VALUES ('a\\\\b''');`);
+  });
+
+  const values = (driver: DbDriver, type: string, cells: Array<string | null>) =>
+    exportData("sql", {
+      columns: cells.map((_, i) => ({ name: `c${i}`, type })),
+      rows: [cells],
+      table: "t",
+      driver,
+    }).replace(/^INSERT INTO .* VALUES /, "");
+
+  it.each([
+    ["mysql", String.raw`('ends\\', 'a\\''b')`],
+    ["clickhouse", String.raw`('ends\\', 'a\\''b')`],
+    ["snowflake", String.raw`('ends\\', 'a\\''b')`],
+    ["postgres", String.raw`('ends\', 'a\''b')`],
+    ["sqlite", String.raw`('ends\', 'a\''b')`],
+    ["sqlServer", String.raw`('ends\', 'a\''b')`],
+    ["oracle", String.raw`('ends\', 'a\''b')`],
+  ] as const)("escapes a %s backslash as the console's submitted edits do", (driver, expected) => {
+    const cells = ["ends\\", "a\\'b"];
+    expect(values(driver, "TEXT", cells)).toBe(`${expected};`);
+    const [edit] = editStatements(driver, "", "t", [
+      { kind: "insert", values: cells.map((value, i) => ({ column: `c${i}`, value })) },
+    ]);
+    expect(edit).toContain(`VALUES ${expected}`);
+    expect(exportData("onerow", { columns: [{ name: "c", type: "TEXT" }], rows: [cells], table: "t", driver })).toBe(
+      expected.slice(1, -1),
+    );
+  });
+
+  it("quotes what is not a decimal number in a numeric column", () => {
+    expect(values("sqlite", "INTEGER", ["", " ", "0x10", "0b1", "1e999", "NaN", "abc"])).toBe(
+      "('', ' ', '0x10', '0b1', '1e999', 'NaN', 'abc');",
+    );
+    expect(values("sqlite", "NUMERIC", ["0", "-1.50", "+2", ".5", "1.", "1e-400", "9007199254740993"])).toBe(
+      "(0, -1.50, +2, .5, 1., 1e-400, 9007199254740993);",
+    );
+  });
+
+  it.each([
+    ["sqlite", "BLOB", "(X'CAFE', X'', NULL);"],
+    ["mysql", "varbinary(16)", "(X'CAFE', X'', NULL);"],
+    ["mysql", "longblob", "(X'CAFE', X'', NULL);"],
+    ["sqlServer", "varbinary(max)", "(0xCAFE, 0x, NULL);"],
+    ["sqlServer", "BigVarBin", "(0xCAFE, 0x, NULL);"],
+  ] as const)("writes the bytes a %s %s cell shows as hex", (driver, type, expected) => {
+    expect(values(driver, type, ["0xCAFE", "0x", null])).toBe(expected);
+  });
+
+  it("keeps hex-looking text and other text in binary columns quoted", () => {
+    expect(values("mysql", "varchar(16)", ["0xCAFE"])).toBe("('0xCAFE');");
+    expect(values("sqlite", "BLOB", ["0xCAF", "plain"])).toBe("('0xCAF', 'plain');");
+    expect(values("postgres", "bytea", [String.raw`\xcafe`])).toBe(String.raw`('\xcafe');`);
+  });
+
+  it("sets the key columns in updates of a table that has no others", () => {
+    const keys = { ...rows, columns: rows.columns.map((c) => ({ ...c, primaryKey: true })), rows: [["1", "a", "b"]] };
+    expect(exportData("sqlUpdates", keys)).toBe(
+      "UPDATE people SET id = 1, name = 'a', note = 'b' WHERE id = 1 AND name = 'a' AND note = 'b';",
+    );
   });
 });

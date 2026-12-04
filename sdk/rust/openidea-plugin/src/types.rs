@@ -361,6 +361,7 @@ pub enum EventKind {
     FileClosed,
     SettingsChanged,
     InputModeChanged,
+    RunStarted,
     RunExited,
     TerminalExited,
     ContentTabAction,
@@ -395,6 +396,7 @@ impl EventKind {
             Self::FileClosed => "file-closed",
             Self::SettingsChanged => "settings-changed",
             Self::InputModeChanged => "input-mode-changed",
+            Self::RunStarted => "run-started",
             Self::RunExited => "run-exited",
             Self::TerminalExited => "terminal-exited",
             Self::ContentTabAction => "content-tab-action",
@@ -970,6 +972,48 @@ pub struct DependencyNode {
     pub requested_version: Option<String>,
     /// Index of the occurrence bringing this one in.
     pub parent: Option<u32>,
+}
+
+/// One installed interpreter, JDK, or toolchain returned by [`crate::Project::sdks`] (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdkInfo {
+    pub kind: String,
+    pub name: String,
+    pub path: String,
+    pub version: Option<String>,
+    pub source: String,
+    pub home: Option<String>,
+    pub active: bool,
+}
+
+/// Origin of an artifact returned by [`crate::Project::artifacts`] (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactOrigin {
+    BuildModel,
+    ProjectStructure,
+}
+
+/// Packaging kind of an artifact (API 1.21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactKind {
+    Jar,
+    War,
+    WarExploded,
+}
+
+/// One deployable WAR module or Project Structure › Artifacts definition returned by
+/// [`crate::Project::artifacts`] (API 1.21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    pub id: String,
+    pub origin: ArtifactOrigin,
+    pub tool: String,
+    pub name: String,
+    pub kind: ArtifactKind,
+    pub module: String,
+    pub output_directory: String,
+    pub main_class: String,
+    pub include_libraries: Vec<String>,
 }
 
 /// Non-secret settings of a plugin-owned project database source (API 1.4).

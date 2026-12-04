@@ -1,4 +1,4 @@
-package openidea:plugin@1.20.0;
+package openidea:plugin@1.21.0;
 
 interface workspace {
     use types.{error, location};
@@ -318,4 +318,62 @@ interface build {
     /// At most 100,000 nodes (else `failed`: ask for one module). Trusted
     /// projects only; requires `build.read`.
     dependencies: func(project: borrow<project>, module: option<string>) -> result<list<dependency-node>, error>;
+
+    /// One installed interpreter, JDK, or toolchain visible to the IDE (API 1.21).
+    record sdk-info {
+        /// SDK kind (`jdk`, `maven`, `python`, `node`, `php`, `package-manager`,
+        /// `rust`, `go`, `typescript`, `ruby`, `zig`, `dotnet`, `flutter`, `xcode`).
+        kind: string,
+        name: string,
+        /// Executable or home directory path.
+        path: string,
+        version: option<string>,
+        /// Origin (`system`, `venv`, `pyenv`, `mise`, `homebrew`, `user`, …).
+        source: string,
+        home: option<string>,
+        /// True when currently selected for the open project.
+        active: bool,
+    }
+
+    /// Origin of an artifact returned by `build.artifacts` (API 1.21).
+    enum artifact-origin {
+        /// WAR module discovered from a Maven or Gradle build model (`id` is
+        /// `maven:<pom>` or `gradle:<path>`).
+        build-model,
+        /// Entry configured in **Project Structure › Artifacts** (`id` is
+        /// `project:<name>`).
+        project-structure,
+    }
+
+    /// Packaging kind of an artifact (API 1.21).
+    enum artifact-kind {
+        jar,
+        war,
+        war-exploded,
+    }
+
+    /// One deployable WAR module or Project Structure › Artifacts definition (API 1.21).
+    record artifact-info {
+        /// Run-configuration artifact identifier (`maven:<pom>`, `gradle:<path>`,
+        /// or `project:<name>`).
+        id: string,
+        origin: artifact-origin,
+        /// Source build tool (`maven`, `gradle`, or `project`).
+        tool: string,
+        name: string,
+        kind: artifact-kind,
+        /// Module path relative to project root (`"."` or `""` for root module).
+        module: string,
+        output-directory: string,
+        main-class: string,
+        include-libraries: list<string>,
+    }
+
+    /// Installed SDKs / toolchains relevant to this project, optionally narrowed by
+    /// `kind` (API 1.21). Trusted projects only; requires `build.read`.
+    sdks: func(project: borrow<project>, kind: option<string>) -> result<list<sdk-info>, error>;
+
+    /// Deployable WAR modules from the build model and Project Structure › Artifacts
+    /// definitions of this project (API 1.21). Trusted projects only; requires `build.read`.
+    artifacts: func(project: borrow<project>) -> result<list<artifact-info>, error>;
 }

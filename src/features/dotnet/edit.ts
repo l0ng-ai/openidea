@@ -169,6 +169,14 @@ export function editItems(path: string): MenuItem[] {
   const references = model.projects.find((p) => p.path === path)?.references ?? [];
   return [
     { kind: "separator" },
+    // The project node lists the project's folder: its project file opens from here.
+    {
+      kind: "action",
+      action: "dotnet.project.editFile",
+      arg: path,
+      label: tx`Edit '${basename(path)}'`,
+      verbatim: true,
+    },
     { kind: "action", action: "dotnet.project.addReference", arg: { project: path }, label: "Add Project Reference…" },
     ...(references.length
       ? [

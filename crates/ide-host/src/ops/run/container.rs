@@ -9,7 +9,7 @@ use ide_remote::docker::{
     ComposeService, ContainerDebug, ContainerRun, DEBUG_BOOTSTRAP, DEBUG_BOOTSTRAP_NAME, NODE_DEBUG_FOLDER,
     compose_container_root, compose_service, container_config, container_name, default_container_root, node_debug,
 };
-use ide_remote::target::DEBUG_PARAM;
+use ide_remote::target::{DEBUG_PARAM, XDEBUG_PORT_PARAM};
 use ide_run::RunConfig;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -28,12 +28,24 @@ pub(super) async fn prepare(
         return Err(IdeError::invalid(".NET Project requires the local machine"));
     }
     let debug = config.extras.params.get(DEBUG_PARAM).is_some_and(|v| v == "true");
-    if debug && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
+    let php = debug && config.debug_adapter.as_deref() == Some("php-debug");
+    if debug && !php && config.debug_adapter.as_deref() != Some("debugpy") && !node_debug(&config) {
         return Err(IdeError::invalid(format!(
-            "'{}' can't be debugged in a container: only Python and Node.js run configurations can",
+            "'{}' can't be debugged in a container: only Python, Node.js and PHP run configurations can",
             config.name
         )));
     }
+    // Xdebug connects to the debugger, which listens already: nothing is mounted or published.
+    let xdebug = match config.extras.params.get(XDEBUG_PORT_PARAM).map(|p| p.parse::<u16>()) {
+        Some(Ok(port)) if php => Some(port),
+        _ if php => {
+            return Err(IdeError::invalid(format!(
+                "'{}' has no port for Xdebug to connect to: debug it with the Debug action",
+                config.name
+            )));
+        }
+        _ => None,
+    };
     let endpoint = endpoint(&host.data_dir, &target)?;
     let root = root.to_path_buf();
     let data_dir = host.data_dir.clone();
@@ -46,7 +58,7 @@ pub(super) async fn prepare(
         let file_env = env_files(&root, &config)?;
         let (service_env, service_ports) = server_context(&data_dir, &root, &target, &config);
         let name = container_name(&config.id, &unique());
-        let debugging = if debug { Some(Debugging::prepare(&data_dir)?) } else { None };
+        let debugging = if debug && !php { Some(Debugging::prepare(&data_dir)?) } else { None };
         let note = (debug && node_debug(&config)).then(|| format!("{NODE_DEBUG_FOLDER}{container_root}"));
         let config = container_config(
             &config,
@@ -66,6 +78,7 @@ pub(super) async fn prepare(
                     bootstrap_dir: &d.bootstrap_dir,
                     debugpy: d.debugpy.as_deref(),
                 }),
+                xdebug,
             },
         )?;
         Ok((config, note))
@@ -179,6 +192,102 @@ fn compose_service_of(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeRe
     Ok(service)
 }
 
+/// The Docker or Compose run target PHP runs in: **Run in target** of Settings › PHP, else the
+/// project's default target.
+pub(crate) fn php_target(settings: &ide_core::settings::Settings) -> Option<RunTarget> {
+    let id = match settings.languages.php.run_target.trim() {
+        "local" => return None,
+        "" => settings.run.default_target.trim(),
+        id => id,
+    };
+    let container = |t: &&RunTarget| t.id == id && matches!(t.kind, RunTargetKind::Docker | RunTargetKind::Compose);
+    settings.run_targets.iter().find(container).cloned()
+}
+
+/// A run target's containers for the tools of the project that PHP runs (PHPStan, PHP-CS-Fixer).
+pub(crate) struct PhpContainer {
+    target: RunTarget,
+    root: PathBuf,
+    container_root: String,
+    docker: PathBuf,
+    env: BTreeMap<String, String>,
+    mounts: Mounts,
+    user: Option<(u32, u32)>,
+}
+
+impl PhpContainer {
+    pub(crate) fn open(data_dir: &Path, root: &Path, target: &RunTarget) -> IdeResult<Self> {
+        let endpoint = endpoint(data_dir, target)?;
+        require_local(&endpoint, target)?;
+        let docker = ide_docker::docker_executable().ok_or_else(|| {
+            IdeError::unavailable("docker executable not found; install Docker and make sure it is on PATH")
+        })?;
+        let mounts = mounts(data_dir, root, target)?;
+        // A Docker target mounts the project there; a Compose service has its own mounts.
+        let container_root = match mounts.as_slice() {
+            [(_, folder)] if target.kind == RunTargetKind::Docker => folder.clone(),
+            _ => String::new(),
+        };
+        Ok(Self {
+            target: target.clone(),
+            root: root.to_path_buf(),
+            container_root,
+            docker,
+            env: ide_docker::run_env(&endpoint),
+            mounts,
+            user: user(root, target),
+        })
+    }
+
+    /// `file` as the container names it.
+    pub(crate) fn path(&self, file: &Path) -> IdeResult<String> {
+        ide_remote::docker::container_file(file, &self.mounts).ok_or_else(|| {
+            IdeError::invalid(format!(
+                "{} is not in a folder that run target '{}' mounts",
+                file.display(),
+                self.target.name
+            ))
+        })
+    }
+
+    /// The file here of a path the tool reports.
+    pub(crate) fn local(&self, path: &str) -> Option<PathBuf> {
+        ide_remote::docker::mounted_file(path, &self.mounts)
+    }
+
+    /// `php args` in a new container, run in its folder `cwd`, and the container's name.
+    pub(crate) fn command(
+        &self,
+        cwd: &str,
+        volumes: &[(PathBuf, String)],
+        args: &[String],
+    ) -> IdeResult<(std::process::Command, String)> {
+        let name = container_name("php-tool", &unique());
+        let tool = ide_remote::docker::PhpTool {
+            target: &self.target,
+            root: &self.root,
+            container_root: &self.container_root,
+            name: &name,
+            cwd,
+            volumes,
+            user: self.user,
+        };
+        let mut command = std::process::Command::new(&self.docker);
+        command.args(ide_remote::docker::php_tool_args(&tool, args)?).envs(&self.env).current_dir(&self.root);
+        Ok((command, name))
+    }
+
+    /// Stops a tool: ending the docker CLI leaves its container running.
+    pub(crate) fn remove(&self, name: &str) {
+        use std::process::Stdio;
+        let mut command = std::process::Command::new(&self.docker);
+        command.args(["rm", "--force", name]).envs(&self.env);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        ide_core::process::prepare(&mut command);
+        let _ = command.status();
+    }
+}
+
 /// Variables a development server in the container finds besides the configuration's: the
 /// Compose service's `environment` (and published ports), and the `.env` / `.flaskenv` of the
 /// folder it runs in. Best effort: a Compose file `docker compose config` can't read gives none.
@@ -226,8 +335,8 @@ pub(super) fn ide_debugpy(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// A port nobody listens on here: debugpy listens on the same port in the container,
-/// published on the loopback interface.
-fn free_port() -> IdeResult<u16> {
+/// published on the loopback interface; the PHP debugger listens on it for Xdebug.
+pub(super) fn free_port() -> IdeResult<u16> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     Ok(listener.local_addr()?.port())
 }

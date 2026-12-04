@@ -1,9 +1,7 @@
 /**
- * Settings › Agents › MCP Connections: multi-level MCP management across Global (`settings.toml`
- * + Keychain), Project (`.openidea/settings.toml`), and Agent CLI config directories
- * (`~/.copilot/mcp-config.json`, `~/.claude.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`,
- * `~/.gemini/settings.json`, `~/.jetbrains/mcp/mcp.json`, `.mcp.json`, `.vscode/mcp.json`), with
- * Cline-inspired expandable server cards, live tool probing, and Form / JSON configuration.
+ * Settings › Agents › MCP:
+ *  - `McpServersPage` (`External Servers`): Installed | Registry tabs matching Agent Plugins
+ *  - `IdeMcpServerPage` (`IDE Server`): OpenIDEA's built-in MCP server settings + live tool inspection
  */
 import clsx from "clsx";
 import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
@@ -16,18 +14,19 @@ import type {
   McpScope,
   McpServer,
   McpServerInput,
-  McpServerStatus,
   McpToolSummary,
   McpTransport,
 } from "@/bindings";
+import { OptionsPage } from "@/features/settings/pages/OptionsPage";
+import { MCP_SERVER_PAGE } from "@/features/settings/pages/mcpServer";
 import { executeAction } from "@/platform/actions";
 import { formatMessage, useTx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
 import { useProject } from "@/platform/project";
 import {
   Button,
-  Checkbox,
   Dialog,
+  EmptyState,
   Icon,
   IconButton,
   Input,
@@ -35,21 +34,22 @@ import {
   SearchField,
   Select,
   Spinner,
-  T,
   Tabs,
   Toggle,
+  T,
   copyText,
   type MenuItem,
 } from "@/ui";
-import { DEFAULT_MCP_ADDRESS } from "../settings/model/schema";
 import {
-  BUILTIN_MCP_ID,
-  BUILTIN_MCP_NAME,
-  IDE_MCP_SETTINGS_PAGE,
-  defaultMcpBackend,
-  useMcpCatalog,
-  type McpBackend,
-} from "./mcpModel";
+  AgentMasterDetailShell,
+  MasterGroup,
+  MasterRow,
+  SettingsHeaderPortal,
+  masterStyles,
+  useSettingsMcpScope,
+} from "./AgentMasterDetail";
+import { defaultMcpBackend, useMcpCatalog, type McpBackend } from "./mcpModel";
+import { McpRegistryBrowse } from "./McpRegistryBrowse";
 import { AGENT_PLUGINS_PAGE, providerIcon } from "./model";
 import { useAgents } from "./store";
 import page from "./SettingsPage.module.css";
@@ -58,20 +58,11 @@ import styles from "./McpServers.module.css";
 export { defaultMcpBackend, type McpBackend };
 
 const MCP_DOCS_URL = "https://modelcontextprotocol.io";
-const MCP_BROWSE_URL = "https://github.com/modelcontextprotocol/servers";
 
-type LevelTab = "all" | "user" | "workspace" | "discovered";
+type MainTab = "installed" | "registry";
+type SourceFilter = "all" | "user" | "workspace" | "detected";
 
-interface SectionSpec {
-  scope: McpScope;
-  title: string;
-  hint: string;
-}
-
-const SECTIONS: readonly SectionSpec[] = [
-  { scope: "user", title: "User", hint: "Shared across projects · secrets stored in Keychain" },
-  { scope: "workspace", title: "Workspace", hint: ".openidea/settings.toml · overrides Global by name" },
-];
+type SelectedItem = { kind: "server"; id: string } | { kind: "detected"; sourceId: string; name: string };
 
 const KNOWN_AGENTS: ReadonlyArray<{ id: string; name: string }> = [
   { id: "copilot", name: "GitHub Copilot" },
@@ -150,13 +141,6 @@ function serverEndpoint(server: Pick<McpServer, "transport" | "command" | "args"
     : `${server.transport.toUpperCase()} · ${server.url ?? ""}`;
 }
 
-function serverSummary(server: McpServer): string {
-  const endpoint = serverEndpoint(server);
-  const agents = server.agents ?? [];
-  if (agents.length === 0) return endpoint;
-  return endpoint ? `${endpoint} (${agents.join(", ")})` : agents.join(", ");
-}
-
 function serializeServerToJson(server?: McpServer): string {
   if (!server) {
     return JSON.stringify(
@@ -190,27 +174,6 @@ function serializeServerToJson(server?: McpServer): string {
   if (!server.enabled) entry.disabled = true;
   if ((server.agents ?? []).length > 0) entry.agents = server.agents;
   return JSON.stringify({ mcpServers: { [server.name]: entry } }, null, 2);
-}
-
-/** The built-in server's tools and status; a failed listing becomes a failed probe. */
-async function readBuiltin(backend: McpBackend): Promise<{ probe: McpProbeResult; status: McpServerStatus | null }> {
-  const status = backend.builtinStatus ? backend.builtinStatus().catch(() => null) : Promise.resolve(null);
-  try {
-    const probe = await backend.listBuiltinTools!();
-    return { probe, status: await status };
-  } catch (e: unknown) {
-    const error = e instanceof Error ? e.message : String(e);
-    const probe: McpProbeResult = {
-      ok: false,
-      serverName: "OpenIDEA",
-      serverVersion: null,
-      protocolVersion: null,
-      tools: [],
-      durationMs: 0,
-      error,
-    };
-    return { probe, status: await status };
-  }
 }
 
 function ToolsPanel({
@@ -278,33 +241,76 @@ function ToolsPanel({
   );
 }
 
+/** Settings › Agents › MCP › IDE Server: OpenIDEA's built-in MCP server configuration and tool inspector. */
+export function IdeMcpServerPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
+  const [probe, setProbe] = useState<McpProbeResult | undefined>(undefined);
+  const [isProbing, setIsProbing] = useState(false);
+
+  const probeBuiltin = useCallback(async () => {
+    if (!backend.listBuiltinTools) return;
+    setIsProbing(true);
+    try {
+      setProbe(await backend.listBuiltinTools());
+    } catch (e: unknown) {
+      setProbe({
+        ok: false,
+        serverName: "OpenIDEA",
+        serverVersion: null,
+        protocolVersion: null,
+        tools: [],
+        durationMs: 0,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setIsProbing(false);
+    }
+  }, [backend]);
+
+  return (
+    <div className={styles.ideServerWrap} data-testid="mcp-ide-server-page">
+      <OptionsPage spec={MCP_SERVER_PAGE} />
+      {backend.listBuiltinTools && (
+        <div className={styles.ideToolsSection}>
+          <div className={styles.ideToolsHeader}>
+            <h4 className={styles.ideToolsTitle}>
+              <T>Exposed IDE Tools</T>
+            </h4>
+            <Button size="small" disabled={isProbing} onClick={() => void probeBuiltin()}>
+              <T>{probe ? "Refresh Tools" : "Inspect Tools"}</T>
+            </Button>
+          </div>
+          <ToolsPanel probe={probe} isProbing={isProbing} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpBackend }) {
   const tx = useTx();
-  const ideMcpEnabled = useProject((s) => s.settings?.mcpServer?.enabled ?? false);
   const hasProject = useProject((s) => !!s.project?.root);
-  const projectTrusted = useProject((s) => (s.project ? s.project.trusted : true));
   const providers = useAgents((s) => s.providers);
-  const [tab, setTab] = useState<LevelTab>("all");
-  const [servers, setServers] = useState<McpServer[]>([]);
-  const [sources, setSources] = useState<McpExternalSource[]>([]);
-  const [builtinStatus, setBuiltinStatus] = useState<McpServerStatus | null>(null);
+  const settingsScope = useSettingsMcpScope();
+
+  const [mainTab, setMainTab] = useState<MainTab>("installed");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [servers, setServers] = useState<McpServer[]>(() =>
+    backend === defaultMcpBackend && useMcpCatalog.getState().loaded ? useMcpCatalog.getState().servers : [],
+  );
+  const [sources, setSources] = useState<McpExternalSource[]>(() =>
+    backend === defaultMcpBackend && useMcpCatalog.getState().loaded ? useMcpCatalog.getState().sources : [],
+  );
   const [query, setQuery] = useState("");
+  const [registryQuery, setRegistryQuery] = useState("");
+  const [selected, setSelected] = useState<SelectedItem | null>(null);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [probes, setProbes] = useState<Record<string, McpProbeResult>>({});
   const [probing, setProbing] = useState<Record<string, boolean>>({});
-  const [collapsed, setCollapsed] = useState<Record<McpScope, boolean>>({
-    user: false,
-    workspace: false,
-  });
-  const [selectedImports, setSelectedImports] = useState<Record<string, boolean>>({});
-  const [importScope, setImportScope] = useState<McpScope>("user");
-  const [overwriteExisting, setOverwriteExisting] = useState(false);
-  const [menuAnchor, setMenuAnchor] = useState<{ server: McpServer; el: HTMLElement } | null>(null);
-  const [addMenu, setAddMenu] = useState<HTMLElement | null>(null);
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const [editing, setEditing] = useState<{
     mode: "add" | "edit";
     editorTab?: "form" | "json";
@@ -312,142 +318,84 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     server?: McpServer;
   } | null>(null);
 
+  const agentOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of providers) map.set(p.id, p.name);
+    for (const k of KNOWN_AGENTS) {
+      if (!map.has(k.id)) map.set(k.id, k.name);
+    }
+    return [...map.entries()].map(([id, name]) => ({ id, name }));
+  }, [providers]);
+
   const syncCatalog = useCallback(
-    (nextServers: McpServer[], nextSources?: McpExternalSource[]) => {
-      setServers(nextServers);
+    (next: McpServer[]) => {
+      setServers(next);
       if (backend === defaultMcpBackend) {
-        useMcpCatalog.setState((prev) => ({
-          servers: nextServers,
-          sources: nextSources ?? prev.sources,
-          loaded: true,
-        }));
+        useMcpCatalog.setState({ servers: next, loaded: true });
       }
     },
     [backend],
   );
 
   const load = useCallback(() => {
-    Promise.all([
-      backend.list(),
-      backend.discoverSources ? backend.discoverSources().catch(() => [] as McpExternalSource[]) : Promise.resolve([]),
-    ])
-      .then(([list, discovered]) => {
-        setSources(discovered);
-        syncCatalog(list, discovered);
+    backend
+      .list()
+      .then((list) => {
+        syncCatalog(list);
         setError(null);
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+    if (backend.discoverSources) {
+      backend
+        .discoverSources()
+        .then((found) => {
+          setSources(found);
+          if (backend === defaultMcpBackend) {
+            useMcpCatalog.setState({ sources: found });
+          }
+        })
+        .catch(() => setSources([]));
+    }
   }, [backend, syncCatalog]);
-
-  const probeBuiltin = useCallback(
-    async (expandCard = false) => {
-      if (!backend.listBuiltinTools) return;
-      setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
-      if (expandCard) setExpanded((prev) => ({ ...prev, [BUILTIN_MCP_ID]: true }));
-      const { probe, status } = await readBuiltin(backend);
-      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
-      if (status !== null) setBuiltinStatus(status);
-      setProbing((prev) => ({ ...prev, [BUILTIN_MCP_ID]: false }));
-    },
-    [backend],
-  );
 
   useEffect(() => {
     load();
   }, [load]);
 
-  useEffect(() => {
-    if (!backend.listBuiltinTools) return;
-    let live = true;
-    void readBuiltin(backend).then(({ probe, status }) => {
-      if (!live) return;
-      setProbes((prev) => ({ ...prev, [BUILTIN_MCP_ID]: probe }));
-      if (status !== null) setBuiltinStatus(status);
-    });
-    return () => {
-      live = false;
-    };
-  }, [backend, ideMcpEnabled, projectTrusted]);
-
-  const userServerNames = useMemo(
-    () => new Set(servers.filter((s) => s.scope === "user").map((s) => s.name)),
-    [servers],
-  );
-  const workspaceServerNames = useMemo(
-    () => new Set(servers.filter((s) => s.scope === "workspace").map((s) => s.name)),
-    [servers],
-  );
-
-  const unimportedCount = useMemo(() => {
-    let count = 0;
-    for (const src of sources) {
-      for (const srv of src.servers) {
-        if (!userServerNames.has(srv.name) && !workspaceServerNames.has(srv.name)) count += 1;
+  const probeServer = useCallback(
+    async (server: McpServer) => {
+      if (!backend.testServer) return;
+      setProbing((prev) => ({ ...prev, [server.id]: true }));
+      try {
+        const result = await backend.testServer(server.id);
+        setProbes((prev) => ({ ...prev, [server.id]: result }));
+      } catch (e: unknown) {
+        setProbes((prev) => ({
+          ...prev,
+          [server.id]: {
+            ok: false,
+            serverName: null,
+            serverVersion: null,
+            protocolVersion: null,
+            tools: [],
+            durationMs: 0,
+            error: e instanceof Error ? e.message : String(e),
+          },
+        }));
+      } finally {
+        setProbing((prev) => ({ ...prev, [server.id]: false }));
       }
-    }
-    return count;
-  }, [sources, userServerNames, workspaceServerNames]);
-
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return servers;
-    return servers.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.command ?? "").toLowerCase().includes(q) ||
-        (s.url ?? "").toLowerCase().includes(q) ||
-        (s.agents ?? []).some((a) => a.toLowerCase().includes(q)),
-    );
-  }, [servers, query]);
-
-  const filteredSources = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return sources;
-    return sources
-      .map((src) => ({
-        ...src,
-        servers: src.servers.filter(
-          (s) =>
-            src.label.toLowerCase().includes(q) ||
-            s.name.toLowerCase().includes(q) ||
-            (s.command ?? "").toLowerCase().includes(q) ||
-            (s.url ?? "").toLowerCase().includes(q),
-        ),
-      }))
-      .filter((src) => src.servers.length > 0);
-  }, [sources, query]);
-
-  const grouped = useMemo(() => {
-    const map: Record<McpScope, McpServer[]> = {
-      user: [],
-      workspace: [],
-    };
-    for (const s of filtered) {
-      map[s.scope]?.push(s);
-    }
-    return map;
-  }, [filtered]);
-
-  const agentOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const a of KNOWN_AGENTS) map.set(a.id, a.name);
-    for (const p of providers) {
-      const norm = p.id.endsWith("-acp") ? p.id.slice(0, -4) : p.id;
-      if (!map.has(norm)) map.set(norm, p.name);
-    }
-    return [...map.entries()].map(([id, name]) => ({ id, name }));
-  }, [providers]);
+    },
+    [backend],
+  );
 
   const toggleServer = async (server: McpServer, enabled: boolean) => {
     setBusyId(server.id);
     setError(null);
-    setServers((prev) => prev.map((s) => (s.id === server.id ? { ...s, enabled, unapproved: false } : s)));
     try {
-      const next = await backend.setEnabled(server.id, enabled);
-      syncCatalog(next);
+      syncCatalog(await backend.setEnabled(server.id, enabled));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
-      load();
     } finally {
       setBusyId(null);
     }
@@ -459,63 +407,11 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     try {
       const next = await backend.remove(server.id);
       syncCatalog(next);
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const probeServer = async (server: McpServer) => {
-    if (!backend.testServer) return;
-    setProbing((prev) => ({ ...prev, [server.id]: true }));
-    setExpanded((prev) => ({ ...prev, [server.id]: true }));
-    setError(null);
-    try {
-      const result = await backend.testServer(server.id);
-      setProbes((prev) => ({ ...prev, [server.id]: result }));
-    } catch (e: unknown) {
-      setProbes((prev) => ({
-        ...prev,
-        [server.id]: {
-          ok: false,
-          serverName: null,
-          serverVersion: null,
-          protocolVersion: null,
-          tools: [],
-          durationMs: 0,
-          error: e instanceof Error ? e.message : String(e),
-        },
-      }));
-    } finally {
-      setProbing((prev) => ({ ...prev, [server.id]: false }));
-    }
-  };
-
-  const copyServerToScope = async (server: McpServer, targetScope: McpScope) => {
-    setBusyId(server.id);
-    setError(null);
-    try {
-      const next = await backend.save({
-        id: null,
-        scope: targetScope,
-        name: server.name,
-        transport: server.transport,
-        enabled: true,
-        command: server.command,
-        args: server.args,
-        env: server.env,
-        url: server.url,
-        headers: server.headers,
-        agents: server.agents,
+      setProbes((prev) => {
+        const copy = { ...prev };
+        delete copy[server.id];
+        return copy;
       });
-      syncCatalog(next);
-      setNotice(
-        formatMessage(
-          tx(targetScope === "user" ? "Copied {name} to Global MCP servers." : "Copied {name} to Project MCP servers."),
-          { name: server.name },
-        ),
-      );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -523,53 +419,39 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     }
   };
 
-  const importFromProject = async () => {
+  const importFromProject = useCallback(async () => {
     setImporting(true);
     setError(null);
     setNotice(null);
     try {
-      const before = servers.filter((s) => s.scope === "workspace").length;
+      const before = servers.length;
       const next = await backend.importWorkspace();
       syncCatalog(next);
-      const added = next.filter((s) => s.scope === "workspace").length - before;
+      const added = Math.max(0, next.length - before);
       setNotice(
-        added === 0
-          ? tx("No new MCP servers in the project's .mcp.json or .vscode/mcp.json.")
-          : added === 1
-            ? tx("Imported 1 MCP server from the project.")
-            : formatMessage(tx("Imported {count} MCP servers from the project."), { count: added }),
+        added > 0
+          ? formatMessage(tx("Imported {count} MCP server(s) from project files."), { count: added })
+          : tx("No new MCP servers found in .mcp.json or .vscode/mcp.json."),
       );
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setImporting(false);
     }
-  };
+  }, [backend, servers.length, syncCatalog, tx]);
 
-  const importSelections = async (selections: McpImportSelection[], scope: McpScope, overwrite = overwriteExisting) => {
-    if (!backend.importSelected || selections.length === 0) return;
+  const importOne = async (sourceId: string, name: string, scope: McpScope) => {
+    if (!backend.importSelected) return;
     setImporting(true);
     setError(null);
     setNotice(null);
     try {
-      const beforeCount = servers.filter((s) => s.scope === scope).length;
-      const next = await backend.importSelected(scope, selections, overwrite);
+      const selections: McpImportSelection[] = [{ sourceId, name }];
+      const next = await backend.importSelected(scope, selections, true);
       syncCatalog(next);
-      const delta = Math.max(0, next.filter((s) => s.scope === scope).length - beforeCount);
-      const count = overwrite ? selections.length : delta;
-      setSelectedImports({});
-      setNotice(
-        count === 0
-          ? tx("Selected MCP servers are already configured in that scope.")
-          : formatMessage(
-              tx(
-                scope === "user"
-                  ? "Imported {count} MCP servers into Global settings."
-                  : "Imported {count} MCP servers into Project settings.",
-              ),
-              { count },
-            ),
-      );
+      const imported = next.find((s) => s.scope === scope && s.name === name);
+      if (imported) setSelected({ kind: "server", id: imported.id });
+      setNotice(formatMessage(tx("Imported {name}."), { name }));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -577,663 +459,469 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
     }
   };
 
-  const menuItems = (server: McpServer): MenuItem[] => {
-    const otherScope: McpScope = server.scope === "user" ? "workspace" : "user";
-    return [
+  const userServerNames = useMemo(
+    () => new Set(servers.filter((s) => s.scope === "user").map((s) => s.name)),
+    [servers],
+  );
+  const workspaceServerNames = useMemo(
+    () => new Set(servers.filter((s) => s.scope === "workspace").map((s) => s.name)),
+    [servers],
+  );
+
+  const q = query.trim().toLowerCase();
+  const matchesServer = useCallback(
+    (s: McpServer) => {
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        serverEndpoint(s).toLowerCase().includes(q) ||
+        (s.agents ?? []).some((a) => a.toLowerCase().includes(q))
+      );
+    },
+    [q],
+  );
+
+  const userServers = useMemo(
+    () =>
+      sourceFilter === "all" || sourceFilter === "user"
+        ? servers.filter((s) => s.scope === "user" && matchesServer(s))
+        : [],
+    [servers, sourceFilter, matchesServer],
+  );
+  const workspaceServers = useMemo(
+    () =>
+      sourceFilter === "all" || sourceFilter === "workspace"
+        ? servers.filter((s) => s.scope === "workspace" && matchesServer(s))
+        : [],
+    [servers, sourceFilter, matchesServer],
+  );
+
+  const detectedItems = useMemo(() => {
+    if (sourceFilter !== "all" && sourceFilter !== "detected") return [];
+    const list: Array<{ source: McpExternalSource; server: McpDiscoveredServer }> = [];
+    for (const src of sources) {
+      for (const srv of src.servers) {
+        if (
+          q &&
+          !srv.name.toLowerCase().includes(q) &&
+          !src.label.toLowerCase().includes(q) &&
+          !serverEndpoint(srv).toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        list.push({ source: src, server: srv });
+      }
+    }
+    return list;
+  }, [sources, sourceFilter, q]);
+
+  const resolvedSelected = useMemo<
+    | { kind: "server"; server: McpServer }
+    | { kind: "detected"; source: McpExternalSource; server: McpDiscoveredServer }
+    | null
+  >(() => {
+    if (selected?.kind === "server") {
+      const found = [...userServers, ...workspaceServers].find((s) => s.id === selected.id);
+      if (found) return { kind: "server", server: found };
+    }
+    if (selected?.kind === "detected") {
+      const found = detectedItems.find((d) => d.source.id === selected.sourceId && d.server.name === selected.name);
+      if (found) return { kind: "detected", source: found.source, server: found.server };
+    }
+    if (userServers[0]) return { kind: "server", server: userServers[0] };
+    if (workspaceServers[0]) return { kind: "server", server: workspaceServers[0] };
+    if (detectedItems[0]) return { kind: "detected", source: detectedItems[0].source, server: detectedItems[0].server };
+    return null;
+  }, [selected, userServers, workspaceServers, detectedItems]);
+
+  const moreMenuItems = useMemo<MenuItem[]>(() => {
+    const items: MenuItem[] = [
       {
-        label: server.enabled ? tx("Disable Server") : tx("Enable Server"),
-        run: () => void toggleServer(server, !server.enabled),
+        label: tx("Add Server…"),
+        run: () => setEditing({ mode: "add", editorTab: "form", scope: settingsScope }),
       },
-      ...(backend.testServer
-        ? [
-            {
-              label: tx("Test Connection"),
-              run: () => void probeServer(server),
-            },
-          ]
-        : []),
-      {
-        label: tx("Configure…"),
-        run: () =>
-          setEditing({
-            mode: "edit",
-            editorTab: "form",
-            scope: server.scope,
-            server,
-          }),
-      },
-      ...(backend.saveJson
-        ? [
-            {
-              label: tx("Edit as JSON…"),
-              run: () =>
+    ];
+    if (backend.saveJson) {
+      items.push({
+        label: tx("Add from JSON…"),
+        run: () => setEditing({ mode: "add", editorTab: "json", scope: settingsScope }),
+      });
+    }
+    if (backend.searchRegistry) {
+      items.push({
+        label: tx("Browse MCP Registry…"),
+        run: () => setMainTab("registry"),
+      });
+    }
+    items.push({ kind: "separator" });
+    items.push({
+      label: tx("Import from Project Files"),
+      disabled: importing,
+      run: () => void importFromProject(),
+    });
+    items.push({ label: tx("Rescan"), run: load });
+    items.push({ kind: "separator" });
+    items.push({
+      label: tx("Learn about MCP…"),
+      run: () => void openExternalUrl(MCP_DOCS_URL),
+    });
+    return items;
+  }, [backend, settingsScope, importing, tx, load, importFromProject]);
+
+  const headerControls = (
+    <Tabs
+      variant="compact"
+      aria-label={tx("MCP views")}
+      activeId={mainTab}
+      onSelect={(id) => setMainTab(id as MainTab)}
+      items={[
+        {
+          id: "installed",
+          label: tx("Installed"),
+          text: tx("Installed"),
+          trailing: <span className={masterStyles.tabBadge}>{servers.length}</span>,
+        },
+        ...(backend.searchRegistry
+          ? [
+              {
+                id: "registry",
+                label: tx("Registry"),
+                text: tx("Registry"),
+              },
+            ]
+          : []),
+      ]}
+    />
+  );
+
+  if (mainTab === "registry" && backend.searchRegistry) {
+    return (
+      <div className={masterStyles.page} data-testid="mcp-registry-tab">
+        <SettingsHeaderPortal>{headerControls}</SettingsHeaderPortal>
+        {notice && (
+          <div className={masterStyles.topStrip}>
+            <div className={styles.noticeStrip} role="status">
+              <span className={styles.noticeMain}>
+                <Icon name="info" size={14} />
+                <span>{notice}</span>
+              </span>
+              <IconButton icon="close" size="small" title={tx("Dismiss")} onClick={() => setNotice(null)} />
+            </div>
+          </div>
+        )}
+        <McpRegistryBrowse
+          backend={backend}
+          query={registryQuery}
+          onQueryChange={setRegistryQuery}
+          servers={servers}
+          hasProject={hasProject}
+          scope={settingsScope}
+          agentOptions={agentOptions}
+          onInstalled={(next, serverName, scope) => {
+            syncCatalog(next);
+            const created = next.find((s) => s.scope === scope && s.name === serverName);
+            if (created) setSelected({ kind: "server", id: created.id });
+            setNotice(
+              formatMessage(
+                tx(
+                  scope === "workspace"
+                    ? "Installed {name} into Project MCP servers."
+                    : "Installed {name} into Global MCP servers.",
+                ),
+                { name: serverName },
+              ),
+            );
+          }}
+          onUninstalled={(next, serverName) => {
+            syncCatalog(next);
+            setNotice(formatMessage(tx("Uninstalled {name}."), { name: serverName }));
+          }}
+        />
+        <div className={masterStyles.footerNote}>
+          <Icon name="info" size={12} />
+          <span>{tx("Install target follows the selected Global / This project scope.")}</span>
+        </div>
+      </div>
+    );
+  }
+
+  const hasAnyListItems = userServers.length > 0 || workspaceServers.length > 0 || detectedItems.length > 0;
+
+  return (
+    <>
+      <AgentMasterDetailShell
+        id="agent-mcp-external"
+        headerControls={headerControls}
+        error={error}
+        topStrip={
+          notice ? (
+            <div className={styles.noticeStrip} role="status">
+              <span className={styles.noticeMain}>
+                <Icon name="info" size={14} />
+                <span>{notice}</span>
+              </span>
+              <IconButton icon="close" size="small" title={tx("Dismiss")} onClick={() => setNotice(null)} />
+            </div>
+          ) : undefined
+        }
+        footerNote={tx("External MCP server changes apply immediately.")}
+        listToolbar={
+          <>
+            <div className={masterStyles.toolbarRow}>
+              <SearchField
+                className={masterStyles.searchField}
+                value={query}
+                onChange={setQuery}
+                placeholder={tx("Search MCP servers...")}
+                aria-label={tx("Search MCP servers")}
+              />
+              <IconButton
+                icon="plus"
+                title={tx("Add Server…")}
+                aria-label={tx("Add Server…")}
+                onClick={() => setEditing({ mode: "add", editorTab: "form", scope: settingsScope })}
+              />
+              <IconButton
+                icon="more"
+                title={tx("More Actions")}
+                aria-label={tx("More Actions")}
+                aria-haspopup="menu"
+                onClick={(e) => setMoreAnchor(e.currentTarget)}
+              />
+            </div>
+            <div className={masterStyles.filterRow}>
+              <Select
+                className={styles.filterSelect}
+                aria-label={tx("Filter MCP servers")}
+                value={sourceFilter}
+                options={[
+                  { value: "all", label: tx("All sources") },
+                  { value: "user", label: tx("Global") },
+                  { value: "workspace", label: tx("This project") },
+                  ...(sources.length > 0 ? [{ value: "detected", label: tx("Detected from agents") }] : []),
+                ]}
+                onChange={(v) => setSourceFilter(v as SourceFilter)}
+              />
+            </div>
+          </>
+        }
+        listContent={
+          !hasAnyListItems ? (
+            <div className={masterStyles.emptyList}>
+              <T>No external MCP servers configured yet.</T>
+            </div>
+          ) : (
+            <>
+              {userServers.length > 0 && (
+                <MasterGroup
+                  title={tx("Global")}
+                  count={userServers.length}
+                  collapsed={!!collapsed.user}
+                  titleTooltip={tx("Shared across projects · secrets stored in Keychain")}
+                  onToggle={() => setCollapsed((prev) => ({ ...prev, user: !prev.user }))}
+                >
+                  {userServers.map((srv) => {
+                    const probe = probes[srv.id];
+                    const isProbing = !!probing[srv.id];
+                    return (
+                      <MasterRow
+                        key={srv.id}
+                        selected={resolvedSelected?.kind === "server" && resolvedSelected.server.id === srv.id}
+                        disabled={!srv.enabled}
+                        icon={<Icon name="plugin" size={14} />}
+                        title={srv.name}
+                        subtitle={serverEndpoint(srv)}
+                        trailing={
+                          <>
+                            {probe?.ok && (
+                              <span className={masterStyles.pill}>
+                                {formatMessage(tx("{count} MCP tools"), { count: probe.tools.length })}
+                              </span>
+                            )}
+                            <span
+                              className={clsx(
+                                masterStyles.statusDot,
+                                isProbing
+                                  ? masterStyles.statusDotWarn
+                                  : probe && !probe.ok
+                                    ? masterStyles.statusDotError
+                                    : srv.enabled && masterStyles.statusDotOn,
+                              )}
+                              aria-hidden="true"
+                            />
+                          </>
+                        }
+                        onSelect={() => setSelected({ kind: "server", id: srv.id })}
+                      />
+                    );
+                  })}
+                </MasterGroup>
+              )}
+
+              {workspaceServers.length > 0 && (
+                <MasterGroup
+                  title={tx("This project")}
+                  count={workspaceServers.length}
+                  collapsed={!!collapsed.workspace}
+                  titleTooltip={tx(".openidea/settings.toml · overrides Global by name")}
+                  onToggle={() => setCollapsed((prev) => ({ ...prev, workspace: !prev.workspace }))}
+                >
+                  {workspaceServers.map((srv) => {
+                    const probe = probes[srv.id];
+                    const isProbing = !!probing[srv.id];
+                    return (
+                      <MasterRow
+                        key={srv.id}
+                        selected={resolvedSelected?.kind === "server" && resolvedSelected.server.id === srv.id}
+                        disabled={!srv.enabled && !srv.unapproved}
+                        icon={<Icon name="plugin" size={14} />}
+                        title={srv.name}
+                        subtitle={serverEndpoint(srv)}
+                        trailing={
+                          <>
+                            {srv.unapproved && (
+                              <span className={clsx(masterStyles.pill, masterStyles.pillWarn)}>
+                                <T>Review</T>
+                              </span>
+                            )}
+                            {probe?.ok && (
+                              <span className={masterStyles.pill}>
+                                {formatMessage(tx("{count} MCP tools"), { count: probe.tools.length })}
+                              </span>
+                            )}
+                            <span
+                              className={clsx(
+                                masterStyles.statusDot,
+                                isProbing || srv.unapproved
+                                  ? masterStyles.statusDotWarn
+                                  : probe && !probe.ok
+                                    ? masterStyles.statusDotError
+                                    : srv.enabled && masterStyles.statusDotOn,
+                              )}
+                              aria-hidden="true"
+                            />
+                          </>
+                        }
+                        onSelect={() => setSelected({ kind: "server", id: srv.id })}
+                      />
+                    );
+                  })}
+                </MasterGroup>
+              )}
+
+              {detectedItems.length > 0 && (
+                <MasterGroup
+                  title={tx("Detected from Agents")}
+                  count={detectedItems.length}
+                  collapsed={!!collapsed.detected}
+                  onToggle={() => setCollapsed((prev) => ({ ...prev, detected: !prev.detected }))}
+                >
+                  {detectedItems.map(({ source, server }) => {
+                    const imported = userServerNames.has(server.name) || workspaceServerNames.has(server.name);
+                    return (
+                      <MasterRow
+                        key={`${source.id}::${server.name}`}
+                        selected={
+                          resolvedSelected?.kind === "detected" &&
+                          resolvedSelected.source.id === source.id &&
+                          resolvedSelected.server.name === server.name
+                        }
+                        icon={
+                          source.nativeProvider ? (
+                            <Icon name={providerIcon(source.nativeProvider)} size={14} />
+                          ) : undefined
+                        }
+                        title={server.name}
+                        subtitle={source.label}
+                        trailing={
+                          imported ? (
+                            <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                              <T>Imported</T>
+                            </span>
+                          ) : undefined
+                        }
+                        onSelect={() => setSelected({ kind: "detected", sourceId: source.id, name: server.name })}
+                      />
+                    );
+                  })}
+                </MasterGroup>
+              )}
+            </>
+          )
+        }
+        detailContent={
+          resolvedSelected?.kind === "server" ? (
+            <ConfiguredServerDetail
+              server={resolvedSelected.server}
+              probe={probes[resolvedSelected.server.id]}
+              isProbing={!!probing[resolvedSelected.server.id]}
+              busy={busyId === resolvedSelected.server.id}
+              canTest={!!backend.testServer}
+              canEditJson={!!backend.saveJson}
+              onToggle={(enabled) => void toggleServer(resolvedSelected.server, enabled)}
+              onTest={() => void probeServer(resolvedSelected.server)}
+              onEditForm={() =>
+                setEditing({
+                  mode: "edit",
+                  editorTab: "form",
+                  scope: resolvedSelected.server.scope,
+                  server: resolvedSelected.server,
+                })
+              }
+              onEditJson={() =>
                 setEditing({
                   mode: "edit",
                   editorTab: "json",
-                  scope: server.scope,
-                  server,
-                }),
-            },
-          ]
-        : []),
-      ...(otherScope === "user" || hasProject
-        ? [
-            {
-              label: otherScope === "user" ? tx("Copy to Global") : tx("Copy to Project"),
-              run: () => void copyServerToScope(server, otherScope),
-            },
-          ]
-        : []),
-      {
-        label: tx("Copy Server Name"),
-        run: () => void copyText(server.name),
-      },
-      { kind: "separator" as const },
-      {
-        label: tx("Delete Server"),
-        danger: true,
-        run: () => void removeServer(server),
-      },
-    ];
-  };
-
-  const visibleScopes = useMemo(() => {
-    if (tab === "user") return SECTIONS.filter((s) => s.scope === "user");
-    if (tab === "workspace") return SECTIONS.filter((s) => s.scope === "workspace");
-    if (tab === "all") return SECTIONS;
-    return [];
-  }, [tab]);
-
-  const selectedImportList = useMemo(() => {
-    const out: McpImportSelection[] = [];
-    for (const src of sources) {
-      for (const srv of src.servers) {
-        if (selectedImports[`${src.id}::${srv.name}`]) {
-          out.push({ sourceId: src.id, name: srv.name });
-        }
-      }
-    }
-    return out;
-  }, [sources, selectedImports]);
-
-  const builtinProbe = probes[BUILTIN_MCP_ID];
-  const builtinProbing = !!probing[BUILTIN_MCP_ID];
-  const builtinExpanded = !!expanded[BUILTIN_MCP_ID];
-  const builtinRunning = builtinStatus ? builtinStatus.running : ideMcpEnabled;
-  const builtinSummary = "OpenIDEA's code intelligence, diagnostics, refactorings and run configurations.";
-
-  const { showBuiltin, visibleBuiltinTools } = useMemo(() => {
-    const allTools = builtinProbe?.tools ?? [];
-    const q = query.trim().toLowerCase();
-    if (!q) return { showBuiltin: true, visibleBuiltinTools: allTools };
-    const cardMatches =
-      BUILTIN_MCP_NAME.includes(q) || "built-in ide".includes(q) || builtinSummary.toLowerCase().includes(q);
-    if (cardMatches) return { showBuiltin: true, visibleBuiltinTools: allTools };
-    const matchingTools = allTools.filter(
-      (t) => t.name.toLowerCase().includes(q) || (t.description ?? "").toLowerCase().includes(q),
-    );
-    return { showBuiltin: matchingTools.length > 0, visibleBuiltinTools: matchingTools };
-  }, [builtinProbe, query]);
-
-  const builtinStateLabel = useMemo(() => {
-    if (!builtinStatus) return ideMcpEnabled ? tx("Enabled") : tx("Not running");
-    if (builtinStatus.running) {
-      const port = builtinStatus.port;
-      const at = builtinStatus.address && builtinStatus.address !== DEFAULT_MCP_ADDRESS ? builtinStatus.address : null;
-      return at ? tx`Running on ${at}, port ${port}` : tx`Running on port ${port}`;
-    }
-    return builtinStatus.error ?? tx("Not running");
-  }, [builtinStatus, ideMcpEnabled, tx]);
-
-  return (
-    <div className={page.page}>
-      <p className={page.lead}>
-        <T>MCP servers give agents tools for files, databases, APIs and more.</T>{" "}
-        <button type="button" className={page.link} onClick={() => void openExternalUrl(MCP_DOCS_URL)}>
-          <T>Learn more</T>
-        </button>
-      </p>
-
-      <div className={page.topControls}>
-        <div className={page.tabBar}>
-          <Tabs
-            variant="compact"
-            aria-label={tx("MCP configuration levels")}
-            activeId={tab}
-            onSelect={(id) => setTab(id as LevelTab)}
-            items={[
-              {
-                id: "all",
-                label: tx("All Levels"),
-                text: tx("All Levels"),
-                trailing: <span className={page.badge}>{servers.length}</span>,
-              },
-              {
-                id: "user",
-                label: tx("Global"),
-                text: tx("Global"),
-                trailing: <span className={page.badge}>{servers.filter((s) => s.scope === "user").length}</span>,
-              },
-              {
-                id: "workspace",
-                label: tx("Project"),
-                text: tx("Project"),
-                trailing: <span className={page.badge}>{servers.filter((s) => s.scope === "workspace").length}</span>,
-              },
-              {
-                id: "discovered",
-                label: tx("Agent Configs"),
-                text: tx("Agent Configs"),
-                trailing:
-                  sources.length > 0 ? (
-                    <span className={clsx(page.badge, unimportedCount > 0 && page.tagAccent)}>
-                      {unimportedCount > 0 ? unimportedCount : sources.reduce((n, s) => n + s.servers.length, 0)}
-                    </span>
-                  ) : undefined,
-              },
-            ]}
-          />
-        </div>
-
-        <div className={page.searchRow}>
-          <SearchField
-            className={page.search}
-            value={query}
-            onChange={setQuery}
-            placeholder={tx("Type to search...")}
-            aria-label={tx("Search MCP servers")}
-          />
-          <Button
-            onClick={() =>
-              setEditing({
-                mode: "add",
-                editorTab: "form",
-                scope: tab === "workspace" ? "workspace" : "user",
-              })
-            }
-          >
-            <T>Add Server…</T>
-          </Button>
-          <IconButton
-            icon="more"
-            title={tx("More Actions")}
-            aria-haspopup="menu"
-            onClick={(e) => setAddMenu(e.currentTarget)}
-          />
-        </div>
-      </div>
-
-      {error && (
-        <div className={page.error} role="alert">
-          <Icon name="error" size={14} />
-          <span>{error}</span>
-        </div>
-      )}
-      {notice && (
-        <div className={styles.notice} role="status">
-          <span className={styles.noticeMain}>
-            <Icon name="info" size={14} />
-            <span>{notice}</span>
-          </span>
-          <IconButton icon="close" size="small" title={tx("Dismiss")} onClick={() => setNotice(null)} />
-        </div>
-      )}
-
-      {tab === "all" && showBuiltin && (
-        <div className={styles.builtinCard}>
-          <div className={page.cardHeader}>
-            <button
-              type="button"
-              className={page.cardExpandBtn}
-              aria-expanded={builtinExpanded}
-              onClick={() => {
-                const next = !builtinExpanded;
-                setExpanded((prev) => ({ ...prev, [BUILTIN_MCP_ID]: next }));
-                if (next && !builtinProbe && !builtinProbing) void probeBuiltin(true);
+                  scope: resolvedSelected.server.scope,
+                  server: resolvedSelected.server,
+                })
+              }
+              onCopyJson={() => {
+                void copyText(serializeServerToJson(resolvedSelected.server)).then(() =>
+                  setNotice(formatMessage(tx("Copied JSON for {name}."), { name: resolvedSelected.server.name })),
+                );
               }}
-            >
-              <Icon name={builtinExpanded ? "chevron-down" : "chevron-right"} size={13} className={page.chevron} />
-              <div className={page.cardMain}>
-                <div className={page.cardTitleRow}>
-                  <span className={styles.serverName}>{BUILTIN_MCP_NAME}</span>
-                  <span className={page.tag}>
-                    <T>Built-in IDE</T>
-                  </span>
-                  <span className={page.tag}>
-                    <T>All agents</T>
-                  </span>
-                  {hasProject && !projectTrusted && (
-                    <span className={clsx(page.tag, page.tagWarning)}>
-                      <T>Read-only</T>
-                    </span>
-                  )}
-                  {builtinProbe?.ok && (
-                    <span className={clsx(page.tag, styles.tagSuccess)}>
-                      {formatMessage(tx("{count} MCP tools"), { count: builtinProbe.tools.length })}
-                    </span>
-                  )}
-                </div>
-                <span className={styles.hint}>
-                  <T>OpenIDEA's code intelligence, diagnostics, refactorings and run configurations.</T>
-                </span>
-              </div>
-            </button>
-
-            <div className={page.rowActions}>
-              {backend.listBuiltinTools && (
-                <IconButton
-                  icon="refresh"
+              onDelete={() => void removeServer(resolvedSelected.server)}
+            />
+          ) : resolvedSelected?.kind === "detected" ? (
+            <DetectedServerDetail
+              source={resolvedSelected.source}
+              server={resolvedSelected.server}
+              defaultScope={settingsScope}
+              hasProject={hasProject}
+              inGlobal={userServerNames.has(resolvedSelected.server.name)}
+              inProject={workspaceServerNames.has(resolvedSelected.server.name)}
+              importing={importing}
+              onImport={(scope) => void importOne(resolvedSelected.source.id, resolvedSelected.server.name, scope)}
+            />
+          ) : (
+            <EmptyState
+              title={tx("No MCP server selected")}
+              icon="server"
+              actions={
+                <Button
                   size="small"
-                  disabled={builtinProbing}
-                  title={tx`Test ${BUILTIN_MCP_NAME}`}
-                  aria-label={tx`Test ${BUILTIN_MCP_NAME}`}
-                  onClick={() => void probeBuiltin(true)}
-                />
-              )}
-              <span
-                className={clsx(
-                  page.statusDot,
-                  builtinProbing
-                    ? styles.statusProbing
-                    : builtinProbe && !builtinProbe.ok
-                      ? styles.statusError
-                      : builtinRunning && page.statusOn,
-                )}
-                title={
-                  builtinProbing
-                    ? tx("Testing connection…")
-                    : builtinProbe && !builtinProbe.ok
-                      ? (builtinProbe.error ?? tx("Connection failed"))
-                      : builtinStateLabel
-                }
-              />
-              <Button size="small" onClick={() => void executeAction("file.settings", IDE_MCP_SETTINGS_PAGE)}>
-                <T>IDE MCP Settings</T>
-              </Button>
-            </div>
-          </div>
+                  variant="primary"
+                  onClick={() => setEditing({ mode: "add", editorTab: "form", scope: settingsScope })}
+                >
+                  <T>Add Server…</T>
+                </Button>
+              }
+            >
+              <T>Add an external MCP server or browse the registry to give agents access to tools.</T>
+            </EmptyState>
+          )
+        }
+      />
 
-          {builtinExpanded && (
-            <div className={page.cardDrawer}>
-              <div className={page.metaGrid}>
-                <span className={page.metaLabel}>
-                  <T>Status</T>
-                </span>
-                <span className={page.metaValue}>{builtinStateLabel}</span>
-                {builtinStatus?.stdioCommand && builtinStatus.stdioCommand.length > 0 && (
-                  <>
-                    <span className={page.metaLabel}>
-                      <T>Command</T>
-                    </span>
-                    <span className={page.metaValue}>{builtinStatus.stdioCommand.join(" ")}</span>
-                  </>
-                )}
-                {builtinStatus?.url && (
-                  <>
-                    <span className={page.metaLabel}>
-                      <T>Endpoint</T>
-                    </span>
-                    <span className={page.metaValue}>{builtinStatus.url}</span>
-                  </>
-                )}
-              </div>
-
-              {backend.listBuiltinTools && (
-                <ToolsPanel probe={builtinProbe} isProbing={builtinProbing} tools={visibleBuiltinTools} />
-              )}
-
-              <div className={page.drawerFooter}>
-                <div className={page.drawerButtons}>
-                  <Button size="small" onClick={() => void executeAction("file.settings", IDE_MCP_SETTINGS_PAGE)}>
-                    <T>IDE MCP Settings</T>
-                  </Button>
-                  {backend.listBuiltinTools && (
-                    <Button size="small" disabled={builtinProbing} onClick={() => void probeBuiltin(true)}>
-                      <T>{builtinProbe && !builtinProbe.ok ? "Retry Connection" : "Test Connection"}</T>
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {visibleScopes.length > 0 && (
-        <div className={page.sections}>
-          {visibleScopes.map(({ scope, title, hint }) => {
-            const items = grouped[scope];
-            const isCollapsed = collapsed[scope];
-            return (
-              <section key={scope} className={page.section} aria-label={tx(title)}>
-                <div className={page.sectionBar}>
-                  <button
-                    type="button"
-                    className={page.sectionToggle}
-                    aria-expanded={!isCollapsed}
-                    onClick={() => setCollapsed((prev) => ({ ...prev, [scope]: !prev[scope] }))}
-                  >
-                    <Icon name={isCollapsed ? "chevron-right" : "chevron-down"} size={14} className={page.chevron} />
-                    <span className={page.sectionTitle}>
-                      <T>{title}</T>
-                    </span>
-                    <span className={page.badge}>{items.length}</span>
-                    <span className={page.sectionHint}>{tx(hint)}</span>
-                  </button>
-                  <IconButton
-                    icon="plus"
-                    size="small"
-                    title={scope === "workspace" ? tx("Add Workspace MCP Server") : tx("Add User MCP Server")}
-                    aria-label={scope === "workspace" ? tx("Add Workspace MCP Server") : tx("Add User MCP Server")}
-                    onClick={() =>
-                      setEditing({
-                        mode: "add",
-                        editorTab: "form",
-                        scope,
-                      })
-                    }
-                  />
-                </div>
-
-                {!isCollapsed && scope === "workspace" && (
-                  <p className={styles.sectionNote}>
-                    <T>Servers added to the settings file outside OpenIDEA stay off until turned on here.</T>
-                  </p>
-                )}
-
-                {!isCollapsed && items.length > 0 && (
-                  <div className={page.sectionBody} role="list">
-                    {items.map((server) => {
-                      const summary = serverSummary(server);
-                      const isExpanded = !!expanded[server.id];
-                      const isProbing = !!probing[server.id];
-                      const probe = probes[server.id];
-                      const shadowsGlobal = scope === "workspace" && userServerNames.has(server.name);
-                      const shadowedByProject = scope === "user" && workspaceServerNames.has(server.name);
-                      return (
-                        <div key={server.id} role="listitem" className={page.card}>
-                          <div className={page.cardHeader}>
-                            <button
-                              type="button"
-                              className={page.cardExpandBtn}
-                              aria-expanded={isExpanded}
-                              onClick={() => setExpanded((prev) => ({ ...prev, [server.id]: !prev[server.id] }))}
-                            >
-                              <Icon
-                                name={isExpanded ? "chevron-down" : "chevron-right"}
-                                size={13}
-                                className={page.chevron}
-                              />
-                              <div className={page.cardMain}>
-                                <div className={page.cardTitleRow}>
-                                  <span className={styles.serverName}>{server.name}</span>
-                                  <span className={page.tag}>{server.transport.toUpperCase()}</span>
-                                  {shadowsGlobal && (
-                                    <span className={clsx(page.tag, page.tagAccent)}>
-                                      <T>Overrides Global</T>
-                                    </span>
-                                  )}
-                                  {shadowedByProject && (
-                                    <span className={page.tag}>
-                                      <T>Overridden by Project</T>
-                                    </span>
-                                  )}
-                                  {server.unapproved && (
-                                    <span className={clsx(page.tag, page.tagWarning)}>
-                                      <T>Needs Approval</T>
-                                    </span>
-                                  )}
-                                  {server.pluginId && (
-                                    <span className={page.tag}>
-                                      {formatMessage(tx("from plugin {id}"), {
-                                        id: server.pluginName ?? server.pluginId,
-                                      })}
-                                    </span>
-                                  )}
-                                  {(server.agents ?? []).length === 0 ? (
-                                    <span className={page.tag}>
-                                      <T>All agents</T>
-                                    </span>
-                                  ) : (
-                                    (server.agents ?? []).map((agentId) => (
-                                      <span key={agentId} className={page.tag}>
-                                        <Icon name={providerIcon(agentId)} size={11} />
-                                        {agentId}
-                                      </span>
-                                    ))
-                                  )}
-                                  {probe?.ok && (
-                                    <span className={clsx(page.tag, styles.tagSuccess)}>
-                                      {formatMessage(tx("{count} MCP tools"), { count: probe.tools.length })}
-                                    </span>
-                                  )}
-                                </div>
-                                {summary && (
-                                  <span className={styles.subtitle} title={summary}>
-                                    {summary}
-                                  </span>
-                                )}
-                              </div>
-                            </button>
-
-                            <div className={page.rowActions}>
-                              {backend.testServer && (
-                                <IconButton
-                                  icon="refresh"
-                                  size="small"
-                                  disabled={isProbing || server.unapproved}
-                                  title={tx`Test ${server.name}`}
-                                  aria-label={tx`Test ${server.name}`}
-                                  onClick={() => void probeServer(server)}
-                                />
-                              )}
-                              {!server.pluginId && (
-                                <Toggle
-                                  checked={server.enabled}
-                                  aria-label={tx`Enable ${server.name}`}
-                                  disabled={busyId === server.id}
-                                  onChange={(on) => void toggleServer(server, on)}
-                                />
-                              )}
-                              <span
-                                className={clsx(
-                                  page.statusDot,
-                                  isProbing
-                                    ? styles.statusProbing
-                                    : probe && !probe.ok
-                                      ? styles.statusError
-                                      : server.enabled && page.statusOn,
-                                )}
-                                title={
-                                  isProbing
-                                    ? tx("Testing connection…")
-                                    : probe && !probe.ok
-                                      ? (probe.error ?? tx("Connection failed"))
-                                      : server.enabled
-                                        ? tx("Enabled")
-                                        : tx("Disabled")
-                                }
-                              />
-                              {server.pluginId ? (
-                                <Button
-                                  size="small"
-                                  onClick={() => void executeAction("file.settings", AGENT_PLUGINS_PAGE)}
-                                >
-                                  <T>Agent Plugins…</T>
-                                </Button>
-                              ) : (
-                                <IconButton
-                                  icon="more"
-                                  size="small"
-                                  title={tx`More actions for ${server.name}`}
-                                  aria-label={tx`More actions for ${server.name}`}
-                                  onClick={(e) => setMenuAnchor({ server, el: e.currentTarget })}
-                                />
-                              )}
-                            </div>
-                          </div>
-
-                          {isExpanded && (
-                            <div className={page.cardDrawer}>
-                              <div className={page.metaGrid}>
-                                {server.transport === "stdio" ? (
-                                  <>
-                                    <span className={page.metaLabel}>
-                                      <T>Command</T>
-                                    </span>
-                                    <span className={page.metaValue}>
-                                      {[server.command, ...server.args].filter(Boolean).join(" ")}
-                                    </span>
-                                    {server.env.length > 0 && (
-                                      <>
-                                        <span className={page.metaLabel}>
-                                          <T>Env vars</T>
-                                        </span>
-                                        <span className={page.metaValue}>
-                                          {server.env.map((kv) => `${kv.name}=•••`).join(", ")}
-                                        </span>
-                                      </>
-                                    )}
-                                  </>
-                                ) : (
-                                  <>
-                                    <span className={page.metaLabel}>
-                                      <T>Endpoint</T>
-                                    </span>
-                                    <span className={page.metaValue}>{server.url}</span>
-                                    {server.headers.length > 0 && (
-                                      <>
-                                        <span className={page.metaLabel}>
-                                          <T>Headers</T>
-                                        </span>
-                                        <span className={page.metaValue}>
-                                          {server.headers.map((kv) => `${kv.name}: •••`).join(", ")}
-                                        </span>
-                                      </>
-                                    )}
-                                  </>
-                                )}
-                              </div>
-
-                              {backend.testServer && <ToolsPanel probe={probe} isProbing={isProbing} />}
-
-                              <div className={page.drawerFooter}>
-                                <div className={page.drawerButtons}>
-                                  {!server.pluginId && (
-                                    <Button
-                                      size="small"
-                                      onClick={() =>
-                                        setEditing({
-                                          mode: "edit",
-                                          editorTab: "form",
-                                          scope: server.scope,
-                                          server,
-                                        })
-                                      }
-                                    >
-                                      <T>Configure…</T>
-                                    </Button>
-                                  )}
-                                  {backend.testServer && (
-                                    <Button
-                                      size="small"
-                                      disabled={isProbing || server.unapproved}
-                                      onClick={() => void probeServer(server)}
-                                    >
-                                      <T>{probe && !probe.ok ? "Retry Connection" : "Test Connection"}</T>
-                                    </Button>
-                                  )}
-                                </div>
-                                {!server.pluginId && (
-                                  <Button size="small" variant="ghost" onClick={() => void removeServer(server)}>
-                                    <T>Delete Server</T>
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-
-          {tab === "all" && unimportedCount > 0 && (
-            <p className={page.lead}>
-              {formatMessage(tx("Found {count} MCP servers in other agents' configs ({sources})."), {
-                count: unimportedCount,
-                sources: sources.map((s) => s.label).join(", "),
-              })}{" "}
-              <button type="button" className={page.link} onClick={() => setTab("discovered")}>
-                <T>Review & Import</T>
-              </button>
-            </p>
-          )}
-        </div>
-      )}
-
-      {tab === "discovered" && (
-        <DiscoveredSourcesView
-          sources={filteredSources}
-          userServerNames={userServerNames}
-          workspaceServerNames={workspaceServerNames}
-          hasProject={hasProject}
-          selected={selectedImports}
-          onSelectChange={setSelectedImports}
-          importScope={importScope}
-          onImportScopeChange={setImportScope}
-          overwrite={overwriteExisting}
-          onOverwriteChange={setOverwriteExisting}
-          importing={importing}
-          onRefresh={load}
-          onImportSelected={() => void importSelections(selectedImportList, importScope, overwriteExisting)}
-          onQuickImport={(sourceId, name, scope) => void importSelections([{ sourceId, name }], scope, true)}
-        />
-      )}
-
-      {addMenu && (
+      {moreAnchor && (
         <Menu
           open
-          anchor={addMenu}
+          anchor={moreAnchor}
           placement="bottom-end"
-          onClose={() => setAddMenu(null)}
           aria-label={tx("More Actions")}
-          items={[
-            ...(backend.saveJson
-              ? [
-                  {
-                    label: tx("Add from JSON…"),
-                    run: () =>
-                      setEditing({
-                        mode: "add",
-                        editorTab: "json",
-                        scope: tab === "workspace" ? "workspace" : "user",
-                      }),
-                  },
-                ]
-              : []),
-            {
-              label: tx("Import from Project"),
-              disabled: importing,
-              run: () => void importFromProject(),
-            },
-            { kind: "separator" as const },
-            { label: tx("Browse MCP Servers"), run: () => void openExternalUrl(MCP_BROWSE_URL) },
-          ]}
-        />
-      )}
-
-      {menuAnchor && (
-        <Menu
-          open
-          anchor={menuAnchor.el}
-          placement="bottom-end"
-          onClose={() => setMenuAnchor(null)}
-          items={menuItems(menuAnchor.server)}
-          aria-label={tx`Actions for ${menuAnchor.server.name}`}
+          items={moreMenuItems}
+          onClose={() => setMoreAnchor(null)}
         />
       )}
 
@@ -1252,209 +940,287 @@ export function McpServersPage({ backend = defaultMcpBackend }: { backend?: McpB
           }}
         />
       )}
-    </div>
+    </>
   );
 }
 
-function DiscoveredSourcesView({
-  sources,
-  userServerNames,
-  workspaceServerNames,
-  hasProject,
-  selected,
-  onSelectChange,
-  importScope,
-  onImportScopeChange,
-  overwrite,
-  onOverwriteChange,
-  importing,
-  onRefresh,
-  onImportSelected,
-  onQuickImport,
+function ConfiguredServerDetail({
+  server,
+  probe,
+  isProbing,
+  busy,
+  canTest,
+  canEditJson,
+  onToggle,
+  onTest,
+  onEditForm,
+  onEditJson,
+  onCopyJson,
+  onDelete,
 }: {
-  sources: readonly McpExternalSource[];
-  userServerNames: ReadonlySet<string>;
-  workspaceServerNames: ReadonlySet<string>;
-  hasProject: boolean;
-  selected: Record<string, boolean>;
-  onSelectChange: (next: Record<string, boolean>) => void;
-  importScope: McpScope;
-  onImportScopeChange: (scope: McpScope) => void;
-  overwrite: boolean;
-  onOverwriteChange: (overwrite: boolean) => void;
-  importing: boolean;
-  onRefresh: () => void;
-  onImportSelected: () => void;
-  onQuickImport: (sourceId: string, name: string, scope: McpScope) => void;
+  server: McpServer;
+  probe?: McpProbeResult;
+  isProbing: boolean;
+  busy: boolean;
+  canTest: boolean;
+  canEditJson: boolean;
+  onToggle: (enabled: boolean) => void;
+  onTest: () => void;
+  onEditForm: () => void;
+  onEditJson: () => void;
+  onCopyJson: () => void;
+  onDelete: () => void;
 }) {
   const tx = useTx();
-  const selectedCount = Object.values(selected).filter(Boolean).length;
-
   return (
-    <div className={page.sections}>
-      <div className={styles.importToolbar}>
-        <div className={styles.importControls}>
-          <Select
-            aria-label={tx("Import target scope")}
-            value={importScope}
-            options={[
-              { value: "user", label: tx("Import into Global (settings.toml)") },
-              ...(hasProject
-                ? [{ value: "workspace", label: tx("Import into Project (.openidea/settings.toml)") }]
-                : []),
-            ]}
-            onChange={(v) => onImportScopeChange(v as McpScope)}
-          />
-          <Checkbox checked={overwrite} label={tx("Overwrite existing")} onChange={onOverwriteChange} />
-        </div>
-        <div className={styles.importControls}>
-          <Button variant="secondary" onClick={onRefresh}>
-            <Icon name="refresh" size={13} /> <T>Rescan</T>
-          </Button>
-          <Button variant="primary" disabled={selectedCount === 0 || importing} onClick={onImportSelected}>
-            {selectedCount > 0
-              ? formatMessage(tx("Import Selected ({count})"), { count: selectedCount })
-              : tx("Import Selected")}
-          </Button>
-        </div>
-      </div>
-
-      {sources.length === 0 ? (
-        <div className={page.emptyBox}>
-          <T>
-            No external MCP configuration files found in ~/.copilot, ~/.claude.json, ~/.codex, ~/.cursor, ~/.gemini,
-            ~/.jetbrains/mcp, or the current project.
-          </T>
-        </div>
-      ) : (
-        sources.map((source) => (
-          <div key={source.id} className={styles.sourceCard}>
-            <div className={styles.sourceHeader}>
-              <div className={styles.sourceTitleGroup}>
-                <div className={styles.sourceTitleRow}>
-                  <Icon name={source.nativeProvider ? providerIcon(source.nativeProvider) : "plugin"} size={14} />
-                  <span>{source.label}</span>
-                  <span className={page.badge}>{source.servers.length}</span>
-                  {source.nativeProvider && (
-                    <span className={page.tag}>
-                      {formatMessage(tx("Native to {agent}"), { agent: source.nativeProvider })}
-                    </span>
-                  )}
-                </div>
-                <span className={styles.sourcePath} title={source.path}>
-                  {source.path}
-                </span>
-              </div>
-              <Button
-                variant="secondary"
-                disabled={importing}
-                onClick={() => {
-                  const next = { ...selected };
-                  const allChecked = source.servers.every((s) => !!next[`${source.id}::${s.name}`]);
-                  for (const s of source.servers) {
-                    next[`${source.id}::${s.name}`] = !allChecked;
-                  }
-                  onSelectChange(next);
-                }}
-              >
-                <T>Select All</T>
-              </Button>
-            </div>
-
-            <div className={styles.discoveredList}>
-              {source.servers.map((srv) => {
-                const key = `${source.id}::${srv.name}`;
-                const inGlobal = userServerNames.has(srv.name);
-                const inProject = workspaceServerNames.has(srv.name);
-                return (
-                  <DiscoveredServerRow
-                    key={key}
-                    srv={srv}
-                    checked={!!selected[key]}
-                    inGlobal={inGlobal}
-                    inProject={inProject}
-                    hasProject={hasProject}
-                    importing={importing}
-                    onCheck={(on) => onSelectChange({ ...selected, [key]: on })}
-                    onQuickImport={(scope) => onQuickImport(source.id, srv.name, scope)}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        ))
-      )}
-    </div>
-  );
-}
-
-function DiscoveredServerRow({
-  srv,
-  checked,
-  inGlobal,
-  inProject,
-  hasProject,
-  importing,
-  onCheck,
-  onQuickImport,
-}: {
-  srv: McpDiscoveredServer;
-  checked: boolean;
-  inGlobal: boolean;
-  inProject: boolean;
-  hasProject: boolean;
-  importing: boolean;
-  onCheck: (checked: boolean) => void;
-  onQuickImport: (scope: McpScope) => void;
-}) {
-  const tx = useTx();
-  const endpoint = serverEndpoint(srv);
-  return (
-    <div className={styles.discoveredRow}>
-      <div className={styles.discoveredMain}>
-        <Checkbox checked={checked} aria-label={tx`Select ${srv.name}`} onChange={onCheck} />
-        <div className={styles.discoveredInfo}>
-          <div className={page.cardTitleRow}>
-            <span className={styles.serverName}>{srv.name}</span>
-            <span className={page.tag}>{srv.transport.toUpperCase()}</span>
-            {inGlobal && (
-              <span className={clsx(page.tag, styles.tagSuccess)}>
-                <T>In Global</T>
-              </span>
-            )}
-            {inProject && (
-              <span className={clsx(page.tag, page.tagAccent)}>
-                <T>In Project</T>
-              </span>
-            )}
-            {srv.envKeys.length > 0 && (
-              <span className={page.tag}>{formatMessage(tx("{count} env"), { count: srv.envKeys.length })}</span>
-            )}
-            {srv.headerKeys.length > 0 && (
-              <span className={page.tag}>{formatMessage(tx("{count} headers"), { count: srv.headerKeys.length })}</span>
-            )}
-          </div>
-          {endpoint && (
-            <span className={styles.subtitle} title={endpoint}>
-              {endpoint}
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={masterStyles.detailHeading}>
+          <div className={masterStyles.detailTitleLine}>
+            <h3 className={masterStyles.detailTitle}>{server.name}</h3>
+            <span className={masterStyles.pill}>
+              {server.scope === "workspace" ? tx("This project") : tx("Global")}
             </span>
+            <span className={masterStyles.pill}>{server.transport.toUpperCase()}</span>
+          </div>
+          <div className={masterStyles.detailMeta}>
+            <span>{(server.agents ?? []).length > 0 ? (server.agents ?? []).join(", ") : tx("All agents")}</span>
+            {server.pluginId && (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  className={masterStyles.linkButton}
+                  onClick={() => void executeAction("file.settings", AGENT_PLUGINS_PAGE)}
+                >
+                  {formatMessage(tx("From plugin {name}"), { name: server.pluginName ?? server.pluginId })}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className={masterStyles.detailActions}>
+          {server.unapproved && !server.enabled ? (
+            <Button size="small" variant="primary" disabled={busy} onClick={() => onToggle(true)}>
+              <T>Approve &amp; Enable</T>
+            </Button>
+          ) : (
+            <Toggle
+              aria-label={formatMessage(tx("Enable {name}"), { name: server.name })}
+              checked={server.enabled}
+              disabled={busy}
+              onChange={onToggle}
+            />
           )}
         </div>
       </div>
 
-      <div className={page.rowActions}>
-        {!inGlobal && (
-          <Button variant="secondary" disabled={importing} onClick={() => onQuickImport("user")}>
-            <Icon name="plus" size={12} /> <T>Global</T>
+      {server.unapproved && !server.enabled && (
+        <div className={clsx(masterStyles.callout, masterStyles.calloutWarn)}>
+          <Icon name="warning" size={14} />
+          <span>
+            <T>This workspace MCP server requires your approval before agents can launch or connect to it.</T>
+          </span>
+        </div>
+      )}
+
+      <div className={masterStyles.actionBar}>
+        {canTest && (
+          <Button size="small" disabled={isProbing} onClick={onTest}>
+            <T>{probe && !probe.ok ? "Retry Connection" : "Test Connection"}</T>
           </Button>
         )}
-        {hasProject && !inProject && (
-          <Button variant="secondary" disabled={importing} onClick={() => onQuickImport("workspace")}>
-            <Icon name="plus" size={12} /> <T>Project</T>
+        {!server.pluginId && (
+          <Button size="small" onClick={onEditForm}>
+            <T>Configure…</T>
+          </Button>
+        )}
+        {!server.pluginId && canEditJson && (
+          <Button size="small" onClick={onEditJson}>
+            <T>Edit JSON…</T>
+          </Button>
+        )}
+        <Button size="small" onClick={onCopyJson}>
+          <T>Copy JSON</T>
+        </Button>
+        {!server.pluginId && (
+          <Button size="small" variant="ghost" disabled={busy} onClick={onDelete}>
+            <T>Delete Server</T>
           </Button>
         )}
       </div>
-    </div>
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Configuration</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          <span className={masterStyles.metaLabel}>
+            <T>Transport</T>
+          </span>
+          <span className={masterStyles.metaValue}>{server.transport.toUpperCase()}</span>
+          {server.transport === "stdio" ? (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Command</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>
+                {[server.command, ...server.args].filter(Boolean).join(" ")}
+              </span>
+              {server.env.length > 0 && (
+                <>
+                  <span className={masterStyles.metaLabel}>
+                    <T>Environment</T>
+                  </span>
+                  <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>
+                    {server.env.map((kv) => kv.name).join(", ")}
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>URL</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{server.url}</span>
+              {server.headers.length > 0 && (
+                <>
+                  <span className={masterStyles.metaLabel}>
+                    <T>Headers</T>
+                  </span>
+                  <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>
+                    {server.headers.map((kv) => kv.name).join(", ")}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+          <span className={masterStyles.metaLabel}>
+            <T>Agents</T>
+          </span>
+          <span className={masterStyles.metaValue}>
+            {(server.agents ?? []).length > 0 ? (server.agents ?? []).join(", ") : tx("All agents")}
+          </span>
+        </div>
+      </div>
+
+      {canTest && <ToolsPanel probe={probe} isProbing={isProbing} />}
+    </>
+  );
+}
+
+function DetectedServerDetail({
+  source,
+  server,
+  defaultScope,
+  hasProject,
+  inGlobal,
+  inProject,
+  importing,
+  onImport,
+}: {
+  source: McpExternalSource;
+  server: McpDiscoveredServer;
+  defaultScope: McpScope;
+  hasProject: boolean;
+  inGlobal: boolean;
+  inProject: boolean;
+  importing: boolean;
+  onImport: (scope: McpScope) => void;
+}) {
+  const tx = useTx();
+  const endpoint = serverEndpoint(server);
+  return (
+    <>
+      <div className={masterStyles.detailHeader}>
+        <div className={masterStyles.detailHeading}>
+          <div className={masterStyles.detailTitleLine}>
+            <h3 className={masterStyles.detailTitle}>{server.name}</h3>
+            <span className={masterStyles.pill}>{server.transport.toUpperCase()}</span>
+            {inGlobal && (
+              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                <T>In Global</T>
+              </span>
+            )}
+            {inProject && (
+              <span className={clsx(masterStyles.pill, masterStyles.pillAccent)}>
+                <T>In Project</T>
+              </span>
+            )}
+          </div>
+          <div className={masterStyles.detailMeta}>
+            <span>{source.label}</span>
+          </div>
+        </div>
+        <div className={masterStyles.detailActions}>
+          <Button size="small" variant="primary" disabled={importing} onClick={() => onImport(defaultScope)}>
+            {defaultScope === "workspace" ? tx("Import to Project") : tx("Import to Global")}
+          </Button>
+          {hasProject && (
+            <Button
+              size="small"
+              disabled={importing}
+              onClick={() => onImport(defaultScope === "workspace" ? "user" : "workspace")}
+            >
+              {defaultScope === "workspace" ? tx("Import to Global") : tx("Import to Project")}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className={clsx(masterStyles.callout, masterStyles.calloutInfo)}>
+        <Icon name="info" size={14} />
+        <span>
+          <T>
+            Detected in an external agent configuration file. Import it to manage and share it across all agents in
+            OpenIDEA.
+          </T>
+        </span>
+      </div>
+
+      <div className={masterStyles.detailSection}>
+        <h4 className={masterStyles.detailSectionTitle}>
+          <T>Detected Configuration</T>
+        </h4>
+        <div className={masterStyles.metaGrid}>
+          <span className={masterStyles.metaLabel}>
+            <T>Source</T>
+          </span>
+          <span className={masterStyles.metaValue}>{source.label}</span>
+          <span className={masterStyles.metaLabel}>
+            <T>Config file</T>
+          </span>
+          <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{source.path}</span>
+          {endpoint && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Endpoint</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{endpoint}</span>
+            </>
+          )}
+          {server.envKeys.length > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Environment</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>{server.envKeys.join(", ")}</span>
+            </>
+          )}
+          {server.headerKeys.length > 0 && (
+            <>
+              <span className={masterStyles.metaLabel}>
+                <T>Headers</T>
+              </span>
+              <span className={clsx(masterStyles.metaValue, masterStyles.metaMono)}>
+                {server.headerKeys.join(", ")}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -1531,8 +1297,7 @@ function McpServerModal({
         headers: transport === "stdio" ? [] : parseKeyValues(headersText),
         agents: selectedAgents,
       };
-      const next = await backend.save(input);
-      onSaved(next);
+      onSaved(await backend.save(input));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -1592,8 +1357,8 @@ function McpServerModal({
             aria-label={tx("Scope")}
             value={scope}
             options={[
-              { value: "user", label: tx("User (Global settings)") },
-              { value: "workspace", label: tx("Workspace (.openidea/settings.toml)") },
+              { value: "user", label: tx("Global (settings.toml)") },
+              { value: "workspace", label: tx("This project (.openidea/settings.toml)") },
             ]}
             onChange={(v) => setScope(v as McpScope)}
           />
@@ -1745,7 +1510,6 @@ function McpServerModal({
   );
 }
 
-/** One row of the server form: the label in the left column, the control and its hint on the right. */
 function Field({
   id,
   label,

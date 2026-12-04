@@ -10,6 +10,7 @@
 import { executeAction, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
   basename,
@@ -22,7 +23,7 @@ import {
   useProject,
 } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { ask } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
@@ -247,6 +248,48 @@ async function attachProject(path: string, files: readonly string[] = []): Promi
   }
 }
 
+/**
+ * Folders dropped from the OS on the Project view's blank area: asks once, then
+ * attaches each like File › Attach Project…. Ignored unless every path is a folder.
+ * The primary project and folders already attached are skipped with a notice.
+ */
+async function attachDroppedFolders(paths: readonly string[]): Promise<void> {
+  if (!paths.length) return;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  if (kinds.some((k) => k !== "dir")) return;
+  const project = useProject.getState().project;
+  if (!project) return;
+  const members = project.workspace?.projects ?? [];
+  const attach: string[] = [];
+  for (const path of paths.map(ipcPath)) {
+    if (path === project.root) skipped(path, "app.window.attachSkippedPrimary");
+    else if (members.includes(path)) skipped(path, "app.window.attachSkippedMember");
+    else if (!attach.includes(path)) attach.push(path);
+  }
+  if (!attach.length) return;
+  const ok = await confirm({
+    title: t("app.window.attachDropTitle"),
+    message:
+      attach.length === 1
+        ? t("app.window.attachDropBody", { name: basename(attach[0]!) })
+        : t("app.window.attachDropBodyMany", { count: attach.length, names: attach.map(basename).join("\n") }),
+    ok: t("app.window.askAttach"),
+  });
+  if (!ok) return;
+  for (const path of attach)
+    // oxlint-disable-next-line no-await-in-loop -- one at a time: each may ask about trust and rewrites the workspace file
+    await attachProject(path);
+}
+
+function skipped(path: string, key: string) {
+  notifications().notify({
+    level: "info",
+    title: t("app.window.attachSkippedTitle"),
+    body: t(key, { name: basename(path) }),
+    key: `app.attach:${path}`,
+  });
+}
+
 /** Opens `path` as a new project tab of this window: a window of its own, joined into this window's group. */
 async function openProjectTab(path: string, files: readonly string[]): Promise<void> {
   try {
@@ -412,6 +455,17 @@ export function windowActions(): Action[] {
       when: "projectLocal",
       run: async ({ arg }) => {
         if (typeof arg === "string" && !desktopOnly()) await attachProject(arg);
+      },
+    },
+    {
+      // Folders dropped on the Project view's blank area (an array of paths).
+      id: "project.attachDroppedFolders",
+      title: t("app.action.attachProject"),
+      category: t("app.category.file"),
+      hidden: true,
+      when: "projectLocal",
+      run: async ({ arg }) => {
+        if (Array.isArray(arg) && !desktopOnly()) await attachDroppedFolders(arg.filter((p) => typeof p === "string"));
       },
     },
     {

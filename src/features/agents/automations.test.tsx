@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentAutomation_Serialize,
+  AgentConfigOption,
+  AgentProvider,
   AgentTask,
   AutomationRun_Serialize,
   AutomationSnapshot_Serialize,
@@ -9,10 +11,12 @@ import type {
 import { useProject } from "@/platform/project";
 import { AutomationDialog } from "./AutomationDialog";
 import { AutomationsEditor } from "./AutomationsEditor";
+import { useAgents } from "./store";
 import {
   EMPTY_AUTOMATION_SNAPSHOT,
   automatedTaskVisible,
   closeAutomationDialog,
+  compareAutomationsBySchedule,
   describeTrigger,
   formatLoopInterval,
   latestAutomatedTaskIds,
@@ -214,6 +218,12 @@ afterEach(() => {
   closeAutomationDialog();
   setAutomationsTab("schedules");
   useAutomations.setState({ loaded: false, snapshot: structuredClone(EMPTY_AUTOMATION_SNAPSHOT) });
+  useAgents.setState({
+    providers: [],
+    modelCatalogs: new Map(),
+    modelRequests: new Set(),
+    modelRequestTargets: new Map(),
+  });
 });
 
 describe("Agent Automations model & UI", () => {
@@ -523,6 +533,443 @@ describe("Agent Automations model & UI", () => {
           id: "auto-oneshot-ov",
           trigger: { kind: "oneShot", runAtMs: pastSeedMs },
           clearOverride: false,
+        }),
+      ),
+    );
+  });
+
+  it("sorts Schedules by soonest upcoming nextRunMs first, then enabled idle, then paused", async () => {
+    const now = Date.now();
+    const base: AgentAutomation_Serialize = {
+      id: "base",
+      name: "Base",
+      enabled: true,
+      prompt: { text: "run", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "claude",
+      config: [],
+      permissions: "assisted",
+      trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "UTC" },
+      allowAgentSchedule: false,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: now - 10_000,
+      updatedMs: now - 10_000,
+    };
+    const pausedRecent: AgentAutomation_Serialize = {
+      ...base,
+      id: "paused",
+      name: "Paused Recent",
+      enabled: false,
+      nextRunMs: null,
+      updatedMs: now,
+    };
+    const laterActive: AgentAutomation_Serialize = {
+      ...base,
+      id: "later",
+      name: "Evening Check-in",
+      enabled: true,
+      nextRunMs: now + 5 * 3_600_000,
+      updatedMs: now - 1_000,
+    };
+    const enabledIdle: AgentAutomation_Serialize = {
+      ...base,
+      id: "idle",
+      name: "Manual Idle",
+      enabled: true,
+      trigger: { kind: "manual" },
+      nextRunMs: null,
+      updatedMs: now - 2_000,
+    };
+    const soonestOverride: AgentAutomation_Serialize = {
+      ...base,
+      id: "soonest",
+      name: "Daily Farm Override",
+      enabled: true,
+      allowAgentSchedule: true,
+      nextRunMs: now + 30 * 60_000,
+      nextRunOverrideMs: now + 30 * 60_000,
+      updatedMs: now - 50_000,
+    };
+
+    const sorted = [pausedRecent, laterActive, enabledIdle, soonestOverride].sort(compareAutomationsBySchedule);
+    expect(sorted.map((a) => a.id)).toEqual(["soonest", "later", "idle", "paused"]);
+
+    const { backend } = makeMockBackend({
+      automations: [pausedRecent, laterActive, enabledIdle, soonestOverride],
+    });
+    render(<AutomationsEditor backend={backend} />);
+    await waitFor(() => expect(screen.getByText("Daily Farm Override")).toBeTruthy());
+    const renderedIds = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="automation-row-"]')).map(
+      (el) => el.dataset.testid?.replace("automation-row-", ""),
+    );
+    expect(renderedIds).toEqual(["soonest", "later", "idle", "paused"]);
+  });
+
+  it("configures and persists effort level and context window in AutomationDialog across model & agent switches", async () => {
+    const makeOption = (
+      id: string,
+      category: string,
+      values: { value: string; name: string }[],
+      current: string,
+    ): AgentConfigOption => ({
+      id,
+      category,
+      name: id === "model" ? "Model" : id === "context_tier" ? "Context Size" : "Effort Level",
+      description: null,
+      current,
+      via: "option",
+      values: values.map((v) => ({ ...v, description: null })),
+    });
+    const copilotProvider: AgentProvider = {
+      id: "copilot",
+      name: "GitHub Copilot",
+      command: "copilot",
+      program: "copilot",
+      args: [],
+      defaultProgram: "copilot",
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [
+        makeOption(
+          "model",
+          "model",
+          [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "gpt-5", name: "GPT-5" },
+          ],
+          "gemini-4-neon",
+        ),
+        makeOption(
+          "allow_all",
+          "permissions",
+          [
+            { value: "on", name: "On" },
+            { value: "off", name: "Off" },
+          ],
+          "off",
+        ),
+      ],
+      thoughtLevels: {
+        "gemini-4-neon": [
+          makeOption(
+            "reasoning_effort",
+            "thought_level",
+            [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+              { value: "xhigh", name: "Extra High" },
+            ],
+            "medium",
+          ),
+          makeOption(
+            "context_tier",
+            "model_config",
+            [
+              { value: "default", name: "200K" },
+              { value: "long_context", name: "1M" },
+            ],
+            "default",
+          ),
+        ],
+        "gpt-5": [
+          makeOption(
+            "reasoning_effort",
+            "thought_level",
+            [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ],
+            "low",
+          ),
+        ],
+      },
+    };
+    const claudeProvider: AgentProvider = {
+      ...copilotProvider,
+      id: "claude",
+      name: "Claude Code",
+      command: "claude",
+      program: "claude",
+      defaultProgram: "claude",
+      config: [
+        makeOption("model", "model", [{ value: "claude-sonnet-4.6", name: "Claude Sonnet 4.6" }], "claude-sonnet-4.6"),
+      ],
+      thoughtLevels: {
+        "claude-sonnet-4.6": [
+          makeOption(
+            "effort",
+            "thought_level",
+            [
+              { value: "default", name: "Default" },
+              { value: "high", name: "High" },
+            ],
+            "default",
+          ),
+        ],
+      },
+    };
+    useAgents.setState({ providers: [copilotProvider, claudeProvider] });
+    useProject.setState({
+      project: { name: "acme-api", root: "/repo", trusted: true, workspace: null } as never,
+    });
+
+    const { backend } = makeMockBackend();
+    render(<AutomationDialog backend={backend} />);
+
+    // 1. Create automation with Gemini 4 Neon + Extra High + 1M
+    openAutomationDialog();
+    const dialog = await screen.findByRole("dialog", { name: "New Automation" });
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Daily Farm" } });
+    fireEvent.change(within(dialog).getByLabelText("Prompt Instructions"), { target: { value: "Run farm." } });
+
+    const settingsChip = within(dialog).getByRole("button", { name: /^Model settings:/ });
+    expect(settingsChip.textContent).toContain("Medium · 200K");
+    fireEvent.click(settingsChip);
+
+    const settingsPopup = await screen.findByRole("dialog", { name: "Model settings" });
+    fireEvent.click(within(settingsPopup).getByRole("option", { name: "Extra High" }));
+    fireEvent.click(within(settingsPopup).getByRole("option", { name: "1M" }));
+    expect(within(dialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain("Extra High · 1M");
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          provider: "copilot",
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "xhigh" },
+            { id: "context_tier", value: "long_context" },
+          ],
+        }),
+      ),
+    );
+
+    // 2. Edit saved automation -> restores Extra High · 1M; switching model to GPT-5 drops context_tier;
+    //    switching back to Gemini 4 Neon restores Extra High · 1M; switching agent to Claude resets Copilot choices.
+    const savedAuto = (await vi.mocked(backend.save).mock.results.at(-1)!.value) as AgentAutomation_Serialize;
+    openAutomationDialog({ editing: savedAuto });
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain(
+      "Extra High · 1M",
+    );
+
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "GPT-5" }),
+    );
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toBe("Low");
+
+    // Switching back to Gemini 4 Neon preserves the per-model choices
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "Gemini 4 Neon" }),
+    );
+    expect(within(editDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain(
+      "Extra High · 1M",
+    );
+
+    // Switching to GPT-5 and saving only persists GPT-5's valid config (no stale context_tier)
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Model" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model" })).getByRole("option", { name: "GPT-5" }),
+    );
+    fireEvent.click(within(editDialog).getByRole("button", { name: /^Model settings:/ }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "Model settings" })).getByRole("option", { name: "High" }),
+    );
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: savedAuto.id,
+          provider: "copilot",
+          config: [
+            { id: "model", value: "gpt-5" },
+            { id: "reasoning_effort", value: "high" },
+          ],
+        }),
+      ),
+    );
+
+    // Switching Agent to Claude Code clears Copilot's choices and applies Claude's model + effort
+    openAutomationDialog({ editing: savedAuto });
+    const switchDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "Agent" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Claude Code" }));
+    expect(within(switchDialog).getByRole("button", { name: "Model" }).textContent).toContain("Claude Sonnet 4.6");
+    expect(within(switchDialog).getByRole("button", { name: /^Model settings:/ }).textContent).toContain("Default");
+    fireEvent.click(within(switchDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: savedAuto.id,
+          provider: "claude",
+          config: [
+            { id: "model", value: "claude-sonnet-4.6" },
+            { id: "effort", value: "default" },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it("strips approval options from session prefill and preserves unloaded per-model config on edit", async () => {
+    const modelOpt: AgentConfigOption = {
+      id: "model",
+      category: "model",
+      name: "Model",
+      description: null,
+      current: "gemini-4-neon",
+      via: "option",
+      values: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", description: null }],
+    };
+    const effortOpt: AgentConfigOption = {
+      id: "reasoning_effort",
+      category: "thought_level",
+      name: "Effort Level",
+      description: null,
+      current: "high",
+      via: "option",
+      values: [
+        { value: "medium", name: "Medium", description: null },
+        { value: "high", name: "High", description: null },
+      ],
+    };
+    const ctxOpt: AgentConfigOption = {
+      id: "context_tier",
+      category: "model_config",
+      name: "Context Size",
+      description: null,
+      current: "long_context",
+      via: "option",
+      values: [
+        { value: "default", name: "200K", description: null },
+        { value: "long_context", name: "1M", description: null },
+      ],
+    };
+    const modeOpt: AgentConfigOption = {
+      id: "mode",
+      category: "mode",
+      name: "Mode",
+      description: null,
+      current: "bypassPermissions",
+      via: "option",
+      values: [{ value: "bypassPermissions", name: "Bypass", description: null }],
+    };
+    const allowAllOpt: AgentConfigOption = {
+      id: "allow_all",
+      category: "permissions",
+      name: "Allow All",
+      description: null,
+      current: "on",
+      via: "option",
+      values: [{ value: "on", name: "On", description: null }],
+    };
+
+    const copilotWithoutLevels: AgentProvider = {
+      id: "copilot",
+      name: "GitHub Copilot",
+      command: "copilot",
+      program: "copilot",
+      args: [],
+      defaultProgram: "copilot",
+      defaultArgs: [],
+      loginHint: null,
+      commandOverridden: false,
+      commandEditable: true,
+      commandReadOnlyReason: null,
+      installed: true,
+      env: {},
+      commands: [],
+      source: { kind: "builtin" },
+      config: [modelOpt, modeOpt, allowAllOpt],
+      // Deliberately empty: thoughtLevels have not finished loading yet.
+      thoughtLevels: {},
+    };
+    useAgents.setState({ providers: [copilotWithoutLevels] });
+    useProject.setState({
+      project: { name: "acme-api", root: "/repo", trusted: true, workspace: null } as never,
+    });
+
+    const { backend } = makeMockBackend();
+    render(<AutomationDialog backend={backend} />);
+
+    // 1. Prefilling from a live session task must drop mode & allow_all while keeping effort & context_tier
+    openAutomationDialog({
+      prefillName: "From Session",
+      prefillPrompt: "Check PRs",
+      prefillSettings: {
+        projectRoot: "/repo",
+        isolation: "worktree",
+        base: "main",
+        provider: "copilot",
+        config: [modelOpt, modeOpt, allowAllOpt, effortOpt, ctxOpt],
+        mcpOverrides: {},
+        skillOverrides: {},
+        memoryOverrides: null,
+      },
+    });
+    const prefillDialog = await screen.findByRole("dialog", { name: "New Automation" });
+    fireEvent.click(within(prefillDialog).getByRole("button", { name: "Create Automation" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "high" },
+            { id: "context_tier", value: "long_context" },
+          ],
+        }),
+      ),
+    );
+
+    // 2. Editing an automation before thoughtLevels arrive must preserve saved per-model choices
+    const existing: AgentAutomation_Serialize = {
+      id: "auto-unloaded",
+      name: "Saved Automation",
+      enabled: true,
+      prompt: { text: "Run check.", files: [], images: [] },
+      workspace: { kind: "chatOnly" },
+      continuity: "sameTask",
+      provider: "copilot",
+      config: [
+        { id: "model", value: "gemini-4-neon" },
+        { id: "reasoning_effort", value: "xhigh" },
+        { id: "context_tier", value: "long_context" },
+      ],
+      permissions: "allowAll",
+      trigger: { kind: "daily", hour: 20, minute: 0, timeZone: "local" },
+      allowAgentSchedule: false,
+      runCount: 0,
+      unreadRuns: 0,
+      createdMs: 1_000,
+      updatedMs: 2_000,
+    };
+    openAutomationDialog({ editing: existing });
+    const editDialog = await screen.findByRole("dialog", { name: "Edit Automation" });
+    fireEvent.change(within(editDialog).getByLabelText("Name"), { target: { value: "Saved Automation v2" } });
+    fireEvent.click(within(editDialog).getByRole("button", { name: "Save Changes" }));
+    await waitFor(() =>
+      expect(backend.save).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          id: "auto-unloaded",
+          name: "Saved Automation v2",
+          config: [
+            { id: "model", value: "gemini-4-neon" },
+            { id: "reasoning_effort", value: "xhigh" },
+            { id: "context_tier", value: "long_context" },
+          ],
         }),
       ),
     );
