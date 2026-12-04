@@ -359,6 +359,8 @@ const ICONS = {
   quote: "openidea/general/quote",
   settings: "general/settings",
   "project-structure": "openidea/general/projectStructure",
+  "module-outline": "openidea/general/moduleOutline",
+  "library-outline": "openidea/general/libraryOutline",
   help: "openidea/general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",

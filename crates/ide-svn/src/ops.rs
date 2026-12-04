@@ -375,9 +375,21 @@ impl WorkingCopy {
         revision: Option<&str>,
         cancel: &CancellationToken,
     ) -> IdeResult<(u64, usize)> {
+        self.update_reporting(paths, revision, cancel, &|_| {})
+    }
+
+    /// [`update_counted`](Self::update_counted), with each line svn prints (`Updating '.':`,
+    /// `U    src/a.rs`, `Updated to revision 7.`) passed to `on_line` as it comes.
+    pub fn update_reporting(
+        &self,
+        paths: &[PathBuf],
+        revision: Option<&str>,
+        cancel: &CancellationToken,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<(u64, usize)> {
         let mut argv = args(["update", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
         argv.extend(targets(&self.paths_or_root(paths)?));
-        let out = String::from_utf8_lossy(&self.remote(&argv, Some(cancel))?).into_owned();
+        let out = String::from_utf8_lossy(&self.remote_streaming(&argv, Some(cancel), on_line)?).into_owned();
         let _ = self.refresh();
         let reached = reached_revision(&out)
             .ok_or_else(|| IdeError::internal(format!("unexpected `svn update` output: {out}")))?;

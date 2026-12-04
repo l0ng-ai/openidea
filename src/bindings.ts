@@ -79,8 +79,8 @@ export const commands = {
 	/**  Removes a custom agent's file (registry installs go through `agent_registry_remove`). */
 	agentCustomRemove: (id: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_remove", { id })),
 	/**
-	 *  Saves a new custom ACP agent through its agent file; refuses built-in and
-	 *  ACP Registry ids and taken ids.
+	 *  Saves a new custom ACP agent, or an instance of a built-in agent, through its agent
+	 *  file; refuses built-in and ACP Registry ids and taken ids.
 	 */
 	agentCustomSave: (input: CustomAgentInput) => typedError<null, IdeError>(__TAURI_INVOKE("agent_custom_save", { input })),
 	agentDelete: (task: string, removeWorktree: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("agent_delete", { task, removeWorktree })),
@@ -263,8 +263,8 @@ export const commands = {
 	/**  Changes a session setting (model, mode, thinking effort…). */
 	agentSetConfig: (task: string, option: string, value: string) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_config", { task, option, value })),
 	/**
-	 *  Environment variables built-in agent `id` starts with (saved in its agent file);
-	 *  an empty map clears them.
+	 *  Environment variables built-in agent `id`, or an instance of one, starts with (saved in
+	 *  its agent file); an empty map clears them.
 	 */
 	agentSetEnv: (id: string, env: { [key in string]: string }) => typedError<null, IdeError>(__TAURI_INVOKE("agent_set_env", { id, env })),
 	/**  Updates per-session MCP server enable/disable overrides on `task`. */
@@ -1939,6 +1939,8 @@ export const commands = {
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
+	/**  Cancels an in-flight `remote_connect` attempt without dropping an already-active remote session. */
+	remoteCancelConnect: () => __TAURI_INVOKE<void>("remote_cancel_connect"),
 	/**
 	 *  File › Remote Development: opens `path` on `target` (an SSH host, a WSL distribution, or a
 	 *  dev container, whose project folder is the container's own) in this window (installs /
@@ -3046,16 +3048,18 @@ export const commands = {
 	/**
 	 *  Opens `path` in a new window (`new_window`) or tells the caller to open it
 	 *  itself (`current`). A project already open in some window is focused instead.
-	 *  `files` then open in that project's editor.
+	 *  `files` then open in that project's editor. When `in_tab` is true, the opened
+	 *  or focused window joins this window's tab group directly without flashing as
+	 *  a separate window.
 	 */
-	windowOpenProject: (path: string, newWindow: boolean, files: string[]) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files })),
+	windowOpenProject: (path: string, newWindow: boolean, files: string[], inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_project", { path, newWindow, files, inTab })),
 	/**  Projects open in project windows, in window order (title bar project widget). */
 	windowOpenProjects: () => typedError<OpenProject[], IdeError>(__TAURI_INVOKE("window_open_projects")),
 	/**
 	 *  [`window_open_project`] for folder `path` of `target` (an SSH host or a WSL distribution;
 	 *  Remote Development); a new window connects itself.
 	 */
-	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow })),
+	windowOpenRemote: (target: RemoteTarget, path: string, newWindow: boolean, inTab: boolean) => typedError<OpenOutcome, IdeError>(__TAURI_INVOKE("window_open_remote", { target, path, newWindow, inTab })),
 	/**
 	 *  Opens this window's Settings window on `page` (or focuses it and navigates);
 	 *  `new_projects` edits the global layer only ("Settings for New Projects").
@@ -4612,6 +4616,10 @@ export type AgentProvider_Deserialize = {
 	canSignIn?: boolean,
 	/**  The built-in command can be owned by a global npm package. */
 	canCheckCliUpdate?: boolean,
+	/**  The built-in agent this one is an instance of. */
+	base?: string | null,
+	/**  A built-in agent, of which another instance can be added. */
+	canDuplicate?: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -4647,6 +4655,10 @@ export type AgentProvider_Serialize = {
 	canSignIn: boolean,
 	/**  The built-in command can be owned by a global npm package. */
 	canCheckCliUpdate: boolean,
+	/**  The built-in agent this one is an instance of. */
+	base?: string | null,
+	/**  A built-in agent, of which another instance can be added. */
+	canDuplicate: boolean,
 	/**  Environment variables it starts with (from its agent file). */
 	env: { [key in string]: string },
 	/**  Settings (models, modes…) the agent offered last time it ran; empty before its first session. */
@@ -7327,12 +7339,14 @@ export type CssVariable = {
 };
 
 /**
- *  Payload for creating a custom ACP agent (always the ACP driver); the id
- *  becomes the `<config>/agents/<id>.toml` file name.
+ *  Payload for creating a custom ACP agent, or an instance of built-in `base` (which
+ *  launches as its base does when `command` is empty); the id becomes the
+ *  `<config>/agents/<id>.toml` file name.
  */
 export type CustomAgentInput = {
 	id: string,
 	name: string,
+	base?: string | null,
 	command: string,
 	args?: string[],
 	env?: { [key in string]: string },

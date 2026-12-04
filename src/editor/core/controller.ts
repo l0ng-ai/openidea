@@ -1718,7 +1718,7 @@ export class EditorController implements SlotHost {
         const head =
           o.selection.endLine !== undefined ? toOffset(o.selection.endLine, o.selection.endCol ?? 0) : anchor;
         // Selection runs anchor→head; place the caret at the start like IDEA's navigation.
-        slot.reveal({ anchor: head, head: anchor, center: true });
+        slot.reveal({ anchor: head, head: anchor, center: o.scroll === "visible" ? "ifHidden" : true });
       }
       if (o.focus !== false && canFocus()) {
         if (restored) {

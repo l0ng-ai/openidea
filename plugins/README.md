@@ -1334,6 +1334,16 @@ cancellable, bounded by the I/O timeout and limited to 4096 entries per collecti
 See the [database guide](../docs/en/plugins/guides/database.mdx) for a complete manifest
 and Rust example; generating files additionally requires `project.write`.
 
+API 1.21 extends `database` with schema discovery under `database.schema`:
+
+- `Project::connected_data_sources()` (`database.connected-sources`): non-secret identity of currently connected project sources in the invoking window.
+- `Project::database_schemas(source_id)` (`database.list-schemas`): schemas of an already-connected source.
+- `Project::database_tables(source_id, schema)` (`database.list-tables`): table/view summaries (`name`, `kind`, `comment`) of an already-connected schema.
+
+API 1.21 also adds SQL statement execution under the separate high-risk `database.query` capability in trusted projects:
+
+- `Project::database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): runs SQL on an already-connected source (clamping `max_rows` to `1..=1000`, cell text to `8192` UTF-16 units, honoring `read_only` sources, cancellation, and I/O timeout). Neither schema discovery nor query execution ever connects a disconnected source or returns credentials.
+
 ### Syntax decorations (API 1.20)
 
 With `engines.openidea = "^1.20"`, a plugin can paint foreground marks from the

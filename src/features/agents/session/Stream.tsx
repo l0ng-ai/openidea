@@ -29,19 +29,10 @@ import {
 import { useAgentSettings } from "../agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
-import {
-  entriesKey,
-  isBusy,
-  providerIcon,
-  replyTimes,
-  replyTurns,
-  subagentWorking,
-  turnNumbers,
-  type SubagentEntry,
-} from "../model";
+import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { useAgents } from "../store";
+import { agentIcon, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -49,7 +40,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName, useRowTask } from "./shared";
+import { useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -805,7 +796,8 @@ export function Stream({
       ),
     [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
-  const agentName = providerName(task.provider);
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -824,7 +816,7 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={providerIcon(task.provider)} size={13} />
+                  <Icon name={icon} size={13} />
                   <span>{agentName}</span>
                 </div>
               </div>
@@ -838,7 +830,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow],
+    [rows, authorHeaders, icon, agentName, renderConversationRow],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

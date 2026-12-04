@@ -86,8 +86,12 @@ const ICON_ALIASES: Record<string, string> = {
   "opencode-v2": "opencode",
 };
 
-/** The agent's logo; custom agents get the generic agents icon, Hermes profiles Hermes'. */
-export function providerIcon(provider: string): string {
+/**
+ * The agent's logo; custom agents get the generic agents icon, Hermes profiles Hermes'. A copy of
+ * a built-in agent (`base`) shows the logo of the agent it copies.
+ */
+export function providerIcon(provider: string, base?: string | null): string {
+  if (base) return providerIcon(base);
   const id = ICON_ALIASES[provider] ?? (provider.startsWith("hermes-") ? "hermes" : provider);
   return isIconName(`agent-${id}`) ? `agent-${id}` : "toolwindow-agents";
 }

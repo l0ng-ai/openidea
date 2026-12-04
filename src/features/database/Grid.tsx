@@ -109,6 +109,8 @@ export interface GridProps {
   onFind?: () => void;
   /** Go to Column: a new object selects that column's cell in the current row, scrolls to it and focuses the grid. */
   revealColumn?: { col: number } | null;
+  /** A new object selects that cell, scrolls to it and focuses the grid (a navigation into the text behind it). */
+  revealCell?: { row: number; col: number } | null;
   /** Horizontal scroll offset to restore on mount, when a caller keeps view state across mounts. */
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
@@ -298,6 +300,24 @@ export function Grid(props: GridProps) {
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealColumn]);
+  const { revealCell } = props;
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
+  useEffect(() => {
+    if (!revealCell || revealCell.row >= rowCount) return;
+    const { row, col } = revealCell;
+    setSel({ r0: row, c0: col, r1: row, c1: col });
+    focusRevealed.current = true;
+    virtualizer.scrollToIndex(row, { align: "center" });
+    scrollColumnIntoView(col);
+    // Runs once per request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealCell]);
+  useEffect(() => {
+    if (!focusRevealed.current || !sel) return;
+    focusRevealed.current = false;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, [sel]);
   const totalWidth = useMemo(() => numberWidth + widths.reduce((a, b) => a + b, 0), [numberWidth, widths]);
   const template = `${numberWidth}px ${widths.map((w) => `${w}px`).join(" ")}`;
   // Retried as columns are measured, until the content is wide enough to reach the offset.

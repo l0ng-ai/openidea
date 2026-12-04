@@ -157,6 +157,15 @@ pub struct TableInfo {
     pub comment: Option<String>,
 }
 
+/// Non-secret identity of an already-connected data source target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectedSourceInfo {
+    pub source_id: String,
+    pub name: String,
+    pub driver: DbDriver,
+    pub database: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbColumnInfo")]
@@ -1299,15 +1308,49 @@ impl DbManager {
         }
     }
 
+    /// Lists non-secret metadata for every currently connected source target on this project/window.
+    /// Never allocates a pool, connects a source, or reads credentials.
+    pub fn connected_sources(&self) -> Vec<ConnectedSourceInfo> {
+        let connected = self.connected();
+        if connected.is_empty() {
+            return Vec::new();
+        }
+        let sources: std::collections::HashMap<String, DataSource> =
+            self.sources().unwrap_or_default().into_iter().map(|s| (s.id.clone(), s)).collect();
+        let mut out: Vec<ConnectedSourceInfo> = connected
+            .into_iter()
+            .filter_map(|source_id| {
+                let (base_id, db_suffix) = split_target(&source_id);
+                let source = sources.get(base_id)?.resolved().ok()?;
+                let database =
+                    db_suffix.map(str::to_owned).or_else(|| (!source.database.is_empty()).then_some(source.database));
+                Some(ConnectedSourceInfo { source_id, name: source.name, driver: source.driver, database })
+            })
+            .collect();
+        out.sort_by(|a, b| a.source_id.cmp(&b.source_id));
+        out
+    }
+
     /// Every schema (the Schemas tab picks the ones the tree shows); system schemas
     /// only with [`DbIntrospection::show_system`].
     pub async fn schemas(&self, id: &str) -> IdeResult<Vec<String>> {
         let system = self.source(id)?.introspection.show_system;
         let pool = self.pool(id).await?;
-        if let Pool::Snowflake(p) = &*pool {
+        Self::schemas_on(&pool, system).await
+    }
+
+    /// Read schemas using an existing connection only. Never opens a connection or prompts for credentials.
+    pub async fn connected_schemas(&self, id: &str) -> IdeResult<Vec<String>> {
+        let system = self.source(id)?.introspection.show_system;
+        let pool = self.connected_pool(id)?;
+        Self::schemas_on(&pool, system).await
+    }
+
+    async fn schemas_on(pool: &Pool, system: bool) -> IdeResult<Vec<String>> {
+        if let Pool::Snowflake(p) = pool {
             return snowflake::meta::schemas(p, system).await;
         }
-        let rows = match &*pool {
+        let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["schemas"]).await?,
             _ => pool.rows(sql::schemas(pool.driver(), system), MAX_META_ROWS).await?,
         };
@@ -1316,10 +1359,20 @@ impl DbManager {
 
     pub async fn tables(&self, id: &str, schema: &str) -> IdeResult<Vec<TableInfo>> {
         let pool = self.pool(id).await?;
-        if let Pool::Snowflake(p) = &*pool {
+        Self::tables_on(&pool, schema).await
+    }
+
+    /// Read tables using an existing connection only. Never opens a connection or prompts for credentials.
+    pub async fn connected_tables(&self, id: &str, schema: &str) -> IdeResult<Vec<TableInfo>> {
+        let pool = self.connected_pool(id)?;
+        Self::tables_on(&pool, schema).await
+    }
+
+    async fn tables_on(pool: &Pool, schema: &str) -> IdeResult<Vec<TableInfo>> {
+        if let Pool::Snowflake(p) = pool {
             return snowflake::meta::tables(p, schema).await;
         }
-        let rows = match &*pool {
+        let rows = match pool {
             Pool::Jdbc(p) => p.metadata(&["tables", schema]).await?,
             _ => pool.rows(&sql::tables(pool.driver(), schema), MAX_META_ROWS).await?,
         };
@@ -1335,6 +1388,25 @@ impl DbManager {
                 })
             })
             .collect())
+    }
+
+    /// Executes a SQL statement using an existing connection only (used by extension hosts).
+    /// Respects read-only connections and never opens a disconnected source or prompts for credentials.
+    pub async fn connected_execute(
+        &self,
+        id: &str,
+        statement: &str,
+        max_rows: usize,
+        cancel: &CancellationToken,
+    ) -> IdeResult<QueryResult> {
+        let pool = self.connected_pool(id)?;
+        if pool.transaction_read_only() {
+            conn::validate_pg_read_only(statement).map_err(IdeError::invalid)?;
+        }
+        if !conn::cursor_statement(statement) {
+            self.cursors.release_target(id);
+        }
+        pool.execute_from(statement, 0, max_rows, cancel).await
     }
 
     async fn duckdb_catalog_pool(&self, id: &str) -> IdeResult<Arc<Pool>> {

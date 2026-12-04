@@ -4,7 +4,8 @@ import clsx from "clsx";
 import { useActions } from "@/platform/actions";
 import { isWebMode } from "@/platform/webBridge";
 import { shortcutLabel, useKeymap } from "@/platform/keymap";
-import { basename, useProject } from "@/platform/project";
+import { useProject } from "@/platform/project";
+import { openingDisplayName, openingDisplayPath } from "@/platform/remote";
 import { BarButton, Icon, IconButton, Menu, type MenuItem, showContextMenu, T } from "@/ui";
 import { useChromeIconSize } from "@/ui/density";
 import { useContributions, useWorkbenchSlots, type TitleItemContribution } from "./contributions";
@@ -61,9 +62,10 @@ function TitleItem({ item }: { item: TitleItemContribution }) {
 
 function ProjectButton() {
   const name = useProject((s) =>
-    s.openingPath ? basename(s.openingPath) || s.openingPath : s.project?.displayName || s.project?.name,
+    s.openingPath ? openingDisplayName(s.openingPath) : s.project?.displayName || s.project?.name,
   );
   const root = useProject((s) => s.openingPath ?? s.project?.root);
+  const tooltip = root ? openingDisplayPath(root) : undefined;
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLButtonElement>(null);
   const actions = useActions((s) => s.actions);
@@ -83,7 +85,7 @@ function ProjectButton() {
         ref={ref}
         variant="title"
         className={styles.widget}
-        tooltip={root}
+        tooltip={tooltip}
         data-toolbar-icon-dropdown=""
         aria-label={label}
         aria-haspopup={Popup ? "dialog" : "menu"}
