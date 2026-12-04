@@ -1972,7 +1972,7 @@ async fn indexed_code_identifier(
 fn merge_plugin_rename(
     project: &crate::Project,
     renamed: &mut Renamed,
-    answers: Vec<(String, Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>)>,
+    answers: Vec<(String, crate::plugins::RenameEdits)>,
 ) -> IdeResult<bool> {
     use ide_core::FileEdit;
     let roots = plugin_edit_roots(project);

@@ -62,6 +62,9 @@ pub enum ProviderKind {
     Rename,
 }
 
+/// One plugin's rename answer: text edits per file.
+pub type RenameEdits = Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Decl {
@@ -608,7 +611,7 @@ impl PluginHost {
         new_name: &str,
         invocation: ide_plugin::Invocation,
         cancel: &CancellationToken,
-    ) -> Vec<(String, Vec<(std::path::PathBuf, Vec<ide_core::TextEdit>)>)> {
+    ) -> Vec<(String, RenameEdits)> {
         let d = Arc::new(doc.clone());
         let new_name = new_name.to_owned();
         std::thread::scope(|scope| {
