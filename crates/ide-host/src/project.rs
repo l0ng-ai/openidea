@@ -416,11 +416,19 @@ impl Host {
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 if cfg.name == "jdtls" {
                     let (excluded_poms, build_files) = jdtls_maven_import(root, &effective);
+                    // Only the agent worktree folders that exist: another excluded folder
+                    // gives jdtls a fresh workspace, which every Java project would pay for.
+                    let excluded_folders: Vec<String> = AGENT_WORKTREE_DIRS
+                        .iter()
+                        .filter(|dir| root.join(dir).is_dir())
+                        .map(|dir| (*dir).to_owned())
+                        .chain(effective.project_structure.excluded.iter().cloned())
+                        .collect();
                     ide_sdk::apply::configure_maven_import(
                         cfg,
                         root,
                         &excluded_poms,
-                        &effective.project_structure.excluded,
+                        &excluded_folders,
                         build_files.as_deref(),
                     );
                     ide_sdk::apply::configure_gradle_import(
@@ -2241,6 +2249,7 @@ fn root_globs(
 ) -> Option<Vec<String>> {
     let own = members.get(dir)?;
     let mut globs = settings.file_excludes();
+    globs.extend(agent_worktree_globs());
     globs.extend(own.iter().cloned());
     Some(globs)
 }
@@ -2688,6 +2697,14 @@ fn linked_roots(root: &Path, settings: &ide_core::settings::Settings, detected: 
     ProjectRoots::compute(detected, &settings.project_structure)
 }
 
+/// Folders below a project or content root where agents put their git worktrees: copies of
+/// the project, excluded so search, indexing and navigation don't return them twice.
+const AGENT_WORKTREE_DIRS: &[&str] = &[".worktrees", ".claude/worktrees"];
+
+fn agent_worktree_globs() -> impl Iterator<Item = String> {
+    AGENT_WORKTREE_DIRS.iter().map(|dir| format!("/{dir}"))
+}
+
 fn exclude_globs(
     root: &Path,
     settings: &ide_core::settings::Settings,
@@ -2695,6 +2712,7 @@ fn exclude_globs(
     members: &BTreeMap<PathBuf, Vec<String>>,
 ) -> Vec<String> {
     let mut globs = settings.file_excludes();
+    globs.extend(agent_worktree_globs());
     globs.extend(linked_roots(root, settings, detected).excluded_globs());
     globs.extend(nested_member_globs(root, members));
     globs
@@ -3605,6 +3623,14 @@ mod content_roots_tests {
         let own = root_globs(&settings, &members, &other).unwrap();
         assert!(own.contains(&"/gen".to_owned()) && !own.contains(&"/target".to_owned()));
         assert_eq!(root_globs(&settings, &members, &root), None, "the project folder has the project's");
+        // Agent worktree folders are excluded in each project, at its root only.
+        for globs in [&globs, &own] {
+            let matcher = ide_vfs::ExcludeMatcher::new(globs);
+            assert!(matcher.is_excluded(Path::new(".worktrees/topic/src/A.java")));
+            assert!(matcher.is_excluded(Path::new(".claude/worktrees/topic")));
+            assert!(!matcher.is_excluded(Path::new(".claude/settings.json")));
+            assert!(!matcher.is_excluded(Path::new("src/.worktrees")));
+        }
 
         // A workspace folder's own excluded folders apply in every member, as before.
         let ws = base.join("ws");
