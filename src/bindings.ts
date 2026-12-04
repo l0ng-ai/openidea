@@ -10124,6 +10124,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
+	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
 	defaultProjectDirectory?: string,
 	/**  Save all files after `idle_seconds` without input. */
@@ -13661,7 +13663,7 @@ export type NavigationFiles = {
 	extensions: string[],
 	/**
 	 *  In-scope files matching `extensions`; `paths` holds the first
-	 *  `MAX_NAVIGATION_FILES` of them.
+	 *  `MAX_NAVIGATION_FILES` of them by path.
 	 */
 	total: number,
 	truncated: boolean,

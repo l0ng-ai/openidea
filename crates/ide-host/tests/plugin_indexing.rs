@@ -387,3 +387,20 @@ fn cross_module_reference_and_definition_have_the_same_rename_anchors() {
         assert_eq!(symbol.files.iter().map(|f| f.ranges.len()).sum::<usize>(), 3);
     }
 }
+
+#[test]
+fn a_full_graph_keeps_updating_its_files_and_skips_others_without_running_the_plugin() {
+    use ide_host::plugins::navigation::MAX_FILES;
+    let f = Fixture::new();
+    let source = f.index("source.idx", SOURCE, &[method()], Some(1), "");
+    for i in 1..MAX_FILES {
+        f.index(&format!("filler/{i}.idx"), "", &[], None, "");
+    }
+    let calls = f.host.info_of("test.indexer").unwrap().stats.calls;
+    let mapping = f.index("mapping.idx", MAPPING, &[], Some(1), "");
+    assert_eq!(f.host.info_of("test.indexer").unwrap().stats.calls, calls, "a file the graph can't take is skipped");
+    assert!(f.host.navigation_at(&f.root, &mapping, 1, reference_pos(), None, |_| None).is_none());
+    f.index("source.idx", SOURCE, &[method()], Some(2), "");
+    assert_eq!(f.host.info_of("test.indexer").unwrap().stats.calls, calls + 1, "covered files still update");
+    assert!(f.host.navigation_at(&f.root, &source, 2, Pos::new(1, 5), None, |_| None).is_none());
+}

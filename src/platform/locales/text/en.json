@@ -3305,6 +3305,9 @@
   "Stop Backend": "Stop Backend",
   "Close Remote Development Window": "Close Remote Development Window",
   "Keep Backend Running": "Keep Backend Running",
+  "When closing a remote window": "When closing a remote window",
+  "Keep backend running": "Keep backend running",
+  "Stop backend": "Stop backend",
   "Keep the IDE backend on {host} running so you can reconnect later, or stop it and end its terminals, runs and agent tasks.": "Keep the IDE backend on {host} running so you can reconnect later, or stop it and end its terminals, runs and agent tasks.",
   "Could not stop the remote backend": "Could not stop the remote backend",
   "Another window took over this remote session": "Another window took over this remote session",
@@ -5138,6 +5141,7 @@
   "Import Recent Projects from JetBrains IDE": "Import Recent Projects from JetBrains IDE",
   "Import Recent Projects from JetBrains IDE…": "Import Recent Projects from JetBrains IDE…",
   "Recent projects imported": "Recent projects imported",
+  "Recent Projects": "Recent Projects",
   "No new recent projects to import": "No new recent projects to import",
   "Cannot import recent projects": "Cannot import recent projects",
   "Recent projects": "Recent projects",
@@ -5645,5 +5649,8 @@
   "Rearrange entries": "Rearrange entries",
   "Rearrange code": "Rearrange code",
   "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "Moves class members into arrangement order (Python, TypeScript, JavaScript).",
-  "<no parameters>": "<no parameters>"
+  "<no parameters>": "<no parameters>",
+  "Question": "Question",
+  "{count} questions": "{count} questions",
+  "{count} fields": "{count} fields"
 }

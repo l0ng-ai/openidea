@@ -10066,6 +10066,9 @@
   "Stop Backend": "停止后端",
   "Close Remote Development Window": "关闭远程开发窗口",
   "Keep Backend Running": "保持后端运行",
+  "When closing a remote window": "关闭远程窗口时",
+  "Keep backend running": "保持后端运行",
+  "Stop backend": "停止后端",
   "Keep the IDE backend on {host} running so you can reconnect later, or stop it and end its terminals, runs and agent tasks.": "保持 {host} 上的 IDE 后端运行以便稍后重新连接，或停止后端并结束其终端、运行配置和智能体任务。",
   "Could not stop the remote backend": "无法停止远程后端",
   "Another window took over this remote session": "另一个窗口已接管此远程会话",
@@ -12551,5 +12554,8 @@
   "Rearrange entries": "重新排列条目",
   "Rearrange code": "重新排列代码",
   "Moves class members into arrangement order (Python, TypeScript, JavaScript).": "将类成员按排列规则的顺序移动（Python、TypeScript、JavaScript）。",
-  "<no parameters>": "<无形参>"
+  "<no parameters>": "<无形参>",
+  "Question": "问题",
+  "{count} questions": "{count} 个问题",
+  "{count} fields": "{count} 个字段"
 }

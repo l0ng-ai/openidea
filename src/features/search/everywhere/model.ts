@@ -80,7 +80,7 @@ export function sectionsFor(tab: SeTab, emptyQuery: boolean): SectionId[] {
   return tab === "all" ? ["classes", "files", "symbols", "endpoints", "actions", "text"] : [tab];
 }
 
-export const ALL_TAB_LIMIT = 6;
+export const ALL_TAB_LIMIT = 15;
 export const TAB_LIMIT = 50;
 export const MORE_STEP_ALL = 15;
 export const MORE_STEP_TAB = 50;
