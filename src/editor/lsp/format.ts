@@ -344,7 +344,13 @@ function contributedFormatChanges(
 }
 
 /** The dialog's last choices, as IDEA remembers them. */
-let lastOptions: ReformatOptions = { selectionOnly: true, optimizeImports: false };
+let lastOptions: ReformatOptions = { selectionOnly: true, optimizeImports: false, rearrange: false };
+
+/** What Reformat File can do besides reformatting; `rearrange` only for languages that have it. */
+export interface ReformatSteps {
+  optimizeImports: (view: EditorView) => Promise<unknown>;
+  rearrange?: (view: EditorView) => Promise<unknown>;
+}
 
 /**
  * Reformat File… (⌥⇧⌘L): asks for the scope and options, then optimizes
@@ -352,7 +358,7 @@ let lastOptions: ReformatOptions = { selectionOnly: true, optimizeImports: false
  */
 export async function reformatDialog(
   view: EditorView,
-  optimizeImports: (view: EditorView) => Promise<unknown> = async () => {},
+  steps: ReformatSteps = { optimizeImports: async () => {} },
 ): Promise<void> {
   const ctx = docOf(view);
   if (!ctx || ctx.readOnly) {
@@ -366,6 +372,7 @@ export async function reformatDialog(
     title: tx`Reformat File: ${name}`,
     hasSelection: !sel.empty,
     canOptimizeImports: !contributedAt(view.state, CONTRIBUTED_FORMAT, 0),
+    canRearrange: !!steps.rearrange,
     initial: lastOptions,
     onRun: (options) =>
       void (async () => {
@@ -375,7 +382,9 @@ export async function reformatDialog(
           selectionOnly: sel.empty ? lastOptions.selectionOnly : options.selectionOnly,
         };
         view.focus();
-        if (options.optimizeImports) await optimizeImports(view);
+        if (options.optimizeImports) await steps.optimizeImports(view);
+        // Members move as a whole, so only a whole-file run rearranges them.
+        if (options.rearrange && !options.selectionOnly) await steps.rearrange?.(view);
         await formatDocument(view, { explicit: true, selectionOnly: options.selectionOnly });
       })(),
   });

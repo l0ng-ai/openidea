@@ -3197,6 +3197,8 @@ export type ActionSource = "keyboard" | "menu" | "toolbar" | "contextMenu" | "se
 /**  Tools › Actions on Save (Reformat code is `editor.formatOnSave`). */
 export type ActionsOnSaveSettings = {
 	optimizeImports?: boolean,
+	/**  Rearrange code: class members in arrangement order, for the languages that have it. */
+	rearrange?: boolean,
 	/**  Run code cleanup (`source.fixAll`). */
 	cleanup?: boolean,
 };
