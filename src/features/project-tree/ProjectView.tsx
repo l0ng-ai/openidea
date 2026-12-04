@@ -22,15 +22,15 @@ import clsx from "clsx";
 import type { FileEntry } from "@/bindings";
 import { revealRange, useEditorRegistry } from "@/editor/api";
 import { closeFilePreview, openPopup } from "@/editor/lsp/popupStore";
-import { executeAction } from "@/platform/actions";
+import { executeAction, getAction, isActionEnabled } from "@/platform/actions";
 import { formatDateTime } from "@/platform/dateFormat";
 import { tx, useTxTemplate } from "@/platform/i18n";
-import { isTauri } from "@/platform/ipc";
+import { call, commands, isTauri } from "@/platform/ipc";
 import { canDragOut, dragOut, isDraggingOut } from "@/platform/dragOut";
 import { nativeDropPoint } from "@/platform/nativeDrop";
 import { rootFor, validateProjectStructure, type RootFolder } from "@/platform/languageSettings";
 import { useDetectedRoots, useEffectiveRoots, useProjectRoots } from "@/platform/projectRoots";
-import { macStroke, strokeOf } from "@/platform/keymap";
+import { isMacHost, macStroke, strokeOf } from "@/platform/keymap";
 import {
   OWNS_FILE_DROP,
   getFileDecoration,
@@ -62,6 +62,7 @@ import {
   SymbolBadge,
   T,
   type DragSession,
+  type IconName,
   type TreeHandle,
   type TreeRowState,
 } from "@/ui";
@@ -70,7 +71,7 @@ import { projectScopeForPath } from "@/ui/folderPresentation";
 import { isConfiguredLibraryDirectory, prepareLibraryTargets } from "./addLibrary";
 import { contextMenuItems, menuGroupContext, newMenuItems } from "./contextMenu";
 import { openNewPopup } from "./newPopupModel";
-import { presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
+import { presentationBadge, presentationIcon, useJvmPresentation } from "@/ui/filePresentation";
 import {
   isModuleFolder,
   moduleFolderIcon,
@@ -183,13 +184,16 @@ function iconFor(
   if (node.placeholder) return node.placeholder === "dir" ? "folder" : "file";
   if (node.icon) return node.icon;
   if (node.dir) {
+    // A folder with a role keeps the role icon unless the icon theme names it for that role.
+    const named = (role: IconName) =>
+      themedFolderIconName(nameOf(node.path), expanded, holdsOpen, node.path, role) ?? role;
     const kind = folderKind(node, roots, root, build, detected);
-    if (kind !== "plain") return folderIconName(kind);
+    if (kind !== "plain") return named(folderIconName(kind));
     const rel = root ? (node.path === root ? "" : relativePath(root, node.path)) : null;
     // Modules outside the project are keyed by their absolute folder.
     const key = rel !== null && build.modules.has(rel) ? rel : node.path;
     const module = root ? moduleFolderIcon(key, node.root, build.modules) : null;
-    if (module) return module;
+    if (module) return named(module as IconName);
     if (libraryDir) return "folder-library";
     return node.root ? "module" : (themedFolderIconName(node.label, expanded, holdsOpen, node.path) ?? "folder");
   }
@@ -320,6 +324,7 @@ export function formatFileDetails(entry: Pick<FileEntry, "size" | "mtimeMs"> | n
 
 interface RowProps {
   node: ProjectNode;
+  roots: readonly RootFolder[];
   label: string;
   matches: number[] | null;
   editing: Editing | null;
@@ -340,6 +345,7 @@ const holdsOpenFile = (dir: string, files: readonly string[]) =>
 
 const Row = memo(function Row({
   node,
+  roots,
   label,
   matches,
   editing,
@@ -356,7 +362,6 @@ const Row = memo(function Row({
   // Memoised: redraw this row itself when the file icon theme changes.
   useFileIconRevision();
   const deco = useFileDecoration(node.path);
-  const roots = useEffectiveRoots();
   const root = useProjectTree((s) => s.root);
   const detected = useDetectedRoots();
   const build = useProjectPresentation();
@@ -372,6 +377,8 @@ const Row = memo(function Row({
       : false,
   );
   const typeBadge = !deco.icon && projectType ? projectTypeFolderBadge(projectType) : undefined;
+  const fileRow = !node.dir && !node.placeholder && !node.icon;
+  const codeBadge = !deco.icon && fileRow ? presentationBadge(node.path, file, roots, root) : null;
   const icon =
     deco.icon ??
     (projectType && !typeBadge
@@ -403,6 +410,7 @@ const Row = memo(function Row({
       data-project-key={node.key}
       data-project-icon={icon}
       data-project-type-badge={typeBadge}
+      data-project-code-badge={codeBadge ?? undefined}
       data-dir={node.dir || undefined}
       data-unavailable={unavailable || undefined}
       title={deco.tooltip ?? hint ?? undefined}
@@ -411,11 +419,7 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon
-          name={icon}
-          size={16}
-          className={clsx(styles.icon, node.dir && styles.folderIcon, dimIcon && styles.faded)}
-        />
+        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -423,6 +427,15 @@ const Row = memo(function Row({
             className={clsx(styles.typeBadge, dimIcon && styles.faded)}
             style={{ width: 8, height: 8 }}
             label={PROJECT_TYPES[projectType].name}
+          />
+        )}
+        {/* The theme's file icon stands in for the code element icon: keep the kind visible. */}
+        {codeBadge && (
+          <Icon
+            name={codeBadge}
+            size={8}
+            className={clsx(styles.typeBadge, dimIcon && styles.faded)}
+            style={{ width: 8, height: 8 }}
           />
         )}
         {/* IDEA's symlink arrow, on file and folder links (the entry kind comes with the listing). */}
@@ -573,6 +586,26 @@ function folderAt(container: HTMLElement | null, x: number, y: number): { key: s
   return key ? { key, path: model.byKey.get(key)?.path ?? parent } : null;
 }
 
+/** A point over `container` but on no row (below the last one): OS folders dropped there attach to the workspace. */
+function blankAt(container: HTMLElement | null, x: number, y: number): boolean {
+  const el = container && document.elementFromPoint(x, y);
+  return !!el && container.contains(el) && !el.closest("[data-row]");
+}
+
+const ATTACH_DROPPED = "project.attachDroppedFolders";
+
+function canAttachDropped(): boolean {
+  const action = getAction(ATTACH_DROPPED);
+  return !!action && isActionEnabled(action);
+}
+
+/** Whether every dragged path is a folder (a mix of files and folders does not attach). */
+async function allFolders(paths: readonly string[]): Promise<boolean> {
+  if (!paths.length) return false;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  return kinds.every((k) => k === "dir");
+}
+
 // ---------------------------------------------------------------------------
 
 export function ProjectView() {
@@ -587,6 +620,7 @@ export function ProjectView() {
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
+  const slowListings = useProjectTree((s) => s.slowListings);
   const selected = useProjectTree((s) => s.selected);
   const lead = useProjectTree((s) => s.lead);
   const editing = useProjectTree((s) => s.editing);
@@ -598,6 +632,7 @@ export function ProjectView() {
   const handle = useRef<TreeHandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
+  const [blankDrop, setBlankDrop] = useState(false);
   const revealing = useRef(false);
 
   const fileLabel = useCallback(
@@ -701,6 +736,7 @@ export function ProjectView() {
     (n: ProjectNode) => (n.member ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path)),
     [],
   );
+  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
@@ -717,6 +753,7 @@ export function ProjectView() {
       const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
       return [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
+        if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
@@ -766,7 +803,7 @@ export function ProjectView() {
     }
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
-    const menuPath = target.length === 1 ? target[0]!.menuPath : undefined;
+    const menuPath = target.length === 1 && target[0]!.group ? target[0]!.menuPath : undefined;
     if (menuPath) {
       // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
       const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
@@ -991,19 +1028,45 @@ export function ProjectView() {
     if (!isTauri()) return;
     let unlisten: (() => void) | undefined;
     let disposed = false;
+    // Set on `enter`: the drag can attach (local project, folders only) once the kinds are known.
+    let folders = false;
+    let drag = 0;
     void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
       getCurrentWebview()
         .onDragDropEvent((event) => {
           if (isDraggingOut()) return;
           const p = event.payload;
-          if (p.type === "leave") return setDropTarget(null);
+          if (p.type === "leave") {
+            setBlankDrop(false);
+            return setDropTarget(null);
+          }
+          if (p.type === "enter") {
+            const id = ++drag;
+            folders = false;
+            if (canAttachDropped())
+              void allFolders(p.paths).then((all) => {
+                if (id === drag) folders = all;
+              });
+          }
           const { x, y } = nativeDropPoint(p.position);
           const target = folderAt(containerRef.current, x, y);
+          const into = target && !isReadOnlyPath(target.path) ? target : null;
+          const blank = canAttachDropped() && blankAt(containerRef.current, x, y);
           if (p.type === "drop") {
             setDropTarget(null);
-            if (target && !isReadOnlyPath(target.path) && p.paths.length) void importExternal(p.paths, target.path);
+            setBlankDrop(false);
+            if (!p.paths.length) return;
+            // Only folders attach; anything else keeps going where it went before (the first root).
+            if (blank)
+              void allFolders(p.paths).then((all) => {
+                if (all) void executeAction(ATTACH_DROPPED, p.paths);
+                else if (into) void importExternal(p.paths, into.path);
+              });
+            else if (into) void importExternal(p.paths, into.path);
           } else {
-            setDropTarget(target && !isReadOnlyPath(target.path) ? target.key : null);
+            const attach = blank && folders;
+            setDropTarget(into && !attach ? into.key : null);
+            setBlankDrop(attach);
           }
         })
         .then((u) => {
@@ -1086,6 +1149,7 @@ export function ProjectView() {
       ) : (
         <Row
           node={node}
+          roots={roots}
           label={fileLabel(node)}
           matches={state.matches}
           editing={editing}
@@ -1105,6 +1169,7 @@ export function ProjectView() {
         />
       ),
     [
+      roots,
       fileLabel,
       editing,
       cutPaths,
@@ -1124,7 +1189,7 @@ export function ProjectView() {
   return (
     <div
       ref={containerRef}
-      className={styles.view}
+      className={clsx(styles.view, blankDrop && styles.viewDropTarget)}
       data-project-view=""
       {...OWNS_FILE_DROP}
       onKeyDown={onKeyDown}
@@ -1153,7 +1218,8 @@ export function ProjectView() {
       )}
       <Tree<ProjectNode>
         horizontalScroll={options.horizontalScroll}
-        overlayHorizontalScrollbar
+        // Windows and Linux keep the native horizontal scrollbar, visible while the tree overflows.
+        overlayHorizontalScrollbar={isMacHost()}
         speedSearchAbove
         aria-label="Project"
         focusContext="projectViewFocus"
@@ -1166,6 +1232,7 @@ export function ProjectView() {
         isExpandable={isExpandable}
         activateExpandable={(node) => !node.dir && model.children.has(node.key)}
         loadChildren={loadChildren}
+        showLoadingRow={showLoadingRow}
         renderNode={renderNode}
         rowTint={(n) =>
           n.excluded ? EXCLUDED_TINT : n.group || n.placeholder ? undefined : fileColors?.(n.path, n.dir)

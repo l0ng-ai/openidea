@@ -2,6 +2,7 @@
 //! status entries, repository paths, file content at a revision.
 
 use crate::cli::{LOCAL, REMOTE, Svn, SvnContext, args, is_absent, pegged, target};
+use crate::ops::escape_path;
 use crate::xml::{self, StatusEntry};
 use ide_core::error::ErrorKind;
 use ide_core::{CancellationToken, IdeError, IdeResult};
@@ -301,6 +302,16 @@ impl WorkingCopy {
         f()
     }
 
+    /// Streams output lines from a remote command under the per-checkout write lock with lock cleanup on kill.
+    pub(crate) fn remote_streaming(
+        &self,
+        args: &[OsString],
+        cancel: Option<&CancellationToken>,
+        on_line: &dyn Fn(String),
+    ) -> IdeResult<Vec<u8>> {
+        self.writing(args, || self.unlocked_after(args, self.svn.run_streaming(args, REMOTE, cancel, Some(on_line))))
+    }
+
     /// A command that writes to the working copy, stopped mid-way (cancelled, timed out),
     /// leaves its lock behind: svn notices no signal while it waits on the server, and is
     /// killed. It held the lock, so Cleanup takes it back. Commands that only read take no
@@ -507,17 +518,40 @@ impl WorkingCopy {
             Rev::Base => self.run(&[args(head), args(["-r", "BASE"]), vec![target(path)]].concat()),
             Rev::Other(rev) => self.pegged_at(&head, path, rev, None),
         };
-        let mut properties = match result {
-            Ok(out) => xml::properties(&out)?,
-            Err(e) if is_absent(&e) => return Ok(None),
+        match result {
+            Ok(out) => Ok(Some(property_text(&out)?)),
+            Err(e) if is_absent(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Reads a historical path from this repository even when it belongs to another checkout.
+    pub fn repository_text_at(
+        &self,
+        path: &str,
+        revision: &str,
+        encoding: impl FnOnce(&[u8]) -> TextEncoding,
+    ) -> IdeResult<Option<String>> {
+        let path = path
+            .strip_prefix('/')
+            .filter(|p| p.is_empty() || p.split('/').all(|part| !matches!(part, "" | "." | "..")))
+            .ok_or_else(|| IdeError::invalid("invalid Subversion repository path"))?;
+        let revision = revision.parse::<u64>().map_err(|_| IdeError::invalid("invalid Subversion revision"))?;
+        let target = self.current_repository().revision_target(&format!("/{path}"), revision);
+        let info = self.remote(&[args(["info", "--xml"]), vec![target.clone()]].concat(), None);
+        let Some(info) = (match info {
+            Ok(out) => xml::info(&out)?.into_iter().next(),
+            Err(e) if is_absent(&e) => None,
             Err(e) => return Err(e),
+        }) else {
+            return Ok(None);
         };
-        properties.sort();
-        let text: String = properties
-            .into_iter()
-            .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
-            .collect();
-        Ok(Some(text.into_bytes()))
+        if info.kind == "dir" {
+            let out = self.remote(&[args(["proplist", "-v", "--xml"]), vec![target]].concat(), None)?;
+            return Ok(Some(String::from_utf8_lossy(&property_text(&out)?).into_owned()));
+        }
+        let bytes = self.remote(&[args(["cat"]), vec![target]].concat(), None)?;
+        Ok(Some(decode(&bytes, encoding(&bytes))))
     }
 
     /// `command -r rev path`, which follows the file back through renames from
@@ -602,6 +636,32 @@ impl WorkingCopy {
     }
 }
 
+impl Repository {
+    pub(crate) fn revision_target(&self, path: &str, revision: u64) -> OsString {
+        format!("{}{}@{revision}", self.root_url.trim_end_matches('/'), escape_path(path)).into()
+    }
+
+    pub(crate) fn path_of_relative(&self, path: &str) -> String {
+        if path.starts_with('/') {
+            path.to_owned()
+        } else if path.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}/{path}", self.path.trim_end_matches('/'))
+        }
+    }
+}
+
+fn property_text(out: &[u8]) -> IdeResult<Vec<u8>> {
+    let mut properties = xml::properties(out)?;
+    properties.sort();
+    let text: String = properties
+        .into_iter()
+        .map(|(name, value)| format!("{name} = {}\n", value.strip_suffix('\n').unwrap_or(&value)))
+        .collect();
+    Ok(text.into_bytes())
+}
+
 fn repository(info: &xml::Info) -> Repository {
     let path = info.relative_url.strip_prefix('^').unwrap_or(&info.relative_url);
     Repository {
@@ -616,7 +676,7 @@ fn repository(info: &xml::Info) -> Repository {
 }
 
 /// `%20` and other escapes of a URL path, as log paths spell it unescaped.
-fn unescape_url(path: &str) -> String {
+pub(crate) fn unescape_url(path: &str) -> String {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

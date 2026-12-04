@@ -5,7 +5,7 @@ mod common;
 
 use ide_core::CancellationToken;
 use ide_host::Host;
-use ide_host::ops::{svn, vcs};
+use ide_host::ops::{fs, svn, vcs};
 use ide_vcs::{ChangeKind, CommitOptions, FileStatus, LogQuery, VcsKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -131,11 +131,39 @@ fn kinds(status: &[FileStatus]) -> Vec<(String, ChangeKind)> {
 /// Get from Version Control › Subversion, its progress lines dropped.
 async fn checkout(host: &Host, url: String, dest: PathBuf) -> ide_core::IdeResult<()> {
     let channel = ide_host::ops::Channel::new(|_: String| {});
-    svn::svn_checkout(host, "main", ide_core::RequestId::next(), url, dest, channel).await
+    svn::svn_checkout(host, "main", ide_core::RequestId::next(), url, dest, channel, None, None, None).await
 }
 
 fn commit_options(paths: &[PathBuf]) -> CommitOptions {
     CommitOptions { stage: paths.iter().cloned().map(Into::into).collect(), ..Default::default() }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_and_copying_files_waits_for_version_control_confirmation() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let original = root.join("tracked.txt");
+    std::fs::write(&original, "before").unwrap();
+    fx.svn(&root, &["add", "-q", "tracked.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "tracked"]);
+    let (host, _) = open(&fx.base, &root).await;
+    let empty = root.join("empty.txt");
+    let content = root.join("content.txt");
+    let copy = root.join("copy.txt");
+    fs::fs_create_file(&host, "main", empty.clone()).unwrap();
+    fs::fs_create_file_bytes(&host, "main", content.clone(), b"text".to_vec().into()).await.unwrap();
+    fs::fs_copy(&host, "main", original.clone(), copy.clone()).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Untracked)),);
+    vcs::vcs_stage(&host, "main", vec![empty, content, copy]).await.unwrap();
+    let rows = kinds(&vcs::vcs_status(&host, "main").await.unwrap());
+    assert_eq!(rows, ["content.txt", "copy.txt", "empty.txt"].map(|path| (path.to_owned(), ChangeKind::Added)));
+
+    fx.svn(&root, &["delete", "-q", "tracked.txt"]);
+    fs::fs_create_file_bytes(&host, "main", original, b"after".to_vec().into()).await.unwrap();
+    assert!(
+        kinds(&vcs::vcs_status(&host, "main").await.unwrap()).contains(&("tracked.txt".into(), ChangeKind::Modified))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -244,6 +272,140 @@ async fn an_image_at_a_revision() {
     std::fs::write(&png, b"\x89PNG second").unwrap();
     let image = vcs::vcs_image_at(&host, "main", png.clone(), rev).await.unwrap().unwrap();
     assert_eq!(image, format!("data:image/png;base64,{}", ide_vfs::base64(b"\x89PNG first")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_merge_eligible_revisions_and_revert_revision() {
+    let Some(fx) = fixture() else { return };
+    let trunk_url = format!("{}/trunk", fx.url);
+    let branch_url = format!("{}/branches/feat", fx.url);
+    fx.svn(&fx.base, &["copy", "-q", "-m", "branch feat", &trunk_url, &branch_url]);
+
+    let branch_wc = fx.base.join("branch-wc");
+    fx.svn(&fx.base, &["checkout", "-q", &branch_url, branch_wc.to_str().unwrap()]);
+    std::fs::write(branch_wc.join("feat.txt"), "feature line\n").unwrap();
+    fx.svn(&branch_wc, &["add", "-q", "feat.txt"]);
+    fx.svn(&branch_wc, &["commit", "-q", "-m", "feat commit"]);
+
+    let root = fx.checkout("wc");
+    let (host, _project) = open(&fx.base, &root).await;
+
+    let sources = svn::svn_merge_sources(&host, "main", None).await.unwrap();
+    assert!(sources.iter().any(|s| s.name == "branches/feat" && s.url == branch_url));
+
+    let eligible =
+        svn::svn_eligible_revisions(&host, "main", None, branch_url.clone(), None, None, ide_core::RequestId::next())
+            .await
+            .unwrap();
+    assert_eq!(eligible.items.len(), 1);
+    assert!(!eligible.has_more);
+    assert_eq!(eligible.total, 1);
+    assert_eq!(eligible.items[0].message, "feat commit");
+    let rev = eligible.items[0].revision;
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let merged = svn::svn_merge(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        svn::SvnMergeOptions {
+            source_url: branch_url,
+            revisions: Some(rev.to_string()),
+            reintegrate: false,
+            dry_run: false,
+            record_only: false,
+            ignore_ancestry: false,
+            force: false,
+            ignore_whitespace: Some("all".into()),
+            depth: None,
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(merged.added, 1);
+    assert!(root.join("feat.txt").exists());
+
+    fx.svn(&root, &["commit", "-q", "-m", "merge feat"]);
+    fx.svn(&root, &["update", "-q"]);
+    let channel2 = ide_host::ops::Channel::new(|_: String| {});
+    let reverted =
+        svn::svn_revert_revision(&host, "main", None, ide_core::RequestId::next(), rev + 1, channel2).await.unwrap();
+    assert_eq!(reverted.deleted, 1);
+    assert!(!root.join("feat.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn svn_wc_ops_ignore_property_diff_cleanup_update_options_and_url() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    fx.svn(&root, &["add", "-q", "a.txt"]);
+    fx.svn(&root, &["propset", "-q", "svn:eol-style", "native", "a.txt"]);
+    fx.svn(&root, &["commit", "-q", "-m", "add a"]);
+
+    let (host, _project) = open(&fx.base, &root).await;
+    let a = root.join("a.txt");
+
+    assert!(svn::svn_item_url(&host, "main", a.clone()).await.unwrap().ends_with("/repo/trunk/a.txt"));
+
+    svn::svn_set_property_options(&host, "main", a.clone(), "svn:eol-style".into(), Some("LF".into()), false)
+        .await
+        .unwrap();
+    let diffs = svn::svn_properties_diff(&host, "main", a.clone()).await.unwrap();
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(
+        (diffs[0].name.as_str(), diffs[0].base_value.as_deref(), diffs[0].value.as_deref()),
+        ("svn:eol-style", Some("native"), Some("LF"))
+    );
+
+    let ignored = root.join("build.log");
+    std::fs::write(&ignored, "log\n").unwrap();
+    svn::svn_ignore_pattern(&host, "main", ignored.clone(), "*.log".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "build.log"));
+
+    // Ignoring a new unversioned directory sets svn:ignore on its versioned parent directory.
+    let new_dir = root.join("unversioned-dir");
+    std::fs::create_dir_all(&new_dir).unwrap();
+    svn::svn_ignore_pattern(&host, "main", new_dir.clone(), "unversioned-dir".into()).await.unwrap();
+    assert!(vcs::vcs_status(&host, "main").await.unwrap().iter().all(|f| f.rel_path != "unversioned-dir"));
+
+    let untracked = root.join("scratch.tmp");
+    std::fs::write(&untracked, "tmp").unwrap();
+    svn::svn_cleanup_options(
+        &host,
+        "main",
+        None,
+        svn::SvnCleanupOptions {
+            remove_unversioned: true,
+            remove_ignored: false,
+            include_externals: false,
+            vacuum_pristines: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!untracked.exists());
+
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let res = svn::svn_update_options(
+        &host,
+        "main",
+        None,
+        ide_core::RequestId::next(),
+        vec![],
+        svn::SvnUpdateOptions {
+            revision: Some("HEAD".into()),
+            depth: Some(svn::SvnDepth::Infinity),
+            set_depth: false,
+            ignore_externals: true,
+        },
+        channel,
+    )
+    .await
+    .unwrap();
+    assert!(res.revision.is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -778,9 +940,19 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
     let seen = lines.clone();
     let channel = ide_host::ops::Channel::new(move |line: String| seen.lock().push(line));
     let dest = fx.base.join("fresh");
-    svn::svn_checkout(&host, "main", ide_core::RequestId::next(), format!("{}/trunk", fx.url), dest.clone(), channel)
-        .await
-        .unwrap();
+    svn::svn_checkout(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        format!("{}/trunk", fx.url),
+        dest.clone(),
+        channel,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
     let lines = lines.lock().clone();
     assert!(lines.iter().any(|l| l.ends_with("a.txt")) && lines.iter().any(|l| l.ends_with("b.txt")), "{lines:?}");
 
@@ -817,7 +989,9 @@ async fn a_checkout_reports_progress_and_can_be_cancelled() {
         let channel = ide_host::ops::Channel::new(|_: String| {});
         let url = format!("svn://127.0.0.1:{port}/trunk");
         let dest = fx.base.join("stuck");
-        tokio::spawn(async move { svn::svn_checkout(&host, "main", request, url, dest, channel).await })
+        tokio::spawn(
+            async move { svn::svn_checkout(&host, "main", request, url, dest, channel, None, None, None).await },
+        )
     };
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let started = std::time::Instant::now();
@@ -1047,4 +1221,347 @@ async fn unshelve_onto_a_conflicting_edit() {
     let shelves = vcs::vcs_shelves(&host, "main").await.unwrap();
     assert_eq!(shelves.len(), 1, "a conflict keeps the shelved changes");
     assert_eq!(shelves[0].files.len(), 2);
+}
+
+/// Subversion › Update File / Update Directory (issue #7433): `svn update` of the selected
+/// paths only, each in its own working copy; a Git repository refuses it.
+#[tokio::test]
+async fn update_selected_paths_of_two_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    std::fs::create_dir(seed.join("dir")).unwrap();
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "one\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "c.txt", "dir"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let project_root = fx.base.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let trunk = format!("{}/trunk", fx.url);
+    for name in ["boot", "antd"] {
+        fx.svn(&fx.base, &["checkout", "-q", &trunk, project_root.join(name).to_str().unwrap()]);
+    }
+    let (boot, antd) = (project_root.join("boot"), project_root.join("antd"));
+    for name in ["a.txt", "c.txt", "dir/b.txt"] {
+        std::fs::write(seed.join(name), "two\n").unwrap();
+    }
+    fx.svn(&seed, &["commit", "-q", "-m", "two"]);
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    until("both working copies", || project.backends().len() == 2).await;
+    let update = |repo: &Path, paths: Vec<PathBuf>| {
+        let channel = ide_host::ops::Channel::new(|_: String| {});
+        let op = vcs::RemoteOp::UpdateFiles { paths };
+        vcs::vcs_remote(&host, "main", Some(repo.to_path_buf()), ide_core::RequestId::next(), op, channel, None)
+    };
+    let updated_files = |report: Option<vcs::RemoteOpReport>| match report {
+        Some(vcs::RemoteOpReport::Update(report)) => report.updated_files,
+        _ => panic!("no update report"),
+    };
+    // A file and a folder of one working copy, one file of the other.
+    assert_eq!(updated_files(update(&boot, vec![boot.join("a.txt"), boot.join("dir")]).await.unwrap()), 2);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 1);
+    assert_eq!(updated_files(update(&antd, vec![antd.join("c.txt")]).await.unwrap()), 0, "already up to date");
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        [read(boot.join("a.txt")), read(boot.join("dir/b.txt")), read(boot.join("c.txt"))],
+        ["two\n", "two\n", "one\n"],
+        "only the selected paths of boot"
+    );
+    assert_eq!(
+        [read(antd.join("c.txt")), read(antd.join("a.txt")), read(antd.join("dir/b.txt"))],
+        ["two\n", "one\n", "one\n"],
+        "only the selected file of antd"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
+    let Some(fx) = fixture() else { return };
+    let wc1 = fx.checkout("wc1");
+    std::fs::write(wc1.join("a.txt"), "v1\n").unwrap();
+    fx.svn(&wc1, &["add", "-q", "a.txt"]);
+    fx.svn(&wc1, &["commit", "-q", "-m", "initial"]);
+
+    // Second WC commits an incoming change while wc1 stays behind.
+    let wc2 = fx.checkout("wc2");
+    std::fs::write(wc2.join("a.txt"), "v2\n").unwrap();
+    fx.svn(&wc2, &["commit", "-q", "-m", "remote update"]);
+
+    // Create a branch & a custom branch container on the server.
+    let trunk_url = format!("{}/trunk", fx.url);
+    let feat_url = format!("{}/branches/feat", fx.url);
+    fx.svn(&fx.base, &["copy", "-q", "-m", "create feat", &trunk_url, &feat_url]);
+    let custom_exp_url = format!("{}/custom-branches/exp", fx.url);
+    fx.svn(&fx.base, &["mkdir", "-q", "--parents", "-m", "custom exp", &custom_exp_url]);
+
+    let (host, _project) = open(&fx.base, &wc1).await;
+
+    // 1. svn_incoming sees remote change to a.txt with revision/author/timestamp metadata.
+    let incoming = svn::svn_incoming(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert_eq!(incoming.iter().map(|c| c.rel_path.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
+    assert!(incoming[0].revision.is_some());
+    assert!(incoming[0].time_ms > 0.0);
+
+    // 2. svn_working_copy_info returns info for all SVN roots in the project.
+    let infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].url, trunk_url);
+    assert_eq!(infos[0].repository_root, fx.url);
+    assert_eq!(infos[0].depth, "infinity");
+
+    // 3. svn_branch_layout picks up auto branches, and respects explicit per-root branch_configurations
+    // (propagated to Backend::branches / VCS branches popup as well).
+    let auto_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert!(auto_layout.branches.iter().any(|b| b.name == "feat"));
+
+    let cfg_json = serde_json::json!({
+        wc1.display().to_string(): {
+            "trunkUrl": trunk_url.clone(),
+            "branchLocations": [format!("{}/custom-branches", fx.url)]
+        }
+    });
+    host.project("main")
+        .unwrap()
+        .settings
+        .set(ide_workspace::settings::SettingsScope::Project, "vcs.svn.branchConfigurations", cfg_json)
+        .unwrap();
+    let cfg_layout = svn::svn_branch_layout(&host, "main", ide_core::RequestId::next(), None).await.unwrap();
+    assert_eq!(cfg_layout.branches.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), vec!["exp"]);
+    let backend_branches = vcs::vcs_branches(&host, "main", None).await.unwrap();
+    assert!(backend_branches.iter().any(|b| b.name == "custom-branches/exp"));
+
+    // 4. svn_switch_url switches wc1 to branches/feat, commits a file, and svn_compare_with_url detects it.
+    let reached = svn::svn_switch_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        None,
+        feat_url.clone(),
+        None,
+        Some(svn::SvnDepth::Infinity),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(reached.is_some());
+    assert_eq!(svn::svn_working_copy_info(&host, "main", None).await.unwrap()[0].url, feat_url);
+
+    std::fs::write(wc1.join("branch.txt"), "branch\n").unwrap();
+    fx.svn(&wc1, &["add", "-q", "branch.txt"]);
+    fx.svn(&wc1, &["commit", "-q", "-m", "branch file"]);
+    let diff = svn::svn_compare_with_url(&host, "main", ide_core::RequestId::next(), None, trunk_url.clone(), None)
+        .await
+        .unwrap();
+    assert!(diff.iter().any(|e| e.path == "branch.txt"));
+
+    // Comparing a single locally-modified file against an equal branch URL reports it.
+    std::fs::write(wc1.join("branch.txt"), "branch local edit\n").unwrap();
+    let file_diff = svn::svn_compare_with_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        None,
+        feat_url.clone(),
+        Some(wc1.join("branch.txt")),
+    )
+    .await
+    .unwrap();
+    assert!(file_diff.iter().any(|e| e.path == "branch.txt" && e.item == "modified"), "{file_diff:?}");
+    fx.svn(&wc1, &["revert", "-q", "branch.txt"]);
+
+    // Switched descendant sharing parent `.svn` appears in svn_working_copy_info(None).
+    fx.svn(&fx.base, &["mkdir", "-q", "-m", "sub", &format!("{trunk_url}/sub")]);
+    fx.svn(&wc1, &["switch", "-q", "--ignore-ancestry", &feat_url]);
+    fx.svn(&fx.base, &["mkdir", "-q", "-m", "feat sub", &format!("{feat_url}/sub")]);
+    fx.svn(&wc1, &["update", "-q"]);
+    let sub_dir = wc1.join("sub");
+    svn::svn_switch_url(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        Some(sub_dir.clone()),
+        format!("{trunk_url}/sub"),
+        None,
+        None,
+        Some(true),
+    )
+    .await
+    .unwrap();
+    let all_infos = svn::svn_working_copy_info(&host, "main", None).await.unwrap();
+    assert!(
+        all_infos.iter().any(|i| i.root == sub_dir.display().to_string() && i.is_switched),
+        "expected switched descendant in wc info: {all_infos:?}"
+    );
+
+    // 5. Restricted Mode rejects all 5 commands with ErrorKind::Unavailable.
+    let untrusted_wc = fx.checkout("wc-untrusted");
+    let untrusted_host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    untrusted_host.open_project("restricted", &untrusted_wc).unwrap();
+    for err in [
+        svn::svn_incoming(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
+        svn::svn_working_copy_info(&untrusted_host, "restricted", None).await.unwrap_err(),
+        svn::svn_branch_layout(&untrusted_host, "restricted", ide_core::RequestId::next(), None).await.unwrap_err(),
+        svn::svn_compare_with_url(&untrusted_host, "restricted", ide_core::RequestId::next(), None, trunk_url, None)
+            .await
+            .unwrap_err(),
+        svn::svn_switch_url(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            None,
+            feat_url,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err(),
+    ] {
+        assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable, "{err:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_browser_export_checkout_options_and_restricted_mode() {
+    let Some(fx) = fixture() else { return };
+    let wc = fx.checkout("wc");
+    std::fs::write(wc.join("readme.txt"), "rev2\n").unwrap();
+    fx.svn(&wc, &["add", "-q", "readme.txt"]);
+    fx.svn(&wc, &["commit", "-q", "-m", "add readme"]);
+    std::fs::write(wc.join("readme.txt"), "rev3\n").unwrap();
+    std::fs::create_dir_all(wc.join("sub")).unwrap();
+    std::fs::write(wc.join("sub/nested.txt"), "nested\n").unwrap();
+    fx.svn(&wc, &["add", "-q", "sub"]);
+    fx.svn(&wc, &["commit", "-q", "-m", "update readme and add sub"]);
+
+    let (host, _project) = open(&fx.base, &wc).await;
+    let trunk = format!("{}/trunk", fx.url);
+
+    // 1. Browse list, remote log, cat at revision 2 and HEAD.
+    let entries = svn::svn_list_url(&host, "main", ide_core::RequestId::next(), trunk.clone(), None).await.unwrap();
+    assert_eq!(
+        entries.iter().map(|e| (e.name.as_str(), e.kind.as_str())).collect::<Vec<_>>(),
+        vec![("sub", "dir"), ("readme.txt", "file")]
+    );
+    let log =
+        svn::svn_remote_log(&host, "main", ide_core::RequestId::next(), trunk.clone(), None, Some(10)).await.unwrap();
+    assert_eq!(log[0].summary, "update readme and add sub");
+    let text_head = svn::svn_cat_url(&host, "main", ide_core::RequestId::next(), format!("{trunk}/readme.txt"), None)
+        .await
+        .unwrap();
+    assert_eq!(text_head, "rev3\n");
+    let text_r2 =
+        svn::svn_cat_url(&host, "main", ide_core::RequestId::next(), format!("{trunk}/readme.txt"), Some("2".into()))
+            .await
+            .unwrap();
+    assert_eq!(text_r2, "rev2\n");
+
+    // 2. Export with depth=files into a clean folder.
+    let exp_dir = fx.base.join("exported");
+    let lines = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = lines.clone();
+    svn::svn_export(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        trunk.clone(),
+        exp_dir.clone(),
+        Some("2".into()),
+        Some(svn::SvnDepth::Files),
+        Some(true),
+        Some(false),
+        ide_host::ops::Channel::new(move |line: String| seen.lock().push(line)),
+    )
+    .await
+    .unwrap();
+    assert!(!exp_dir.join(".svn").exists());
+    assert_eq!(std::fs::read_to_string(exp_dir.join("readme.txt")).unwrap(), "rev2\n");
+    assert!(!exp_dir.join("sub").exists());
+    assert!(!lines.lock().is_empty());
+
+    // 3. Checkout with explicit revision and depth=files.
+    let co_dir = fx.base.join("co-r2-files");
+    svn::svn_checkout(
+        &host,
+        "main",
+        ide_core::RequestId::next(),
+        trunk.clone(),
+        co_dir.clone(),
+        ide_host::ops::Channel::new(|_: String| {}),
+        Some("2".into()),
+        Some(svn::SvnDepth::Files),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    assert!(co_dir.join(".svn").exists());
+    assert_eq!(std::fs::read_to_string(co_dir.join("readme.txt")).unwrap(), "rev2\n");
+    assert!(!co_dir.join("sub").exists());
+
+    // 4. Remote mutations succeed in trusted project.
+    let tags_url = format!("{}/tags", fx.url);
+    assert!(
+        svn::svn_remote_mkdir(&host, "main", ide_core::RequestId::next(), tags_url.clone(), "mkdir tags".into())
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let tag_v1 = format!("{tags_url}/v1");
+    assert!(
+        svn::svn_remote_copy(
+            &host,
+            "main",
+            ide_core::RequestId::next(),
+            trunk.clone(),
+            tag_v1.clone(),
+            Some("3".into()),
+            "tag v1".into(),
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    assert!(
+        svn::svn_remote_delete(&host, "main", ide_core::RequestId::next(), tag_v1.clone(), "delete v1".into())
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // 5. Restricted Mode rejects remote mutations (`mkdir`/`copy`/`delete`) in untrusted window.
+    let untrusted_dir = fx.base.join("untrusted");
+    std::fs::create_dir_all(&untrusted_dir).unwrap();
+    let untrusted_host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    untrusted_host.open_project("restricted", &untrusted_dir).unwrap();
+    let mkdir_err = svn::svn_remote_mkdir(
+        &untrusted_host,
+        "restricted",
+        ide_core::RequestId::next(),
+        format!("{}/blocked", fx.url),
+        "blocked".into(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(mkdir_err.kind, ide_core::error::ErrorKind::Unavailable, "{mkdir_err:?}");
+    assert!(mkdir_err.message.contains("Restricted Mode"), "{mkdir_err:?}");
+    let copy_err = svn::svn_remote_copy(
+        &untrusted_host,
+        "restricted",
+        ide_core::RequestId::next(),
+        trunk,
+        tag_v1.clone(),
+        None,
+        "blocked".into(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(copy_err.kind, ide_core::error::ErrorKind::Unavailable, "{copy_err:?}");
+    let del_err =
+        svn::svn_remote_delete(&untrusted_host, "restricted", ide_core::RequestId::next(), tags_url, "blocked".into())
+            .await
+            .unwrap_err();
+    assert_eq!(del_err.kind, ide_core::error::ErrorKind::Unavailable, "{del_err:?}");
 }

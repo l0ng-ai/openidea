@@ -121,6 +121,13 @@ pub struct StatusEntry {
     pub lock: Option<Lock>,
     /// The changelist (`svn changelist`) it belongs to.
     pub changelist: Option<String>,
+    /// Remote status from `svn status -u --xml` (`<repos-status>`).
+    pub repos_item: Option<String>,
+    pub repos_props: Option<String>,
+    pub repos_revision: Option<u64>,
+    pub repos_author: String,
+    pub repos_time_ms: f64,
+    pub repos_lock: Option<Lock>,
 }
 
 impl StatusEntry {
@@ -138,17 +145,33 @@ impl StatusEntry {
             revision: None,
             lock: None,
             changelist: None,
+            repos_item: None,
+            repos_props: None,
+            repos_revision: None,
+            repos_author: String::new(),
+            repos_time_ms: 0.0,
+            repos_lock: None,
         }
     }
 }
 
 pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
+    Ok(status_with_against(xml)?.0)
+}
+
+pub(crate) fn status_with_against(xml: &[u8]) -> IdeResult<(Vec<StatusEntry>, Option<u64>)> {
     let root = parse(xml)?;
     let mut out = Vec::new();
     let targets: Vec<&str> =
         root.children.iter().filter(|g| g.name == "target").map(|g| g.attr("path").unwrap_or_default()).collect();
+    let mut against_revision = None;
     for group in &root.children {
         let changelist = (group.name == "changelist").then(|| group.attr("name").unwrap_or_default().to_owned());
+        if group.name == "target"
+            && let Some(rev) = group.child("against").and_then(|a| a.attr("revision")).and_then(|r| r.parse().ok())
+        {
+            against_revision = Some(rev);
+        }
         for entry in group.all("entry") {
             let Some(wc) = entry.child("wc-status") else { continue };
             let path = entry.attr("path").unwrap_or_default();
@@ -168,6 +191,8 @@ pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
             let moved = |p: Option<&str>| {
                 p.map(|p| if Path::new(p).is_absolute() { p.to_owned() } else { format!("{target}/{p}") })
             };
+            let repos = entry.child("repos-status");
+            let repos_commit = repos.and_then(|r| r.child("commit"));
             out.push(StatusEntry {
                 path: path.to_owned(),
                 item: wc.attr("item").unwrap_or_default().to_owned(),
@@ -180,10 +205,18 @@ pub(crate) fn status(xml: &[u8]) -> IdeResult<Vec<StatusEntry>> {
                 revision: wc.attr("revision").and_then(|r| r.parse().ok()),
                 lock: wc.child("lock").map(lock),
                 changelist: changelist.clone(),
+                repos_item: repos.and_then(|r| r.attr("item")).map(str::to_owned),
+                repos_props: repos.and_then(|r| r.attr("props")).map(str::to_owned),
+                repos_revision: repos_commit
+                    .and_then(|c| c.attr("revision").and_then(|r| r.parse().ok()))
+                    .or_else(|| repos.and_then(|r| r.attr("revision").and_then(|rev| rev.parse().ok()))),
+                repos_author: repos_commit.map(|c| c.text_of("author").to_owned()).unwrap_or_default(),
+                repos_time_ms: repos_commit.and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                repos_lock: repos.and_then(|r| r.child("lock")).map(lock),
             });
         }
     }
-    Ok(out)
+    Ok((out, against_revision))
 }
 
 fn lock(node: &Node) -> Lock {
@@ -244,6 +277,10 @@ pub struct Info {
     pub schedule: String,
     /// The SHA-1 of the pristine copy (`.svn/pristine/<first two>/<sha1>.svn-base`).
     pub checksum: Option<String>,
+    pub wc_format: Option<String>,
+    pub last_changed_rev: Option<u64>,
+    pub last_changed_author: String,
+    pub last_changed_date_ms: f64,
     /// Files svn left next to a conflict (`a.txt.mine`, `a.txt.r3`, `a.txt.prej`…), as absolute paths.
     pub conflict_files: Vec<String>,
     pub conflicts: Vec<Conflict>,
@@ -264,6 +301,7 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
         .map(|entry| {
             let wc = entry.child("wc-info");
             let repository = entry.child("repository");
+            let commit = entry.child("commit");
             let conflicts: Vec<Conflict> = entry
                 .children
                 .iter()
@@ -312,6 +350,10 @@ pub(crate) fn info(xml: &[u8]) -> IdeResult<Vec<Info>> {
                 wc_root: wc.map(|w| w.text_of("wcroot-abspath").to_owned()).filter(|p| !p.is_empty()),
                 schedule: wc.map(|w| w.text_of("schedule")).unwrap_or_default().to_owned(),
                 checksum: wc.map(|w| w.text_of("checksum").to_owned()).filter(|c| !c.is_empty()),
+                wc_format: wc.map(|w| w.text_of("wc-format").to_owned()).filter(|s| !s.is_empty()),
+                last_changed_rev: commit.and_then(|c| c.attr("revision")?.parse().ok()),
+                last_changed_author: commit.map(|c| c.text_of("author").to_owned()).unwrap_or_default(),
+                last_changed_date_ms: commit.and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
                 conflict_files,
                 conflicts,
                 lock: entry.child("lock").map(lock),
@@ -452,6 +494,7 @@ pub struct ListEntry {
     /// A file's size in bytes.
     pub size: Option<u64>,
     pub revision: Option<u64>,
+    pub author: String,
     pub time_ms: f64,
 }
 
@@ -463,12 +506,16 @@ pub(crate) fn lists(xml: &[u8]) -> IdeResult<Vec<(String, Vec<ListEntry>)>> {
         .map(|list| {
             let entries = list
                 .all("entry")
-                .map(|e| ListEntry {
-                    name: e.text_of("name").to_owned(),
-                    kind: e.attr("kind").unwrap_or_default().to_owned(),
-                    size: e.text_of("size").parse().ok(),
-                    revision: e.child("commit").and_then(|c| c.attr("revision")?.parse().ok()),
-                    time_ms: e.child("commit").and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                .map(|e| {
+                    let commit = e.child("commit");
+                    ListEntry {
+                        name: e.text_of("name").to_owned(),
+                        kind: e.attr("kind").unwrap_or_default().to_owned(),
+                        size: e.text_of("size").trim().parse().ok(),
+                        revision: commit.and_then(|c| c.attr("revision")?.parse().ok()),
+                        author: commit.map(|c| c.text_of("author").to_owned()).unwrap_or_default(),
+                        time_ms: commit.and_then(|c| time_ms(c.text_of("date"))).unwrap_or(0.0),
+                    }
                 })
                 .collect();
             (list.attr("path").unwrap_or_default().to_owned(), entries)
@@ -515,6 +562,20 @@ mod tests {
 <date>2026-11-30T13:33:15.109852Z</date>
 </commit>
 </wc-status>
+<repos-status
+   props="none"
+   item="modified">
+<commit
+   revision="7">
+<author>alice</author>
+<date>2026-11-30T14:00:00.000000Z</date>
+</commit>
+<lock>
+<owner>bob</owner>
+<comment>locked</comment>
+<created>2026-11-30T14:05:00.000000Z</created>
+</lock>
+</repos-status>
 </entry>
 <entry
    path="sub/c.txt">
@@ -571,6 +632,15 @@ mod tests {
         assert_eq!(
             (entries[0].path.as_str(), entries[0].item.as_str(), entries[0].revision),
             ("a.txt", "modified", Some(3))
+        );
+        assert_eq!(
+            (
+                entries[0].repos_item.as_deref(),
+                entries[0].repos_revision,
+                entries[0].repos_author.as_str(),
+                entries[0].repos_lock.as_ref().map(|l| l.owner.as_str())
+            ),
+            (Some("modified"), Some(7), "alice", Some("bob"))
         );
         assert_eq!(entries[1].moved_to.as_deref(), Some("./sub/d.txt"));
         assert!(
@@ -748,11 +818,28 @@ with body</msg>
 <date>2026-11-30T15:14:38.746942Z</date>
 </commit>
 </entry>
+<entry
+   kind="file">
+<name>notes.txt</name>
+<size>42</size>
+<commit
+   revision="14">
+<author>bob</author>
+<date>2026-11-30T15:15:38.000000Z</date>
+</commit>
+</entry>
 </list>
 </lists>"#;
         let lists = lists(list).unwrap();
         assert_eq!(lists[0].0, "file:///r/branches");
-        assert_eq!((lists[0].1[0].name.as_str(), lists[0].1[0].revision), ("feat", Some(13)));
+        assert_eq!(
+            (lists[0].1[0].name.as_str(), lists[0].1[0].revision, lists[0].1[0].author.as_str(), lists[0].1[0].size),
+            ("feat", Some(13), "aminoas", None)
+        );
+        assert_eq!(
+            (lists[0].1[1].name.as_str(), lists[0].1[1].revision, lists[0].1[1].author.as_str(), lists[0].1[1].size),
+            ("notes.txt", Some(14), "bob", Some(42))
+        );
     }
 
     #[test]

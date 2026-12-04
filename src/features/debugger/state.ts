@@ -996,6 +996,8 @@ export async function startSession(
     show?: boolean;
     /** Starts the backend session instead of `debugStart` (a notebook kernel's debugger). */
     start?: () => Promise<DebugSessionId>;
+    /** What "Install and Debug" repeats instead of this session alone (a debugger whose program starts once it listens). */
+    retry?: () => void;
   } = {},
 ): Promise<DebugSessionId | null> {
   if (!isTauri()) {
@@ -1107,7 +1109,12 @@ export async function startSession(
         actions: [
           {
             label: missing.action ?? "Install and Debug",
-            run: () => void executeAction("tools.install", missing.tool).then(() => startSession(launch, options)),
+            run: () =>
+              void executeAction("tools.install", missing.tool).then(() => {
+                if (missing.manual) return;
+                if (options.retry) options.retry();
+                else void startSession(launch, options);
+              }),
           },
         ],
       });
@@ -1122,6 +1129,11 @@ export async function startSession(
     });
     return null;
   }
+}
+
+/** Names the run a session debugs, once that run has started: Stop then ends it too. */
+export function linkProcess(id: DebugSessionId, process: RunId) {
+  patch(id, { process });
 }
 
 /** Stops an associated Run process through its owner, which records the user's stop intent. */
@@ -1244,7 +1256,11 @@ export async function rerunSession(id: DebugSessionId, options: { show?: boolean
     // A session debugged in place from Services reruns there too.
     const show = options.show ?? (root.inPlace ? false : undefined);
     if (root.runConfig)
-      await executeAction("run.debugConfig", show === false ? { config: root.runConfig, show: false } : root.runConfig);
+      await executeAction("run.debugConfig", {
+        config: root.runConfig,
+        saved: true,
+        ...(show === false ? { show: false } : {}),
+      });
     else await startSession(launch!, { show });
   } finally {
     rerunOf = null;

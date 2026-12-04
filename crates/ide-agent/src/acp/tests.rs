@@ -189,6 +189,7 @@ async fn discovery_reads_effort_and_fast_from_session_new_then_stops_the_agent()
             store_dir: tmp.path().join("store"),
             worktrees_dir: tmp.path().join("worktrees"),
             models_file: tmp.path().join("models.json"),
+            cli_dir: tmp.path().join("agent-cli"),
             custom_agents_dir: None,
             home_dir: None,
             env_secrets: None,

@@ -58,6 +58,8 @@ export const commands = {
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn" | null) => typedError<AgentChange[], IdeError>(__TAURI_INVOKE("agent_changes", { task, view })),
+	/**  Installs a missing built-in CLI on the project host using the command shown in Agent Setup. */
+	agentCliInstall: (provider: string, approvedCommand: string, request: RequestId) => typedError<AgentCliInstallResult, IdeError>(__TAURI_INVOKE("agent_cli_install", { provider, approvedCommand, request })),
 	/**  Installs the exact version offered if the selected installation still matches. */
 	agentCliUpdate: (provider: string, offer: AgentCliOffer, request: RequestId) => typedError<AgentCliUpdateResult, IdeError>(__TAURI_INVOKE("agent_cli_update", { provider, offer, request })),
 	/**  Checks the selected installation without modifying it. */
@@ -122,6 +124,11 @@ export const commands = {
 	agentMcpImportSelected: (scope: McpScope, selections: McpImportSelection[], overwrite: boolean) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_import_selected", { scope, selections, overwrite })),
 	/**  Lists configured and discovered MCP servers across User, Workspace, Plugin, and Built-In scopes. */
 	agentMcpList: () => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_list")),
+	/**
+	 *  Searches or lists MCP servers from an open MCP Registry (`v0.1` / `v0`).
+	 *  When `registry_url` is omitted or blank, uses `agents.mcpRegistryUrl` or GitHub's MCP Registry.
+	 */
+	agentMcpRegistrySearch: (registryUrl: string | null, query: string | null, cursor: string | null, limit: number | null, request: RequestId) => typedError<McpRegistryPage, IdeError>(__TAURI_INVOKE("agent_mcp_registry_search", { registryUrl, query, cursor, limit, request })),
 	/**  Removes a User or Workspace MCP server and returns the updated list. */
 	agentMcpRemove: (id: string) => typedError<McpServer_Serialize[], IdeError>(__TAURI_INVOKE("agent_mcp_remove", { id })),
 	/**  Creates or updates a User or Workspace MCP server and returns the updated list. */
@@ -361,6 +368,21 @@ export const commands = {
 	 *  the new messages are published as `build` diagnostics.
 	 */
 	buildCompileFile: (file: string, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_compile_file", { file, request, clear, onEvent })),
+	/**
+	 *  `dotnet build` / `clean` / `restore` of a solution or project from the .NET tool window,
+	 *  streaming like a build; cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetCommand: (file: string, command: DotnetCommand, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_command", { file, command, options, request, clear, onEvent })),
+	/**
+	 *  Run dotnet format: `dotnet format` on a solution or project file (`verify`:
+	 *  `--verify-no-changes`), streaming like a build; cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetFormat: (file: string, verify: boolean, request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_format", { file, verify, request, clear, onEvent })),
+	/**
+	 *  Publish a .NET project: `dotnet publish <file> <options>`, streaming like a build;
+	 *  cancellable with `cancel_request(request)`.
+	 */
+	buildDotnetPublish: (file: string, options: string[], request: RequestId, clear: string[], onEvent: Channel<BuildEvent>) => typedError<BuildResult, IdeError>(__TAURI_INVOKE("build_dotnet_publish", { file, options, request, clear, onEvent })),
 	/**  Maven and Gradle projects of the window's project, from the build files plus the last sync. */
 	buildModel: () => typedError<BuildModel, IdeError>(__TAURI_INVOKE("build_model")),
 	/**
@@ -440,6 +462,13 @@ export const commands = {
 	cmakeCache: (buildDir: string) => typedError<CacheEntry[], IdeError>(__TAURI_INVOKE("cmake_cache", { buildDir })),
 	/**  Reading the profiles runs nothing, so an untrusted project lists them too. */
 	cmakeProfiles: () => typedError<CMakeProfileList_Serialize, IdeError>(__TAURI_INVOKE("cmake_profiles")),
+	/**
+	 *  Build › CMake › Reset Cache and Reload: deletes `CMakeCache.txt` and `CMakeFiles` of `build_dir`
+	 *  (relative to the project, or absolute) for good — they are build output, so neither the Trash
+	 *  nor Local History keeps them — and returns the build type the cache held (empty when none), for
+	 *  the configure that follows to keep it. Nothing else in the directory is touched.
+	 */
+	cmakeResetCache: (buildDir: string) => typedError<string, IdeError>(__TAURI_INVOKE("cmake_reset_cache", { buildDir })),
 	/**  Reads the report a coverage run left behind. */
 	coverageCollect: (report: CoverageReportSpec) => typedError<CoverageSuite, IdeError>(__TAURI_INVOKE("coverage_collect", { report })),
 	/**
@@ -752,8 +781,8 @@ export const commands = {
 	/**  Python class facts for the inheritance inspections: tree-sitter, no language server. */
 	docPythonFacts: (doc: DocId) => typedError<PythonFacts, IdeError>(__TAURI_INVOKE("doc_python_facts", { doc })),
 	/**
-	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python
-	 *  for now); none when they already are or the language has no arrangement.
+	 *  Rearrange Code: the edits that put the document's class members in arrangement order (Python,
+	 *  TypeScript and JavaScript); none when they already are or the language has no arrangement.
 	 */
 	docRearrange: (doc: DocId) => typedError<TextEdit[], IdeError>(__TAURI_INVOKE("doc_rearrange", { doc })),
 	/**  Load Changes from Disk: discards the buffer's unsaved changes and reads its file again. */
@@ -790,6 +819,8 @@ export const commands = {
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
 	/**  Processes running inside a container (`docker top`). */
 	dockerContainerTop: (endpoint: DockerEndpoint, id: string) => typedError<DockerProcessList, IdeError>(__TAURI_INVOKE("docker_container_top", { endpoint, id })),
+	/**  Dev container resource limits, live usage (`docker stats`), `hostRequirements` and OOM state. */
+	dockerDevcontainerStatus: (endpoint: DockerEndpoint, folder: string, config: string, containerId: string | null) => typedError<DevContainerResourceStatus, IdeError>(__TAURI_INVOKE("docker_devcontainer_status", { endpoint, folder, config, containerId })),
 	/**
 	 *  Closes the connection's SSH tunnel and, when nothing else uses it, its SSH connection
 	 *  (Services › Disconnect); other endpoints keep nothing open.
@@ -910,9 +941,16 @@ export const commands = {
 	 *  definition). Prefers the unsaved buffer when the file is open.
 	 */
 	fsReadText: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("fs_read_text", { path })),
+	/**
+	 *  Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
+	 *  each of hundreds of files): `None` for one that can't be read.
+	 */
+	fsReadTexts: (paths: string[]) => typedError<(string | null)[], IdeError>(__TAURI_INVOKE("fs_read_texts", { paths })),
 	fsRename: (from: string, to: string) => typedError<null, IdeError>(__TAURI_INVOKE("fs_rename", { from, to })),
 	/**  The existing file or directory a path written in `from` names (`href`, `url()`, a string literal). */
 	fsResolveReference: (from: IpcPath, value: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("fs_resolve_reference", { from, value })),
+	/**  Whether both paths reach the same file, however they are spelled; fails when either is missing. */
+	fsSameFile: (a: string, b: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("fs_same_file", { a, b })),
 	/**
 	 *  The scratch files' folder of this host (`<data dir>/scratches`), created. A remote window
 	 *  keeps its scratches on the server, where its file commands run.
@@ -1015,9 +1053,10 @@ export const commands = {
 	httpRequests: (text: string) => __TAURI_INVOKE<HttpRequestBlock[]>("http_requests", { text }),
 	/**
 	 *  Where `{{name}}` is defined in the environment files that apply to request file `path`
-	 *  (Navigate › Declaration on a variable), private file first.
+	 *  (Navigate › Declaration on a variable), private file first. With `env`, only the key a request
+	 *  run in that environment reads.
 	 */
-	httpVariableDefinitions: (path: IpcPath, name: string) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name })),
+	httpVariableDefinitions: (path: IpcPath, name: string, env: string | null) => typedError<Location[], IdeError>(__TAURI_INVOKE("http_variable_definitions", { path, name, env })),
 	indexFileExtensions: () => typedError<ExtensionCount[], IdeError>(__TAURI_INVOKE("index_file_extensions")),
 	indexStatus: () => typedError<IndexStatus, IdeError>(__TAURI_INVOKE("index_status")),
 	/**
@@ -1122,6 +1161,7 @@ export const commands = {
 	lspDocumentHighlights: (doc: DocId, pos: Pos) => typedError<Highlight[], IdeError>(__TAURI_INVOKE("lsp_document_highlights", { doc, pos })),
 	/**  Links in a document (`href`s, Markdown links, `#include`s…) from its language servers. */
 	lspDocumentLinks: (doc: DocId) => typedError<DocumentLink[], IdeError>(__TAURI_INVOKE("lsp_document_links", { doc })),
+	lspDocumentServers: (doc: DocId) => typedError<ServerId[], IdeError>(__TAURI_INVOKE("lsp_document_servers", { doc })),
 	/**
 	 *  Sets an argument of the call at `pos`; the edit reaches the document as the server's
 	 *  `workspace/applyEdit`, undoable like any other.
@@ -1288,6 +1328,11 @@ export const commands = {
 	 *  instead of its `.d.ts`. Cancel with `cancel_request(request)`.
 	 */
 	lspSourceDefinition: (request: RequestId, doc: DocId, pos: Pos) => typedError<Location[], IdeError>(__TAURI_INVOKE("lsp_source_definition", { request, doc, pos })),
+	/**
+	 *  The document's Spring bean markers (injection points and bean declarations with their
+	 *  targets); `None` when no server attached to it provides them. Cancel with `cancel_request(request)`.
+	 */
+	lspSpringBeanMarkers: (request: RequestId, doc: DocId) => typedError<SpringBeanMarker[] | null, IdeError>(__TAURI_INVOKE("lsp_spring_bean_markers", { request, doc })),
 	/**  Stops a language server; it starts again when a file it serves is opened. */
 	lspStop: (server: ServerId) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_stop", { server })),
 	/**
@@ -1347,6 +1392,13 @@ export const commands = {
 	/**  The declaration as named for the user (`example.version`, `com.example:example-lib`). */
 	label: string,
 } | null, IdeError>(__TAURI_INVOKE("maven_goto_declaration", { pom, pos })),
+	/**
+	 *  Settings › Build Tools › Maven: the local repository the field's placeholder shows —
+	 *  the `<localRepository>` of the user settings file (the configured one, else
+	 *  `~/.m2/settings.xml`), then of the Maven home's global `conf/settings.xml`, then
+	 *  `~/.m2/repository`. Reads files only; `home` may name `bin` or the `mvn` executable.
+	 */
+	mavenLocalRepository: (home: string | null, userSettings: string | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("maven_local_repository", { home, userSettings })),
 	/**
 	 *  Gutter targets of the unversioned dependencies and plugins in a Maven POM:
 	 *  the management declarations that actually supply their versions, including
@@ -1495,6 +1547,8 @@ export const commands = {
 	openProject: (path: string) => typedError<ProjectInfo_Serialize, IdeError>(__TAURI_INVOKE("open_project", { path })),
 	/**  Files and folders that continue `prefix`, a path being typed in `from`. */
 	pathCompletions: (from: IpcPath, prefix: string) => typedError<PathCompletion[], IdeError>(__TAURI_INVOKE("path_completions", { from, prefix })),
+	/**  Laravel and Symfony route sources for the request-path index of Search Everywhere. */
+	phpRouteSources: () => typedError<RouteSource[], IdeError>(__TAURI_INVOKE("php_route_sources")),
 	/**  Deletes figures the Plots tool window dropped; only figures in this project's plots folder. */
 	plotsDelete: (paths: string[]) => typedError<null, IdeError>(__TAURI_INVOKE("plots_delete", { paths })),
 	/**  An activation event from the UI: `kind` is `language`, `file` (project-relative path) or `view`. */
@@ -1610,6 +1664,8 @@ export const commands = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 } | null) => __TAURI_INVOKE<void>("plugin_post_events", { events, editor }),
 	/**  Revalidates a plugin run's executable before debugging, including reruns. */
 	pluginPrepareDebugRun: (config: RunConfig_Deserialize) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("plugin_prepare_debug_run", { config })),
@@ -1637,9 +1693,13 @@ export const commands = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 } | null, paths: string[] | null, settingsScope: "global" | "project" | null, commandChain: string[] | null, request: number | null) => typedError<string | null, IdeError>(__TAURI_INVOKE("plugin_run_command", { pluginId, commandId, arg, editor, paths, settingsScope, commandChain, request })),
 	/**  Completions for a field of a plugin's own run configuration (API 1.18). */
 	pluginRunConfigurationComplete: (configId: string, field: string, text: string, caret: number) => typedError<RunConfigCompletion[], IdeError>(__TAURI_INVOKE("plugin_run_configuration_complete", { configId, field, text, caret })),
+	/**  Reads an incremental chunk of an authorized log file for a plugin run session. */
+	pluginRunLogTail: (pluginId: string, path: string, offset: number, maxBytes: number | null) => typedError<PluginLogTailChunk, IdeError>(__TAURI_INVOKE("plugin_run_log_tail", { pluginId, path, offset, maxBytes })),
 	pluginRunTargets: () => typedError<RegisteredRunTarget[], IdeError>(__TAURI_INVOKE("plugin_run_targets")),
 	/**
 	 *  One page of `plugin_id`'s results for its search `category`. Cancellable with
@@ -1665,6 +1725,8 @@ export const commands = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 } | null) => __TAURI_INVOKE<void>("plugin_set_active_file", { path, editor }),
 	/**  Grants or revokes one declared capability. */
 	pluginSetCapability: (id: string, capability: string, granted: boolean) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_set_capability", { id, capability, granted })),
@@ -1694,6 +1756,13 @@ export const commands = {
 	pluginStatusItems: () => __TAURI_INVOKE<PluginStatusItem_Serialize[]>("plugin_status_items"),
 	/**  Routes this window's plugin events to `on_event` (replaces an earlier subscription). */
 	pluginSubscribe: (onEvent: Channel<PluginEvent_Deserialize>) => __TAURI_INVOKE<void>("plugin_subscribe", { onEvent }),
+	/**  Languages that have a syntax-decoration provider. Does not load plugin code. */
+	pluginSyntaxDecorationLanguages: () => __TAURI_INVOKE<string[]>("plugin_syntax_decoration_languages"),
+	/**
+	 *  Foreground marks for one open document. An unknown document, a document the
+	 *  window does not have, or an invalid snapshot answers with no marks.
+	 */
+	pluginSyntaxDecorations: (request: RequestId, doc: DocId, ranges: Range[], nodes: SyntaxNodeSnapshot[], epoch: number) => typedError<SyntaxDecorationBatch, IdeError>(__TAURI_INVOKE("plugin_syntax_decorations", { request, doc, ranges, nodes, epoch })),
 	/**  Marks a keyed tab closed before ending its process. */
 	pluginTerminalSessionClose: (operation: string) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_terminal_session_close", { operation })),
 	/**  Starts only the pinned command recorded for this window's terminal operation. */
@@ -1707,6 +1776,8 @@ export const commands = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 } | null) => typedError<null, IdeError>(__TAURI_INVOKE("plugin_view_event", { pluginId, view, event, doc, editor })),
 	/**
 	 *  Content of a plugin view (`doc`: the document of a custom editor; `editor`: for
@@ -1719,6 +1790,8 @@ export const commands = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 } | null) => typedError<View, IdeError>(__TAURI_INVOKE("plugin_view_render", { pluginId, view, viewport, doc, editor })),
 	/**  The page of a plugin's web view or custom editor (`web = …`). */
 	pluginWebPage: (pluginId: string, view: string) => typedError<WebPage, IdeError>(__TAURI_INVOKE("plugin_web_page", { pluginId, view })),
@@ -1850,6 +1923,12 @@ export const commands = {
 	 *  files and notifies the servers. Returns the id for [`refactor_undo_file_move`].
 	 */
 	refactorMoveFiles: (moves: FileMove[], edit: WorkspaceEdit, label: string) => typedError<number, IdeError>(__TAURI_INVOKE("refactor_move_files", { moves, edit, label })),
+	/**
+	 *  Rename's "Search in comments and strings" for Python: adds the whole-word mentions of
+	 *  `old_name` to the server's rename `edit`, so they preview, apply and undo with it. A local
+	 *  symbol or parameter is searched in its function, anything else in the project's Python files.
+	 */
+	refactorPythonMentionEdits: (request: RequestId, oldName: string, newName: string, edit: WorkspaceEdit) => typedError<PythonMentionEdits, IdeError>(__TAURI_INVOKE("refactor_python_mention_edits", { request, oldName, newName, edit })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
@@ -1872,6 +1951,24 @@ export const commands = {
 	takenOver?: boolean,
 } | null>("remote_current"),
 	remoteDelete: (connection: FsConnection, path: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_delete", { connection, path })),
+	/**
+	 *  Compares `hostRequirements` (`cpus`, `memory`, `storage`) in a local folder's `devcontainer.json`
+	 *  with this machine and the local Docker VM before building or starting the container.
+	 */
+	remoteDevcontainerCheckRequirements: (folder: string, config: string) => typedError<HostRequirementsCheck, IdeError>(__TAURI_INVOKE("remote_devcontainer_check_requirements", { folder, config })),
+	/**
+	 *  Live limits, `docker stats` usage, configured limits and OOM state for a dev container window.
+	 *  Runs on the desktop where the local Docker daemon lives; returns `None` for SSH / WSL windows.
+	 */
+	remoteDevcontainerResources: () => typedError<{
+	configPath: string | null,
+	container: DevContainerContainerSummary | null,
+	limits: DockerContainerLimits,
+	configuredLimits: ConfiguredResourceLimits | null,
+	usage: DockerContainerStats | null,
+	oom: DevContainerOomReport | null,
+	hostRequirements: HostRequirementsCheck,
+} | null, IdeError>(__TAURI_INVOKE("remote_devcontainer_resources")),
 	remoteDisconnect: () => __TAURI_INVOKE<void>("remote_disconnect"),
 	remoteDownloadInto: (connection: FsConnection, paths: string[], target: IpcPath, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_download_into", { connection, paths, target, request })),
 	/**
@@ -1912,8 +2009,10 @@ export const commands = {
 	remoteStopBackend: () => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_backend")),
 	/**  Stops forwarding `remote_port` of `host` (`None`: the remote host itself). */
 	remoteStopForwarding: (remotePort: number, host: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("remote_stop_forwarding", { remotePort, host })),
+	/**  Forgets a trusted folder of the window's remote host on this machine. */
+	remoteTrustRemoveLocation: (folder: string) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_remove_location", { folder })),
 	/**  Records the user's trust decision for the window's remote project on this machine. */
-	remoteTrustSet: (trusted: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted })),
+	remoteTrustSet: (trusted: boolean, folder: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("remote_trust_set", { trusted, folder })),
 	/**  This machine's trust decision for the window's remote project (see [`Connection::authorize`]). */
 	remoteTrustStatus: () => typedError<TrustStatus, IdeError>(__TAURI_INVOKE("remote_trust_status")),
 	remoteUploadInto: (connection: FsConnection, paths: IpcPath[], target: string, replace: boolean, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("remote_upload_into", { connection, paths, target, replace, request })),
@@ -1966,6 +2065,11 @@ export const commands = {
 	 *  such file.
 	 */
 	runContainerPath: (path: string, target: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("run_container_path", { path, target })),
+	/**
+	 *  What debugging PHP in a container of the Docker or Compose run target `target` needs before
+	 *  the run starts: the debugger listens first, then Xdebug connects to it.
+	 */
+	runContainerXdebug: (target: string) => typedError<ContainerXdebug, IdeError>(__TAURI_INVOKE("run_container_xdebug", { target })),
 	runDotnetResolve: (config: RunConfig_Deserialize, debug: boolean) => typedError<RunConfig_Serialize, IdeError>(__TAURI_INVOKE("run_dotnet_resolve", { config, debug })),
 	/**  Variables of the `.env` files a debug launch names, for the debugger to start with. */
 	runEnvFiles: (files: string[]) => typedError<{ [key in string]: string }, IdeError>(__TAURI_INVOKE("run_env_files", { files })),
@@ -2000,7 +2104,7 @@ export const commands = {
 	 */
 	runTestReports: (module: string | null, sinceMs: number | null, run: number | null) => typedError<TestCaseReport[], IdeError>(__TAURI_INVOKE("run_test_reports", { module, sinceMs, run })),
 	runTomcatArtifacts: () => typedError<WebArtifact[], IdeError>(__TAURI_INVOKE("run_tomcat_artifacts")),
-	runTomcatBuild: (config: RunConfig_Deserialize) => typedError<({
+	runTomcatBuild: (config: RunConfig_Deserialize, request: RequestId, onEvent: Channel<BuildEvent>, forceFull: boolean | null) => typedError<({
 	/**  Stable id, e.g. `npm:dev`, `cargo:run:app`, or a uuid for user-defined. */
 	id: string,
 	name: string,
@@ -2018,9 +2122,12 @@ export const commands = {
 	debugAdapter: string | null,
 	/**  "Allow multiple instances": Run on a running config starts another one instead of restarting it. */
 	allowParallel?: boolean,
-}) & (RunExtras_Serialize) | null, IdeError>(__TAURI_INVOKE("run_tomcat_build", { config })),
+}) & (RunExtras_Serialize) | null, IdeError>(__TAURI_INVOKE("run_tomcat_build", { config, request, onEvent, forceFull })),
+	runTomcatDeploymentAction: (config: RunConfig_Deserialize, deploymentIndex: number, action: string) => typedError<TomcatDeploymentInfo, IdeError>(__TAURI_INVOKE("run_tomcat_deployment_action", { config, deploymentIndex, action })),
+	runTomcatDeployments: (config: RunConfig_Deserialize) => typedError<TomcatDeploymentInfo[], IdeError>(__TAURI_INVOKE("run_tomcat_deployments", { config })),
 	runTomcatHome: (home: string) => typedError<TomcatHome_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_home", { home })),
 	runTomcatInstallations: () => typedError<TomcatInstallation_Serialize[], IdeError>(__TAURI_INVOKE("run_tomcat_installations")),
+	runTomcatLog: (config: RunConfig_Deserialize, logKind: string, currentFile: string | null, offset: number) => typedError<TomcatLogChunk_Serialize, IdeError>(__TAURI_INVOKE("run_tomcat_log", { config, logKind, currentFile, offset })),
 	runTomcatSync: (config: RunConfig_Deserialize, module: string, classPaths: string[], resourcesOnly: boolean) => typedError<boolean, IdeError>(__TAURI_INVOKE("run_tomcat_sync", { config, module, classPaths, resourcesOnly })),
 	runTomcatUpdate: (config: RunConfig_Deserialize, mode: string) => typedError<null, IdeError>(__TAURI_INVOKE("run_tomcat_update", { config, mode })),
 	/**  Temporary configurations as they are kept between sessions: without what settings derived. */
@@ -2049,6 +2156,11 @@ export const commands = {
 	 */
 	scaffoldTargetTaken: (location: string, name: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("scaffold_target_taken", { location, name })),
 	scopeFiles: (pattern: string, limit: number) => typedError<ScopeFiles, IdeError>(__TAURI_INVOKE("scope_files", { pattern, limit })),
+	/**
+	 *  The version of the PHP of the run target `target` (a Docker or Compose one) and of the Xdebug
+	 *  it loads. Asked once per target configuration; `refresh` asks again (after the image changed).
+	 */
+	sdkContainerPhp: (target: string, refresh: boolean) => typedError<ContainerPhp, IdeError>(__TAURI_INVOKE("sdk_container_php", { target, refresh })),
 	/**
 	 *  The project interpreter when it is a Docker or Compose run target's, with its snapshot.
 	 *  Off the calling thread: a WSL interpreter's packages are read over `\\wsl.localhost`.
@@ -2208,8 +2320,8 @@ export const commands = {
 	 *  Cancel with `cancel_request(request)`.
 	 */
 	searchStart: (request: RequestId, query: SearchQuery, onEvent: Channel<SearchEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("search_start", { request, query, onEvent })),
-	/**  Validates a query (e.g. regex syntax) while the user types. */
-	searchValidate: (query: SearchQuery) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query })),
+	/**  Validates a query (e.g. regex syntax), and what Replace would insert, while the user types. */
+	searchValidate: (query: SearchQuery, replacement: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("search_validate", { query, replacement })),
 	/**
 	 *  Replaces the project groups; returns them as saved (names trimmed and unique, each
 	 *  project in one group, only recent projects).
@@ -2316,33 +2428,82 @@ export const commands = {
 	 *  `path`: the conflict is resolved and the local item removed.
 	 */
 	svnAcceptIncomingDelete: (path: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_accept_incoming_delete", { path })),
+	/**  Lists configured or standard-layout branches and tags for a Subversion working copy. */
+	svnBranchLayout: (request: RequestId, repo: string | null) => typedError<SvnBranchLayout, IdeError>(__TAURI_INVOKE("svn_branch_layout", { request, repo })),
+	/**  Reads the text contents of a remote file URL (`svn cat`, max 4 MiB). */
+	svnCatUrl: (request: RequestId, url: string, revision: string | null) => typedError<string, IdeError>(__TAURI_INVOKE("svn_cat_url", { request, url, revision })),
 	/**
 	 *  Get from Version Control › Subversion: `svn checkout` of `url` into `dest`, with the
 	 *  window's project settings when it has a project, the global ones otherwise. svn's progress
 	 *  lines go to `on_output`; `cancel_request(request)` stops it (as Git's clone).
 	 */
-	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput })),
+	svnCheckout: (request: RequestId, url: string, dest: string, onOutput: Channel<string>, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_checkout", { request, url, dest, onOutput, revision, depth, ignoreExternals })),
 	/**
 	 *  VCS › Subversion › Cleanup: finishes or undoes an interrupted operation and
 	 *  releases the working copy's lock.
 	 */
 	svnCleanup: (repo: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup", { repo })),
+	/**  VCS › Subversion › Cleanup with unversioned/ignored removal, externals, and pristine vacuuming. */
+	svnCleanupOptions: (repo: string | null, options: SvnCleanupOptions) => typedError<null, IdeError>(__TAURI_INVOKE("svn_cleanup_options", { repo, options })),
+	/**  Summarizes differences between the selected working-copy item (or the whole working copy) and `target_url`. */
+	svnCompareWithUrl: (request: RequestId, repo: string | null, targetUrl: string, path: string | null) => typedError<SvnBranchCompareEntry[], IdeError>(__TAURI_INVOKE("svn_compare_with_url", { request, repo, targetUrl, path })),
+	/**  VCS › Subversion › Merge From… (Select Revisions): unmerged revisions on `source_url`. */
+	svnEligibleRevisions: (repo: string | null, sourceUrl: string, limit: number | null, beforeRevision: number | null, request: RequestId) => typedError<SvnEligibleRevisionsPage, IdeError>(__TAURI_INVOKE("svn_eligible_revisions", { repo, sourceUrl, limit, beforeRevision, request })),
+	/**  Exports an unversioned tree from a repository URL or working copy path into `dest`. */
+	svnExport: (request: RequestId, source: string, dest: string, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreExternals: boolean | null, overwrite: boolean | null, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("svn_export", { request, source, dest, revision, depth, ignoreExternals, overwrite, onOutput })),
+	/**  Adds `pattern` to the `svn:ignore` property of `path`'s parent directory. */
+	svnIgnorePattern: (path: string, pattern: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_ignore_pattern", { path, pattern })),
+	/**  Lists incoming remote updates for a Subversion working copy (`svn status -u --xml`). */
+	svnIncoming: (request: RequestId, repo: string | null) => typedError<SvnIncomingChange[], IdeError>(__TAURI_INVOKE("svn_incoming", { request, repo })),
+	/**  Repository URL of `path` inside a Subversion working copy. */
+	svnItemUrl: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_item_url", { path })),
+	/**  Lists direct child entries of a remote repository URL (`svn list --xml`). */
+	svnListUrl: (request: RequestId, url: string, revision: string | null) => typedError<SvnRemoteEntry[], IdeError>(__TAURI_INVOKE("svn_list_url", { request, url, revision })),
 	/**  VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds. */
 	svnLock: (paths: string[], comment: string, steal: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_lock", { paths, comment, steal })),
+	/**  VCS › Subversion › Merge From…: runs `svn merge` with streaming output. */
+	svnMerge: (repo: string | null, request: RequestId, options: SvnMergeOptions, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_merge", { repo, request, options, onOutput })),
+	/**  VCS › Subversion › Merge From…: candidate branch URLs preserving any subtree subpath. */
+	svnMergeSources: (repo: string | null) => typedError<SvnMergeSource[], IdeError>(__TAURI_INVOKE("svn_merge_sources", { repo })),
 	/**  VCS › Subversion › Properties: the properties of a file or folder. */
 	svnProperties: (path: string) => typedError<SvnProperty[], IdeError>(__TAURI_INVOKE("svn_properties", { path })),
+	/**  Working copy vs `BASE` Subversion properties of `path`. */
+	svnPropertiesDiff: (path: string) => typedError<SvnPropertyDiff[], IdeError>(__TAURI_INVOKE("svn_properties_diff", { path })),
 	/**  VCS › Subversion › Relocate: the same repository at a new URL (another host or scheme). */
 	svnRelocate: (repo: string | null, url: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_relocate", { repo, url })),
+	/**  Copies a remote repository URL to another URL (`svn copy --parents`). */
+	svnRemoteCopy: (request: RequestId, sourceUrl: string, destUrl: string, revision: string | null, message: string) => typedError<number | null, IdeError>(__TAURI_INVOKE("svn_remote_copy", { request, sourceUrl, destUrl, revision, message })),
+	/**  Deletes a remote repository URL (`svn delete`). */
+	svnRemoteDelete: (request: RequestId, url: string, message: string) => typedError<number | null, IdeError>(__TAURI_INVOKE("svn_remote_delete", { request, url, message })),
+	/**  Fetches recent commits for a remote Subversion URL (`svn log --xml`). */
+	svnRemoteLog: (request: RequestId, url: string, revision: string | null, limit: number | null) => typedError<Commit_Serialize[], IdeError>(__TAURI_INVOKE("svn_remote_log", { request, url, revision, limit })),
+	/**  Creates a directory at a remote repository URL (`svn mkdir --parents`). */
+	svnRemoteMkdir: (request: RequestId, url: string, message: string) => typedError<number | null, IdeError>(__TAURI_INVOKE("svn_remote_mkdir", { request, url, message })),
+	/**  Reads a changed path at a fixed revision without requiring a checkout of that path. */
+	svnRepositoryFileAt: (repo: string, path: string, revision: string) => typedError<string | null, IdeError>(__TAURI_INVOKE("svn_repository_file_at", { repo, path, revision })),
 	svnRepositoryInfo: (repo: string | null) => typedError<SvnRepositoryInfo, IdeError>(__TAURI_INVOKE("svn_repository_info", { repo })),
+	/**  Subversion Log › Reverse Merge Revision (`svn merge -c -REV`). */
+	svnRevertRevision: (repo: string | null, request: RequestId, revision: number, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_revert_revision", { repo, request, revision, onOutput })),
 	/**  Sets property `name` of `path`, or deletes it when `value` is `None`. */
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
+	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
+	svnSetPropertyOptions: (path: string, name: string, value: string | null, recursive: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property_options", { path, name, value, recursive })),
+	/**
+	 *  Switches a Subversion working copy (or subtree target when `repo` points inside a checkout)
+	 *  to an arbitrary repository URL with optional revision/depth.
+	 */
+	svnSwitchUrl: (request: RequestId, repo: string | null, url: string, revision: string | null, depth: "empty" | "files" | "immediates" | "infinity" | null, ignoreAncestry: boolean | null) => typedError<number | null, IdeError>(__TAURI_INVOKE("svn_switch_url", { request, repo, url, revision, depth, ignoreAncestry })),
 	/**  VCS › Subversion › Unlock; `force` breaks a lock this working copy does not hold. */
 	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
+	/**  VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals. */
+	svnUpdateOptions: (repo: string | null, request: RequestId, paths: string[], options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("svn_update_options", { repo, request, paths, options, onOutput })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
 	 */
 	svnVersion: (executable: string) => typedError<SvnVersion, IdeError>(__TAURI_INVOKE("svn_version", { executable })),
+	/**  Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project. */
+	svnWorkingCopyInfo: (repo: string | null) => typedError<SvnWorkingCopyInfo[], IdeError>(__TAURI_INVOKE("svn_working_copy_info", { repo })),
 	/**  `ERROR` / `MISSING` nodes (e.g. a missing `;`) in document order. */
 	syntaxErrors: (doc: DocId, request: number | null) => typedError<SyntaxErrors, IdeError>(__TAURI_INVOKE("syntax_errors", { doc, request })),
 	/**
@@ -2601,6 +2762,8 @@ export const commands = {
 	vcsLfsStatus: (repo: string, request: RequestId) => typedError<LfsStatus, IdeError>(__TAURI_INVOKE("vcs_lfs_status", { repo, request })),
 	/**  Gutter change markers for a file, computed against its current (unsaved) text. */
 	vcsLineHunks: (path: string) => typedError<LineHunk[], IdeError>(__TAURI_INVOKE("vcs_line_hunks", { path })),
+	/**  Whether an editor file reached through a symlink has a tracked file at its target's HEAD. */
+	vcsLinkedFileHasHistory: (path: string) => typedError<boolean, IdeError>(__TAURI_INVOKE("vcs_linked_file_has_history", { path })),
 	vcsLog: (repo: string | null, query: LogQuery) => typedError<Commit_Serialize[], IdeError>(__TAURI_INVOKE("vcs_log", { repo, query })),
 	vcsLogDetails: (repo: string | null, revision: string) => typedError<LogDetails, IdeError>(__TAURI_INVOKE("vcs_log_details", { repo, revision })),
 	vcsLogDetailsBatch: (repo: string | null, revisions: string[], request: RequestId) => typedError<LogDetails[], IdeError>(__TAURI_INVOKE("vcs_log_details_batch", { repo, revisions, request })),
@@ -2650,7 +2813,7 @@ export const commands = {
 	branch: string | null,
 	commit: string,
 } | null, IdeError>(__TAURI_INVOKE("vcs_rebase_with_editor", { repo, operation, request, onOutput, onEdit, expectedRebase })),
-	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
+	vcsRemote: (repo: string | null, request: RequestId, op: RemoteOp, onOutput: Channel<string>, shelfBatch: string | null) => typedError<PushReport | FetchReport | UpdateReport | null, IdeError>(__TAURI_INVOKE("vcs_remote", { repo, request, op, onOutput, shelfBatch })),
 	vcsRemotes: (repo: string | null) => typedError<Remote[], IdeError>(__TAURI_INVOKE("vcs_remotes", { repo })),
 	vcsRemoveWorktree: (repo: string | null, path: string, force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_remove_worktree", { repo, path, force })),
 	vcsRenameBranch: (repo: string | null, from: string, to: string, unsetUpstream: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("vcs_rename_branch", { repo, from, to, unsetUpstream })),
@@ -2763,6 +2926,8 @@ export const commands = {
 	 *  other stylesheets (from the index, so kept up to date as files change).
 	 */
 	webCssVariables: (doc: DocId) => typedError<CssVariable[], IdeError>(__TAURI_INVOKE("web_css_variables", { doc })),
+	/**  Answers an `IdeEvent::FileApiConfirm` prompt (`allowed`: true to open, false to cancel). */
+	webFileApiConfirm: (id: number, allowed: boolean) => __TAURI_INVOKE<void>("web_file_api_confirm", { id, allowed }),
 	/**  The web reference at `pos` of `doc` and its targets; `None` when there is no reference. */
 	webGoto: (doc: DocId, pos: Pos) => typedError<{
 	reference: WebReference,
@@ -3046,6 +3211,8 @@ export type ActionSource = "keyboard" | "menu" | "toolbar" | "contextMenu" | "se
 /**  Tools › Actions on Save (Reformat code is `editor.formatOnSave`). */
 export type ActionsOnSaveSettings = {
 	optimizeImports?: boolean,
+	/**  Rearrange code: class members in arrangement order, for the languages that have it. */
+	rearrange?: boolean,
 	/**  Run code cleanup (`source.fixAll`). */
 	cleanup?: boolean,
 };
@@ -3193,10 +3360,25 @@ export type AgentAutomation_Deserialize = {
 	skillOverrides?: { [key in string]: AgentSkillMode },
 	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	trigger: AutomationTrigger,
+	/**
+	 *  When `true`, runs of this automation may call the `schedule_next_run` MCP tool to set
+	 *  their own next firing time and prompt without interactive human confirmation.
+	 */
+	allowAgentSchedule?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	/**
+	 *  Pending one-time firing timestamp scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::trigger`].
+	 */
+	nextRunOverrideMs?: number | null,
+	/**
+	 *  Pending one-time prompt instructions scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::prompt`].
+	 */
+	nextPromptOverride?: string | null,
 	pausedReason?: string | null,
 	runCount?: number,
 	unreadRuns?: number,
@@ -3220,10 +3402,25 @@ export type AgentAutomation_Serialize = {
 	skillOverrides?: { [key in string]: AgentSkillMode },
 	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
 	trigger: AutomationTrigger,
+	/**
+	 *  When `true`, runs of this automation may call the `schedule_next_run` MCP tool to set
+	 *  their own next firing time and prompt without interactive human confirmation.
+	 */
+	allowAgentSchedule?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
 	nextRunMs?: number | null,
+	/**
+	 *  Pending one-time firing timestamp scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::trigger`].
+	 */
+	nextRunOverrideMs?: number | null,
+	/**
+	 *  Pending one-time prompt instructions scheduled by the agent via `schedule_next_run`.
+	 *  Consumed on the next firing without altering [`Self::prompt`].
+	 */
+	nextPromptOverride?: string | null,
 	pausedReason?: string | null,
 	runCount: number,
 	unreadRuns: number,
@@ -3295,6 +3492,8 @@ export type AgentChangesView =
 "group" | 
 /**  What the last turn changed, against the checkout as that turn started. */
 "lastTurn";
+
+export type AgentCliInstallResult = { status: "installed" } | { status: "nodeRequired" } | { status: "error"; code: string };
 
 export type AgentCliOffer = {
 	current: string,
@@ -3647,6 +3846,8 @@ export type AgentMarketplaceCandidate_Deserialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -3663,6 +3864,8 @@ export type AgentMarketplaceCandidate_Serialize = {
 	description: string,
 	author?: string | null,
 	marketplace?: string | null,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	/**  Source spec to pass to preview (`"owner/repo[/subpath][@ref]"` or local directory path). */
 	sourceSpec: string,
 	subpath: string,
@@ -3698,6 +3901,10 @@ export type AgentMcpServer_Deserialize = {
 	 *  empty means enabled for all agents.
 	 */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry. */
+	registryUrl?: string | null,
 };
 
 /**  An MCP server passed to coding agents in `session/new`, `session/load` and `session/fork`. */
@@ -3714,6 +3921,10 @@ export type AgentMcpServer_Serialize = {
 	 *  empty means enabled for all agents.
 	 */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier (e.g. `microsoft/playwright-mcp`) when installed from a registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL (e.g. `https://api.mcp.github.com`) when installed from a registry. */
+	registryUrl?: string | null,
 };
 
 /**  Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`. */
@@ -4176,6 +4387,8 @@ export type AgentPluginPreview_Deserialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Deserialize,
 	files: RemoteSkillFile[],
@@ -4202,6 +4415,8 @@ export type AgentPluginPreview_Serialize = {
 	displayName: string,
 	version?: string | null,
 	description: string,
+	iconUrl?: string | null,
+	iconDarkUrl?: string | null,
 	formats: AgentPluginFormat[],
 	capabilities: AgentPluginCapabilities_Serialize,
 	files: RemoteSkillFile[],
@@ -4385,6 +4600,8 @@ export type AgentProvider_Deserialize = {
 	commandReadOnlyReason: AgentCommandReadOnlyReason | null,
 	/**  Whether the command was found (on `PATH`). */
 	installed: boolean,
+	/**  Command the project host can run to install this missing built-in CLI. */
+	cliInstallCommand?: string | null,
 	/**  Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal. */
 	canSignIn?: boolean,
 	/**  The built-in command can be owned by a global npm package. */
@@ -4418,6 +4635,8 @@ export type AgentProvider_Serialize = {
 	commandReadOnlyReason: AgentCommandReadOnlyReason | null,
 	/**  Whether the command was found (on `PATH`). */
 	installed: boolean,
+	/**  Command the project host can run to install this missing built-in CLI. */
+	cliInstallCommand?: string | null,
 	/**  Whether OpenIDEA can run this agent's sign-in flow directly in an embedded terminal. */
 	canSignIn: boolean,
 	/**  The built-in command can be owned by a global npm package. */
@@ -4587,6 +4806,8 @@ export type AgentSettings_Deserialize = {
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
 	mcpServers?: { [key in string]: AgentMcpServer_Deserialize },
+	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
+	mcpRegistryUrl?: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
@@ -4671,6 +4892,8 @@ export type AgentSettings_Serialize = {
 	 *  keyed by server name (`[agents.mcpServers.<name>]`).
 	 */
 	mcpServers: { [key in string]: AgentMcpServer_Serialize },
+	/**  Custom MCP Registry base URL (`agents.mcpRegistryUrl`); empty = GitHub MCP Registry. */
+	mcpRegistryUrl?: string,
 	/**
 	 *  How agent skills may run, keyed by skill name (`[agents.skills.<name>]`); `SKILL.md`
 	 *  files on disk are never modified.
@@ -6817,6 +7040,15 @@ export type ComposerInstallState = {
 	reason: ComposerInstall,
 };
 
+/**  Read-only CPU / memory limits read from `devcontainer.json` (`runArgs`) or Compose. */
+export type ConfiguredResourceLimits = {
+	cpus: number | null,
+	memoryBytes: number | null,
+	source: ResourceLimitSource,
+	/**  Path to the config file declaring the limits (`devcontainer.json` or Compose file). */
+	configPath: string | null,
+};
+
 /**
  *  One conflict at a path, for the conflicts dialog: what a backend knows beyond the
  *  three versions of [`MergeVersions`]. Git reports none (its conflicts are all text).
@@ -6894,6 +7126,16 @@ export type ConsoleSettings = {
 
 export type ContainerOp = "start" | "stop" | "restart" | "pause" | "unpause" | "kill";
 
+/**  What a run target's PHP is. */
+export type ContainerPhp = {
+	/**  The run target's id and name. */
+	target: string,
+	name: string,
+	phpVersion: string,
+	/**  The Xdebug version; `None`: not loaded. */
+	xdebug: string | null,
+};
+
 /**  The project interpreter when it is a run target's. */
 export type ContainerPython = {
 	/**  The run target's id. */
@@ -6912,6 +7154,17 @@ export type ContainerPython = {
 	packages: PythonPackage[],
 	/**  A snapshot is being taken. */
 	updating: boolean,
+};
+
+/**
+ *  Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+ *  folders the container mounts.
+ */
+export type ContainerXdebug = {
+	/**  A free port on this machine. */
+	port: number,
+	/**  `(folder in the container, folder here)`, the project's first. */
+	mounts: ([string, IpcPath])[],
 };
 
 /**  ContentAction data exchanged with the IDE. */
@@ -8039,6 +8292,8 @@ export type DebuggerSettings = {
 	flutterHotReloadOnSave?: boolean,
 	/**  Java: whether to reload changed classes into running debug sessions after compilation. */
 	hotSwapAfterCompile?: HotSwapPolicy,
+	/**  Built-in Server: starting loopback port for `/api/file/<path>:<line>` requests. */
+	builtInServerPort?: number,
 	python?: PythonDebuggerSettings,
 	cpp?: CppDebuggerSettings,
 };
@@ -8269,6 +8524,43 @@ export type DeploymentSettings = {
 export type DeploymentType = "sftp" | "ftp" | 
 /**  FTP secured with `AUTH TLS` (explicit FTPS). */
 "ftps" | "local";
+
+/**  Running or stopped container metadata for a dev container. */
+export type DevContainerContainerSummary = {
+	id: string,
+	name: string,
+	state: string,
+	status: string,
+	running: boolean,
+};
+
+/**  Plain-language report when Docker confirms an OOM exit. */
+export type DevContainerOomReport = {
+	oomKilled: boolean,
+	exitCode: number | null,
+	/**  Effective memory limit in bytes that was hit (container limit, else Docker VM limit). */
+	memoryLimitBytes: number | null,
+	/**  Plain-language message, e.g. `"The dev container ran out of its 4 GB memory limit."`. */
+	message: string,
+	/**  Where the memory limit is configured (`devcontainerRunArgs`, `composeDeployLimits`, `dockerVm`, `none`). */
+	limitSource: ResourceLimitSource,
+	/**  Path to `devcontainer.json` or Compose file where limits are configured, when known. */
+	configPath: string | null,
+};
+
+/**
+ *  Unified resource snapshot for a project's dev container: effective limits, read-only configured
+ *  limits, live usage (`docker stats`), OOM report, and `hostRequirements` check.
+ */
+export type DevContainerResourceStatus = {
+	configPath: string | null,
+	container: DevContainerContainerSummary | null,
+	limits: DockerContainerLimits,
+	configuredLimits: ConfiguredResourceLimits | null,
+	usage: DockerContainerStats | null,
+	oom: DevContainerOomReport | null,
+	hostRequirements: HostRequirementsCheck,
+};
 
 export type Diagnostic = {
 	range: Range,
@@ -8509,6 +8801,16 @@ export type DockerContainer = {
 	labels?: { [key in string]: string },
 };
 
+/**  Effective cgroup resource limits on a Docker container (`HostConfig`). */
+export type DockerContainerLimits = {
+	/**  CPU core limit (`NanoCpus / 1e9`, else `CpuQuota / CpuPeriod`), `None` if unlimited. */
+	cpus: number | null,
+	/**  Memory limit in bytes (`HostConfig.Memory`), `None` if unlimited (`0`). */
+	memoryBytes: number | null,
+	/**  Memory + swap limit in bytes (`HostConfig.MemorySwap`, if > 0). */
+	memorySwapBytes: number | null,
+};
+
 /**  Live resource metrics returned by `docker stats --no-stream --no-trunc --format '{{json .}}'`. */
 export type DockerContainerStats = {
 	cpuPerc: string,
@@ -8729,6 +9031,9 @@ export type DocumentTextChange = {
 	to: number,
 	insert: string,
 };
+
+/**  A `dotnet` command the .NET tool window runs on a solution or project file. */
+export type DotnetCommand = "build" | "clean" | "restore";
 
 /**  One file of a [`remote_download_local`] transfer starting: `done` of `total` files are finished. */
 export type DownloadProgress = {
@@ -8952,6 +9257,11 @@ export type EditorSettings_Deserialize = {
 	 */
 	semanticHighlighting?: boolean,
 	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode?: boolean,
+	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
 	 */
@@ -9013,6 +9323,11 @@ export type EditorSettings_Serialize = {
 	 *  parameters get a colour derived from their name (IDEA's rainbow identifiers).
 	 */
 	semanticHighlighting: boolean,
+	/**
+	 *  Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+	 *  `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+	 */
+	dimInactiveCode: boolean,
 	/**
 	 *  Docstring markup format whose tags and keywords the Python editor highlights
 	 *  (`plain`, `rest`, `epytext`, `google`, `numpy`).
@@ -9157,7 +9472,7 @@ export type ErrorKind = "notFound" | "alreadyExists" | "permissionDenied" | "inv
 "unavailable" | "io" | "protocol" | "internal";
 
 /**  Kinds of workbench events a plugin can subscribe to (`on-event:<kind>`). */
-export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
+export type EventKind = "document-changed" | "websocket-ready" | "file-closed" | "settings-changed" | "input-mode-changed" | "run-started" | "run-exited" | "terminal-exited" | "content-tab-action" | "extensions-changed" | "file-opened" | "file-saved" | "files-changed" | "editor-focused" | "caret-moved" | "action-performed" | "vcs-changed" | 
 /**  Problems of the window's files changed (a language server or a report). */
 "problems-changed" | 
 /**  A project was closed (or its window closed): the project root path. */
@@ -9474,6 +9789,7 @@ export type FileIconThemeOptions = {
 	hollowFolders?: boolean,
 	hideUiIcons?: boolean,
 	hidePsiIcons?: boolean,
+	fileIconsForCode?: boolean,
 	monochrome?: string | null,
 	saturation?: number | null,
 	opacity?: number | null,
@@ -9810,6 +10126,8 @@ export type GeneralSettings = {
 	closeTabsWithWindow?: boolean,
 	/**  Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`. */
 	openProjectIn?: string,
+	/**  What closing a remote development window does with its backend: `ask` | `keep` | `stop`. */
+	closeRemoteWindow?: string,
 	/**  Initial folder of the Open / Clone dialogs; empty = the OS default. */
 	defaultProjectDirectory?: string,
 	/**  Save all files after `idle_seconds` without input. */
@@ -9825,6 +10143,8 @@ export type GeneralSettings = {
 	projectName?: string,
 	/**  Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`. */
 	updateSource?: string,
+	/**  `stable` | `nightly`; defaults to the running build's channel. */
+	updateChannel?: string,
 	autoCheckUpdates?: boolean,
 	/**  System Settings › Updates: open the What's New page after the app starts a new version. */
 	showWhatsNewAfterUpdate?: boolean,
@@ -10513,6 +10833,25 @@ export type HostProcess = {
 	memoryBytes: number | null,
 };
 
+/**  Minimum host / Docker VM resources declared by `hostRequirements` in `devcontainer.json`. */
+export type HostRequirements = {
+	/**  Minimum CPU cores (`hostRequirements.cpus`). */
+	cpus: number | null,
+	/**  Minimum memory in bytes (`hostRequirements.memory`, e.g. `"8gb"`). */
+	memoryBytes: number | null,
+	/**  Minimum free storage in bytes (`hostRequirements.storage`, e.g. `"32gb"`). */
+	storageBytes: number | null,
+};
+
+/**  Result of comparing `hostRequirements` in `devcontainer.json` with this machine and the Docker VM. */
+export type HostRequirementsCheck = {
+	met: boolean,
+	configPath: string | null,
+	requirements: HostRequirements | null,
+	environment: ResourceEnvironment,
+	shortfalls: RequirementShortfall[],
+};
+
 /**  What triggered a hot reload; `flutter debug_adapter` takes it as `reason`. */
 export type HotReloadReason = "manual" | "save";
 
@@ -10625,136 +10964,291 @@ export type IdeError = {
 	data?: ErrorData | null,
 };
 
-export type IdeEvent = 
+export type IdeEvent = IdeEvent_Serialize | IdeEvent_Deserialize;
+
+export type IdeEvent_Deserialize = 
 /**  Project data source settings changed; reload the Database tree. */
-{ type: "dbSourcesChanged" } | 
+({ type: "dbSourcesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A Python run saved a matplotlib figure for the Plots tool window (a PNG file). */
-{ type: "plotAdded"; path: string } | { type: "mcpRequest"; id: number; request: McpUiRequest } | { type: "mcpRequestClosed"; id: number } | 
+({ type: "plotAdded"; path: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "mcpRequest"; id: number; request: McpUiRequest }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "mcpRequestClosed"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Project window membership or selection changed. */
-{ type: "windowGroupsChanged" } | 
+({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A project was loaded or unloaded for the MCP server without a window of its own. */
-{ type: "mcpBackgroundProjectsChanged" } | 
+({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Agent automations, run history, or session schedules changed on the host. */
-{ type: "automationsChanged" } | 
+({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
-{ type: "windowFullscreenChanged" } | 
+({ type: "windowFullscreenChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  This remote window's connection ended or another window took over the session. */
-{ type: "remoteConnectionLost"; host: string; takenOver?: boolean } | { type: "projectTrustChanged"; root: IpcPath; trusted: boolean } | 
+({ type: "remoteConnectionLost"; host: string; takenOver?: boolean; 
+/**  Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137). */
+oomMessage?: string | null; 
+/**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
+oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
  *  from changed and it can be reloaded.
  */
-{ type: "direnv"; root: IpcPath; status: DirenvStatus } | 
+({ type: "direnv"; root: IpcPath; status: DirenvStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  The project's `flutter daemon` changed state, or a device came or went. */
-{ type: "flutterDevices"; list: FlutterDeviceList } | 
+({ type: "flutterDevices"; list: FlutterDeviceList }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Files or directories changed on disk (after debouncing, ignore rules applied). */
-{ type: "fsChanged"; created: IpcPath[]; modified: IpcPath[]; removed: IpcPath[]; 
+({ type: "fsChanged"; created: IpcPath[]; modified: IpcPath[]; removed: IpcPath[]; 
 /**  Subtrees whose ignore rules changed, after the matchers were rebuilt. */
-ignoreRules?: IpcPath[] } | 
+ignoreRules?: IpcPath[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Excluded or ignored folders whose contents changed; they stay out of `FsChanged`. */
-{ type: "excludedDirsChanged"; dirs: IpcPath[] } | 
+({ type: "excludedDirsChanged"; dirs: IpcPath[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  The backend changed a document (reload from disk, formatting, refactoring).
  *  The UI applies `changes` on top of `base_version`, yielding `version`.
  */
-{ type: "docPatched"; doc: DocId; baseVersion: number; version: number; changes: TextChange[]; 
+({ type: "docPatched"; doc: DocId; baseVersion: number; version: number; changes: TextChange[]; 
 /**  Part of a grouped transaction; the editor must not record a file-local undo. */
-workspaceEdit?: boolean } | 
+workspaceEdit?: boolean }) & { actions?: never; body?: never; byAgent?: never; cancellable?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never } | 
 /**  A document's dirty flag changed (saved / modified externally). */
-{ type: "docDirty"; doc: DocId; dirty: boolean; 
+({ type: "docDirty"; doc: DocId; dirty: boolean; 
 /**  Text version when this transition occurred, including when it was saved. */
-version: number } | 
+version: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; workspaceEdit?: never } | 
 /**
  *  An open document's file changed on disk while the buffer had unsaved changes. The buffer
  *  keeps them (autosave leaves the file alone); the UI offers to load the disk version.
  */
-{ type: "docDiskConflict"; doc: DocId; path: string; 
+({ type: "docDiskConflict"; doc: DocId; path: string; 
 /**  The file no longer exists: saving recreates it, and there is nothing to load. */
-deleted: boolean } | 
+deleted: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A complete workspace edit can be undone as one operation. */
-{ type: "workspaceEditApplied"; id: number; paths: IpcPath[]; 
+({ type: "workspaceEditApplied"; id: number; paths: IpcPath[]; 
 /**  Files the edit renamed, as the edit named them: editors open on them follow. */
 moves: FileMove[]; 
 /**
  *  Made by an agent through the MCP server's tools: undoable like a refactoring, but
  *  not announced as one.
  */
-byAgent: boolean } | 
+byAgent: boolean }) & { actions?: never; baseVersion?: never; body?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  An open document's language changed (Settings › File Types, Override File
  *  Type), or its UI mode (a framework's root marker appeared or went).
  */
-{ type: "docLanguage"; doc: DocId; language: LanguageId; 
+({ type: "docLanguage"; doc: DocId; language: LanguageId; 
 /**  See `DocumentInfo::ui_mode`. */
-uiMode: string | null } | 
+uiMode: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A reload from disk changed an open document's encoding, BOM or line ending (the file
  *  was rewritten by another program), which the editor only learns when it opens.
  */
-{ type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
+({ type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
 /**  A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`. */
-lineEnding: string } | 
+lineEnding: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Full replacement of diagnostics for one file from one producer. */
-{ type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] } | 
+({ type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Progress of a background task; `fraction` is `None` when indeterminate. */
-{ type: "task"; id: TaskId; title: string; message: string | null; fraction: number | null; done: boolean; 
+({ type: "task"; id: TaskId; title: string; message: string | null; fraction: number | null; done: boolean; 
 /**  The UI may stop it with `cancel_task(id)` (see [`crate::task`]). */
-cancellable: boolean } | 
+cancellable: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; encoding?: never; event?: never; files?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Project indexing state changed (dumb mode on/off). */
-{ type: "indexState"; indexing: boolean; files: number; symbols: number } | 
+({ type: "indexState"; indexing: boolean; files: number; symbols: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Git status / branch information should be refreshed. */
-{ type: "vcsChanged"; root: IpcPath } | { type: "languageServer"; server: ServerId; name: string; 
+({ type: "vcsChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "languageServer"; server: ServerId; name: string; 
 /**  What the user sees as the server when another program serves in its place. */
-label?: string | null; status: ServerStatus; message: string | null } | 
+label?: string | null; status: ServerStatus; message: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A running server lacks a capability; the UI offers the managed tool as a replacement. */
-{ type: "languageServerWarning"; name: string; message: string; installTool: string } | 
+({ type: "languageServerWarning"; name: string; message: string; installTool: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A stopped language server left the project's list (disabled in settings, or a
  *  fallback that a preferred server took over from again).
  */
-{ type: "languageServerRemoved"; server: ServerId } | 
+({ type: "languageServerRemoved"; server: ServerId }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A language server asked clients to re-request one kind of data for its
  *  open documents (`workspace/inlayHint/refresh`, …), e.g. after indexing.
  */
-{ type: "lspRefresh"; server: ServerId; kind: LspRefreshKind } | 
+({ type: "lspRefresh"; server: ServerId; kind: LspRefreshKind }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A language server asked the user to choose an action, e.g. Dart's
  *  "Renamed field will be invisible in …" warning during a rename. Answered
  *  with `lsp_message_request_answer`; the server cancels if we reply null.
  */
-{ type: "lspMessageRequest"; id: number; server: string; message: string; actions: string[] } | 
+({ type: "lspMessageRequest"; id: number; server: string; message: string; actions: string[] }) & { baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A language server asked to show a document (`window/showDocument`), e.g. the
  *  expansion file of sourcekit-lsp's Expand Macro. `path` is set for a file to open in
  *  an editor, at `selection` when given; without it `uri` is a web link for the browser.
  */
-{ type: "lspShowDocument"; uri: string; path: IpcPath | null; selection: Range | null; takeFocus: boolean } | 
+({ type: "lspShowDocument"; uri: string; path: IpcPath | null; selection: Range | null; takeFocus: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; version?: never; workspaceEdit?: never } | 
 /**  The request was answered or timed out; every window drops its dialog. */
-{ type: "lspMessageRequestDone"; id: number } | { type: "terminalExited"; terminal: TerminalId; code: number | null } | { type: "runExited"; run: RunId; code: number | null } | { type: "debug"; session: DebugSessionId; event: DebugEvent } | { type: "notify"; level: NotifyLevel; title: string; body: string | null } | 
+({ type: "lspMessageRequestDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "terminalExited"; terminal: TerminalId; code: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "runExited"; run: RunId; code: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "debug"; session: DebugSessionId; event: DebugEvent }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "notify"; level: NotifyLevel; title: string; body: string | null }) & { actions?: never; baseVersion?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  A setting was written (any window); the windows it concerns (all for a
  *  global value, the project's for a project value) re-read their effective settings.
  */
-{ type: "settingsChanged"; key: string } | { type: "updateStatusChanged"; status: UpdateStatus } | { type: "updateAvailable"; update: UpdateInfo } | 
+({ type: "settingsChanged"; key: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "updateStatusChanged"; status: UpdateStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "updateAvailable"; update: UpdateInfo }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  The project's source / test / resource / excluded roots changed (build files
  *  changed or folders were marked); the UI re-reads them with `project_roots`.
  */
-{ type: "projectRootsChanged"; root: IpcPath } | 
+({ type: "projectRootsChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  A child process (`ssh`, `git`) asks for a credential; answered with `ssh_askpass_answer`. */
-{ type: "askpass"; id: number; prompt: string; kind: AskpassKind; 
+({ type: "askpass"; id: number; prompt: string; kind: AskpassKind; 
 /**  The dialog offers "Remember" for the answer (git HTTPS passwords). */
-remember: boolean } | 
+remember: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**  Prompt `id` was answered (in any window) or gave up. */
-{ type: "askpassDone"; id: number } | 
+({ type: "askpassDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  An external `/api/file` request asks the target project window to confirm opening a file;
+ *  answered with `web_file_api_confirm`.
+ */
+({ type: "fileApiConfirm"; id: number; source: string; path: IpcPath; line: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  File-open confirmation prompt `id` was answered or cancelled. */
+({ type: "fileApiConfirmDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
 /**
  *  The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
  *  `dead`); `message` says why it failed to start or died.
  */
-{ type: "notebookKernel"; 
+({ type: "notebookKernel"; 
 /**  Backend document incarnation; stale queued events cannot target a reopen. */
-id: string; path: IpcPath; state: string; message: string | null };
+id: string; path: IpcPath; state: string; message: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never };
+
+export type IdeEvent_Serialize = 
+/**  Project data source settings changed; reload the Database tree. */
+({ type: "dbSourcesChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A Python run saved a matplotlib figure for the Plots tool window (a PNG file). */
+({ type: "plotAdded"; path: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "mcpRequest"; id: number; request: McpUiRequest }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "mcpRequestClosed"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Project window membership or selection changed. */
+({ type: "windowGroupsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A project was loaded or unloaded for the MCP server without a window of its own. */
+({ type: "mcpBackgroundProjectsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Agent automations, run history, or session schedules changed on the host. */
+({ type: "automationsChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A window entered or left full screen, itself or as a member of a full-screen window group. */
+({ type: "windowFullscreenChanged" }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  This remote window's connection ended or another window took over the session. */
+({ type: "remoteConnectionLost"; host: string; takenOver: boolean; 
+/**  Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137). */
+oomMessage?: string | null; 
+/**  Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit. */
+oomConfigPath?: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "projectTrustChanged"; root: IpcPath; trusted: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
+ *  from changed and it can be reloaded.
+ */
+({ type: "direnv"; root: IpcPath; status: DirenvStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  The project's `flutter daemon` changed state, or a device came or went. */
+({ type: "flutterDevices"; list: FlutterDeviceList }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Files or directories changed on disk (after debouncing, ignore rules applied). */
+({ type: "fsChanged"; created: IpcPath[]; modified: IpcPath[]; removed: IpcPath[]; 
+/**  Subtrees whose ignore rules changed, after the matchers were rebuilt. */
+ignoreRules?: IpcPath[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Excluded or ignored folders whose contents changed; they stay out of `FsChanged`. */
+({ type: "excludedDirsChanged"; dirs: IpcPath[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The backend changed a document (reload from disk, formatting, refactoring).
+ *  The UI applies `changes` on top of `base_version`, yielding `version`.
+ */
+({ type: "docPatched"; doc: DocId; baseVersion: number; version: number; changes: TextChange[]; 
+/**  Part of a grouped transaction; the editor must not record a file-local undo. */
+workspaceEdit?: boolean }) & { actions?: never; body?: never; byAgent?: never; cancellable?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never } | 
+/**  A document's dirty flag changed (saved / modified externally). */
+({ type: "docDirty"; doc: DocId; dirty: boolean; 
+/**  Text version when this transition occurred, including when it was saved. */
+version: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; workspaceEdit?: never } | 
+/**
+ *  An open document's file changed on disk while the buffer had unsaved changes. The buffer
+ *  keeps them (autosave leaves the file alone); the UI offers to load the disk version.
+ */
+({ type: "docDiskConflict"; doc: DocId; path: string; 
+/**  The file no longer exists: saving recreates it, and there is nothing to load. */
+deleted: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A complete workspace edit can be undone as one operation. */
+({ type: "workspaceEditApplied"; id: number; paths: IpcPath[]; 
+/**  Files the edit renamed, as the edit named them: editors open on them follow. */
+moves: FileMove[]; 
+/**
+ *  Made by an agent through the MCP server's tools: undoable like a refactoring, but
+ *  not announced as one.
+ */
+byAgent: boolean }) & { actions?: never; baseVersion?: never; body?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  An open document's language changed (Settings › File Types, Override File
+ *  Type), or its UI mode (a framework's root marker appeared or went).
+ */
+({ type: "docLanguage"; doc: DocId; language: LanguageId; 
+/**  See `DocumentInfo::ui_mode`. */
+uiMode: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A reload from disk changed an open document's encoding, BOM or line ending (the file
+ *  was rewritten by another program), which the editor only learns when it opens.
+ */
+({ type: "docEncoding"; doc: DocId; encoding: string; hasBom: boolean; 
+/**  A `LineEnding` in its serialized form: `lf`, `crLf` or `cr`. */
+lineEnding: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; done?: never; event?: never; files?: never; fraction?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Full replacement of diagnostics for one file from one producer. */
+({ type: "diagnostics"; path: IpcPath; source: string; items: Diagnostic[] }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Progress of a background task; `fraction` is `None` when indeterminate. */
+({ type: "task"; id: TaskId; title: string; message: string | null; fraction: number | null; done: boolean; 
+/**  The UI may stop it with `cancel_task(id)` (see [`crate::task`]). */
+cancellable: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; encoding?: never; event?: never; files?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Project indexing state changed (dumb mode on/off). */
+({ type: "indexState"; indexing: boolean; files: number; symbols: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Git status / branch information should be refreshed. */
+({ type: "vcsChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "languageServer"; server: ServerId; name: string; 
+/**  What the user sees as the server when another program serves in its place. */
+label?: string | null; status: ServerStatus; message: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A running server lacks a capability; the UI offers the managed tool as a replacement. */
+({ type: "languageServerWarning"; name: string; message: string; installTool: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A stopped language server left the project's list (disabled in settings, or a
+ *  fallback that a preferred server took over from again).
+ */
+({ type: "languageServerRemoved"; server: ServerId }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A language server asked clients to re-request one kind of data for its
+ *  open documents (`workspace/inlayHint/refresh`, …), e.g. after indexing.
+ */
+({ type: "lspRefresh"; server: ServerId; kind: LspRefreshKind }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A language server asked the user to choose an action, e.g. Dart's
+ *  "Renamed field will be invisible in …" warning during a rename. Answered
+ *  with `lsp_message_request_answer`; the server cancels if we reply null.
+ */
+({ type: "lspMessageRequest"; id: number; server: string; message: string; actions: string[] }) & { baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A language server asked to show a document (`window/showDocument`), e.g. the
+ *  expansion file of sourcekit-lsp's Expand Macro. `path` is set for a file to open in
+ *  an editor, at `selection` when given; without it `uri` is a web link for the browser.
+ */
+({ type: "lspShowDocument"; uri: string; path: IpcPath | null; selection: Range | null; takeFocus: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; version?: never; workspaceEdit?: never } | 
+/**  The request was answered or timed out; every window drops its dialog. */
+({ type: "lspMessageRequestDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "terminalExited"; terminal: TerminalId; code: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "runExited"; run: RunId; code: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "debug"; session: DebugSessionId; event: DebugEvent }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "notify"; level: NotifyLevel; title: string; body: string | null }) & { actions?: never; baseVersion?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  A setting was written (any window); the windows it concerns (all for a
+ *  global value, the project's for a project value) re-read their effective settings.
+ */
+({ type: "settingsChanged"; key: string }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "updateStatusChanged"; status: UpdateStatus }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | ({ type: "updateAvailable"; update: UpdateInfo }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The project's source / test / resource / excluded roots changed (build files
+ *  changed or folders were marked); the UI re-reads them with `project_roots`.
+ */
+({ type: "projectRootsChanged"; root: IpcPath }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; id?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  A child process (`ssh`, `git`) asks for a credential; answered with `ssh_askpass_answer`. */
+({ type: "askpass"; id: number; prompt: string; kind: AskpassKind; 
+/**  The dialog offers "Remember" for the answer (git HTTPS passwords). */
+remember: boolean }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  Prompt `id` was answered (in any window) or gave up. */
+({ type: "askpassDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  An external `/api/file` request asks the target project window to confirm opening a file;
+ *  answered with `web_file_api_confirm`.
+ */
+({ type: "fileApiConfirm"; id: number; source: string; path: IpcPath; line: number | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**  File-open confirmation prompt `id` was answered or cancelled. */
+({ type: "fileApiConfirmDone"; id: number }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; message?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; path?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; state?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never } | 
+/**
+ *  The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
+ *  `dead`); `message` says why it failed to start or died.
+ */
+({ type: "notebookKernel"; 
+/**  Backend document incarnation; stale queued events cannot target a reopen. */
+id: string; path: IpcPath; state: string; message: string | null }) & { actions?: never; baseVersion?: never; body?: never; byAgent?: never; cancellable?: never; changes?: never; code?: never; created?: never; deleted?: never; dirs?: never; dirty?: never; doc?: never; done?: never; encoding?: never; event?: never; files?: never; fraction?: never; hasBom?: never; host?: never; ignoreRules?: never; indexing?: never; installTool?: never; items?: never; key?: never; kind?: never; label?: never; language?: never; level?: never; line?: never; lineEnding?: never; list?: never; modified?: never; moves?: never; name?: never; oomConfigPath?: never; oomMessage?: never; paths?: never; prompt?: never; remember?: never; removed?: never; request?: never; root?: never; run?: never; selection?: never; server?: never; session?: never; source?: never; status?: never; symbols?: never; takeFocus?: never; takenOver?: never; terminal?: never; title?: never; trusted?: never; uiMode?: never; update?: never; uri?: never; version?: never; workspaceEdit?: never };
 
 /**  An identifier-like token whose text equals the searched name. */
 export type IdentifierOccurrence = {
@@ -12156,6 +12650,8 @@ export type LocatedTool = {
 export type LocatedTools = {
 	tools: LocatedTool[],
 	compileDir: IpcPath,
+	/**  macOS SDK for `clang -isysroot`; absent off macOS or when no SDK is installed. */
+	macosSysroot: IpcPath | null,
 };
 
 /**
@@ -12281,7 +12777,9 @@ export type LspRefreshKind = "inlayHints" | "semanticTokens" | "codeLens" |
 /**  An import or classpath update may have changed inheritance search results. */
 "inheritance" | 
 /**  The Dart server published a document's Flutter outline. */
-"flutterOutline";
+"flutterOutline" | 
+/**  Spring bean markers of open documents may have changed. */
+"springBeanMarkers";
 
 export type MainToolbarSettings = {
 	left?: string[],
@@ -12313,6 +12811,8 @@ export type MarkdownSettings = {
 	previewLayout?: MarkdownPreviewLayout,
 	/**  Preview (and notebook Markdown cell) font size in px; unset follows the editor font size. */
 	previewFontSize?: number | null,
+	/**  How single newlines inside a paragraph are rendered in the Markdown preview. */
+	softLineBreaks?: MarkdownSoftLineBreaks,
 	/**
 	 *  Whether `.mdx` previews ask before running JSX components/imports, run automatically in
 	 *  trusted projects, or stay in static safe mode.
@@ -12326,6 +12826,12 @@ export type MarkdownSettings = {
 	/**  Where those commands run; unset asks when the project and the file's folder differ. */
 	commandDirectory?: MarkdownCommandDirectory | null,
 };
+
+export type MarkdownSoftLineBreaks = 
+/**  Standard Markdown: a single newline collapses into a space. */
+"standard" | 
+/**  Render each single newline inside a paragraph as a line break (`<br>`). */
+"break";
 
 /**  A marketplace entry with what is installed. */
 export type MarketPlugin = MarketPlugin_Serialize | MarketPlugin_Deserialize;
@@ -12620,6 +13126,89 @@ export type McpProbeResult = {
 	error: string | null,
 };
 
+/**  One configurable input declared by an MCP registry package or remote endpoint. */
+export type McpRegistryInputField = {
+	/**  Stable key unique within its install option. */
+	key: string,
+	/**  Short display label (env var name, header name, or variable identifier). */
+	label: string,
+	kind: McpRegistryInputKind,
+	description: string | null,
+	required: boolean,
+	secret: boolean,
+	defaultValue: string | null,
+	placeholder: string | null,
+	choices: string[],
+	/**  Target HTTP header name when `kind == Header`. */
+	headerName: string | null,
+	/**  Target CLI flag (e.g. `--dir`) when `kind == Arg` and the argument is appended dynamically. */
+	flag: string | null,
+	/**  Literal placeholder token (e.g. `{region}`) to substitute in `url`, `headers`, or `args`. */
+	templateToken: string | null,
+};
+
+/**  Kind of user-supplied input required or optional when installing an MCP server from a registry. */
+export type McpRegistryInputKind = 
+/**  Environment variable passed to a stdio server (`env`). */
+"env" | 
+/**  HTTP header value or `{var}` placeholder inside an HTTP/SSE header. */
+"header" | 
+/**  `{var}` placeholder inside an HTTP/SSE endpoint URL. */
+"urlVar" | 
+/**  CLI argument value (named flag or positional argument) or `{var}` placeholder inside `args`. */
+"arg";
+
+/**  One concrete way to install and launch an MCP registry server (either a local package or a remote URL). */
+export type McpRegistryInstallOption = {
+	id: string,
+	/**  Human-readable option label (e.g. `npm (npx)`, `PyPI (uvx)`, `Docker`, `Streamable HTTP`). */
+	label: string,
+	transport: McpTransport,
+	/**  Underlying registry type (`npm`, `pypi`, `oci`, `nuget`, `streamable-http`, `sse`). */
+	registryType: string,
+	packageIdentifier: string | null,
+	command: string | null,
+	args: string[],
+	url: string | null,
+	/**  Pre-populated or templated HTTP headers (e.g. `Authorization: Bearer {TOKEN}`). */
+	headers: McpKeyValue[],
+	/**  Declared env vars, header tokens, URL variables, and CLI arguments. */
+	inputs: McpRegistryInputField[],
+	/**
+	 *  Whether the required local runtime binary (`npx`, `uvx`, `docker`, `dnx`…) is available on `PATH`.
+	 *  Always `true` for remote HTTP/SSE endpoints.
+	 */
+	runtimeAvailable: boolean,
+};
+
+/**  Paginated response returned to Settings › Agents › MCP Connections › Browse. */
+export type McpRegistryPage = {
+	registryUrl: string,
+	servers: McpRegistryServer[],
+	nextCursor: string | null,
+	total: number | null,
+};
+
+/**  One MCP server returned by an MCP registry search or listing. */
+export type McpRegistryServer = {
+	/**  Canonical registry server identifier (e.g. `microsoft/playwright-mcp`). */
+	name: string,
+	/**  Human-friendly display title. */
+	displayName: string,
+	/**  Sanitized local configuration key suggestion (e.g. `playwright-mcp`). */
+	suggestedName: string,
+	description: string,
+	version: string,
+	publisher: string | null,
+	iconUrl: string | null,
+	iconDarkUrl: string | null,
+	repositoryUrl: string | null,
+	websiteUrl: string | null,
+	license: string | null,
+	stars: number | null,
+	installOptions: McpRegistryInstallOption[],
+};
+
 /**  Where an MCP server configuration is stored (`settings.toml` vs `.openidea/settings.toml`). */
 export type McpScope = "user" | "workspace";
 
@@ -12640,6 +13229,10 @@ export type McpServerInput = {
 	headers?: McpKeyValue[],
 	/**  Agent provider ids this server is enabled for; empty means enabled for all agents. */
 	agents?: string[],
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  Agents › MCP Server: agents use the IDE's built-in tools. */
@@ -12786,6 +13379,10 @@ export type McpServer_Deserialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  One configured Model Context Protocol (MCP) server. */
@@ -12808,6 +13405,10 @@ export type McpServer_Serialize = {
 	pluginId?: string | null,
 	/**  Display name of the parent agent plugin. */
 	pluginName?: string | null,
+	/**  Canonical MCP registry server identifier when installed from an MCP registry. */
+	registryName?: string | null,
+	/**  Normalized MCP registry base URL when installed from an MCP registry. */
+	registryUrl?: string | null,
 };
 
 /**  One tool advertised by an MCP server during `tools/list`. */
@@ -13064,7 +13665,7 @@ export type NavigationFiles = {
 	extensions: string[],
 	/**
 	 *  In-scope files matching `extensions`; `paths` holds the first
-	 *  `MAX_NAVIGATION_FILES` of them.
+	 *  `MAX_NAVIGATION_FILES` of them by path.
 	 */
 	total: number,
 	truncated: boolean,
@@ -13551,6 +14152,8 @@ export type PluginEditor = {
 	path: string,
 	language: string,
 	selections: Range[],
+	/**  First and last document line on screen (0-based, inclusive); absent from older clients. */
+	visibleLines?: [number, number] | null,
 };
 
 /**  A route as the UI gets it. */
@@ -13894,6 +14497,14 @@ export type PluginLanguageVisuals = {
 export type PluginLocation = {
 	path: string,
 	range: Range,
+};
+
+/**  Bounded slice of a log file tailed for a plugin run console tab. */
+export type PluginLogTailChunk = {
+	content: string,
+	offset: number,
+	truncated: boolean,
+	exists: boolean,
 };
 
 /**  A `net:setting:` grant's host for Settings › Plugins: the approved one while the setting holds it, else the pending one. */
@@ -14738,6 +15349,20 @@ export type PythonImportCandidate = {
 	name: string | null,
 };
 
+/**  A comment or string match added to a rename, with its line for the preview. */
+export type PythonMention = {
+	path: IpcPath,
+	range: Range,
+	line: string,
+};
+
+export type PythonMentionEdits = {
+	/**  The server's edit with the mentions merged in. */
+	edit: WorkspaceEdit,
+	/**  What was merged in, so the preview can show and drop each one. */
+	mentions: PythonMention[],
+};
+
 /**  A method definition the inspections can reason about. */
 export type PythonMethodFacts = {
 	name: string,
@@ -15098,7 +15723,12 @@ export type RemoteLaunch = {
 
 export type RemoteOp = { op: "fetch"; 
 /**  The incoming-commit poll keeps Git's tag handling and uses saved credentials only. */
-background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | { op: "updateSubmodule"; parent: string } | 
+background?: boolean; report?: boolean; skipRemotes?: string[] } | { op: "fetchRemote"; remote: string; report?: boolean } | { op: "fetchPushTarget"; selection: PushSelection } | { op: "unshallow" } | { op: "pull"; rebase: boolean; expectedBranch?: string | null } | { op: "updateProjectBranch"; rebase: boolean } | 
+/**
+ *  Subversion › Update File / Update Directory: `svn update` of these paths of the
+ *  working copy only.
+ */
+{ op: "updateFiles"; paths: string[] } | { op: "updateSubmodule"; parent: string } | 
 /**  Git › Pull LFS Objects. */
 { op: "pullLfs" } | 
 /**  Git › Submodules › Initialize Submodules. */
@@ -15132,7 +15762,7 @@ set_upstream?: boolean; no_verify?: boolean } |
 /**  Explicit rebase or merge. Null uses Git's configured pull behavior. */
 rebase: boolean | null; options: MergeOptions };
 
-export type RemoteOpReport = PushReport | FetchReport;
+export type RemoteOpReport = PushReport | FetchReport | UpdateReport;
 
 export type RemoteProgress = {
 	stage: RemoteStage,
@@ -15333,6 +15963,18 @@ export type Requirement = {
 	hint: string,
 };
 
+/**  Which resource dimension fell short of `hostRequirements`. */
+export type RequirementResource = "cpus" | "memory" | "storage";
+
+/**  One unmet `hostRequirements` entry. */
+export type RequirementShortfall = {
+	resource: RequirementResource,
+	source: ShortfallSource,
+	required: string,
+	available: string,
+	message: string,
+};
+
 /**  `git reset` modes offered by Reset Current Branch to Here. */
 export type ResetMode = "soft" | "mixed" | "hard" | "keep";
 
@@ -15341,6 +15983,25 @@ export type ResolvedMapping = {
 	local: IpcPath,
 	deployment: string,
 };
+
+/**  Machine and Docker daemon / VM resources compared against `hostRequirements`. */
+export type ResourceEnvironment = {
+	hostCpus: number,
+	hostMemoryBytes: number | null,
+	hostStorageAvailableBytes: number | null,
+	dockerCpus: number | null,
+	dockerMemoryBytes: number | null,
+	dockerOs: string | null,
+};
+
+/**  Where a dev container's CPU / memory limit is configured. */
+export type ResourceLimitSource = "none" | 
+/**  `runArgs` in `devcontainer.json` (`--cpus`, `--memory`, `-m`, `--cpu-quota`). */
+"devcontainerRunArgs" | 
+/**  `deploy.resources.limits` (or `cpus` / `mem_limit`) in a Docker Compose file. */
+"composeDeployLimits" | 
+/**  The Docker daemon / VM ceiling (no per-container cap was configured). */
+"dockerVm";
 
 /**  How interrupted agent tasks are handled when a project reopens. */
 export type ResumeInterruptedPolicy = 
@@ -15431,6 +16092,19 @@ export type RunConfigCompletion = {
 	insert: string,
 	replaceStart: number,
 	replaceEnd: number,
+};
+
+/**  Draft passed to `run.upsert-configuration` (API 1.21). */
+export type RunConfigDraft = {
+	id: string | null,
+	typeId: string,
+	name: string,
+	command: string | null,
+	args: string[],
+	cwd: string | null,
+	env: ([string, string])[],
+	params: ([string, string])[],
+	allowParallel: boolean,
 };
 
 export type RunConfig_Deserialize = {
@@ -15652,6 +16326,13 @@ export type RunSettings = {
 	terminationTimeoutMs?: number,
 };
 
+/**  RunStarted data exchanged with the IDE (API 1.21). */
+export type RunStarted = {
+	id: string,
+	config: string,
+	debug: boolean,
+};
+
 /**
  *  Build, Execution, Deployment › Run Targets: run configurations on another machine
  *  or in a container.
@@ -15673,6 +16354,7 @@ export type RunTarget = {
 	python?: string,
 	node?: string,
 	java?: string,
+	php?: string,
 	/**
 	 *  Id of a Docker connection of the Services tool window (Docker, Compose);
 	 *  empty = the CLI's own daemon.
@@ -15744,6 +16426,12 @@ export type SaveAutomationInput_Deserialize = {
 	skillOverrides?: { [key in string]: AgentSkillMode },
 	memoryOverrides?: AgentMemoryOverrides_Deserialize | null,
 	trigger: AutomationTrigger,
+	allowAgentSchedule?: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
@@ -15764,6 +16452,12 @@ export type SaveAutomationInput_Serialize = {
 	skillOverrides: { [key in string]: AgentSkillMode },
 	memoryOverrides?: AgentMemoryOverrides_Serialize | null,
 	trigger: AutomationTrigger,
+	allowAgentSchedule: boolean,
+	/**
+	 *  When `true` on an update, explicitly discards any pending agent-scheduled
+	 *  `next_run_override_ms` / `next_prompt_override` and reverts to the regular `trigger`.
+	 */
+	clearOverride?: boolean,
 	misfirePolicy?: AutomationMisfirePolicy | null,
 	disableAfterMs?: number | null,
 	maxRuns?: number | null,
@@ -16352,6 +17046,9 @@ export type ShelvedChangeList = {
 	files: ChangedFile[],
 };
 
+/**  Whether the machine, the Docker VM, or both fell short of `hostRequirements`. */
+export type ShortfallSource = "host" | "dockerVm" | "both";
+
 export type Signature = {
 	label: string,
 	documentation: Markup | null,
@@ -16508,6 +17205,30 @@ export type SpellingSettings = {
 	 *  project when one is open, application otherwise.
 	 */
 	defaultDictionary?: string | null,
+};
+
+export type SpringBeanDirection = "toBean" | "toInjectionPoint";
+
+/**
+ *  A Spring bean navigation marker on a name in a Java document: an injection point
+ *  (`ToBean`) or a bean declaration (`ToInjectionPoint`), whichever server found it.
+ */
+export type SpringBeanMarker = {
+	/**  The name the marker is on. */
+	range: Range,
+	name: string,
+	direction: SpringBeanDirection,
+	/**  Never empty. */
+	targets: SpringBeanTarget[],
+};
+
+/**  `Candidate`: one of several beans the injection point could receive. */
+export type SpringBeanResolution = "resolved" | "candidate";
+
+export type SpringBeanTarget = {
+	location: Location,
+	label: string,
+	resolution: SpringBeanResolution,
 };
 
 /**  One row of SQL Resolution Scopes. */
@@ -16873,10 +17594,131 @@ export type StubLink = {
 
 export type SubmoduleRollbackSource = "head" | "index";
 
+/**  One entry returned by `svn_compare_with_url`. */
+export type SvnBranchCompareEntry = {
+	path: string,
+	item: string,
+	props: string,
+	kind: string,
+};
+
+/**
+ *  Settings › Version Control › Subversion (`vcs.svn`).
+ *  Branch and tag URL layout configured for one Subversion repository.
+ */
+export type SvnBranchConfig = {
+	/**  Trunk URL (e.g. `https://svn.example.com/repos/project/trunk`). */
+	trunkUrl?: string,
+	/**  Folders holding branches/tags (e.g. `["https://svn.example.com/repos/project/branches"]`). */
+	branchLocations?: string[],
+};
+
+/**  One discovered branch or tag folder returned inside `SvnBranchLayout`. */
+export type SvnBranchEntry = {
+	name: string,
+	url: string,
+	kind: string,
+	revision: number | null,
+	timeMs: number | null,
+};
+
+/**  Repository trunk and branch/tag layout returned by `svn_branch_layout`. */
+export type SvnBranchLayout = {
+	currentUrl: string,
+	repositoryRoot: string,
+	trunkUrl: string | null,
+	branchLocations: string[],
+	branches: SvnBranchEntry[],
+};
+
+export type SvnCleanupOptions = {
+	removeUnversioned?: boolean,
+	removeIgnored?: boolean,
+	includeExternals?: boolean,
+	vacuumPristines?: boolean,
+};
+
+/**  Checkout / merge depth for Subversion commands. */
+export type SvnDepth = "empty" | "files" | "immediates" | "infinity";
+
+/**  An eligible source revision returned to the Merge From… dialog. */
+export type SvnEligibleRevision = {
+	revision: number,
+	author: string,
+	timeMs: number | null,
+	message: string,
+};
+
+/**  Paginated response from `svn_eligible_revisions`. */
+export type SvnEligibleRevisionsPage = {
+	items: SvnEligibleRevision[],
+	hasMore: boolean,
+	total: number,
+};
+
+/**  Incoming remote change returned by `svn_incoming`. */
+export type SvnIncomingChange = {
+	path: string,
+	relPath: string,
+	item: string,
+	props: string,
+	revision: number | null,
+	author: string,
+	timeMs: number | null,
+	hasLocalChange: boolean,
+	lockedBy: string | null,
+};
+
+/**  Options sent from the Subversion Merge From… dialog. */
+export type SvnMergeOptions = {
+	sourceUrl: string,
+	revisions: string | null,
+	reintegrate?: boolean,
+	dryRun?: boolean,
+	recordOnly?: boolean,
+	ignoreAncestry?: boolean,
+	force?: boolean,
+	ignoreWhitespace?: string | null,
+	depth?: SvnDepth | null,
+};
+
+/**  Result counts and output lines from `svn_merge` / `svn_revert_revision`. */
+export type SvnMergeResult = {
+	updated: number,
+	added: number,
+	deleted: number,
+	conflicted: number,
+	output: string[],
+};
+
+/**  Subversion branch/line URL resolved for a working copy (preserving any subtree subpath). */
+export type SvnMergeSource = {
+	name: string,
+	url: string,
+	current: boolean,
+};
+
 /**  One versioned property (`svn:ignore`, `svn:needs-lock`, or the user's own). */
 export type SvnProperty = {
 	name: string,
 	value: string,
+};
+
+/**  Working copy vs `BASE` comparison of one Subversion property. */
+export type SvnPropertyDiff = {
+	name: string,
+	value: string | null,
+	baseValue: string | null,
+};
+
+/**  One entry returned by `svn_list_url` for the Repository Browser. */
+export type SvnRemoteEntry = {
+	name: string,
+	kind: string,
+	size: number | null,
+	revision: number | null,
+	author: string,
+	timeMs: number | null,
 };
 
 /**
@@ -16905,6 +17747,25 @@ export type SvnSettings = {
 	/**  Pass `--config-dir config_dir` to every svn command. */
 	useCustomConfigDir?: boolean,
 	configDir?: string,
+	/**  Configured trunk/branch locations keyed by normalized repository root URL or WC root. */
+	branchConfigurations?: { [key in string]: SvnBranchConfig },
+};
+
+export type SvnUpdateOptions = {
+	revision?: string | null,
+	depth?: SvnDepth | null,
+	setDepth?: boolean,
+	ignoreExternals?: boolean,
+};
+
+export type SvnUpdateResult = {
+	revision: number | null,
+	updated: number,
+	added: number,
+	deleted: number,
+	merged: number,
+	conflicted: number,
+	output: string[],
 };
 
 /**
@@ -16915,6 +17776,21 @@ export type SvnVersion = {
 	detected: string | null,
 	version: string | null,
 	error: string | null,
+};
+
+/**  Working copy metadata returned by `svn_working_copy_info`. */
+export type SvnWorkingCopyInfo = {
+	root: string,
+	url: string,
+	repositoryRoot: string,
+	uuid: string,
+	revision: number | null,
+	lastChangedRev: number | null,
+	lastChangedAuthor: string,
+	lastChangedTimeMs: number | null,
+	depth: string,
+	format: string | null,
+	isSwitched: boolean,
 };
 
 export type SwiftSettings = {
@@ -16941,6 +17817,8 @@ export type SymbolMatch = {
 	path: IpcPath,
 	relPath: string,
 	range: Range,
+	/**  Whether the declaration carries its implementation (not a C/C++ prototype). */
+	definition: boolean,
 	score: number,
 	/**  Matched char indices within `name`. */
 	indices: number[],
@@ -16990,6 +17868,26 @@ export type SyntaxCacheStats = {
 	fullParses: number,
 };
 
+/**  A theme-token mark returned by one plugin. `plugin` is assigned by the host. */
+export type SyntaxDecoration = {
+	plugin: string,
+	range: Range,
+	token: string,
+	/**  Checked colours, `#rrggbb` / `#rrggbbaa` in lower case; painted instead of `token`. */
+	foreground: SyntaxForeground | null,
+};
+
+/**
+ *  Answer of `plugin_syntax_decorations`. `stale` means the document changed
+ *  while the plugins were running; `marks` is then empty.
+ */
+export type SyntaxDecorationBatch = {
+	version: number,
+	epoch: number,
+	stale: boolean,
+	marks: SyntaxDecoration[],
+};
+
 export type SyntaxError = {
 	kind: SyntaxErrorKind,
 	range: Range,
@@ -17010,6 +17908,12 @@ export type SyntaxErrors = {
 	errors: SyntaxError[],
 	/**  More errors exist than were returned (see `MAX_SYNTAX_ERRORS`). */
 	truncated: boolean,
+};
+
+/**  A mark's own foreground for dark and for light themes. */
+export type SyntaxForeground = {
+	dark: string,
+	light: string,
 };
 
 /**  Highlight classes sent to the UI, which maps each onto a Lezer tag. */
@@ -17040,6 +17944,16 @@ export type SyntaxNode = {
 	missing: boolean,
 	/**  The node or a descendant is an error / missing node. */
 	hasError: boolean,
+};
+
+/**
+ *  One node of an editor syntax snapshot (`syntax-decorations-provider`).
+ *  `parent` indexes this same list.
+ */
+export type SyntaxNodeSnapshot = {
+	name: string,
+	range: Range,
+	parent: number | null,
 };
 
 /**  A sortable table's order: the column and the direction. */
@@ -17121,7 +18035,6 @@ export type TerminalSettings = {
 	overrideIdeShortcuts?: boolean,
 	shellIntegration?: boolean,
 	highlightHyperlinks?: boolean,
-	highlightSelection?: boolean,
 	/**  Highlights typed commands the IDE recognises; Run Highlighted Command runs them with it. */
 	runCommandsUsingIde?: boolean,
 	optionAsMeta?: boolean,
@@ -17263,6 +18176,14 @@ export type ThreadInfo = {
 	name: string,
 };
 
+export type TomcatDeploymentInfo = {
+	index: number,
+	name: string,
+	deployment: string,
+	contextPath: string,
+	descriptorName: string,
+};
+
 export type TomcatHome = TomcatHome_Serialize | TomcatHome_Deserialize;
 
 export type TomcatHome_Deserialize = {
@@ -17303,6 +18224,22 @@ export type TomcatInstallation_Serialize = {
 	name?: string | null,
 	base?: string | null,
 	tomee: boolean,
+};
+
+export type TomcatLogChunk = TomcatLogChunk_Serialize | TomcatLogChunk_Deserialize;
+
+export type TomcatLogChunk_Deserialize = {
+	file?: string | null,
+	text: string,
+	nextOffset: number,
+	reset: boolean,
+};
+
+export type TomcatLogChunk_Serialize = {
+	file?: string | null,
+	text: string,
+	nextOffset: number,
+	reset: boolean,
 };
 
 /**  How tool calls between messages show. */
@@ -17647,6 +18584,12 @@ export type UpdateProgress =
 /**  Download done; the new version is being written over this one. */
 { type: "installing" };
 
+/**  What an update of a non-Git working copy (`svn update`) changed. */
+export type UpdateReport = {
+	/**  Files and folders added, deleted, changed or merged. */
+	updatedFiles: number,
+};
+
 export type UpdateSource = "github" | "cnb";
 
 export type UpdateStatus = {
@@ -17974,16 +18917,28 @@ export type WindowRequest = WindowRequest_Serialize | WindowRequest_Deserialize;
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Deserialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; cwd?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; debug?: never; id?: never; tab?: never };
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Deserialize; debug: boolean }) & { args?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; configId?: never; debug?: never; draft?: never; id?: never; tab?: never } | 
+/**  Stop an active run/debug session belonging to this plugin (API 1.21). */
+({ kind: "stopRun"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never };
 
 /**  A request that the invoking window acknowledges through plugin_answer_command. */
 export type WindowRequest_Serialize = 
 /**  Connect and introspect using the normal Database action in this window. */
-({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+({ kind: "databaseConnect"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
 /**  Open and acknowledge validation by the shared content editor. */
-({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; cwd?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; debug?: never; id?: never; tab?: never };
+({ kind: "contentTab"; tab: ContentTab }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; title?: never } | ({ kind: "run"; operation: string; config: RunConfig_Serialize; debug: boolean }) & { args?: never; configId?: never; cwd?: never; draft?: never; env?: never; id?: never; key?: never; program?: never; tab?: never; title?: never } | ({ kind: "terminal"; operation: string; key: string; title: string; program: IpcPath; args: string[]; env: { [key in string]: string }; cwd: IpcPath }) & { config?: never; configId?: never; debug?: never; draft?: never; id?: never; tab?: never } | 
+/**  Stop an active run/debug session belonging to this plugin (API 1.21). */
+({ kind: "stopRun"; id: string }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; draft?: never; env?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Create or update a saved run configuration for one of this plugin's own types (API 1.21). */
+({ kind: "upsertRunConfiguration"; draft: RunConfigDraft }) & { args?: never; config?: never; configId?: never; cwd?: never; debug?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never } | 
+/**  Open Run/Debug Configurations dialog, optionally selecting `config_id` (API 1.21). */
+({ kind: "openEditConfigurations"; configId: string | null }) & { args?: never; config?: never; cwd?: never; debug?: never; draft?: never; env?: never; id?: never; key?: never; operation?: never; program?: never; tab?: never; title?: never };
 
 export type WindowTab = WindowTab_Serialize | WindowTab_Deserialize;
 
@@ -18004,7 +18959,7 @@ export type WindowTab_Serialize = {
 };
 
 /**  A workbench event delivered to plugins. */
-export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
+export type WorkbenchEvent = { kind: "documentChanged"; value: DocumentChanged } | { kind: "websocketReady"; value: WebsocketReady } | { kind: "runStarted"; value: RunStarted } | { kind: "runExited"; value: RunExited } | { kind: "terminalExited"; value: TerminalExited } | { kind: "contentTabAction"; value: ContentTabAction } | { kind: "fileClosed"; value: string } | { kind: "settingsChanged"; value: string[] } | 
 /**  Ids of extension points the receiving plugin declares whose contributions changed. */
 { kind: "extensionsChanged"; value: string[] } | { kind: "inputModeChanged"; value: InputMode } | { kind: "fileOpened"; value: string } | { kind: "fileSaved"; value: string } | { kind: "filesChanged"; value: FilesChanged } | { kind: "editorFocused"; value: string | null } | { kind: "caretMoved"; value: CaretMoved } | { kind: "actionPerformed"; value: ActionPerformed } | { kind: "vcsChanged"; value: string } | 
 /**  Problems of the window's files changed; plugins re-read `problems`. */

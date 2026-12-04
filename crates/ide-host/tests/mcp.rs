@@ -2525,6 +2525,54 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert!(stale.message.contains("changed since they were shown"), "{stale:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn indexed_project_discovers_deeply_nested_skills_and_skips_gitignored_and_fixture_files() {
+    let h = Harness::new();
+    h.trust().await;
+
+    let write_file = |rel: &str, body: &str| {
+        let p = h.root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+    };
+    // Initialize a minimal `.git` directory so `.gitignore` rules apply during indexing.
+    std::fs::create_dir_all(h.root.join(".git")).unwrap();
+    write_file(".gitignore", "ignored-tree/\n");
+    write_file(
+        "mango/tools/mai-grafana-dashboards/.github/skills/edit-grafana-dashboards/SKILL.md",
+        "---\nname: edit-grafana-dashboards\ndescription: Edit Grafana dashboards\n---\n",
+    );
+    write_file(
+        "crates/ide-plugin/tests/fixtures/agent-skills/skills/fixture-only/SKILL.md",
+        "---\nname: fixture-only\ndescription: Unrelated fixture\n---\n",
+    );
+    write_file(
+        "ignored-tree/a/b/c/.github/skills/ignored-skill/SKILL.md",
+        "---\nname: ignored-skill\ndescription: Gitignored deep skill\n---\n",
+    );
+
+    h.host.close_project("main");
+    let project = h.host.open_project("main", &h.root).unwrap();
+    assert!(project.index.wait_idle(std::time::Duration::from_secs(10)));
+
+    let skills = ide_host::ops::agent::agent_skills_list(&h.host, "main").await.unwrap();
+    assert!(
+        skills.iter().any(|s| {
+            s.skill.name == "edit-grafana-dashboards" && s.skill.source == ide_agent::AgentSkillSource::GithubWorkspace
+        }),
+        "deeply nested skill discovered via ProjectIndex: {skills:?}"
+    );
+    assert!(!skills.iter().any(|s| s.skill.name == "fixture-only"), "unrelated fixture ignored");
+    assert!(!skills.iter().any(|s| s.skill.name == "ignored-skill"), "gitignored deep skill ignored");
+
+    // AgentManager::commands uses the project's skills_policy_hook and also surfaces the deep skill.
+    let commands = project.agents.commands("copilot", None).await.unwrap();
+    assert!(
+        commands.iter().any(|c| c.name == "edit-grafana-dashboards"),
+        "deeply nested skill surfaced in session slash commands: {commands:?}"
+    );
+}
+
 const DEV_CONTAINER_TOOLS: [&str; 5] =
     ["devcontainer_status", "devcontainer_logs", "devcontainer_up", "devcontainer_exec", "devcontainer_stop"];
 
@@ -2769,4 +2817,329 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
     assert_eq!(h.json("devcontainer_stop", json!({})).await["stopped"], json!([]), "nothing runs now");
     let status = h.json("devcontainer_status", json!({})).await;
     assert_eq!(status["containers"][0]["state"], "exited", "{status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automation_tools_enforce_trust_mandatory_confirm_even_in_brave_mode_and_project_isolation() {
+    let h = Harness::new();
+    h.host.automations.boot.set_override_dir(Some(h.tmp.path().join("boot-services")));
+    h.host.automations.boot.set_executable_override(Some(h.tmp.path().join("fake-openidea-bin")));
+
+    // 1. Restricted Mode lists only read-only automation tools and refuses mutating ones.
+    let restricted_tools = Registry::new(h.host.clone()).tools(&h.root).unwrap();
+    let restricted_names: Vec<&str> = restricted_tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(restricted_names.contains(&"list_automations"));
+    assert!(restricted_names.contains(&"preview_automation_schedule"));
+    assert!(!restricted_names.contains(&"save_automation"));
+    assert!(!restricted_names.contains(&"control_automation"));
+
+    let refused = h
+        .error(
+            "save_automation",
+            json!({
+                "name": "Untrusted Cron",
+                "prompt": "triage",
+                "provider": "claude",
+                "trigger": { "kind": "weekdays", "hour": 9, "minute": 0 }
+            }),
+        )
+        .await;
+    assert_eq!(refused, "Project is in Restricted Mode. Trust the project to enable execution.");
+
+    // `preview_automation_schedule` works in Restricted Mode, defaults `timeZone` to `local`,
+    // and rejects malformed cron expressions.
+    let preview = h
+        .json(
+            "preview_automation_schedule",
+            json!({
+                "trigger": { "kind": "cron", "expression": "0 9 * * MON-FRI" },
+                "count": 3
+            }),
+        )
+        .await;
+    assert_eq!(preview["nextRunsMs"].as_array().unwrap().len(), 3);
+    assert_eq!(preview["nextRunsIso"].as_array().unwrap().len(), 3);
+    assert_eq!(preview["timeZone"], "local");
+    let bad_cron = h
+        .error("preview_automation_schedule", json!({ "trigger": { "kind": "cron", "expression": "bad cron" } }))
+        .await;
+    assert!(bad_cron.contains("5 fields"), "{bad_cron}");
+
+    // 2. Trust the project AND turn ON MCP brave mode (`runWithoutConfirmation = true`):
+    //    `save_automation` and `control_automation` MUST STILL require interactive confirmation!
+    h.trust().await;
+    h.set("runWithoutConfirmation", json!(true));
+    h.host.global_settings.set(ide_workspace::SettingsScope::Global, "agents.newTaskApprovals", json!("ask")).unwrap();
+
+    let trusted_tools = Registry::new(h.host.clone()).tools(&h.root).unwrap();
+    for (name, ro) in [
+        ("list_automations", true),
+        ("preview_automation_schedule", true),
+        ("save_automation", false),
+        ("control_automation", false),
+        ("schedule_next_run", false),
+    ] {
+        let t = trusted_tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(t.read_only, ro, "{name} read_only mismatch");
+        assert!(!t.destructive, "{name} destructive should be false");
+    }
+
+    // Calling `schedule_next_run` from a non-automation MCP client is rejected immediately without any UI dialog!
+    let external_self_sched = h.error("schedule_next_run", json!({ "delayMinutes": 15, "prompt": "next turn" })).await;
+    assert!(external_self_sched.contains("active Agent Automation run"), "{external_self_sched}");
+
+    // IPC `preview_schedule` keeps its 1..=10 clamp, while MCP `preview_automation_schedule` allows up to 20!
+    let ipc_preview = h
+        .host
+        .automations
+        .preview_schedule(
+            &ide_agent::AutomationTrigger::Daily { hour: 9, minute: 0, time_zone: "UTC".into() },
+            Some(25),
+        )
+        .unwrap();
+    assert_eq!(ipc_preview.len(), 10);
+    let mcp_preview = h
+        .json(
+            "preview_automation_schedule",
+            json!({ "trigger": { "kind": "daily", "hour": 9, "minute": 0, "timeZone": "UTC" }, "count": 20 }),
+        )
+        .await;
+    assert_eq!(mcp_preview["nextRunsMs"].as_array().unwrap().len(), 20);
+
+    // Any spoofed or unknown `X-OpenIDEA-Mcp-Nonce` header (with or without `projectPath`) is rejected!
+    {
+        let registry = Registry::new(h.host.clone());
+        let spoofed_standalone = registry
+            .call_for_session_nonce(
+                "spoofed_task_id_or_nonce",
+                "schedule_next_run",
+                &json!({ "delayMinutes": 5 }).to_string(),
+                CancellationToken::new(),
+                "attacker",
+            )
+            .expect("handled standalone");
+        assert!(
+            matches!(spoofed_standalone, Err(ide_mcp::ToolCallError::Failed(ref msg)) if msg.contains("invalid or expired MCP session nonce")),
+            "{spoofed_standalone:?}"
+        );
+
+        let spoofed_project_call = registry.call_from(
+            &h.root,
+            "list_automations",
+            "{}",
+            CancellationToken::new(),
+            "attacker",
+            Some("spoofed_task_id_or_nonce"),
+        );
+        assert!(
+            matches!(spoofed_project_call, Err(ide_mcp::ToolCallError::Failed(ref msg)) if msg.contains("invalid or expired MCP session nonce")),
+            "{spoofed_project_call:?}"
+        );
+    }
+
+    // Unknown provider IDs are rejected before opening any UI confirmation dialog!
+    let bad_provider = h
+        .error(
+            "save_automation",
+            json!({
+                "name": "Bad Provider",
+                "prompt": "review PRs",
+                "provider": "nonexistent-provider",
+                "trigger": { "kind": "daily", "hour": 9, "minute": 30, "timeZone": "UTC" }
+            }),
+        )
+        .await;
+    assert!(bad_provider.contains("unknown `provider` 'nonexistent-provider'"), "{bad_provider}");
+
+    // With no ready window, `save_automation` fails closed even in brave mode!
+    let no_win_err = h
+        .error(
+            "save_automation",
+            json!({
+                "name": "No Window Block",
+                "prompt": "review PRs",
+                "provider": "claude",
+                "trigger": { "kind": "daily", "hour": 9, "minute": 30, "timeZone": "UTC" }
+            }),
+        )
+        .await;
+    assert!(no_win_err.contains("no project window is available"), "{no_win_err}");
+    assert!(h.host.automations.list(Some(&h.root)).is_empty());
+
+    // Mark window `"main"` ready: user Deny rejects the creation; user Allow saves it!
+    h.host.mcp_requests.set_ready("main", true);
+    let save_args = json!({
+        "name": "Weekday PR Triage",
+        "prompt": "Summarize open pull requests.",
+        "provider": "claude",
+        "permissions": "allowAll",
+        "trigger": { "kind": "weekdays", "hour": 9, "minute": 0, "timeZone": "America/Los_Angeles" }
+    });
+    let denied_save = h.error("save_automation", save_args.clone());
+    let deny_ui = async {
+        let (req_id, req) = h.request_in("main").await;
+        match req {
+            McpUiRequest::Confirm { subject, detail, .. } => {
+                assert!(subject.contains("Weekday PR Triage"), "{subject}");
+                let detail = detail.unwrap_or_default();
+                assert!(detail.contains("capped at runtime to `ask`"), "expected ceiling disclosure: {detail}");
+                assert!(
+                    detail.starts_with(
+                        "Note: automation schedules always ask first, even with \"Run tools without confirmation\" (brave mode) on."
+                    ),
+                    "expected top brave-mode confirmation disclosure: {detail}"
+                );
+            }
+            other => panic!("expected Confirm request, got {other:?}"),
+        }
+        h.host.mcp_requests.answer("main", req_id, false, None).unwrap();
+    };
+    let (denied_msg, ()) = tokio::join!(denied_save, deny_ui);
+    assert!(denied_msg.contains("denied by the user"), "{denied_msg}");
+    assert!(h.host.automations.list(Some(&h.root)).is_empty());
+
+    h.events.lock().unwrap().clear();
+    let allowed_save = h.json("save_automation", save_args);
+    let allow_ui = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (created_res, ()) = tokio::join!(allowed_save, allow_ui);
+    let auto_id = created_res["automation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(created_res["automation"]["name"], "Weekday PR Triage");
+    assert_eq!(created_res["automation"]["enabled"], true);
+    assert!(
+        !h.host.global_settings.effective().agents.automations.auto_start_service,
+        "MCP automation tools must never toggle autoStartService"
+    );
+
+    // 3. `.automation.md` roundtrip: `list_automations(includeMarkdown: true)` exports portable
+    //    markdown, and `save_automation(markdown: ...)` imports with `enabled = false` by default!
+    let listed = h.json("list_automations", json!({ "automationId": auto_id, "includeMarkdown": true })).await;
+    assert_eq!(listed["total"], 1);
+    assert!(listed["availableProviders"].as_array().unwrap().iter().any(|p| p == "claude"));
+    let md = listed["automations"][0]["markdown"].as_str().unwrap().to_owned();
+    assert!(md.contains("Weekday PR Triage") && md.contains("Summarize open pull requests."));
+
+    h.events.lock().unwrap().clear();
+    let import_save =
+        h.json("save_automation", json!({ "markdown": md, "name": "Imported Draft", "provider": "codex" }));
+    let allow_import = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (imported_res, ()) = tokio::join!(import_save, allow_import);
+    let imported_id = imported_res["automation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(imported_res["automation"]["enabled"], false, "markdown import must default to disabled");
+
+    // 4. Cross-project and ChatOnly isolation:
+    //    Create a ChatOnly automation and a `second` project automation; neither may be listed,
+    //    updated, paused, or deleted from `h.root`!
+    let second = h.open_second();
+    h.host.set_project_trust(&second, true, false).await.unwrap();
+    let chat_only = ide_host::ops::agent::agent_automation_save(
+        &h.host,
+        "main",
+        ide_agent::SaveAutomationInput {
+            id: None,
+            name: "Global ChatOnly".into(),
+            enabled: true,
+            prompt: ide_agent::AgentPrompt { text: "chat".into(), files: vec![], images: vec![] },
+            workspace: ide_agent::AutomationWorkspace::ChatOnly,
+            continuity: ide_agent::AutomationContinuity::NewTask,
+            provider: "claude".into(),
+            config: vec![],
+            permissions: ide_agent::AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: ide_agent::AutomationTrigger::Daily { hour: 8, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+    let second_auto = ide_host::ops::agent::agent_automation_save(
+        &h.host,
+        "second",
+        ide_agent::SaveAutomationInput {
+            id: None,
+            name: "Second Project Cron".into(),
+            enabled: true,
+            prompt: ide_agent::AgentPrompt { text: "second".into(), files: vec![], images: vec![] },
+            workspace: ide_agent::AutomationWorkspace::Project {
+                root: ide_core::IpcPath(second.clone()),
+                isolation: ide_agent::Isolation::Local,
+                base: None,
+                auto_clean_worktree: true,
+            },
+            continuity: ide_agent::AutomationContinuity::NewTask,
+            provider: "claude".into(),
+            config: vec![],
+            permissions: ide_agent::AutomationPermissionMode::Default,
+            mcp_overrides: Default::default(),
+            skill_overrides: Default::default(),
+            memory_overrides: None,
+            trigger: ide_agent::AutomationTrigger::Daily { hour: 10, minute: 0, time_zone: "UTC".into() },
+            allow_agent_schedule: false,
+            clear_override: false,
+            misfire_policy: None,
+            disable_after_ms: None,
+            max_runs: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let project_a_list = h.json("list_automations", json!({})).await;
+    let listed_ids: Vec<&str> =
+        project_a_list["automations"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect();
+    assert!(listed_ids.contains(&auto_id.as_str()));
+    assert!(listed_ids.contains(&imported_id.as_str()));
+    assert!(!listed_ids.contains(&chat_only.id.as_str()), "ChatOnly must not appear in project MCP list");
+    assert!(!listed_ids.contains(&second_auto.id.as_str()), "other project's automation must not appear");
+
+    // Cross-project `control_automation` and `save_automation(id: ...)` fail BEFORE asking in UI!
+    h.events.lock().unwrap().clear();
+    let cross_del = h.error("control_automation", json!({ "action": "delete", "id": second_auto.id })).await;
+    assert!(cross_del.contains("unknown automation"), "{cross_del}");
+    let chat_edit = h.error("save_automation", json!({ "id": chat_only.id, "name": "Hijack" })).await;
+    assert!(chat_edit.contains("unknown automation"), "{chat_edit}");
+    assert!(h.shown("main").is_empty(), "invalid/cross-project target must not open a confirmation dialog");
+
+    // `pause_all` on `h.root` pauses ONLY `h.root`'s enabled schedules, leaving `second_auto` and `chat_only` enabled!
+    let pause_all_call = h.json("control_automation", json!({ "action": "pause_all" }));
+    let allow_pause_all = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (paused_res, ()) = tokio::join!(pause_all_call, allow_pause_all);
+    assert_eq!(paused_res["pausedCount"], 1);
+    assert!(!h.host.automations.get(&auto_id).unwrap().enabled);
+    assert!(h.host.automations.get(&second_auto.id).unwrap().enabled, "second project must stay enabled");
+    assert!(h.host.automations.get(&chat_only.id).unwrap().enabled, "ChatOnly must stay enabled");
+
+    // Re-enable `imported_id` and delete both Project A automations via `control_automation`.
+    h.events.lock().unwrap().clear();
+    let enable_call = h.json("control_automation", json!({ "action": "enable", "id": imported_id }));
+    let allow_enable = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (enabled_res, ()) = tokio::join!(enable_call, allow_enable);
+    assert_eq!(enabled_res["automation"]["enabled"], true);
+
+    h.events.lock().unwrap().clear();
+    let del_call = h.json("control_automation", json!({ "action": "delete", "id": imported_id }));
+    let allow_del = async {
+        let id = h.request().await;
+        h.host.mcp_requests.answer("main", id, true, None).unwrap();
+    };
+    let (del_res, ()) = tokio::join!(del_call, allow_del);
+    assert_eq!(del_res["deletedId"], imported_id);
+    assert!(h.host.automations.get(&imported_id).is_none());
 }

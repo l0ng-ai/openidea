@@ -1,4 +1,4 @@
-/** Deployment actions: upload / download / delete / sync / open the deployed URL. */
+/** Deployment actions: upload, download, compare, delete, sync, and open the deployed URL. */
 import { executeAction, registerActions } from "@/platform/actions";
 import { attachDocument, editorsFor } from "@/editor/api";
 import { getContext } from "@/platform/context";
@@ -35,6 +35,7 @@ import { withSsh } from "./ssh";
 import { REMOTE_HOST_WINDOW, patchSync, useDeployment } from "./store";
 import styles from "./Deployment.module.css";
 import { showDeploymentComparison } from "./windowBridge";
+import { createDeploymentComparison } from "./comparison";
 
 const GROUP = "tools";
 const CATEGORY = "Deployment";
@@ -274,6 +275,49 @@ async function deleteRemote(paths: string[]) {
     showReport(report, "delete", server);
   } catch (e) {
     showFailure("Cannot delete from {server}", server, e);
+  }
+}
+
+/** Opens the standard diff viewer for a single local file and its deployed version. */
+async function compareFile(arg: unknown, chooseServer: boolean) {
+  const root = projectRoot();
+  const paths = actionTargets(arg);
+  const [path] = paths;
+  if (!root || paths.length !== 1 || !path || path === root) {
+    notifications().notify({ group: GROUP, level: "info", title: "Select a file to compare its contents" });
+    return;
+  }
+  try {
+    await call(commands.fsProbe(path));
+  } catch (error) {
+    notifications().notify({ group: GROUP, level: "error", title: "Cannot compare", body: errorText(error) });
+    return;
+  }
+  if (projectRoot() !== root) return;
+
+  const title = "Compare with Deployed Version on…";
+  const server = chooseServer ? await pickServer(title, paths) : await defaultServer(title, paths);
+  if (!server || projectRoot() !== root) return;
+  try {
+    const entries = await withSsh(deploymentSecretKey(server), () =>
+      call(commands.deployCompare(path, server.id, nextRequestId())),
+    );
+    const entry = entries.find((item) => item.path === relativePath(root, path) && item.local);
+    if (!entry) return notifyNoCoverage(server);
+    const preview = await createDeploymentComparison(server, root).preview(entry, new AbortController().signal);
+    if (projectRoot() !== root) return;
+    if (preview.kind === "text") {
+      await executeAction("vcs.openDiff", preview.data);
+    } else {
+      notifications().notify({
+        group: GROUP,
+        level: "info",
+        title:
+          preview.kind === "binary" ? "Binary files cannot be shown as text" : "This file is too large to compare.",
+      });
+    }
+  } catch (error) {
+    showFailure("Cannot open comparison for {server}", server, error);
   }
 }
 
@@ -529,6 +573,7 @@ export function registerDeploymentActions(): () => void {
       title: "Upload to…",
       description: "Upload the selected files and folders to a deployment server",
       category: CATEGORY,
+      icon: "export",
       when,
       keywords: ["deploy", "sftp", "upload", "remote"],
       run: withTargets(async (paths) => {
@@ -554,6 +599,7 @@ export function registerDeploymentActions(): () => void {
       title: "Download from Default Server",
       description: "Replace the selected files and folders with their copies on the default deployment server",
       category: CATEGORY,
+      icon: "download",
       when,
       keywords: ["deploy", "sftp", "download", "remote"],
       run: withTargets(async (paths) => transfer("download", await defaultServer("Download from", paths), paths)),
@@ -563,15 +609,35 @@ export function registerDeploymentActions(): () => void {
       title: "Download from…",
       description: "Replace the selected files and folders with their copies on a deployment server",
       category: CATEGORY,
+      icon: "download",
       when,
       keywords: ["deploy", "sftp", "download", "remote"],
       run: withTargets(async (paths) => transfer("download", await pickServer("Download from", paths), paths)),
+    },
+    {
+      id: "deployment.compareWithDefault",
+      title: "Compare with Deployed Version",
+      category: CATEGORY,
+      icon: "diff",
+      when,
+      keywords: ["deploy", "sftp", "remote", "diff"],
+      run: ({ arg }) => compareFile(arg, false),
+    },
+    {
+      id: "deployment.compareWith",
+      title: "Compare with Deployed Version on…",
+      category: CATEGORY,
+      icon: "diff",
+      when,
+      keywords: ["deploy", "sftp", "remote", "diff"],
+      run: ({ arg }) => compareFile(arg, true),
     },
     {
       id: "deployment.syncWith",
       title: "Sync with Deployed to…",
       description: "Compare local files with a deployment server and synchronize them",
       category: CATEGORY,
+      icon: "refresh",
       when,
       keywords: ["deploy", "sftp", "compare", "synchronize", "remote", "diff"],
       run: ({ arg }) => {
@@ -587,6 +653,7 @@ export function registerDeploymentActions(): () => void {
       title: "Sync with Deployed to Default Server",
       description: "Compare local files with the default deployment server and synchronize them",
       category: CATEGORY,
+      icon: "refresh",
       when,
       keywords: ["deploy", "sftp", "compare", "synchronize", "remote", "diff"],
       run: withTargets(async (paths) => {

@@ -33,6 +33,7 @@ import { currentThemeChoice, useThemeOverride } from "./theme";
 import styles from "./TitleBar.module.css";
 import { useNativeTitlebar } from "./nativeTitlebar";
 import { useDocumentTitle } from "./documentTitle";
+import { keepFocusOnPress } from "./focus";
 import { windowDragRegion } from "./window-drag";
 import { useToolbarCenter } from "./toolbarCenter";
 import { useProjectGradientAnchor } from "./projectGradient";
@@ -95,7 +96,7 @@ function ProjectButton() {
         <span className={styles.widgetText} data-toolbar-label="">
           {label}
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       {Popup ? (
         open && <Slot component={Popup} anchor={ref} onClose={() => setOpen(false)} />
@@ -133,7 +134,7 @@ function VcsFallback() {
         <span className={styles.widgetText} data-toolbar-label="">
           <T>Version Control</T>
         </span>
-        <Icon name="chevron-down" size={12} className={styles.chevron} />
+        <Icon name="chevron-down" size={16} className={styles.chevron} />
       </BarButton>
       <Menu open={open} onClose={() => setOpen(false)} anchor={ref} items={items} aria-label="Version Control" />
     </>
@@ -291,6 +292,7 @@ function ToolbarEntry({ id, items }: { id: string; items: ReadonlyMap<string, Ti
         shortcut={shortcutLabel(action.id) ?? (action.id === "navigate.searchEverywhere" ? "⇧⇧" : undefined)}
         iconSize={iconSize}
         className={styles.tool}
+        onMouseDown={keepFocusOnPress}
       />
     </div>
   );
@@ -309,7 +311,8 @@ function CompactTitle({ title }: { title?: string }) {
 /**
  * 40px main toolbar. macOS: native traffic lights overlay its left edge.
  * Windows and Linux: the window is frameless, so the bar carries IDEA's main menu (☰) and
- * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only.
+ * the caption buttons. `dialog`: a dialog window's bar (Settings), close button only; with
+ * `maximize` (the diff window) also the maximize button.
  * `lightEdit`: a LightEdit window's bar, its title and the menu but no toolbar widgets.
  * `compact`: IDEA's compact header (Distraction Free, View › Appearance › Toolbar off).
  * `bare`: the window frame only.
@@ -319,6 +322,7 @@ export function TitleBar({
   bare = false,
   compact = false,
   dialog = false,
+  maximize = false,
   lightEdit = false,
   title,
 }: {
@@ -326,6 +330,8 @@ export function TitleBar({
   bare?: boolean;
   compact?: boolean;
   dialog?: boolean;
+  /** A dialog window that can maximize (the diff window): its caption row gains the maximize button. */
+  maximize?: boolean;
   lightEdit?: boolean;
   title?: string;
 }) {
@@ -379,7 +385,7 @@ export function TitleBar({
         showContextMenu(e, menu);
       }}
     >
-      {frameless && <WindowControls side="left" dialog={dialog} />}
+      {frameless && <WindowControls side="left" dialog={dialog} maximize={maximize} />}
       {showMainMenu && !minimal && !separateMenu && <MainMenu onExpandedChange={setMenuExpanded} />}
       {title && (
         <span className={styles.windowTitle} {...windowDragRegion}>
@@ -412,7 +418,7 @@ export function TitleBar({
           )}
         </>
       )}
-      {frameless && <WindowControls side="right" dialog={dialog} />}
+      {frameless && <WindowControls side="right" dialog={dialog} maximize={maximize} />}
     </header>
   );
   if (!menuRow) return header;

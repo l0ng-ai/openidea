@@ -8,18 +8,35 @@ import type {
   McpDiscoveredServer,
   McpExternalSource,
   McpImportSelection,
+  McpKeyValue,
   McpProbeResult,
+  McpRegistryInputField,
+  McpRegistryInstallOption,
+  McpRegistryPage,
+  McpRegistryServer,
   McpScope,
   McpServer,
   McpServerInput,
   McpServerStatus,
 } from "@/bindings";
-import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 
 export const BUILTIN_MCP_NAME = "openidea";
-export const BUILTIN_MCP_ID = "builtin::openidea";
-export const IDE_MCP_SETTINGS_PAGE = "agents.mcpServer";
+export const IDE_MCP_SETTINGS_PAGE = "agents.mcp.server";
+
+export const MCP_REGISTRY_PRESETS = [
+  { id: "github", label: "GitHub MCP Registry", url: "https://api.mcp.github.com" },
+  { id: "official", label: "Official MCP Registry", url: "https://registry.modelcontextprotocol.io" },
+] as const;
+
+export interface McpRegistrySearchParams {
+  registryUrl?: string | null;
+  query?: string | null;
+  cursor?: string | null;
+  limit?: number | null;
+  requestId?: number;
+}
 
 export interface McpBackend {
   list(): Promise<McpServer[]>;
@@ -33,6 +50,9 @@ export interface McpBackend {
   testServer?(id: string): Promise<McpProbeResult>;
   listBuiltinTools?(): Promise<McpProbeResult>;
   builtinStatus?(): Promise<McpServerStatus | null>;
+  searchRegistry?(params: McpRegistrySearchParams): Promise<McpRegistryPage>;
+  cancelRequest?(requestId: number): Promise<void>;
+  saveRegistryUrl?(url: string): Promise<void>;
 }
 
 export const defaultMcpBackend: McpBackend = {
@@ -65,7 +85,181 @@ export const defaultMcpBackend: McpBackend = {
     typeof commands.mcpServerStatus === "function"
       ? call(commands.mcpServerStatus()).catch(() => null)
       : Promise.resolve(null),
+  searchRegistry: ({ registryUrl = null, query = null, cursor = null, limit = 30, requestId = nextRequestId() }) =>
+    call(commands.agentMcpRegistrySearch(registryUrl, query, cursor, limit, requestId)),
+  cancelRequest: (requestId) =>
+    typeof commands.cancelRequest === "function"
+      ? commands.cancelRequest(requestId).catch(() => undefined)
+      : Promise.resolve(),
+  saveRegistryUrl: async (url) => {
+    if (isTauri() && typeof commands.settingsSet === "function") {
+      await call(commands.settingsSet("global", "agents.mcpRegistryUrl", JSON.stringify(url.trim())));
+    }
+  },
 };
+
+export function normalizeRegistryBaseUrl(url: string | null | undefined): string {
+  const trimmed = (url ?? "").trim().replace(/\/+$/, "");
+  return trimmed || MCP_REGISTRY_PRESETS[0].url;
+}
+
+export function formatStarCount(stars: number): string {
+  if (stars >= 1_000_000) return `${(stars / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  if (stars >= 1_000) return `${(stars / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(stars);
+}
+
+export function formatOptionPreview(option: McpRegistryInstallOption): string {
+  if (option.transport === "stdio") {
+    return [option.command, ...option.args].filter(Boolean).join(" ");
+  }
+  return `${option.transport.toUpperCase()} · ${option.url ?? ""}`;
+}
+
+/** True when a server has a single install method whose runtime is available and requires no inputs. */
+export function canOneClickInstall(server: McpRegistryServer): boolean {
+  if (server.installOptions.length !== 1) return false;
+  const opt = server.installOptions[0]!;
+  return opt.runtimeAvailable && opt.inputs.every((field) => !field.required);
+}
+
+/** Picks the best default install option (preferring available runtimes, then remote HTTP). */
+export function pickDefaultInstallOption(server: McpRegistryServer): McpRegistryInstallOption | null {
+  if (server.installOptions.length === 0) return null;
+  return server.installOptions.find((o) => o.runtimeAvailable) ?? server.installOptions[0] ?? null;
+}
+
+/** Finds an installed standalone (non-plugin) MCP server corresponding to a registry entry. */
+export function findInstalledRegistryServer(
+  servers: readonly McpServer[],
+  entry: McpRegistryServer,
+  preferredScope?: McpScope,
+): McpServer | undefined {
+  const standalone = servers.filter((s) => !s.pluginId);
+  const byScope = preferredScope
+    ? [...standalone.filter((s) => s.scope === preferredScope), ...standalone.filter((s) => s.scope !== preferredScope)]
+    : standalone;
+
+  const byRegistry = byScope.find((s) => s.registryName === entry.name);
+  if (byRegistry) return byRegistry;
+
+  const byName = byScope.find((s) => s.name === entry.suggestedName || s.name === entry.name);
+  if (byName) return byName;
+
+  for (const opt of entry.installOptions) {
+    if (opt.transport === "stdio" && opt.command) {
+      const targetArgs = opt.args.join("\0");
+      const matched = byScope.find(
+        (s) => s.transport === "stdio" && s.command === opt.command && s.args.join("\0") === targetArgs,
+      );
+      if (matched) return matched;
+    } else if (opt.url && !opt.url.includes("{")) {
+      const matched = byScope.find((s) => s.transport === opt.transport && s.url === opt.url);
+      if (matched) return matched;
+    }
+  }
+  return undefined;
+}
+
+export function initialRegistryInputValues(option: McpRegistryInstallOption): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of option.inputs) {
+    out[field.key] = field.defaultValue ?? "";
+  }
+  return out;
+}
+
+function replaceToken(text: string, token: string, value: string): string {
+  return token ? text.split(token).join(value) : text;
+}
+
+/** Builds a concrete `McpServerInput` from a registry install option and user-entered values. */
+export function resolveRegistryInstallInput(
+  entry: McpRegistryServer,
+  option: McpRegistryInstallOption,
+  values: Readonly<Record<string, string>>,
+  opts: {
+    scope: McpScope;
+    name?: string;
+    agents?: string[];
+    registryUrl: string;
+    maskSecrets?: boolean;
+  },
+): McpServerInput {
+  const getVal = (field: McpRegistryInputField): string => {
+    const raw = (values[field.key] ?? field.defaultValue ?? "").trim();
+    if (opts.maskSecrets && field.secret && raw) return "•••";
+    return raw;
+  };
+
+  let url = option.url ?? null;
+  const args = [...option.args];
+  const env: McpKeyValue[] = [];
+  const headerMap = new Map<string, string>();
+  for (const h of option.headers) {
+    headerMap.set(h.name, h.value);
+  }
+
+  for (const field of option.inputs) {
+    const val = getVal(field);
+    switch (field.kind) {
+      case "env":
+        if (val) env.push({ name: field.label, value: val });
+        break;
+      case "urlVar":
+        if (url && field.templateToken && val) {
+          url = replaceToken(url, field.templateToken, val);
+        }
+        break;
+      case "header": {
+        const headerName = field.headerName ?? field.label;
+        if (field.templateToken) {
+          const current = headerMap.get(headerName) ?? "";
+          if (val) {
+            headerMap.set(headerName, replaceToken(current, field.templateToken, val));
+          } else if (!field.required && current.includes(field.templateToken)) {
+            headerMap.delete(headerName);
+          }
+        } else if (val) {
+          headerMap.set(headerName, val);
+        }
+        break;
+      }
+      case "arg":
+        if (field.templateToken) {
+          for (let i = 0; i < args.length; i++) {
+            if (args[i]!.includes(field.templateToken) && val) {
+              args[i] = replaceToken(args[i]!, field.templateToken, val);
+            }
+          }
+        } else if (val) {
+          if (field.flag) args.push(field.flag);
+          args.push(val);
+        }
+        break;
+    }
+  }
+
+  const headers: McpKeyValue[] = [...headerMap.entries()]
+    .filter(([, value]) => value.trim().length > 0)
+    .map(([name, value]) => ({ name, value }));
+
+  return {
+    id: null,
+    name: (opts.name ?? entry.suggestedName).trim() || entry.suggestedName,
+    scope: opts.scope,
+    transport: option.transport,
+    enabled: true,
+    command: option.transport === "stdio" ? (option.command ?? null) : null,
+    args: option.transport === "stdio" ? args : [],
+    env: option.transport === "stdio" ? env : [],
+    url: option.transport === "stdio" ? null : url,
+    headers: option.transport === "stdio" ? [] : headers,
+    agents: opts.agents ?? [],
+    registryName: entry.name,
+    registryUrl: normalizeRegistryBaseUrl(opts.registryUrl),
+  };
+}
 
 export const normalizeProviderId = (id: string): string => (id.endsWith("-acp") ? id.slice(0, -4) : id);
 

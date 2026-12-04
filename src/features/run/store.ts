@@ -34,7 +34,13 @@ import { useProject } from "@/platform/project";
 import { isRemoteWindow } from "@/platform/remote";
 import { executeAction } from "@/platform/actions";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeEditorService, notifications, toolWindowService, useDebugRunSessions } from "@/workbench/contributions";
+import {
+  maybeEditorService,
+  notifications,
+  stripTransientPluginParams,
+  toolWindowService,
+  useDebugRunSessions,
+} from "@/workbench/contributions";
 import { applyBuildPolicyToCommand } from "./buildCommand";
 import { ConsoleModel } from "./console";
 import { jvmFrameTarget } from "./links";
@@ -71,14 +77,21 @@ import {
 } from "./testing/snapshots";
 import type { StateQuery } from "./testing/states";
 import { buildCMake, isCMakeBuild } from "./cmake";
-import { compoundChildren } from "./configs";
+import { compoundChildren, uniqueName } from "./configs";
 import { remoteLabel, startWithRemedies } from "./remote";
 import { TerminalOutput } from "./terminalOutput";
-import { typeFor } from "./types";
+import { typeFor, typeForConfig } from "./types";
 import { agentName } from "./agentConfig";
 import { loadRunTemplates } from "./runTemplates";
 import { startedServer } from "@/platform/serverPort";
-import { tomcatBrowserUrl } from "./tomcat";
+import { isTomcatStartupLine, tomcatBrowserUrl } from "./tomcat";
+import {
+  disposeTomcatSession,
+  initTomcatSession,
+  onTomcatOutputLine,
+  onTomcatSessionExit,
+  resetTomcatSessions,
+} from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
 import { openUrl } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
@@ -120,6 +133,8 @@ export interface RunSession {
   backgroundCheck?: boolean;
   /** Jest / Vitest watch mode: the process reruns the tests after each edit. */
   watching?: boolean;
+  /** "Rerun Automatically": the tests run again after saves (`autoRerun.ts`). */
+  autoRerun?: boolean;
 }
 
 interface SessionRuntime {
@@ -548,9 +563,11 @@ function sameBuildGoal(a: RunConfig, b: RunConfig): boolean {
 /**
  * Selects the configuration for a gutter / context run: a saved or detected
  * configuration with the same id is reused, otherwise `config` becomes a
- * temporary one (the oldest idle temporary is dropped beyond five).
+ * temporary one (the oldest idle temporary is dropped beyond five). A `select`
+ * of false (a Maven / Gradle tool-window goal run, like IDEA) adopts the temporary
+ * configuration without changing which configuration is selected.
  */
-export function adoptTemporary(config: RunConfig): RunConfig {
+export function adoptTemporary(config: RunConfig, select = true): RunConfig {
   const state = useRun.getState();
   // IDEA's `findExistingConfiguration`: a configuration the user keeps for this context wins.
   const existing =
@@ -559,9 +576,14 @@ export function adoptTemporary(config: RunConfig): RunConfig {
       (c) => !state.temporary.includes(c.id) && (sameApplication(c, config) || sameBuildGoal(c, config)),
     );
   if (existing && !state.temporary.includes(config.id)) {
-    selectConfig(existing.id);
+    if (select) selectConfig(existing.id);
     return existing;
   }
+  // Two configurations with one name can't be saved (IDEA's `suggestUniqueName`): goals that differ
+  // only in options (`clean install` / `clean install -U`) are named alike.
+  const others = state.configs.filter((c) => c.id !== config.id);
+  if (others.some((c) => c.name.trim() === config.name.trim()))
+    config = { ...config, name: uniqueName(config.name, others) };
   let temporary = [...state.temporary.filter((id) => id !== config.id), config.id];
   const busy = new Set(state.sessions.filter(isLive).map((x) => x.config.id));
   for (const session of useDebugRunSessions.getState().sessions) if (session.configId) busy.add(session.configId);
@@ -575,7 +597,7 @@ export function adoptTemporary(config: RunConfig): RunConfig {
   ];
   useRun.setState({ configs, temporary });
   persistTemporary();
-  selectConfig(config.id);
+  if (select) selectConfig(config.id);
   return config;
 }
 
@@ -671,7 +693,7 @@ export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: str
   );
   await call(
     commands.runSaveConfigs(
-      user.map((c) => ({ ...c, detected: false })),
+      user.map((c) => ({ ...stripTransientPluginParams(c), detected: false })),
       removedDetectedIds,
     ),
   );
@@ -825,7 +847,7 @@ function newRuntime(config: RunConfig): SessionRuntime {
   const stdout =
     framework === "go"
       ? new GoTestOutput(feed)
-      : framework === "phpunit" || framework === "jvm" || framework === "cypress" // Cypress: its `teamcity` reporter
+      : framework === "phpunit" || framework === "jvm" || framework === "cypress" || framework === "catch2" // Cypress, Catch2: their `teamcity` reporter
         ? new TeamcityOutput(feed, framework !== "phpunit")
         : framework === "ruby" && config.kind !== "rspec"
           ? new RubyTestOutput(feed)
@@ -931,6 +953,9 @@ function reusableTab(sessions: readonly RunSession[], active: string | null, con
 /** Tabs a starting run is about to take: runs started together (compounds, reruns of several packages) must not take the same one. */
 const claimedTabs = new Set<string>();
 
+/** A run is on its way to the tab: its before launch tasks may still be running. */
+export const isTabLaunching = (id: string) => claimedTabs.has(id);
+
 /** Pins or unpins a session's tab. */
 export function pinSession(id: string, pinned: boolean) {
   patchSession(id, { pinned });
@@ -946,13 +971,23 @@ interface StartRunOptions {
   onSystemLine?: (text: string) => void;
   /** The process exited. */
   onExit?: (exitCode: number | null, stopped: boolean) => void;
+  /**
+   * A run nobody asked for just now ("Rerun Automatically"): it keeps the active tab, saves no
+   * file, and launches nothing when it would have to stop an instance or this returns false
+   * after the before launch tasks.
+   */
+  unattended?: () => boolean;
   /** Before launch tasks already ran (or must not run). */
   prepared?: boolean;
+  /** Type-level `prepareLaunch` already ran before fallback to `startRun`. */
+  typePrepared?: boolean;
   /** Configurations whose launch led to this one (before launch tasks, compounds): breaks cycles. */
   chain?: readonly string[];
   /** Runs before the stop signal when the user stops this run (run executors). */
   beforeStop?: (runId: RunId) => Promise<void>;
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
+  /** The debugger of this run has started already and waits for the program: not another instance of it. */
+  debuggerWaiting?: boolean;
 }
 
 /** Starts `config`, reusing the tab of a finished (or the given) session (see `reusableTab`). */
@@ -968,6 +1003,8 @@ export async function startRun(
     return await startRunIn(config, reuse, baseConfig, options);
   } finally {
     claimedTabs.delete(reuse);
+    // A launch that gave up changes nothing else: tells those waiting for the tab.
+    useRun.setState({});
   }
 }
 
@@ -1014,6 +1051,7 @@ async function startRunIn(
   )
     return null;
   check?.signal.throwIfAborted();
+  if (options.unattended && !options.unattended()) return null;
   const state = useRun.getState();
   const busy = (s: RunSession) => isLive(s);
   let session = reuse ? state.sessions.find((s) => s.id === reuse) : undefined;
@@ -1022,9 +1060,9 @@ async function startRunIn(
   const others = config.allowParallel
     ? []
     : state.sessions.filter((s) => s.config.id === config.id && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel ? [] : liveDebugSessions(config.id);
+  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id);
   if (others.length || debugging.length) {
-    if (check) return null;
+    if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
     if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
     await Promise.all([...others.map((s) => stopSession(s.id)), ...debugging.map((d) => d.stop())]);
@@ -1044,7 +1082,8 @@ async function startRunIn(
 
   if (picked) claimedTabs.add(picked.id);
   try {
-    await maybeEditorService()?.saveAll();
+    // Unattended runs test what was saved: no format on save or Save As under the user's hands.
+    if (!options.unattended) await maybeEditorService()?.saveAll();
   } catch {
     /* saving is best effort */
   } finally {
@@ -1081,11 +1120,13 @@ async function startRunIn(
       httpPath: undefined,
       backgroundCheck: undefined,
       watching: undefined,
+      // The toggle belongs to the tab's configuration, not to whatever reuses the tab.
+      autoRerun: (session.baseConfig ?? session.config).id === (baseConfig ?? config).id && session.autoRerun,
     };
     const updated = session;
     useRun.setState((s) => ({
       sessions: s.sessions.map((x) => (x.id === updated.id ? updated : x)),
-      activeSession: updated.id,
+      activeSession: options.unattended ? s.activeSession : updated.id,
     }));
   } else {
     session = {
@@ -1112,17 +1153,21 @@ async function startRunIn(
   const sessionId = session.id;
   const rt = runtimes.get(sessionId)!;
   const generation = rt.generation;
+  if (config.kind === "tomcat") initTomcatSession(sessionId, config, generation);
   check?.own(sessionId);
   check?.signal.throwIfAborted();
   if (options.onLine) rt.lineListeners.push(options.onLine);
   if (options.onSystemLine) rt.systemListeners.push(options.onSystemLine);
   let browserOpened = false;
   rt.lineListeners.push((line) => {
-    if (config.kind === "tomcat" && /Server startup in/.test(line)) {
-      patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
-      if (!check && !browserOpened && config.params?.openBrowser === "true") {
-        browserOpened = true;
-        void openUrl(tomcatBrowserUrl(config));
+    if (config.kind === "tomcat") {
+      onTomcatOutputLine(sessionId, config, line);
+      if (isTomcatStartupLine(line)) {
+        patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080") });
+        if (!check && !browserOpened && config.params?.openBrowser === "true") {
+          browserOpened = true;
+          void openUrl(tomcatBrowserUrl(config));
+        }
       }
     }
     noteStartedServer(sessionId, generation, line);
@@ -1130,9 +1175,11 @@ async function startRunIn(
   rt.onExit = options.onExit;
   rt.beforeStop = options.beforeStop;
   try {
-    if (options.show !== false && config.focusToolWindow) toolWindowService().show("run", true);
-    else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart)
+    if (options.show !== false && config.focusToolWindow) {
+      toolWindowService().show("run", true);
+    } else if (options.show ?? config.openToolWindow ?? workflowSettings().run.showOnStart) {
       toolWindowService().show("run");
+    }
   } catch {
     /* no workbench (tests) */
   }
@@ -1190,11 +1237,18 @@ async function startRunIn(
       launch = resolved;
     }
     // `npm run` scripts running Cypress pass the test selection the way the installed Cypress takes it, too.
-    const prepare =
-      typeFor(launch.kind)?.prepareLaunch ??
-      (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined);
+    const prepare = options.typePrepared
+      ? undefined
+      : (typeForConfig(launch)?.prepareLaunch ??
+        (frameworkFor(launch) === "cypress" ? typeFor("cypress")?.prepareLaunch : undefined));
     if (prepare) {
-      launch = await prepare(launch);
+      launch = await prepare(launch, {
+        mode: "run",
+        report: (text, kind = "system") => {
+          enqueue(sessionId, { kind, text });
+          flush(sessionId);
+        },
+      });
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
@@ -1418,6 +1472,7 @@ function finishSession(sessionId: string, code: number | null) {
         }
       }
       patchSession(sessionId, { status: "finished", exitCode: code, endedAt: Date.now() });
+      if (session.config.kind === "tomcat") onTomcatSessionExit(sessionId, code, !!getSession(sessionId)?.stopped);
       bump(sessionId);
       if (!session.backgroundCheck) notifyExit(sessionId, code);
       try {
@@ -1634,7 +1689,7 @@ export async function stopSession(sessionId: string): Promise<void> {
 }
 
 /** The debugger's live sessions of the configuration `configId`. */
-function liveDebugSessions(configId: string) {
+export function liveDebugSessions(configId: string) {
   return useDebugRunSessions
     .getState()
     .serviceSessions.filter((d) => d.config.id === configId && d.status !== "terminated");
@@ -1993,6 +2048,7 @@ export function closeSession(sessionId: string, options: { agentTabClosed?: bool
   const rt = runtimes.get(sessionId);
   if (rt) cancelFlush(rt);
   runtimes.delete(sessionId);
+  disposeTomcatSession(sessionId);
   useRun.setState((s) => {
     const index = s.sessions.findIndex((x) => x.id === sessionId);
     const sessions = s.sessions.filter((x) => x.id !== sessionId);
@@ -2014,6 +2070,7 @@ export function resetRuns(stopBackend = true) {
   for (const rt of runtimes.values()) cancelFlush(rt);
   runtimes.clear();
   pendingExits.clear();
+  resetTomcatSessions();
   useRun.setState({
     configs: [],
     loaded: false,

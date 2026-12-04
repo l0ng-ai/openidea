@@ -74,6 +74,8 @@ import { debugUnsupportedReason, launchConfigFor, withEnvFiles } from "./launch"
 import { attachConfig } from "./attach";
 import {
   isTargetAttach,
+  isXdebugListen,
+  xdebugListenConfig,
   isRemoteConfig,
   targetAttachConfig,
   REMOTE_JVM,
@@ -100,6 +102,7 @@ import {
   startPreparedSession,
   stopSession,
   stopAssociatedProcess,
+  linkProcess,
   stopTarget,
   useDebug,
   type DebugSession,
@@ -150,6 +153,10 @@ function withExtra(launch: LaunchConfig, more: Record<string, unknown> | undefin
   if (!more) return launch;
   const extra = launch.extraJson ? (JSON.parse(launch.extraJson) as Record<string, unknown>) : {};
   return { ...launch, extraJson: JSON.stringify({ ...extra, ...more }) };
+}
+
+function withPluginRun(launch: LaunchConfig, config: RunConfig, program: string): LaunchConfig {
+  return withExtra(launch, { __openideaPluginRun: { config, program } });
 }
 
 function errorText(e: unknown) {
@@ -478,19 +485,26 @@ async function startConfig(arg: unknown) {
       return;
     }
   }
-  if (isRemoteConfig(config)) {
+  const pluginConfig =
+    config.kind === "plugin" || config.kind.startsWith("plugin:") || /^(?:workspace:[^:]+:)?plugin:/.test(config.id)
+      ? config
+      : null;
+  if (!pluginConfig && isRemoteConfig(config)) {
     await startRemote(config, root, show);
     return;
   }
-  if (isBrowserConfig(config)) {
+  if (!pluginConfig && isBrowserConfig(config)) {
     await startBrowser(config, root, show);
     return;
   }
-  if (isJavaDebuggable(config)) {
+  if (!pluginConfig && isJavaDebuggable(config)) {
     await startJavaConfig(config, root, origin ?? config, show);
     return;
   }
-  if (config.kind === "plugin") config = await call(commands.pluginPrepareDebugRun(config));
+  const sessionOrigin = origin ?? config;
+  if (pluginConfig) {
+    config = await call(commands.pluginPrepareDebugRun(pluginConfig));
+  }
   const dotnet = config.kind === "dotnet" && config.debugAdapter === "netcoredbg";
   const prepared = dotnet ? await call(commands.runDotnetResolve(config, true)) : config;
   // php-debug starts the PHP chosen in Settings unless the command names one.
@@ -512,7 +526,10 @@ async function startConfig(arg: unknown) {
   await maybeEditorService()
     ?.saveAll()
     .catch(() => undefined);
-  await startSession(launch, { runConfig: origin ?? config, show });
+  await startSession(pluginConfig ? withPluginRun(launch, pluginConfig, config.command) : launch, {
+    runConfig: sessionOrigin,
+    show,
+  });
   await xdebugCheck;
 }
 
@@ -613,7 +630,7 @@ export function registerDebugActions(): () => void {
         const off = useDebug.subscribe(observe);
         try {
           await maybeEditorService()?.saveAll();
-          id = await startSession(launch, { runConfig: config });
+          id = await startSession(withPluginRun(launch, a.config, config.command), { runConfig: a.config });
           if (id === null) {
             off();
             throw new Error("Debug session did not start");
@@ -746,6 +763,23 @@ export function registerDebugActions(): () => void {
           (async () => {
             const root = useProject.getState().project?.root;
             if (!root) return;
+            if (isXdebugListen(arg)) {
+              // The debugger listens before the program starts: Xdebug connects once, at PHP's start.
+              const listen = async (): Promise<void> => {
+                const listening = await startSession(xdebugListenConfig(arg, root), {
+                  runConfig: arg.runConfig,
+                  rerunnable: false,
+                  // Installing php-debug first: then listen and start the program, not listen alone.
+                  retry: () => void listen(),
+                });
+                if (listening == null) return;
+                const started = await arg.startProcess().catch(() => null);
+                if (started == null) await stopSession(listening, { stopProcess: false });
+                else linkProcess(listening, started);
+              };
+              await listen();
+              return;
+            }
             let launch: LaunchConfig;
             if (isAttachableTarget(arg)) launch = withExtra(await attachConfig(arg.attachable, root), arg.extra);
             else if (isTargetAttach(arg)) launch = targetAttachConfig(arg, root);

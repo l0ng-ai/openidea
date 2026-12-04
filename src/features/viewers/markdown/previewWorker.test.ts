@@ -265,3 +265,27 @@ it("holds the Mermaid preview block and sends only the latest source when editin
   worker.reply(1, parseMarkdownBlocks(editedBlock));
   expect(publish.mock.calls.map(([result]) => result.source)).toEqual([latest]);
 });
+
+it("forwards breaks to the worker and re-parses unchanged source when forced", () => {
+  const worker = new TestWorker();
+  vi.stubGlobal(
+    "Worker",
+    vi.fn(function () {
+      return worker;
+    }),
+  );
+  const render = createMarkdownMarkupRenderer({ breaks: true });
+  const publish = vi.fn();
+  const source = Text.of(["First line", "Second line"]);
+  const standardMarkup = createMarkdownMarkupRenderer()(source.toString());
+  const preview = createPreviewWorker(render, publish, { source, markup: standardMarkup }, true);
+
+  preview.queue(source, null, undefined, true);
+  expect(worker.postMessage.mock.calls).toEqual([
+    [{ id: 1, source: source.toString(), fenceMarker: markdownFenceMarker, breaks: true }],
+  ]);
+
+  worker.reply(1, parseMarkdownBlocks(source.toString(), markdownFenceMarker, true));
+  const [result] = publish.mock.calls[0]!;
+  expect(markdownMarkupHtml(result.markup)).toBe(renderMarkdown(source.toString(), { breaks: true }));
+});

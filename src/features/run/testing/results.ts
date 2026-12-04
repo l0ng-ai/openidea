@@ -171,6 +171,9 @@ export class TestResults {
           if (n.output.length < MAX_OUTPUT_LINES) n.output.push(e.line);
           break;
         }
+        case "move":
+          this.move(e.from, e.into);
+          break;
         case "summary":
           this.summary = { ...this.summary, ...stripUndefined(e) };
           break;

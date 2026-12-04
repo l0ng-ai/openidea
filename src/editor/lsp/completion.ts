@@ -78,7 +78,10 @@ import { pythonInheritanceGraph } from "@/editor/navigation/inheritanceGraph";
 interface RequestContext {
   doc: number;
   path: string;
+  /** Display mode for rendering code (`Java`). */
   language: string | null;
+  /** Language id (`java`) for language-specific edits. */
+  languageId?: string;
   /** Caret offset and document at request time; item ranges refer to these. */
   pos: number;
   text: Text;
@@ -247,7 +250,7 @@ function applyLsp(view: EditorView, completion: Completion, from: number, to: nu
 
 function completionInsertText(
   item: CompletionItem,
-  language: string | null,
+  language: string | undefined,
   doc: Text,
   from: number,
   to: number,
@@ -342,7 +345,7 @@ export function applyLspCompletion(
     return;
   }
 
-  const insertText = completionInsertText(item, req.language, state.doc, start, end);
+  const insertText = completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
   if (item.isSnippet) {
@@ -443,8 +446,8 @@ function applyAtCarets(
 
   // Parentheses depend on what follows each site: `a.cr|` gets them, `b.cr|()` does not.
   const textAt = (site: { from: number; to: number }): { text: string; caret: number } => {
-    const { language, path } = completion.req;
-    const insertText = completionInsertText(item, language, state.doc, site.from, site.to);
+    const { languageId, path } = completion.req;
+    const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
     if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, state.doc.lineAt(site.from), site.from, site.to)
@@ -899,7 +902,14 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
       return null;
     }
   }
-  const req: RequestContext = { doc: doc.doc, path: doc.path, language: doc.uiMode, pos: ctx.pos, text: ctx.state.doc };
+  const req: RequestContext = {
+    doc: doc.doc,
+    path: doc.path,
+    language: doc.uiMode,
+    languageId: doc.language,
+    pos: ctx.pos,
+    text: ctx.state.doc,
+  };
   const prefs = editorPrefs().completion;
   let items = withoutDuplicates(
     prefs.matchCase
@@ -1145,7 +1155,8 @@ const lookupKeys = Prec.highest(
   }),
 );
 
-function moveLookup(view: EditorView, forward: boolean): boolean {
+/** Moves the open lookup's selection down or up; false when no lookup is open. */
+export function moveLookup(view: EditorView, forward: boolean): boolean {
   if (completionStatus(view.state) !== "active") return false;
   focusedLookups.add(view);
   return moveCompletionSelection(forward)(view);

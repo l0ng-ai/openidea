@@ -284,7 +284,7 @@ describe("Go scheme attributes", () => {
     expect(value("colorOverrides")).toEqual({
       dark: { packageReference: { foreground: "#139839" }, "go.packageReference": { bold: true } },
     });
-    expect(preview.style.getPropertyValue("--syn-namespace-bold")).toBe("var(--fw-code-bold, 700)");
+    expect(preview.style.getPropertyValue("--syn-go-package-bold")).toBe("var(--fw-code-bold, 700)");
 
     act(() => fireEvent.click(screen.getByRole("button", { name: "Restore Defaults" })));
     expect(value("colorOverrides")).toEqual({});
@@ -552,5 +552,25 @@ describe("Git colors", () => {
     expect(bold).toBeEnabled();
     act(() => fireEvent.click(bold));
     expect(value("colorOverrides")).toEqual({ dark: { gitLocalBranch: { bold: true } } });
+  });
+});
+
+describe("language-scoped comment inheritance", () => {
+  it("reflects Language Defaults italic override on JavaScript and TypeScript comments", () => {
+    _setSchemeSource(readFileSync("src/styles/tokens.css", "utf8"));
+    try {
+      act(() => {
+        stage("editor.colorScheme", "global", "editor.colorScheme", "light");
+        stage("editor.colorScheme", "global", "editor.colorOverrides", {
+          light: { lineComment: { italic: false } },
+        });
+      });
+      schemePage("editor.colorScheme.javascript-and-typescript");
+      const preview = screen.getByLabelText("Color scheme preview");
+      act(() => fireEvent.click(preview.querySelector('span[style*="--syn-comment-style"]')!));
+      expect(screen.getByRole("checkbox", { name: "Italic" })).not.toBeChecked();
+    } finally {
+      _setSchemeSource("");
+    }
   });
 });

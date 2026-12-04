@@ -117,6 +117,14 @@ pub enum IdeEvent {
         host: String,
         #[serde(default)]
         taken_over: bool,
+        /// Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_message: Option<String>,
+        /// Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_config_path: Option<String>,
     },
     ProjectTrustChanged {
         root: crate::IpcPath,
@@ -320,6 +328,18 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// An external `/api/file` request asks the target project window to confirm opening a file;
+    /// answered with `web_file_api_confirm`.
+    FileApiConfirm {
+        id: u64,
+        source: String,
+        path: crate::IpcPath,
+        line: Option<u32>,
+    },
+    /// File-open confirmation prompt `id` was answered or cancelled.
+    FileApiConfirmDone {
+        id: u64,
+    },
     /// The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
     /// `dead`); `message` says why it failed to start or died.
     NotebookKernel {
@@ -439,6 +459,8 @@ pub enum LspRefreshKind {
     Inheritance,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
+    /// Spring bean markers of open documents may have changed.
+    SpringBeanMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

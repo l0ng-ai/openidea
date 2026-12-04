@@ -241,6 +241,11 @@ export function loadReplacePreview(
   return call(commands.replacePreview(query, replacement, preserveCase, path, only));
 }
 
+/** Rejects when `replacement` can't be used with the query: a regex template naming a group it lacks. */
+export async function validateReplacement(query: SearchQuery, replacement: string): Promise<void> {
+  await call(commands.searchValidate(query, replacement));
+}
+
 export function summaryText(s: ReplaceSummary): string {
   const occ = `${s.replacements} occurrence${s.replacements === 1 ? "" : "s"}`;
   const files = `${s.files} file${s.files === 1 ? "" : "s"}`;

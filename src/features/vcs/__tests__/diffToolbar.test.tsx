@@ -584,6 +584,35 @@ describe("Compare Previous / Next File buttons (#2492)", () => {
   });
 });
 
+it.each([
+  ["Previous", "/p/a.ts", "last"],
+  ["Next", "/p/c.ts", "first"],
+])("navigates to the %s file from a one-sided deletion", async (direction, path, reveal) => {
+  texts.HEAD = "same\nold\n";
+  texts.abc123 = "same\nnew\n";
+  const items: DiffData[] = ["/p/a.ts", "/p/deleted.ts", "/p/c.ts"].map((path, index) => ({
+    path,
+    left: { type: "rev", rev: "HEAD" },
+    right: index === 1 ? { type: "text", text: "", label: "(deleted)", absent: true } : { type: "rev", rev: "abc123" },
+  }));
+  const { container } = render(<DiffEditor input={diffInput(withChain(items, 1))} />);
+  await waitFor(() => expect(container.querySelectorAll(".cm-editor")).toHaveLength(1));
+
+  const fileButton = screen.getByRole("button", { name: `Compare ${direction} File` });
+  expect(fileButton).toBeEnabled();
+  fireEvent.click(fileButton);
+  await waitFor(() => expect(openInput).toHaveBeenCalledOnce());
+  expect(openInput.mock.calls[0]![0].data).toMatchObject({ path, reveal });
+
+  const differenceButton = screen.getByRole("button", { name: `${direction} Difference` });
+  fireEvent.click(differenceButton);
+  expect(await screen.findByText(`Press again to go to the ${direction.toLowerCase()} file`)).toBeInTheDocument();
+  expect(openInput).toHaveBeenCalledOnce();
+  fireEvent.click(differenceButton);
+  await waitFor(() => expect(openInput).toHaveBeenCalledTimes(2));
+  expect(openInput.mock.calls[1]![0].data).toMatchObject({ path, reveal });
+});
+
 const doc = (s: string) => Text.of(s.split("\n"));
 
 describe("mapLine", () => {

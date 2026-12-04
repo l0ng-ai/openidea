@@ -91,6 +91,10 @@ With **Automatic**, a JavaScript or TypeScript file below the tool's own configu
 
 The **Imports** tab sets how the TypeScript server writes the imports it adds (auto-import, quick fixes, moving files): **Import paths** (shortest, relative, non-relative through `paths` / `baseUrl`, or relative within the project), **Import path ending** (automatic, `./components`, `./components/index` or `./components/index.js`), **Do not auto-import from** (globs such as `**/index.ts` to keep barrel files out) and **Do not auto-import specifiers matching** (regular expressions for the import path, such as `^node:`). Like the other tabs, they are saved per project, separately for JavaScript and TypeScript, and apply to a running server without a restart.
 
+### Rearrange Code
+
+**Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.

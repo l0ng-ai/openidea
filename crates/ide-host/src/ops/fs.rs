@@ -230,6 +230,18 @@ pub async fn fs_read_dir(host: &Host, window: &str, path: PathBuf) -> IdeResult<
     .await
 }
 
+fn notify_vcs_of_created_file(project: &Project, path: &Path) {
+    let paths = &[path.to_path_buf()];
+    let result = project.with_backend_of(path, |backend| match super::svn::as_svn(backend) {
+        // New SVN paths go through the same frontend confirmation as Git's.
+        Some(wc) => wc.restore_recreated_files(paths),
+        None => backend.files_added(paths),
+    });
+    if let Err(e) = result {
+        tracing::debug!("vcs files_added for {}: {e}", path.display());
+    }
+}
+
 /// Creates an empty file; inside a project, honours the EditorConfig
 /// `charset` (writes the BOM for `utf-8-bom` / UTF-16).
 #[command(trust = always)]
@@ -248,10 +260,7 @@ pub fn fs_create_file(host: &Host, window: &str, path: PathBuf) -> IdeResult<()>
             if empty && !bom.is_empty() {
                 std::fs::write(&path, bom)?;
             }
-            // A checkout backend opens the file for add; Git's hook is a no-op.
-            if let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path))) {
-                tracing::debug!("vcs files_added for {}: {e}", path.display());
-            }
+            notify_vcs_of_created_file(&p, &path);
             Ok(())
         }
         Err(_) => ide_vfs::create_file(&path),
@@ -263,10 +272,8 @@ pub async fn fs_create_file_bytes(host: &Host, window: &str, path: PathBuf, data
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_vfs::create_file_bytes(&path, &data)?;
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&path, |r| r.files_added(std::slice::from_ref(&path)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", path.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &path);
         }
         Ok(())
     })
@@ -399,15 +406,18 @@ pub async fn fs_copy(host: &Host, window: &str, from: PathBuf, to: PathBuf) -> I
     let project = host.project(window).ok();
     host.blocking(move || {
         ide_workspace::file_ops::copy(&from, &to)?;
-        // A copy is an add at the destination; Git's hook is a no-op.
-        if let Some(p) = project
-            && let Err(e) = p.with_backend_of(&to, |r| r.files_added(std::slice::from_ref(&to)))
-        {
-            tracing::debug!("vcs files_added for {}: {e}", to.display());
+        if let Some(p) = project {
+            notify_vcs_of_created_file(&p, &to);
         }
         Ok(())
     })
     .await
+}
+
+/// Whether both paths reach the same file, however they are spelled; fails when either is missing.
+#[command(trust = always)]
+pub async fn fs_same_file(host: &Host, a: PathBuf, b: PathBuf) -> IdeResult<bool> {
+    host.blocking(move || ide_vfs::same_file(&a, &b)).await
 }
 
 #[command(trust = always)]
@@ -435,6 +445,29 @@ pub async fn fs_read_text(host: &Host, window: &str, path: PathBuf) -> IdeResult
     host.blocking(move || match project {
         Some(p) => p.text_of(&path),
         None => Ok(ide_vfs::load_text(&path)?.text),
+    })
+    .await
+}
+
+/// Reads many text files in one call, as `fs_read_text` does each (usage lists show a line from
+/// each of hundreds of files): `None` for one that can't be read.
+#[command(trust = always)]
+pub async fn fs_read_texts(host: &Host, window: &str, paths: Vec<PathBuf>) -> IdeResult<Vec<Option<String>>> {
+    let project = host.project(window).ok();
+    host.blocking(move || {
+        let read = |path: &PathBuf| match &project {
+            Some(p) => p.text_of(path).ok(),
+            None => ide_vfs::load_text(path).ok().map(|t| t.text),
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+        let chunk = paths.len().div_ceil(workers).max(1);
+        Ok(std::thread::scope(|scope| {
+            let parts: Vec<_> = paths
+                .chunks(chunk)
+                .map(|part| (part.len(), scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                .collect();
+            parts.into_iter().flat_map(|(len, h)| h.join().unwrap_or_else(|_| vec![None; len])).collect()
+        }))
     })
     .await
 }
@@ -550,7 +583,9 @@ ide_command::domain!(
     fs_entry_kind,
     fs_read_dir,
     fs_read_text,
+    fs_read_texts,
     fs_rename,
+    fs_same_file,
     fs_scratches_dir,
     fs_set_writable,
     fs_synchronize_directories,

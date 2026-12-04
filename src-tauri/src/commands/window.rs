@@ -393,8 +393,9 @@ pub fn window_close_context(app: AppHandle, window: Window, windows: State<'_, W
     };
     let quitting = windows.quitting();
     let has_document_windows = !windows::document_windows(&app, window.label()).is_empty();
-    let hidden_tab = windows.groups.lock().group(window.label()).is_some_and(|g| g.selected != window.label());
-    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || hidden_tab;
+    // AppKit can deliver the selected tab's close before its siblings have registered theirs.
+    let grouped = windows.groups.lock().group(window.label()).is_some();
+    let batch = quitting || pending.len() > 1 || windows.in_tab_close_batch(window.label()) || grouped;
     CloseContext { quitting, windows: count as u32, has_document_windows, batch }
 }
 
@@ -611,7 +612,7 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
 }
 
 use ide_core::updates::UpdateInfo;
-pub use ide_core::updates::{UpdateCheck, UpdateSource, UpdateStatus};
+pub use ide_core::updates::{UpdateChannel, UpdateCheck, UpdateSource, UpdateStatus};
 
 pub(crate) fn update_endpoint_env() -> Option<String> {
     std::env::var("OPENIDEA_UPDATE_ENDPOINT").ok().filter(|s| !s.trim().is_empty())
@@ -637,24 +638,51 @@ fn config_endpoints<R: tauri::Runtime>(app: &AppHandle<R>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Nightly builds (`x.y.z-nightly.…`, nightly.yml) update from the nightly channel's manifest
-/// only: the CNB mirror carries stable releases.
-fn is_nightly(version: &str) -> bool {
-    version.contains("-nightly.")
-}
+/// The Stable channel's GitHub manifest, `plugins.updater.endpoints` of a stable build.
+const STABLE_ENDPOINT: &str = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json";
+/// The Nightly channel's manifest, which `scripts/nightly-prepare.ts` writes into a nightly build.
+const NIGHTLY_ENDPOINT: &str = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json";
 
-/// The endpoints tried in order: `source` first, the other source when it fails or has
-/// no manifest. Bundles are signed, so either source's manifest and downloads verify.
-/// No official endpoint (a build without updates) means no mirror either, and a nightly
-/// build of `version` has no mirror.
-fn source_endpoints(official: Vec<String>, source: UpdateSource, version: &str) -> Vec<String> {
-    if official.is_empty() || is_nightly(version) {
+/// The endpoints tried in order. The build's configured endpoint serves its own channel and
+/// the other channel's manifest is the official one. Stable tries `source` first and the other
+/// source when it fails or has no manifest; Nightly is on GitHub only, as the CNB mirror carries
+/// stable releases. Bundles of both channels are signed with one key, so any of them verifies.
+/// No configured endpoint (a build without updates) means no endpoint at all.
+fn source_endpoints(official: Vec<String>, channel: UpdateChannel, source: UpdateSource, version: &str) -> Vec<String> {
+    if official.is_empty() {
         return official;
     }
+    let github = if channel == UpdateChannel::of_version(version) {
+        official
+    } else {
+        vec![
+            match channel {
+                UpdateChannel::Stable => STABLE_ENDPOINT,
+                UpdateChannel::Nightly => NIGHTLY_ENDPOINT,
+            }
+            .to_string(),
+        ]
+    };
     let mirror = vec![CNB_ENDPOINT.to_string()];
-    match source {
-        UpdateSource::Github => [official, mirror].concat(),
-        UpdateSource::Cnb => [mirror, official].concat(),
+    match (channel, source) {
+        (UpdateChannel::Nightly, _) => github,
+        (UpdateChannel::Stable, UpdateSource::Github) => [github, mirror].concat(),
+        (UpdateChannel::Stable, UpdateSource::Cnb) => [mirror, github].concat(),
+    }
+}
+
+/// `OPENIDEA_UPDATE_ENDPOINT` when set, which overrides both channels; else the endpoints of
+/// the configured channel and `source`.
+fn update_endpoints(app: &AppHandle, source: UpdateSource) -> Vec<String> {
+    use tauri::Manager;
+    match update_endpoint_env() {
+        Some(url) => vec![url],
+        None => source_endpoints(
+            config_endpoints(app),
+            crate::updates::configured_channel(&app.state::<AppState>()),
+            source,
+            env!("CARGO_PKG_VERSION"),
+        ),
     }
 }
 
@@ -675,11 +703,7 @@ pub(crate) fn updater(app: &AppHandle, source: UpdateSource) -> IdeResult<Option
     if !updates_configured(app) {
         return Ok(None);
     }
-    let endpoints = match update_endpoint_env() {
-        Some(url) => vec![url],
-        None => source_endpoints(config_endpoints(app), source, env!("CARGO_PKG_VERSION")),
-    };
-    let endpoints = endpoints
+    let endpoints = update_endpoints(app, source)
         .iter()
         .map(|u| u.parse().map_err(|e| IdeError::invalid(format!("update endpoint {u}: {e}"))))
         .collect::<IdeResult<Vec<_>>>()?;
@@ -873,10 +897,7 @@ pub async fn app_release_notes(
     version: String,
     source: UpdateSource,
 ) -> IdeResult<Option<BTreeMap<String, String>>> {
-    let endpoints = match update_endpoint_env() {
-        Some(url) => vec![url],
-        None => source_endpoints(config_endpoints(&app), source, env!("CARGO_PKG_VERSION")),
-    };
+    let endpoints = update_endpoints(&app, source);
     let client = ide_http::client::shared()?;
     for endpoint in endpoints {
         // A hanging endpoint must not leave the page on "Fetching release notes…".
@@ -1010,27 +1031,78 @@ mod tests {
         );
     }
 
+    /// Channel × source × build: a build's configured endpoint serves its own channel, the
+    /// other channel uses the official manifest, and only Stable has the CNB mirror.
     #[test]
-    fn chosen_source_is_tried_first_and_the_other_after_it() {
-        let github = "https://github.com/l0ng-ai/openidea/releases/latest/download/latest.json".to_string();
-        assert_eq!(
-            source_endpoints(vec![github.clone()], UpdateSource::Github, "0.1.55"),
-            [github.clone(), CNB_ENDPOINT.into()]
-        );
-        assert_eq!(source_endpoints(vec![github.clone()], UpdateSource::Cnb, "0.1.55"), [CNB_ENDPOINT.into(), github]);
-        // A build without an update endpoint stays without one.
-        assert!(source_endpoints(Vec::new(), UpdateSource::Cnb, "0.1.55").is_empty());
-    }
-
-    #[test]
-    fn nightly_builds_update_from_the_nightly_manifest_only() {
-        let nightly = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json".to_string();
-        for source in [UpdateSource::Github, UpdateSource::Cnb] {
+    fn endpoints_follow_the_channel_and_source() {
+        use UpdateChannel::{Nightly, Stable};
+        use UpdateSource::{Cnb, Github};
+        let stable_build = "0.1.57";
+        let nightly_build = "0.1.58-nightly.20261203";
+        let stable = || vec![STABLE_ENDPOINT.to_string()];
+        let nightly = || vec![NIGHTLY_ENDPOINT.to_string()];
+        let cnb = CNB_ENDPOINT.to_string();
+        for (official, version, channel, source, expected) in [
+            (stable(), stable_build, Stable, Github, vec![STABLE_ENDPOINT.into(), cnb.clone()]),
+            (stable(), stable_build, Stable, Cnb, vec![cnb.clone(), STABLE_ENDPOINT.into()]),
+            (stable(), stable_build, Nightly, Github, nightly()),
+            (stable(), stable_build, Nightly, Cnb, nightly()),
+            (nightly(), nightly_build, Nightly, Github, nightly()),
+            (nightly(), nightly_build, Nightly, Cnb, nightly()),
+            (nightly(), nightly_build, Stable, Github, vec![STABLE_ENDPOINT.into(), cnb.clone()]),
+            (nightly(), nightly_build, Stable, Cnb, vec![cnb.clone(), STABLE_ENDPOINT.into()]),
+        ] {
             assert_eq!(
-                source_endpoints(vec![nightly.clone()], source, "0.1.56-nightly.20261130"),
-                std::slice::from_ref(&nightly)
+                source_endpoints(official, channel, source, version),
+                expected,
+                "{version} on {channel:?} via {source:?}"
             );
         }
+    }
+
+    /// A fork's own endpoint keeps serving its own channel.
+    #[test]
+    fn a_custom_endpoint_serves_the_builds_own_channel() {
+        let custom = vec!["https://updates.example.test/latest.json".to_string()];
+        assert_eq!(
+            source_endpoints(custom.clone(), UpdateChannel::Stable, UpdateSource::Github, "0.1.57")[0],
+            custom[0]
+        );
+        assert_eq!(
+            source_endpoints(custom.clone(), UpdateChannel::Nightly, UpdateSource::Github, "0.1.58-nightly.1"),
+            custom
+        );
+    }
+
+    /// A build without an update endpoint stays without one on either channel.
+    #[test]
+    fn builds_without_updates_get_no_endpoint() {
+        for channel in [UpdateChannel::Stable, UpdateChannel::Nightly] {
+            for source in [UpdateSource::Github, UpdateSource::Cnb] {
+                for version in ["0.1.57", "0.1.58-nightly.20261203"] {
+                    assert!(source_endpoints(Vec::new(), channel, source, version).is_empty());
+                }
+            }
+        }
+    }
+
+    /// The constants are the URLs the release and nightly scripts publish to.
+    #[test]
+    fn channel_endpoints_match_the_build_configuration() {
+        assert!(include_str!("../../tauri.conf.json").contains(STABLE_ENDPOINT));
+        assert!(include_str!("../../../scripts/nightly-prepare.ts").contains(NIGHTLY_ENDPOINT));
+    }
+
+    /// Switching a nightly back to Stable does not downgrade it: the updater installs only a
+    /// higher SemVer, and a release sorts after all of its own nightlies.
+    #[test]
+    fn stable_does_not_downgrade_a_nightly() {
+        use semver::Version;
+        let nightly = Version::parse("0.1.57-nightly.20261130").unwrap();
+        assert!(Version::parse("0.1.56").unwrap() < nightly);
+        assert!(Version::parse("0.1.57").unwrap() > nightly);
+        assert!(Version::parse("0.1.57-nightly.20261130.2").unwrap() > nightly);
+        assert!(Version::parse("0.1.58-nightly.20261201").unwrap() > Version::parse("0.1.57").unwrap());
     }
 
     #[test]

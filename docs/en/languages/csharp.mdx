@@ -12,9 +12,15 @@ OpenIDEA supports C# (`.cs`, `.csx`) through Microsoft's [Roslyn language server
 | C#       | roslyn-language-server or csharp-ls | `*.sln`, `*.slnx`, `*.csproj`, `global.json`, `Directory.Build.props`, `ProjectSettings/ProjectVersion.txt` |
 | F#       | fsautocomplete                      | `*.sln`, `*.fsproj`, `global.json`                                                                          |
 
+Highlighting, folding, the outline and project symbols for F# work without a language server. Source files and scripts (`.fs`, `.fsx`) and signature files (`.fsi`, the language **F# Signature**) have their own grammars and share one FsAutoComplete. An interface written without `interface … end` is listed as a class in the outline.
+
 For C#, the IDE uses the Roslyn language server when it is installed and csharp-ls otherwise. Roslyn is the server of the VS Code C# extension. It needs the .NET 10 SDK or newer; csharp-ls also runs on older SDKs. With Roslyn, completion also lists types from namespaces the file doesn't import yet (shown with their namespace), and accepting one adds the `using` directive. Roslyn starts with `--autoLoadProjects`, so it finds and opens the solution or projects itself. On macOS and Linux it loads SDK-style projects only: .NET Framework projects need Mono MSBuild, which it doesn't use. Unity's Visual Studio Editor package generates SDK-style `.csproj` files.
 
+With Roslyn, the editor shows inlay hints: parameter names before literals, `new` objects and indexer arguments (not before variables or other expressions, and not where the method or argument name already says it), and the types of `var` and lambda parameters. Turn them off in **Settings › Editor › Inlay Hints** (types, parameter names, or C# altogether). The server's own options win over these defaults: set them in **Settings › Languages & Frameworks › Language Servers** › Roslyn (C#) › settings, for example `{"csharp|inlay_hints": {"dotnet_enable_inlay_hints_for_other_parameters": true}}`. csharp-ls sends its own inlay hints. Parameter info opens after `(` and `,` and with ⌘P / Ctrl+P, with the current parameter in bold.
+
 The server loads the solution or project it finds from these markers. FsAutoComplete starts with `AutomaticWorkspaceInit` on, so it loads the projects without waiting for the editor to ask.
+
+With Roslyn, `⌥↵` / `Alt+Enter` on a diagnostic offers **Suppress or configure issues**. Its entries are grouped: suppress the diagnostic, or set its severity (None, Silent, Suggestion, Warning, Error), that of its category or of all analyzers. A severity is written to the nearest `.editorconfig`; without one, the server creates it beside the solution (or the project, when there is none). The change is undoable and the diagnostics update without restarting the server.
 
 When you go to the definition of a library type, the server returns decompiled source. It opens as a read-only document, and so does source-generated code.
 
@@ -58,11 +64,22 @@ Areas (`Areas/<Area>/Controllers`, `Areas/<Area>/Views`, `Areas/<Area>/Pages`) a
 
 Breakpoints can be placed on the C# of views and pages: the views are compiled into the app with their line mappings, and a .NET debug configuration stops in them.
 
+## Formatting
+
+**Reformat Code** and format on save use the language server, unless the project uses [CSharpier](https://csharpier.com): a `.csharpierrc*` or `.csharpierignore` in the file's folder or above (up to the project root), or `csharpier` in the `dotnet` tool manifest (`.config/dotnet-tools.json` or `dotnet-tools.json`). Then `.cs` files are formatted by CSharpier:
+
+- With a manifest entry, `dotnet csharpier` runs the project's version. Run `dotnet tool restore` after cloning; until then formatting reports that error.
+- Without one, an installed global tool runs: install it from **Settings › Languages & Frameworks › Language Servers**, or with `dotnet tool install --global csharpier`. If there is none, the language server keeps formatting.
+- Files in `.csharpierignore` and generated files are left unchanged. CSharpier formats whole files only, so reformatting a selection uses the language server. A file with syntax errors is not changed.
+- In Restricted Mode CSharpier does not run.
+
+To format or check a whole solution or C# / VB project with `dotnet format`, right-click it in the Project view and choose **Run dotnet format** or **Verify dotnet format (No Changes)**, or run either from Find Action. The output and the reported places are in the **Build** window.
+
 ## Solutions and projects
 
 The **Project** tool window lists the .NET solutions and projects it finds, without a manual reload. Each solution is a `Solution '<name>'` node with its projects under it, and a project that is in no solution is a node of its own, above the project folder. Only solution and project files directly in a content root are listed this way; .NET code in subfolders stays in its folders. While the workspace is being scanned, or when the scan failed, a **.NET** node above the project folder shows that in grey text.
 
-Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.vbproj`) to **Build .NET Project**, **Restore .NET Project** or **Clean .NET Project**. The same actions are in **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) and act on the file selected in the Project view, else the project of the active editor's file, else the first solution. **Reload .NET Workspace** scans the folder again, and **Cancel .NET Operation** stops a running build, restore or clean.
+Right-click a solution (`.sln`, `.slnx`) or a project (`.csproj`, `.fsproj`, `.vbproj`) to **Build .NET Project**, **Restore .NET Project** or **Clean .NET Project**. The same actions are in **Find Action…** (`⌘⇧A` / `Ctrl+Shift+A`) and act on the file selected in the Project view, else the project of the active editor's file, else the first solution. They run in the **Build** tool window, with progress in the status bar, errors in the tree and a notification when they finish; **Stop Build** stops them. **Reload .NET Workspace** scans the folder again, and **Cancel .NET Operation** stops a running workspace scan or NuGet operation.
 
 Project evaluation uses MSBuild, so the target frameworks, output paths and packages come from what MSBuild computes, including imported properties. Builds use the `Debug` configuration.
 
@@ -77,14 +94,27 @@ The **NuGet Packages** tool window (bottom) manages the packages of one .NET pro
 
 ## Run
 
-OpenIDEA creates run configurations for every `.csproj` it finds (also through `.sln` / `.slnx`) whose output type is `Exe` or `WinExe`, or that uses `Microsoft.NET.Sdk.Web`:
+OpenIDEA creates run configurations for every C#, F# and Visual Basic project (`.csproj`, `.fsproj`, `.vbproj`) it finds (also through `.sln` / `.slnx`) whose output type is `Exe` or `WinExe`, or that uses `Microsoft.NET.Sdk.Web`:
 
 - **&lt;Project&gt; (.NET Project)**: `dotnet run --project <path> --no-launch-profile`.
-- **&lt;Project&gt;: &lt;profile&gt;**: one per profile in `Properties/launchSettings.json`, run with `--launch-profile`. The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied.
+- **&lt;Project&gt;: &lt;profile&gt;**: one per profile in `Properties/launchSettings.json` (`My Project/launchSettings.json` for Visual Basic, as `dotnet run` reads it), run with `--launch-profile`. The profile's environment variables, working directory, command-line arguments and `applicationUrl` (as `ASPNETCORE_URLS`) are applied.
 
 The **.NET Project** configuration type has fields for the project, **Target framework**, **Launch profile** and **Program arguments**. The project is built before it runs.
 
+Tick **Run with dotnet watch** in a .NET Project configuration to start it with `dotnet watch --non-interactive run`. Saved changes are applied with hot reload; a change that hot reload can't apply, and a project without hot reload support, restarts the app without asking. The run uses a terminal (as **Emulate terminal in output console** does), which `dotnet watch` needs to stop with the app. The output stays in the same Run tab, the run keeps watching after the app exits or the build fails, and **Stop** ends `dotnet watch` and the app. The launch profile applies as it does without the option. Debug starts the app without `dotnet watch`.
+
+## Publish
+
+Right-click a project file in the Project view and choose **Publish .NET Project…**, or run it from Find Action. It runs `dotnet publish`, with the output and compiler errors in the **Build** window, where it can be stopped and rerun.
+
+- With folder profiles in `Properties/PublishProfiles/*.pubxml` (`My Project/PublishProfiles` for Visual Basic), choose one; it is passed as `-p:PublishProfile=<name>`, with the profile's last used configuration and its target framework.
+- Without a profile, choose the configuration, the target framework of a multi-targeted project, the target runtime, whether to include the .NET runtime (self-contained) and the output folder, which is relative to the project folder.
+
+Only folder publishing is offered. Profiles that publish to Azure, IIS (MSDeploy), FTP or a container are not listed.
+
 You can also right-click a project file (`.csproj`, `.fsproj` or `.vbproj`) in the Project view and choose **Run '<name>'** or **Debug '<name>'**. That creates a temporary `dotnet run --project <path> --no-launch-profile` configuration, which you can edit or save like any other. Solutions only offer Build, Restore and Clean.
+
+`Properties/launchSettings.json` and `global.json` get key completion and validation from their [SchemaStore](https://www.schemastore.org) schemas, through the JSON language server.
 
 See [Run configurations](/en/guide/run) for editing and creating configurations.
 
@@ -107,11 +137,12 @@ See [Debugging](/en/guide/debugging).
 
 ## Limitations
 
-- Automatic run configurations are created only for C# projects (`.csproj`). F# and VB projects can be built from the Project view and run or debugged from their project file's context menu, but you create saved run configurations for them yourself.
+- Visual Basic has no language support: its projects get run, debug and test configurations, but line breakpoints in `.vb` files need **Allow placing breakpoints in any file**. Gutter icons on individual tests are for C# only.
 - Builds always use the `Debug` configuration; there is no setting to build `Release` from the Project view.
 - Test configurations run without a debugger; there is no Debug action for .NET tests.
 - There is no Visual Basic language server.
-- netcoredbg has no prebuilt download for Windows on Arm.
+- csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
+- netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
 - There is no designer for WinForms, WPF or XAML.
 - Razor needs roslyn-language-server (and so the .NET 10 SDK); with csharp-ls, `.cshtml` and `.razor` files have highlighting and the IDE's own features only.
 - Razor views of .NET Framework (ASP.NET MVC 5) projects get highlighting only: Roslyn's Razor support is for ASP.NET Core.

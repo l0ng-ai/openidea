@@ -251,6 +251,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
 
   push(
     { id: "new", label: "New", submenu: newMenuItems(folder) },
+    single && single.chain.length > 1 && act("project.showIndividualFolders", single.path),
     single?.root && act("maven.importExternal", undefined, "Import Module from Existing Sources"),
     { kind: "separator" },
   );
@@ -615,5 +616,8 @@ function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): En
 /** What contributed menu groups see: the selected (non-placeholder) paths. */
 export function menuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
   const real = nodes.filter((n) => !n.placeholder);
-  return { paths: real.map((n) => n.path), dirs: real.map((n) => n.dir) };
+  return {
+    paths: real.map((n) => n.menuPath ?? n.path),
+    dirs: real.map((n) => (n.menuPath ? false : n.dir)),
+  };
 }

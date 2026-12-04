@@ -35,6 +35,7 @@ pub(crate) struct ProviderSpec {
     pub name: String,
     pub driver: Driver,
     pub command: String,
+    pub managed_cli: Option<String>,
     pub args: Vec<String>,
     /// Number of trailing arguments added by the built-in agent's settings.
     pub additional_args_len: usize,
@@ -90,6 +91,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("vibe", "Mistral Vibe", Driver::Acp, &["vibe-acp"], "Run `vibe` in a terminal and sign in."),
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
+    ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
 ];
 
 fn builtins() -> Vec<ProviderSpec> {
@@ -100,6 +102,7 @@ fn builtins() -> Vec<ProviderSpec> {
             name: (*name).into(),
             driver: *driver,
             command: cmd[0].into(),
+            managed_cli: None,
             args: cmd[1..].iter().map(|a| (*a).to_owned()).collect(),
             additional_args_len: 0,
             env: Vec::new(),
@@ -110,6 +113,10 @@ fn builtins() -> Vec<ProviderSpec> {
 }
 
 impl ProviderSpec {
+    pub(crate) fn executable(&self) -> &str {
+        self.managed_cli.as_deref().unwrap_or(&self.command)
+    }
+
     pub(crate) fn login_hint(&self, program: &Path) -> String {
         if !program.is_absolute() {
             return self.login_hint.clone();
@@ -135,7 +142,7 @@ impl ProviderSpec {
             .flatten();
         let hint = match terminal_args {
             Some(args) => {
-                let command = render_login_command(program, args, cfg!(windows));
+                let command = render_shell_command(program, args, cfg!(windows));
                 format!("Run `{command}` in a terminal.")
             }
             None => self.login_hint(program),
@@ -179,7 +186,9 @@ impl ProviderSpec {
     }
 
     fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
-        if self.driver != Driver::Acp {
+        if let Some(program) = self.managed_cli.take() {
+            self.command = program;
+        } else if self.driver != Driver::Acp {
             self.command = crate::native::newest_install(&self.command);
         }
         if is_copilot_provider(&self.id) {
@@ -222,7 +231,9 @@ impl ProviderSpec {
             });
         }
 
-        if let Some(builtin) = builtin_spec(&self.id) {
+        if let Some(builtin) = builtin_spec(&self.id)
+            && !(matches!(self.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&self.id))
+        {
             let args = terminal_auth_args
                 .filter(|_| matches!(self.source, AgentSource::Registry { .. }))
                 .map(<[String]>::to_vec)
@@ -533,7 +544,7 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
         return spec.login_hint.clone();
     }
     let (args, suffix) = rest.split_once('`').expect("built-in login hints delimit their command");
-    let command = render_login_command(program, args.split_whitespace(), windows);
+    let command = render_shell_command(program, args.split_whitespace(), windows);
     match suffix {
         " in a terminal." => format!("Run `{command}` in a terminal."),
         " in a terminal and sign in." => format!("Run `{command}` in a terminal and sign in."),
@@ -541,7 +552,11 @@ fn render_login_hint(spec: &ProviderSpec, program: &Path, on_path: Option<&Path>
     }
 }
 
-fn render_login_command<'a>(program: &Path, args: impl IntoIterator<Item = &'a str>, windows: bool) -> String {
+pub(crate) fn render_shell_command<'a>(
+    program: &Path,
+    args: impl IntoIterator<Item = &'a str>,
+    windows: bool,
+) -> String {
     let quote = |word: &str| {
         if windows { format!("'{}'", word.replace('\'', "''")) } else { format!("'{}'", word.replace('\'', "'\\''")) }
     };
@@ -585,6 +600,13 @@ pub(crate) fn is_unlisted(spec: &ProviderSpec) -> bool {
     UNLISTED.contains(&spec.id.as_str()) && builtin_spec(&spec.id).as_ref() == Some(spec)
 }
 
+/// Built-in CLI agents whose ACP Registry archive ships a separate ACP server binary
+/// rather than the CLI itself, so the built-in CLI's login subcommand does not apply
+/// to a registry install.
+fn registry_uses_separate_binary(id: &str) -> bool {
+    id == "antigravity-acp"
+}
+
 fn uses_package_runner(command: &str) -> bool {
     matches!(command, "npx" | "bunx" | "uvx")
 }
@@ -610,20 +632,21 @@ pub(crate) fn describe(spec: &ProviderSpec) -> AgentProvider {
     AgentProvider {
         id: spec.id.clone(),
         name: spec.name.clone(),
-        command: std::iter::once(spec.command.as_str())
+        command: std::iter::once(spec.executable())
             .chain(spec.args.iter().map(String::as_str))
             .collect::<Vec<_>>()
             .join(" "),
-        program: spec.command.clone(),
+        program: spec.executable().to_owned(),
         args: spec.args.clone(),
         additional_args,
         default_program: builtin.as_ref().map(|b| b.command.clone()),
         default_args: builtin.as_ref().map(|b| b.args.clone()).unwrap_or_default(),
-        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(&spec.command, &spec.env))),
+        login_hint: Some(spec.login_hint(&ide_jsonrpc::resolve_spawn_program(spec.executable(), &spec.env))),
         command_overridden: builtin.as_ref().is_some_and(|b| b.command != spec.command),
         command_editable: reason.is_none(),
         command_read_only_reason: reason,
-        installed: installed_with_env(&spec.command, &spec.env),
+        installed: installed_with_env(spec.executable(), &spec.env),
+        cli_install_command: None,
         can_sign_in: spec.can_sign_in(Path::new("."), None),
         can_check_cli_update: spec.source == AgentSource::Builtin && crate::cli_update::package(&spec.id).is_some(),
         env: spec.env.iter().cloned().collect(),
@@ -747,6 +770,20 @@ fn update_builtin(
     agent.write_with(&file, id, secrets)
 }
 
+/// Project backends can share a config directory. Keep the ID check, credential
+/// changes and file write in the same critical section.
+fn lock_custom_agents(custom_dir: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(custom_dir)?;
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(custom_dir.join(".custom-agents.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Saves a new custom agent; refuses built-in and ACP Registry ids, taken ids
 /// and an empty command. The id is also the agent file's name, so it must be
 /// a safe file stem.
@@ -762,6 +799,7 @@ pub(crate) fn save_custom(
     if input.command.trim().is_empty() {
         return Err(IdeError::invalid("the agent command must not be empty"));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     if file.try_exists()? {
         if CustomAgent::read(&file).is_ok_and(|a| a.registry.is_some()) {
@@ -790,6 +828,7 @@ pub(crate) fn remove_custom(custom_dir: &Path, secrets: Option<&dyn EnvSecrets>,
     if builtin_spec(id).is_some() {
         return Err(IdeError::invalid(format!("{id} is a built-in agent and cannot be removed")));
     }
+    let _lock = lock_custom_agents(custom_dir)?;
     let file = custom_dir.join(format!("{id}.toml"));
     let agent =
         CustomAgent::read(&file).map_err(|_| IdeError::not_found(format!("there is no custom agent '{id}'")))?;
@@ -829,6 +868,7 @@ pub(crate) fn import_acp(
     }
     let parsed: AcpJson =
         serde_json::from_str(text).map_err(|e| IdeError::invalid(format!("not an acp.json file: {e}")))?;
+    let _lock = lock_custom_agents(custom_dir)?;
     let mut outcomes = Vec::with_capacity(parsed.agent_servers.len());
     for (name, server) in parsed.agent_servers {
         let id = slugify_id(&name);
@@ -1024,6 +1064,7 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
             name: agent.name.unwrap_or_else(|| id.clone()),
             driver: agent.driver,
             command: agent.command,
+            managed_cli: None,
             args: agent.args,
             additional_args_len: 0,
             env,
@@ -1033,7 +1074,9 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
         };
         match specs.iter_mut().find(|s| s.id == spec.id) {
             Some(existing) => {
-                spec.login_hint = existing.login_hint.clone();
+                if !(matches!(spec.source, AgentSource::Registry { .. }) && registry_uses_separate_binary(&spec.id)) {
+                    spec.login_hint = existing.login_hint.clone();
+                }
                 if !explicit_driver && existing.driver == Driver::Copilot && spec.driver == Driver::Acp {
                     // Registry installs (`github-copilot-cli`) record `args = ["--acp"]` with no
                     // `driver`; upgrade them in place to the native headless driver (which
@@ -1103,6 +1146,55 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_is_built_in_over_acp() {
+        let spec = builtin_spec("antigravity-acp").unwrap();
+        assert_eq!(spec.driver, Driver::Acp);
+        assert!(!is_builtin("antigravity-acp"));
+        let info = describe(&spec);
+        assert_eq!((info.name.as_str(), info.command.as_str()), ("Google Antigravity", "agy acp"));
+        assert_eq!(info.login_hint.as_deref(), Some("Run `agy acp --login` in a terminal."));
+        assert!(info.command_editable);
+        assert_eq!(info.additional_args, Some(vec![]));
+    }
+
+    #[test]
+    fn registry_antigravity_does_not_inherit_cli_login_subcommand() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(if cfg!(windows) { "agy_acp_server.exe" } else { "agy_acp_server.par" });
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        CustomAgent {
+            name: Some("Google Antigravity".into()),
+            driver: Driver::Acp,
+            command: bin.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            additional_args: Vec::new(),
+            env: BTreeMap::new(),
+            registry: Some(RegistryRef { id: "antigravity-acp".into(), version: "1.5.2".into() }),
+        }
+        .write(&dir.path().join("antigravity-acp.toml"))
+        .unwrap();
+
+        let reg = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(reg.source, AgentSource::Registry { version: "1.5.2".into(), update: None });
+        assert_eq!(reg.login_hint, "Sign in with the agent's own command line first.");
+        assert_eq!(describe(&reg).login_hint.as_deref(), Some("Sign in with the agent's own command line first."));
+        assert!(reg.login_launch(dir.path(), None).is_none());
+        let terminal_launch = reg.login_launch(dir.path(), Some(&["--login".into()])).unwrap();
+        assert_eq!(terminal_launch.program, bin);
+        assert_eq!(terminal_launch.args, ["--login"]);
+
+        std::fs::remove_file(dir.path().join("antigravity-acp.toml")).unwrap();
+        let builtin = load(Some(dir.path()), None).into_iter().find(|s| s.id == "antigravity-acp").unwrap();
+        assert_eq!(builtin.source, AgentSource::Builtin);
+        assert_eq!((builtin.command.as_str(), builtin.args.as_slice()), ("agy", &["acp".to_owned()][..]));
+    }
+
+    #[test]
     fn qoder_global_and_cn_editions_are_both_built_in() {
         let info = |id: &str| describe(&load(None, None).into_iter().find(|s| s.id == id).unwrap());
         let (global, cn) = (info("qoder"), info("qodercn"));
@@ -1154,6 +1246,7 @@ mod tests {
         assert_eq!(args("copilot"), ["login"]);
         assert_eq!(args("goose"), ["configure"]);
         assert_eq!(args("hermes"), ["model"]);
+        assert_eq!(args("antigravity-acp"), ["acp", "--login"]);
         assert!(args("qwen").is_empty());
     }
 
@@ -1228,7 +1321,7 @@ mod tests {
             (true, "& '/agent''s tools/$cli' auth login --account 'user name' 'a''b' '$token' ''"),
         ] {
             assert_eq!(
-                render_login_command(
+                render_shell_command(
                     Path::new("/agent's tools/$cli"),
                     ["auth", "login", "--account", "user name", "a'b", "$token", ""],
                     windows
@@ -1280,10 +1373,10 @@ mod tests {
         for p in &defaults {
             assert_eq!(p.source, AgentSource::Builtin);
             assert!(p.default_program.is_some());
-            assert_eq!(p.command_editable, !p.id.ends_with("-acp"));
+            assert_eq!(p.command_editable, !uses_package_runner(&p.program));
             assert_eq!(
                 p.command_read_only_reason,
-                p.id.ends_with("-acp").then_some(AgentCommandReadOnlyReason::PackageRunner)
+                uses_package_runner(&p.program).then_some(AgentCommandReadOnlyReason::PackageRunner)
             );
         }
         set_builtin_command(dir.path(), None, "codex", Some("/path with spaces/codex")).unwrap();

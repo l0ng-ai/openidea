@@ -338,7 +338,8 @@ for (const locale of ["en", "zh"]) {
       await expect.poll(() => header.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
       const input = dialog.locator("#se-query");
       expect((await input.boundingBox())!.width).toBeGreaterThan(160);
-      for (let i = 0; i < 6; i++) {
+      const tabCount = await dialog.getByRole("tab").count();
+      for (let i = 0; i < tabCount; i++) {
         await input.press("Tab");
         await expect(input).toBeFocused();
         const selected = dialog.getByRole("tab", { selected: true });

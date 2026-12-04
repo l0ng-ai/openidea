@@ -91,7 +91,8 @@
 }
 .row {
   display: grid;
-  grid-template-columns: min(38%, 176px) 5ch minmax(0, 1fr);
+  /* The longest filename, up to 176px (38% when narrow) or a fifth of a wider popup. */
+  grid-template-columns: minmax(0, min(var(--usages-file-width, 176px), max(min(38%, 176px), 20%))) 5ch minmax(8em, 1fr);
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -103,9 +104,26 @@
   gap: var(--space-1);
   min-width: 0;
 }
+.fileSizer {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+.fileMeasure {
+  flex: none;
+  width: max-content;
+  padding-left: calc(16px + var(--space-1));
+  white-space: nowrap;
+}
 .icon {
   flex: none;
-  color: var(--fg-muted);
+  color: var(--fg-icon);
 }
 .fileName,
 .directory {

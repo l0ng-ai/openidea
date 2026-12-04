@@ -5,9 +5,10 @@ wit_bindgen::generate!({
     inline: "
         package fixture:misbehave;
         world misbehave {
-            include openidea:plugin/plugin-syntax@1.20.0;
-            export openidea:plugin/providers@1.20.0;
-            export openidea:plugin/file-actions@1.20.0;
+            include openidea:plugin/plugin-syntax@1.21.0;
+            export openidea:plugin/providers@1.21.0;
+            export openidea:plugin/file-actions@1.21.0;
+            export openidea:plugin/syntax-decorations-provider@1.21.0;
         }
     ",
     path: "../../../../../wit",
@@ -509,6 +510,31 @@ impl exports::openidea::plugin::file_actions::Guest for Misbehave {
             overwrite: false,
         })];
         Ok(exports::openidea::plugin::file_actions::FileAction { operations, data: None, ..action })
+    }
+}
+
+/// The first node's name selects the failure: `panic`, `spin`, or `sleep:<ms>`.
+/// A normal name returns no marks, so a well behaved plugin beside this one
+/// still supplies its own.
+impl exports::openidea::plugin::syntax_decorations_provider::Guest for Misbehave {
+    fn syntax_decorations(
+        request: exports::openidea::plugin::syntax_decorations_provider::DecorationRequest,
+    ) -> Vec<exports::openidea::plugin::syntax_decorations_provider::SyntaxMark> {
+        if let Some(name) = request.nodes.first().map(|node| node.name.as_str()) {
+            if name == "panic" {
+                panic!("boom");
+            } else if name == "spin" {
+                loop {
+                    std::hint::black_box(0);
+                }
+            } else if let Some(ms) = name.strip_prefix("sleep:").and_then(|n| n.parse::<u64>().ok()) {
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while std::time::Instant::now() < until {
+                    std::hint::black_box(0);
+                }
+            }
+        }
+        Vec::new()
     }
 }
 

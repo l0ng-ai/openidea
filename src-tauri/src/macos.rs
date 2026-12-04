@@ -6,19 +6,19 @@ use ide_workspace::window_groups::{TabbingPreference, should_group_new_project};
 use objc2::{
     MainThreadMarker, msg_send,
     rc::Retained,
-    runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel},
+    runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::{
-    NSAnimationContext, NSApplication, NSView, NSWindow, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowUserTabbingPreference,
+    NSAnimationContext, NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask, NSWindowUserTabbingPreference,
 };
-use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSRect};
+use objc2_foundation::{NSNotificationCenter, NSObjectProtocol, NSOperationQueue, NSRange, NSRect};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::c_void,
-    sync::mpsc::SyncSender,
+    ffi::{CStr, c_void},
+    sync::{OnceLock, mpsc::SyncSender},
     time::Duration,
 };
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -164,6 +164,15 @@ fn native(window: &WebviewWindow) -> Option<&'static NSWindow> {
     Some(unsafe { &*pointer.cast::<NSWindow>() })
 }
 
+/// Whether `window` is the tab its native tab group shows, in one native group with every member
+/// of `members` that still has a native window (not mid-merge). Main thread only.
+pub fn shown_tab(window: &WebviewWindow, members: &[WebviewWindow]) -> bool {
+    native(window).is_some_and(|native| {
+        native.tabGroup().and_then(|g| g.selectedWindow()).is_some_and(|w| std::ptr::eq(Retained::as_ptr(&w), native))
+            && members.iter().filter_map(self::native).all(|m| same_group(native, m))
+    })
+}
+
 fn same_group(a: &NSWindow, b: &NSWindow) -> bool {
     match (a.tabGroup(), b.tabGroup()) {
         (Some(a), Some(b)) => Retained::as_ptr(&a) == Retained::as_ptr(&b),
@@ -187,6 +196,12 @@ fn schedule_detach(window: &WebviewWindow) {
 
 fn detach_if_background(window: &WebviewWindow, generation: u64) {
     if !BACKGROUND.with_borrow(|tabs| tabs.due(window.label(), generation)) {
+        return;
+    }
+    // Selecting a peer for its close dialog can schedule another detach. Keep this
+    // page attached until its own close guard has answered.
+    if window.state::<WindowsState>().is_closing(window.label()) {
+        BACKGROUND.with_borrow_mut(|tabs| tabs.cancel(window.label()));
         return;
     }
     let Some(native) = native(window) else { return };
@@ -591,7 +606,184 @@ unsafe extern "C-unwind" fn should_terminate(_this: *mut AnyObject, _selector: S
     TERMINATE_CANCEL
 }
 
-static APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+/// Physical macOS key code for the ANSI grave/backtick key (`kVK_ANSI_Grave`).
+const KVK_ANSI_GRAVE: u16 = 0x32;
+
+type PerformKeyEquivalent = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+type InsertTextReplacementRange = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, NSRange);
+
+static ORIG_PERFORM_KEY_EQUIVALENT: OnceLock<PerformKeyEquivalent> = OnceLock::new();
+static ORIG_INSERT_TEXT: OnceLock<InsertTextReplacementRange> = OnceLock::new();
+
+/// Resolves a native macOS `⌘\`` / `⌘⇧\`` window-cycling shortcut before `WKWebView` hands it to
+/// `NSTextInputContext` (which otherwise inserts `` ` `` under ABC or `·` under Pinyin and
+/// consumes the event before `NSMenu` can run `window.next` / `window.previous`).
+fn native_window_cycle_action(
+    flags: NSEventModifierFlags,
+    key_code: u16,
+    chars_ignoring_modifiers: Option<&str>,
+) -> Option<&'static str> {
+    let primary = NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Control;
+    if flags.intersection(primary) != NSEventModifierFlags::Command {
+        return None;
+    }
+    let shift = flags.contains(NSEventModifierFlags::Shift);
+    let matches_grave = match chars_ignoring_modifiers {
+        Some("`") => true,
+        // AppKit's `charactersIgnoringModifiers` still applies Shift (`~` for Shift+`).
+        Some("~") if shift => true,
+        // Non-ASCII input sources (e.g. Pinyin `·` / `～`, Russian `ё`) map physical
+        // `kVK_ANSI_Grave` to non-ASCII characters; ISO layouts put ASCII `<`/`>` there.
+        Some(s) if key_code == KVK_ANSI_GRAVE && !s.is_empty() && !s.is_ascii() => true,
+        _ => false,
+    };
+    if !matches_grave {
+        return None;
+    }
+    Some(if shift { "window.previous" } else { "window.next" })
+}
+
+/// Drops `-[WKWebView insertText:replacementRange:]` when there is no active marked-text
+/// composition and the current AppKit event is a Command-modified `KeyDown`.
+///
+/// On macOS, `⌘` + punctuation (such as `⌘/` under ABC or Pinyin) can still commit `/` or `、`
+/// through `NSTextInputClient` even when the frontend keymap handles `keydown` with
+/// `preventDefault()`. Clipboard/undo commands use menu actions (`paste:`, `undo:`), and Option /
+/// IME typing never holds Command, so legitimate input is untouched.
+fn should_drop_webview_insert_text(has_marked_text: bool, current_event_is_cmd_keydown: bool) -> bool {
+    !has_marked_text && current_event_is_cmd_keydown
+}
+
+fn current_event_is_cmd_keydown() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|event| {
+        event.r#type() == NSEventType::KeyDown && event.modifierFlags().contains(NSEventModifierFlags::Command)
+    })
+}
+
+unsafe extern "C-unwind" fn webview_perform_key_equivalent(
+    this: *mut AnyObject,
+    cmd: Sel,
+    event_ptr: *mut AnyObject,
+) -> Bool {
+    if !event_ptr.is_null() {
+        let event = unsafe { &*event_ptr.cast::<NSEvent>() };
+        if event.r#type() == NSEventType::KeyDown {
+            let chars = event.charactersIgnoringModifiers().map(|s| s.to_string());
+            if let Some(action) = native_window_cycle_action(event.modifierFlags(), event.keyCode(), chars.as_deref())
+                && !native_modal_open()
+                && let Some(app) = APP.get()
+                && app
+                    .try_state::<crate::menu::MenuState>()
+                    .is_none_or(|m| crate::menu::item_enabled(action, &m.disabled.lock()))
+            {
+                crate::dispatch_menu_action(app, action);
+                return Bool::YES;
+            }
+        }
+    }
+    match ORIG_PERFORM_KEY_EQUIVALENT.get() {
+        Some(orig) => unsafe { orig(this, cmd, event_ptr) },
+        None => Bool::NO,
+    }
+}
+
+unsafe extern "C-unwind" fn webview_insert_text(
+    this: *mut AnyObject,
+    cmd: Sel,
+    string: *mut AnyObject,
+    range: NSRange,
+) {
+    if !this.is_null() {
+        let has_marked: Bool = unsafe { msg_send![this, hasMarkedText] };
+        if should_drop_webview_insert_text(has_marked.as_bool(), current_event_is_cmd_keydown()) {
+            return;
+        }
+    }
+    if let Some(orig) = ORIG_INSERT_TEXT.get() {
+        unsafe { orig(this, cmd, string, range) };
+    }
+}
+
+fn is_strict_subclass_of(cls: &AnyClass, ancestor: &AnyClass) -> bool {
+    let mut current = cls.superclass();
+    while let Some(super_cls) = current {
+        if std::ptr::eq(super_cls, ancestor) {
+            return true;
+        }
+        current = super_cls.superclass();
+    }
+    false
+}
+
+unsafe fn patch_webview_method(
+    webview_cls: &AnyClass,
+    selector: Sel,
+    replacement: Imp,
+    fallback_encoding: &CStr,
+    store_orig: impl FnOnce(Imp),
+) -> bool {
+    let Some(method) = webview_cls.instance_method(selector) else {
+        return false;
+    };
+    let existing = method.implementation();
+    if std::ptr::fn_addr_eq(existing, replacement) {
+        return true;
+    }
+    let encoding = unsafe { objc2::ffi::method_getTypeEncoding(method as *const _ as *mut _) };
+    let encoding = if encoding.is_null() { fallback_encoding.as_ptr() } else { encoding };
+    store_orig(existing);
+    let cls = (webview_cls as *const AnyClass).cast_mut();
+    let added = unsafe { objc2::ffi::class_addMethod(cls, selector, replacement, encoding) };
+    if !added.as_bool() {
+        unsafe { objc2::ffi::class_replaceMethod(cls, selector, replacement, encoding) };
+    }
+    true
+}
+
+fn patch_webview_class_key_handlers(webview_cls: &AnyClass) -> bool {
+    // Only patch subclasses of WKWebView (such as WryWebView), never WKWebView itself.
+    let Some(wk_cls) = AnyClass::get(c"WKWebView") else {
+        return false;
+    };
+    if !is_strict_subclass_of(webview_cls, wk_cls) {
+        return false;
+    }
+    let Some(super_cls) = webview_cls.superclass() else {
+        return false;
+    };
+    let pke_sel = sel!(performKeyEquivalent:);
+    let insert_sel = sel!(insertText:replacementRange:);
+    if !super_cls.responds_to(pke_sel) || !super_cls.responds_to(insert_sel) {
+        return false;
+    }
+    unsafe {
+        let pke_imp: Imp = std::mem::transmute::<PerformKeyEquivalent, Imp>(webview_perform_key_equivalent);
+        let insert_imp: Imp = std::mem::transmute::<InsertTextReplacementRange, Imp>(webview_insert_text);
+        let pke_ok = patch_webview_method(webview_cls, pke_sel, pke_imp, c"B@:@", |orig| {
+            let _ = ORIG_PERFORM_KEY_EQUIVALENT.set(std::mem::transmute::<Imp, PerformKeyEquivalent>(orig));
+        });
+        let insert_ok = patch_webview_method(webview_cls, insert_sel, insert_imp, c"v@:@{_NSRange=QQ}", |orig| {
+            let _ = ORIG_INSERT_TEXT.set(std::mem::transmute::<Imp, InsertTextReplacementRange>(orig));
+        });
+        pke_ok && insert_ok
+    }
+}
+
+/// Patches `WryWebView`'s `performKeyEquivalent:` and `insertText:replacementRange:` so `⌘\`` /
+/// `⌘⇧\`` switch project windows without typing `` ` `` / `·`, and `⌘` + punctuation shortcuts
+/// (such as `⌘/`) do not leave stray `/` or `、` characters at the caret.
+pub fn install_webview_key_handlers(window: &WebviewWindow) {
+    let _ = APP.set(window.app_handle().clone());
+    let _ = with_web_view(window, |webview| unsafe {
+        let ptr = webview.cast::<AnyObject>();
+        if !ptr.is_null() {
+            patch_webview_class_key_handlers((*ptr).class());
+        }
+    });
+}
 
 /// Whether AppKit is handling a key press right now. A menu item performed at this point
 /// was chosen by its key equivalent: a click, arrow keys plus Return and accessibility
@@ -612,8 +804,92 @@ pub fn native_modal_open() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackgroundTabs, PendingTabSwitch, frames_differ};
+    use super::{
+        BackgroundTabs, KVK_ANSI_GRAVE, PendingTabSwitch, frames_differ, native_window_cycle_action,
+        patch_webview_class_key_handlers, should_drop_webview_insert_text,
+    };
+    use objc2::runtime::AnyClass;
+    use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn native_window_cycle_matches_abc_and_pinyin_backtick_only() {
+        let cmd = NSEventModifierFlags::Command;
+        let cmd_shift = cmd | NSEventModifierFlags::Shift;
+        let cmd_caps = cmd | NSEventModifierFlags::CapsLock;
+
+        // ABC: ⌘` and ⌘⇧` (AppKit reports `~` with Shift on US keyboards).
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("`")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_caps, KVK_ANSI_GRAVE, Some("`")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("~")), Some("window.previous"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("`")), Some("window.previous"));
+
+        // Pinyin – Simplified: physical kVK_ANSI_Grave produces `·` / `～`.
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("·")), Some("window.next"));
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some("～")), Some("window.previous"));
+
+        // Layouts where `` ` `` sits on another physical key still match by character.
+        assert_eq!(native_window_cycle_action(cmd, 0x0A, Some("`")), Some("window.next"));
+
+        // ISO layouts map key code 0x32 to ASCII `<`/`>` — must not be hijacked.
+        assert_eq!(native_window_cycle_action(cmd, KVK_ANSI_GRAVE, Some("<")), None);
+        assert_eq!(native_window_cycle_action(cmd_shift, KVK_ANSI_GRAVE, Some(">")), None);
+
+        // Option / Control chords (such as IDEA's ⌘⌥` keymap binding) stay on the JS keymap.
+        assert_eq!(native_window_cycle_action(cmd | NSEventModifierFlags::Option, KVK_ANSI_GRAVE, Some("`")), None);
+        assert_eq!(native_window_cycle_action(cmd | NSEventModifierFlags::Control, KVK_ANSI_GRAVE, Some("`")), None);
+
+        // Plain typing and ⌘/ are not window-cycling shortcuts.
+        assert_eq!(native_window_cycle_action(NSEventModifierFlags::empty(), KVK_ANSI_GRAVE, Some("`")), None);
+        assert_eq!(native_window_cycle_action(NSEventModifierFlags::Shift, KVK_ANSI_GRAVE, Some("~")), None);
+        assert_eq!(native_window_cycle_action(cmd, 0x2C, Some("/")), None);
+        assert_eq!(native_window_cycle_action(cmd, 0x2C, Some("、")), None);
+    }
+
+    #[test]
+    fn insert_text_is_dropped_only_for_non_composing_command_keydown() {
+        assert!(should_drop_webview_insert_text(false, true));
+        // Active IME composition flush (marked text present) is preserved.
+        assert!(!should_drop_webview_insert_text(true, true));
+        // Normal typing, Option-key typing, and non-KeyDown events are never dropped.
+        assert!(!should_drop_webview_insert_text(false, false));
+        assert!(!should_drop_webview_insert_text(true, false));
+    }
+
+    #[test]
+    fn key_handler_patch_targets_only_wkwebview_subclasses_idempotently() {
+        use objc2::{runtime::ClassBuilder, sel};
+
+        let wk_cls = AnyClass::get(c"WKWebView").expect("WebKit is linked");
+        let wk_pke = wk_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation();
+        let wk_insert = wk_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation();
+
+        assert!(!patch_webview_class_key_handlers(wk_cls));
+        assert!(!patch_webview_class_key_handlers(AnyClass::get(c"NSObject").unwrap()));
+
+        let sub_cls =
+            ClassBuilder::new(c"OpenIdeaKeyHandlerTestWebView", wk_cls).expect("unique test subclass").register();
+        assert!(patch_webview_class_key_handlers(sub_cls));
+        assert!(patch_webview_class_key_handlers(sub_cls));
+
+        // Base WKWebView methods stay untouched; subclass methods are patched.
+        assert!(std::ptr::fn_addr_eq(
+            wk_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation(),
+            wk_pke
+        ));
+        assert!(std::ptr::fn_addr_eq(
+            wk_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation(),
+            wk_insert
+        ));
+        assert!(!std::ptr::fn_addr_eq(
+            sub_cls.instance_method(sel!(performKeyEquivalent:)).unwrap().implementation(),
+            wk_pke
+        ));
+        assert!(!std::ptr::fn_addr_eq(
+            sub_cls.instance_method(sel!(insertText:replacementRange:)).unwrap().implementation(),
+            wk_insert
+        ));
+    }
 
     #[test]
     fn frames_differ_detects_origin_and_size_changes() {

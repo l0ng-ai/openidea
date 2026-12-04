@@ -1287,6 +1287,41 @@ fn php_pest_project() {
 }
 
 #[test]
+fn php_framework_servers() {
+    // Laravel: `artisan` at the root.
+    let dir = project(&[("composer.json", r#"{"require":{"laravel/framework":"^12"}}"#), ("artisan", "")]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["php:artisan-serve"]);
+    let serve = find(&c, "php:artisan-serve");
+    assert_eq!((serve.kind.as_str(), cmdline(serve).as_str()), ("php", "php artisan serve"));
+    assert_eq!(serve.debug_adapter.as_deref(), Some("php-debug"));
+    assert!(!serve.is_test);
+
+    // Symfony: the framework bundle, its console and a front controller.
+    let symfony = r#"{"require":{"symfony/framework-bundle":"^7.2"}}"#;
+    let dir = project(&[("composer.json", symfony), ("bin/console", ""), ("public/index.php", "<?php")]);
+    let c = detect(dir.path());
+    assert_eq!(ids(&c), ["php:symfony-serve"]);
+    let serve = find(&c, "php:symfony-serve");
+    assert_eq!(serve.name, "Symfony server");
+    assert_eq!((serve.kind.as_str(), cmdline(serve).as_str()), ("php", "php -S 127.0.0.1:8000 -t public"));
+    assert_eq!(serve.debug_adapter.as_deref(), Some("php-debug"));
+
+    // A library that uses the bundle, or a console tool without a front controller, serves nothing.
+    for files in [
+        &[("composer.json", symfony), ("public/index.php", "<?php")][..],
+        &[("composer.json", symfony), ("bin/console", "")][..],
+        &[
+            ("composer.json", r#"{"require":{"symfony/console":"^7.2"}}"#),
+            ("bin/console", ""),
+            ("public/index.php", ""),
+        ][..],
+    ] {
+        assert!(detect(project(files).path()).is_empty(), "{files:?}");
+    }
+}
+
+#[test]
 fn php_detection_needs_a_marker() {
     let dir = project(&[("index.php", "<?php")]);
     assert!(detect(dir.path()).is_empty());

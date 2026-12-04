@@ -81,7 +81,19 @@ if [ "${OPENIDEA_LOGIN:-}" = 1 ]; then
 else
   [ -f ~/.bashrc ] && . ~/.bashrc
 fi
-__openidea_osc7() { printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$?" "${HOSTNAME}" "${PWD}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${PATH}"; }
+# Git Bash / MSYS2 (`pwd -W`): report the Windows directory, `/C:/dir` (no subshell for
+# drive paths). Their `PATH` is in MSYS form, which Windows programs can't use: not reported.
+if __openidea_root=$(builtin pwd -W 2>/dev/null) && [ -n "$__openidea_root" ]; then
+  __openidea_where() {
+    if [[ $PWD =~ ^/([a-zA-Z])(/.*)?$ ]]; then __openidea_dir="/${BASH_REMATCH[1]^^}:${BASH_REMATCH[2]:-/}"
+    else __openidea_dir="/$(builtin pwd -W)"; fi
+    __openidea_path=
+  }
+else
+  __openidea_where() { __openidea_dir=$PWD; __openidea_path=$PATH; }
+fi
+unset __openidea_root
+__openidea_osc7() { local __openidea_status=$?; __openidea_where; printf '\e]133;D;%s\a\e]7;file://%s%s\a\e]133;OpenIDEA;Env;VIRTUAL_ENV=%s\a\e]133;OpenIDEA;Env;CONDA_PREFIX=%s\a\e]133;OpenIDEA;Env;PATH=%s\a' "$__openidea_status" "${HOSTNAME}" "${__openidea_dir}" "${VIRTUAL_ENV-}" "${CONDA_PREFIX-}" "${__openidea_path}"; }
 case ";${PROMPT_COMMAND:-};" in
   *";__openidea_osc7;"*) ;;
   *) PROMPT_COMMAND="__openidea_osc7${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
@@ -130,7 +142,10 @@ const FISH_INIT: &str = concat!(
     r#"bind \e\[9999\~ 'commandline ""' 2>/dev/null; bind -M insert \e\[9999\~ 'commandline ""' 2>/dev/null"#,
 );
 
-const POWERSHELL_INIT: &str = r#"$openideaClearHost = (Get-Command Clear-Host).ScriptBlock; $openideaClearHandler = { & $openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }.GetNewClosure(); Set-Item Function:global:Clear-Host -Value $openideaClearHandler"#;
+/// Wraps `Clear-Host` (and `cls`) to also clear the scrollback. Read through the function
+/// drive and redefined as a plain function: `Get-Command` and `.GetNewClosure()` made
+/// every Windows PowerShell 5.1 terminal reach its prompt ~90 ms later.
+const POWERSHELL_INIT: &str = r#"$global:__openideaClearHost = ${function:Clear-Host}; function global:Clear-Host { & $global:__openideaClearHost @args; [Console]::Write([char]27 + ']133;OpenIDEA;ClearScrollback' + [char]7) }"#;
 
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
@@ -176,9 +191,13 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
         args.extend(["-NoExit".into(), "-Command".into(), POWERSHELL_INIT.into()]);
         return true;
     }
-    if !cfg!(unix) {
+    // Windows: Git Bash and MSYS2's bash read the same script. Its process tree can't tell
+    // whether a command runs (MSYS breaks the Windows parent chain): its marks do.
+    let windows_bash = cfg!(windows) && shell_name.eq_ignore_ascii_case("bash");
+    if !cfg!(unix) && !windows_bash {
         return false;
     }
+    let shell_name = if windows_bash { "bash" } else { shell_name };
     let dir = scripts_dir();
     let result = match shell_name {
         "zsh" => (|| -> std::io::Result<()> {
@@ -205,7 +224,13 @@ pub(crate) fn apply(shell_name: &str, args: &mut Vec<String>, env: &mut BTreeMap
                 if args.iter().any(|a| a == "-l" || a == "--login") {
                     env.insert("OPENIDEA_LOGIN".into(), "1".into());
                 }
-                *args = vec!["--init-file".into(), rc.to_string_lossy().into_owned(), "-i".into()];
+                // MSYS bash reads `C:/dir/file`; backslashes would be escapes to it.
+                let rc = if cfg!(windows) {
+                    rc.to_string_lossy().replace('\\', "/")
+                } else {
+                    rc.to_string_lossy().into_owned()
+                };
+                *args = vec!["--init-file".into(), rc, "-i".into()];
                 Ok(())
             })()
         }
@@ -236,7 +261,9 @@ mod tests {
         // zsh and bash read `$?`, fish `$status`, each at hook entry before any
         // other command runs.
         assert!(ZSHRC.contains(r"\e]133;D;%s\a") && ZSHRC.contains("\"$?\""));
-        assert!(BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("\"$?\""));
+        assert!(
+            BASHRC.contains(r"\e]133;D;%s\a") && BASHRC.contains("__openidea_osc7() { local __openidea_status=$?;")
+        );
         assert!(FISH_INIT.contains(r"\e]133;D;%s\a") && FISH_INIT.contains("\"$status\""));
     }
 
@@ -272,15 +299,17 @@ mod tests {
 
     #[test]
     fn bash_gets_init_file_and_login_flag() {
-        if cfg!(windows) {
-            return; // Unix paths and shells
+        // Windows too: Git Bash and MSYS2 (`Bash.exe` names it as well).
+        for shell in ["bash", if cfg!(windows) { "Bash" } else { "bash" }] {
+            let mut args = vec!["-l".to_owned()];
+            let mut env = BTreeMap::new();
+            assert!(apply(shell, &mut args, &mut env));
+            assert_eq!(args[0], "--init-file");
+            assert!(Path::new(&args[1]).is_file());
+            // MSYS bash would read backslashes as escapes.
+            assert!(!args[1].contains('\\'), "{}", args[1]);
+            assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
         }
-        let mut args = vec!["-l".to_owned()];
-        let mut env = BTreeMap::new();
-        assert!(apply("bash", &mut args, &mut env));
-        assert_eq!(args[0], "--init-file");
-        assert!(Path::new(&args[1]).is_file());
-        assert_eq!(env.get("OPENIDEA_LOGIN").map(String::as_str), Some("1"));
     }
 
     #[test]

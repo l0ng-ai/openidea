@@ -9,7 +9,8 @@ import { call, commands } from "@/platform/ipc";
 import { Popup } from "@/ui";
 import { IssueText } from "./issueLinks";
 import { formatTime } from "./model";
-import { repoOf } from "./store";
+import { repoOf, vcsKindOf } from "./store";
+import { showCommitInLogLabel } from "./vcsKind";
 import styles from "./BlamePopup.module.css";
 
 interface BlamePopupState {
@@ -40,7 +41,7 @@ function loadCommit(repo: string | null, commitId: string): Promise<Commit | nul
         limit: 1,
       }),
     ).then(
-      (commits) => commits[0] ?? null,
+      (commits) => commits.find((commit) => commit.id === commitId) ?? null,
       () => null,
     );
     if (commitCache.size >= 200) commitCache.delete(commitCache.keys().next().value!);
@@ -160,10 +161,10 @@ function BlamePopupView({ state }: { state: BlamePopupState }) {
             <button
               type="button"
               className={styles.hashLink}
-              title={tx("Show Commit in Git Log")}
+              title={tx(showCommitInLogLabel(vcsKindOf(repo)))}
               onClick={() => {
                 closeBlamePopup();
-                void executeAction("vcs.showCommit", line.commit);
+                void executeAction("vcs.showCommit", { id: line.commit, path });
               }}
             >
               {line.commit}

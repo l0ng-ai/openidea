@@ -80,6 +80,9 @@ smoke! {
     go: "go", [], ["go", "build", "./..."];
     rust: "rust", [], ["cargo", "build", "-q"];
     cpp: "cpp", [], ["cmake", "-S", ".", "-B", "build"];
+    cpp_c: "cpp", [("lang", "c")], ["cmake", "-S", ".", "-B", "build"];
+    cpp_static_library: "cpp", [("kind", "library")], ["cmake", "-S", ".", "-B", "build"];
+    cpp_c_shared_library: "cpp", [("lang", "c"), ("kind", "library"), ("libtype", "shared")], ["cmake", "-S", ".", "-B", "build"];
     zig: "zig", [], ["zig", "build"];
     dotnet: "dotnet", [], ["dotnet", "build"];
     php: "php", [], ["php", "public/index.php"];

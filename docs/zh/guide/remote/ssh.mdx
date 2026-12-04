@@ -48,6 +48,20 @@ OpenIDEA 自带 SSH 客户端，自行读取 `~/.ssh/config`，支持 `Host`、`
 `IdentityFile`、`IdentityAgent`、`ProxyJump`、`ProxyCommand`、`StrictHostKeyChecking` 和 `UserKnownHostsFile`。跳板机通过代理和身份文件认证，
 配置里的密码或密码短语只用于目标主机。
 
+#### 较旧的服务器
+
+客户端默认提供的算法与 OpenSSH 客户端相同。只支持旧算法（例如 `diffie-hellman-group14-sha1`、`diffie-hellman-group1-sha1`
+或 CBC 加密）的服务器会连接失败，错误信息会列出服务器提供的算法。在该主机下用 `KexAlgorithms`、`HostKeyAlgorithms`、
+`Ciphers` 和 `MACs` 允许它们，写法与 OpenSSH 相同：`+` 追加到默认列表，`-` 移除，`^` 放到最前，不带前缀的列表直接替换。
+无论 SSH 配置用哪种方式登录，这些设置都会生效：
+
+```text
+Host legacy.example.com
+  KexAlgorithms +diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  Ciphers +aes128-cbc
+```
+
 SSH 代理使用 `IdentityAgent` 指定的那个，未指定时使用登录 shell 设置的 `SSH_AUTH_SOCK`，所以在 `~/.zshrc` 里导出的代理 socket
 （例如密码管理器的 SSH 代理）在从程序坞启动 OpenIDEA 时也能用。
 
@@ -120,7 +134,7 @@ WSL 窗口中也可以使用**端口**工具窗口。由于发行版与本机的
 **类型**为 **WSL** 的目标（装有发行版时才会出现），并选择 **WSL 发行版**。在**运行于**中选了该目标的配置，会以
 `wsl.exe -d <distribution> --cd <folder> --exec <program> <arguments>` 运行。项目路径换成对应的 `/mnt/<盘符>` 路径
 （`C:\work\app` 对应 `/mnt/c/work/app`）；发行版把磁盘挂载在别处时，请填写 **WSL 中的项目文件夹**。留空的解释器从发行版的
-`PATH` 查找（`python3`、`node`、`java`）。环境变量通过 `WSLENV` 传入发行版。WSL 目标不支持调试、覆盖率和性能分析。
+`PATH` 查找（`python3`、`node`、`java`、`php`）。环境变量通过 `WSLENV` 传入发行版。WSL 目标不支持调试、覆盖率和性能分析。
 
 ## SSH 配置的其他用途
 

@@ -49,7 +49,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName } from "./shared";
+import { providerName, useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -730,6 +730,7 @@ export function Stream({
   const times = useMemo(() => (entries && !subagent ? replyTimes(entries) : null), [entries, subagent]);
   const thinking = useMemo(() => (entries ? thoughtDurations(entries) : null), [entries]);
   const busy = subagent ? subagentWorking(subagent.status) : isBusy(task.status);
+  const rowTask = useRowTask(task);
   const lastIndex = entries ? entries.length - 1 : -1;
   // Keep the row stable when earlier history is prepended; its author can move with the work.
   const rows = useMemo(() => {
@@ -753,7 +754,7 @@ export function Stream({
     (row: EntryRow) => (
       <Entry
         key={row.index}
-        task={task}
+        task={rowTask}
         entry={row.entry}
         turn={turns?.get(row.index) ?? null}
         turnCount={turns?.size ?? 0}
@@ -766,14 +767,14 @@ export function Stream({
         onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [task, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
+    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
       row.kind === "process" ? (
         <ProcessRun
           row={row}
-          task={task}
+          task={rowTask}
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
@@ -782,7 +783,7 @@ export function Stream({
       ) : (
         renderRow(row)
       ),
-    [task, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
+    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
   const agentName = providerName(task.provider);
   // Switching tabs changes visibility without changing the conversation rows.

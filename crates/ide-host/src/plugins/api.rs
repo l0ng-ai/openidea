@@ -129,6 +129,15 @@ pub trait PluginWorkspace: Send + Sync {
     fn build_graph(&self, _root: &Path) -> Result<super::BuildGraph, HostError> {
         Ok(super::BuildGraph::default())
     }
+    /// Installed interpreters / JDKs / toolchains relevant to `root` (API 1.21).
+    fn sdks(&self, _root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        super::build_graph::parse_sdk_kind_list(kind)?;
+        Ok(Vec::new())
+    }
+    /// Project Structure › Artifacts definitions of the project at `root` (API 1.21).
+    fn artifacts(&self, _root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        Ok(Vec::new())
+    }
     /// Current index of the project rooted at `root`; never reads disk or calls LSP.
     fn symbols(
         &self,
@@ -763,6 +772,7 @@ pub(super) struct Shared {
     pub(super) run_configurations: super::run_detectors::DynamicConfigurations,
     pub(super) run_targets: Mutex<super::run_targets::Targets>,
     pub(super) operations: Mutex<BTreeMap<String, super::execution::Operation>>,
+    pub(super) active_plugin_runs: Mutex<BTreeMap<ide_core::RunId, super::execution::ActivePluginRun>>,
     pub(super) content_tabs: Mutex<BTreeMap<(String, String, String), ide_plugin::ContentTab>>,
     pub(super) content_requests: Mutex<ContentRequests>,
 
@@ -873,6 +883,7 @@ impl Shared {
             run_configurations: Arc::default(),
             run_targets: Mutex::default(),
             operations: Mutex::default(),
+            active_plugin_runs: Mutex::default(),
             content_tabs: Mutex::default(),
             content_requests: Mutex::default(),
 
@@ -1904,7 +1915,12 @@ impl HostApi for PluginApi {
         run.args.extend(args);
         let id = self.new_operation(
             client,
-            super::execution::OperationKind::Run { config: config.into(), configuration: run.id.clone(), program },
+            super::execution::OperationKind::Run {
+                config: config.into(),
+                configuration: run.id.clone(),
+                program,
+                debug,
+            },
         )?;
         run.extras.params.insert(super::execution::RUN_OPERATION.into(), id.clone());
         let request = super::WindowRequest::Run { operation: id.clone(), config: Box::new(run), debug };
@@ -1913,6 +1929,80 @@ impl HostApi for PluginApi {
             PluginEvent::WindowRequest { plugin_id: self.id().into(), request_id: String::new(), request },
         );
         Ok(id)
+    }
+
+    fn stop_run(&self, client: &str, id: &str, cancel: &CancellationToken, timeout: Duration) -> Result<(), HostError> {
+        self.require_api("`run.stop`", 21)?;
+        let target_id = {
+            let mut ops = self.shared.operations.lock();
+            if let Some(op) = ops.get_mut(id).filter(|op| {
+                op.plugin == self.id()
+                    && op.client == client
+                    && matches!(op.kind, super::execution::OperationKind::Run { .. })
+            }) {
+                op.closed = true;
+                Some(op.run.map_or_else(|| id.to_owned(), |r| r.0.to_string()))
+            } else {
+                None
+            }
+        }
+        .or_else(|| {
+            let mut runs = self.shared.active_plugin_runs.lock();
+            runs.values_mut()
+                .find(|r| {
+                    r.plugin == self.id()
+                        && r.client == client
+                        && (format!("run-{}", r.run_id.0) == id || r.run_id.0.to_string() == id)
+                })
+                .map(|r| {
+                    r.killed = true;
+                    r.run_id.0.to_string()
+                })
+        });
+        let Some(target_id) = target_id else {
+            return Err(HostError::NotFound(format!("no active run `{id}`")));
+        };
+        let _ = self.window_request(client, super::WindowRequest::StopRun { id: target_id }, cancel, timeout)?;
+        Ok(())
+    }
+
+    fn upsert_run_configuration(
+        &self,
+        client: &str,
+        draft: ide_plugin::RunConfigDraft,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<String, HostError> {
+        self.require_api("`run.upsert-configuration`", 21)?;
+        if !self
+            .shared
+            .ui
+            .items(super::ui_points::RUN_CONFIG_TYPES, Some(self.id()))
+            .iter()
+            .any(|i| i.key == draft.type_id)
+        {
+            return Err(HostError::Denied(format!(
+                "plugin {:?} does not declare run configuration type {:?}",
+                self.id(),
+                draft.type_id
+            )));
+        }
+        self.window_request(client, super::WindowRequest::UpsertRunConfiguration { draft }, cancel, timeout)?
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| HostError::Failed("window did not return saved configuration id".into()))
+    }
+
+    fn open_edit_configurations(
+        &self,
+        client: &str,
+        config_id: Option<String>,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("`run.open-edit-configurations`", 21)?;
+        let _ =
+            self.window_request(client, super::WindowRequest::OpenEditConfigurations { config_id }, cancel, timeout)?;
+        Ok(())
     }
     fn open_terminal_session(
         &self,
@@ -2866,6 +2956,24 @@ impl HostApi for PluginApi {
             return Err(HostError::Denied("project is not trusted".into()));
         }
         super::build_graph::dependency_nodes(&workspace.build_graph(root)?, module)
+    }
+
+    fn build_sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        self.require_api("`build.sdks`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.sdks(root, kind)
+    }
+
+    fn build_artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        self.require_api("`build.artifacts`", 21)?;
+        let workspace = self.shared.workspace().ok_or_else(|| HostError::NotFound("no project is open".into()))?;
+        if !workspace.trusted(root) {
+            return Err(HostError::Denied("project is not trusted".into()));
+        }
+        workspace.artifacts(root)
     }
 
     fn find_files(&self, root: &Path, glob: &str, limit: usize) -> Result<Vec<String>, HostError> {
@@ -4151,6 +4259,22 @@ impl PluginWorkspace for HostWorkspace {
         let project = HostWorkspace::project_covering(self, root)
             .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
         crate::ops::build::analyzed_dependencies(&project, &host.config_dir, root).map_err(failed)
+    }
+
+    fn sdks(&self, root: &Path, kind: Option<&str>) -> Result<Vec<ide_plugin::SdkInfo>, HostError> {
+        let host = self.0.upgrade().ok_or(HostError::Cancelled)?;
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        super::build_graph::discover_sdks(&host, &project.root, &settings, kind)
+    }
+
+    fn artifacts(&self, root: &Path) -> Result<Vec<ide_plugin::ArtifactInfo>, HostError> {
+        let project = HostWorkspace::project_covering(self, root)
+            .ok_or_else(|| HostError::NotFound("the project is no longer open".into()))?;
+        let settings = project.settings.effective();
+        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        Ok(super::build_graph::discover_artifacts(&project.root, &model, &settings))
     }
 
     fn trusted(&self, root: &Path) -> bool {
@@ -5815,5 +5939,30 @@ mod workbench_tests {
         assert!(!marker.exists(), "blame ran helper");
         api.vcs_diff(&root, None, None, &cancel).unwrap();
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn build_sdks_and_artifacts_gate_api_version_and_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+
+        // Older plugin (`^1.4`) cannot call API 1.21 build.sdks / build.artifacts.
+        let old = api(&root, true, None);
+        assert!(matches!(old.build_sdks(&root, None), Err(HostError::Invalid(_))));
+        assert!(matches!(old.build_artifacts(&root), Err(HostError::Invalid(_))));
+
+        let manifest21 = ide_extension::Manifest::parse(
+            "id = \"test\"\nname = \"Test\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n",
+        )
+        .unwrap();
+        let new = PluginApi { pkg: Package::new(manifest21.clone(), root.clone()), shared: old.shared.clone() };
+        assert!(new.build_sdks(&root, Some("jdk")).unwrap().is_empty());
+        assert!(matches!(new.build_sdks(&root, Some("cobol")), Err(HostError::Invalid(_))));
+        assert!(new.build_artifacts(&root).unwrap().is_empty());
+
+        let untrusted = api(&root, false, None);
+        let new_untrusted = PluginApi { pkg: Package::new(manifest21, root.clone()), shared: untrusted.shared.clone() };
+        assert!(matches!(new_untrusted.build_sdks(&root, None), Err(HostError::Denied(_))));
+        assert!(matches!(new_untrusted.build_artifacts(&root), Err(HostError::Denied(_))));
     }
 }

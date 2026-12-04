@@ -237,6 +237,7 @@ mod tests {
             let window = BackgroundProjects::key(&self.inventory);
             Call {
                 client: "test-client".into(),
+                caller_session: None,
                 tool: "build_project".into(),
                 host: self.host.clone(),
                 project: self.host.open_project(&window, &self.inventory).unwrap(),

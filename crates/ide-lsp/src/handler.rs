@@ -320,6 +320,43 @@ impl ClientHandler {
         true
     }
 
+    /// kotlin-lsp's `intellij/importLog`: one line of the build tool's output while it
+    /// imports. It sends no `$/progress` report during that phase, so each line counts as
+    /// activity on its import task (a busy Gradle is not stuck), and a `> Task :…` line
+    /// becomes the task's message. Gradle running out of heap is raised as a warning.
+    fn kotlin_import_log(&self, mgr: &LspManager, params: &Value) {
+        let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
+        tracing::debug!(server = ?self.server.id, generation = self.generation, "[{}] import: {text}", self.server.name);
+        let step = crate::kotlin_lsp::import_step(text);
+        // The reader thread is outside the runtime: read the clock `watch_progress` compares with.
+        let _clock = mgr.runtime.enter();
+        // Only a new step or a task marked stuck needs an event; other lines just keep it alive.
+        let reports: Vec<String> = {
+            let mut progress = self.server.progress.lock();
+            progress
+                .iter_mut()
+                .filter(|(_, p)| p.title.contains("Import"))
+                .filter_map(|(token, p)| {
+                    p.last = tokio::time::Instant::now();
+                    (step.is_some() || p.stalled).then(|| token.clone())
+                })
+                .collect()
+        };
+        for token in reports {
+            self.progress(mgr, json!({ "token": token, "value": { "kind": "report", "message": step } }));
+        }
+        if let Some(body) = crate::kotlin_lsp::gradle_out_of_memory(text)
+            && mgr.first_message(&self.server.name, "Gradle ran out of memory")
+        {
+            tracing::warn!(server = ?self.server.id, generation = self.generation, "[{}] {text}", self.server.name);
+            mgr.sink().emit(IdeEvent::Notify {
+                level: NotifyLevel::Warning,
+                title: "Gradle ran out of memory".into(),
+                body: Some(body),
+            });
+        }
+    }
+
     /// Ends every running task of a tsserver that died at its heap limit: the process
     /// behind them is gone, so no `end` will ever arrive. Without this the tasks sit
     /// as zombies until [`PROGRESS_STALE`] and the server stays "loading", holding
@@ -563,10 +600,15 @@ impl ClientHandler {
                 // vtsls asks for the whole configuration as section `""`.
                 .map(|item| match item.get("section").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     // The server's own section: its block under `settings` (basedpyright asks
-                    // `basedpyright` and `basedpyright.analysis`), else the options themselves.
-                    Some(section) if section == self.server.name => {
-                        options.get("settings").and_then(|s| s.get(section)).unwrap_or(&options).clone()
-                    }
+                    // `basedpyright` and `basedpyright.analysis`), or the block of the same
+                    // name at the top (the wrapped form the editor saves:
+                    // `{"intelephense": {...}}`), else the options themselves (#7609).
+                    Some(section) if section == self.server.name => options
+                        .get("settings")
+                        .and_then(|s| s.get(section))
+                        .or_else(|| options.get(section))
+                        .unwrap_or(&options)
+                        .clone(),
                     // Servers that take settings under `initializationOptions.settings`
                     // (jdtls) ask for the same sections later.
                     Some(section) => [&options, options.get("settings").unwrap_or(&Value::Null)]
@@ -618,10 +660,25 @@ impl ClientHandler {
         let list = params.get(key).or_else(|| params.get("unregistrations")).and_then(Value::as_array);
         let mut caps = run.caps.write();
         let mut watchers_changed = false;
+        // Its registrations by document selector name the documents it is sent, and leave
+        // the capabilities it started with alone.
+        let selective = self.server.config.dynamic_documents;
+        let mut documents_changed = false;
         for reg in list.into_iter().flatten() {
             let Some(method) = reg.get("method").and_then(Value::as_str) else { continue };
+            let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
+            if selective && method.starts_with("textDocument/") {
+                let mut documents = run.documents.write();
+                let kept = match register {
+                    true => documents.register(id, method, reg.get("registerOptions")),
+                    false => documents.unregister(id),
+                };
+                if kept {
+                    documents_changed = true;
+                    continue;
+                }
+            }
             if method == "workspace/didChangeWatchedFiles" {
-                let id = reg.get("id").and_then(Value::as_str).unwrap_or_default();
                 let mut watchers = run.watchers.write();
                 if register {
                     watchers.register(id, reg.get("registerOptions"));
@@ -644,6 +701,9 @@ impl ClientHandler {
         drop(caps);
         if watchers_changed {
             mgr.file_watch_roots_changed();
+        }
+        if documents_changed {
+            mgr.document_selectors_changed();
         }
     }
 }
@@ -704,6 +764,9 @@ impl Handler for ClientHandler {
             "textDocument/publishDiagnostics" => self.publish_diagnostics(&mgr, params),
             "dart/textDocument/publishFlutterOutline" => self.publish_flutter_outline(&mgr, params),
             "dart/textDocument/publishClosingLabels" => self.publish_closing_labels(&mgr, params),
+            crate::spring_beans::CHANGED if self.server.is_live(self.generation) => {
+                mgr.sink().emit(IdeEvent::LspRefresh { server: self.server.id, kind: LspRefreshKind::SpringBeanMarkers })
+            }
             "window/showMessage" => self.show_message(&mgr, &params),
             "window/logMessage" => {
                 let text = params.get("message").and_then(Value::as_str).unwrap_or_default();
@@ -749,6 +812,9 @@ impl Handler for ClientHandler {
                 }
             }
             "tsserver/request" => mgr.forward_tsserver_requests(self.server.clone(), self.generation, params),
+            "intellij/importLog" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
+                self.kotlin_import_log(&mgr, &params)
+            }
             "intellij/workspaceImportState" if self.server.name == crate::kotlin_lsp::KOTLIN_LSP => {
                 crate::kotlin_lsp::record_import_state(&self.server, self.generation, &params)
             }

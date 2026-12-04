@@ -10,7 +10,7 @@ OpenIDEA 内置了一个 [Model Context Protocol](https://modelcontextprotocol.i
 ## 开启
 
 <Steps>
-  <Step title="打开设置页面">进入 **设置 › 智能体 › IDE MCP 服务器**。</Step>
+  <Step title="打开设置页面">进入 **设置 › 智能体 › MCP › IDE 服务器**。</Step>
   <Step title="启用">打开 **启用 MCP 服务器** 并应用。默认是关闭的。</Step>
   <Step title="查看状态">
     **状态** 显示服务器正在使用的端口，或启动失败的原因。**端点** 显示当前窗口所在项目的 URL。
@@ -97,6 +97,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 | 命令状态    | `get_run_status`、`read_run_output`、`list_runs`                                                                                                                                                                                                                                                                                                    |
 | Git         | `get_repositories`、`git_status`、`git_diff`                                                                                                                                                                                                                                                                                                        |
 | HTTP 客户端 | `http_list_requests`、`http_run_request`                                                                                                                                                                                                                                                                                                            |
+| 自动化      | `list_automations`、`preview_automation_schedule`、`save_automation`、`control_automation`、`schedule_next_run`                                                                                                                                                                                                                                     |
 
 几点说明：
 
@@ -115,6 +116,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - `apply_patch` 接受 Codex 的 `apply_patch` 格式和 unified diff，路径必须在项目内。
 - `git_diff` 比较的是磁盘上的文件，不包含编辑器中尚未保存的内容。
 - `http_list_requests` 列出项目中 `.http` / `.rest` 文件里的请求；`http_run_request` 按索引发送其中一个（可选 `env`，来自 `http-client.env.json`），会先询问，并返回状态和截断后的响应体——不含请求头或请求体。
+- `list_automations` 列出项目的智能体自动化、近期运行记录、活动会话计划（`Send Later` 与 `/loop`）以及调度器状态（`includeMarkdown: true` 可附带便携 `.automation.md` 文本）；`preview_automation_schedule` 校验触发器并预览后续带时区的触发时间。`save_automation` 创建或更新项目自动化（支持导入 `.automation.md`；非计划项更新默认保留有效的未来智能体覆盖，传入 `clearOverride: true` 可显式清除），`control_automation` 用于启用、暂停（`pause` / `pause_all`）、立即运行或删除自动化。这两个项目级写入工具即使开启勇敢模式也始终在已打开的受信任项目窗口中请求确认，绝不修改开机自启服务或审批上限设置，并拒绝来自无人值守计划运行的调用。当自动化开启 **允许智能体自行安排下一次运行（无人值守）**（`allowAgentSchedule`）时，其正在执行的计划运行（通过每会话不可猜测的能力随机数认证，包括纯对话 `ChatOnly`、无头后台及 `oneShot` 一次性起链运行）可调用 `schedule_next_run`，无需确认即可写入一次性 `nextRunOverrideMs` 与可选 `nextPromptOverride`（`done: true` 会清除覆盖并恢复常规计划，`manual` 自动化保持空闲，`oneShot` 自动化在运行结束且未续排下一次时自动停用），同时强制执行最短 60 秒延迟并遵循 `maxRuns` 与 `disableAfter` 限制。
 - `xdebug_*` 工具把 IDE 的调试器开放给智能体（对应 JetBrains 的 Debugger MCP 工具集）。`xdebug_get_debugger_status` 列出当前会话；把返回的 `id`（会话名，重名时为 `名称#编号`）作为其他工具的 `sessionId`。`xdebug_start_debugger_session` 与 `execute_run_configuration` 使用相同的运行配置和代码运行点，询问后由 IDE 自己的 Debug 操作构建启动配置并在调试工具窗口中打开会话；程序输出在那里，而不在工具结果中。此工具需要项目窗口。
 - `xdebug_set_breakpoint` 设置的是编辑器的断点：它们显示在边栏和“查看断点”中，随项目一起持久化，并同步到后端供调试会话使用。`xdebug_list_breakpoints` 读取同一份列表，返回可用于更新和删除的规范 `id`。为兼容而接受 `temporary`、`isLogStack` 和 `suspendPolicy`，但未实现。`RESUME` 之后调用 `xdebug_control_session(action=WAIT_FOR_PAUSE)`，再用 `xdebug_get_stack` / `xdebug_get_frame_values`；上一次暂停得到的帧索引和值路径不能复用。
 
@@ -130,7 +132,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 - **一个名称对应一个标签。** 名称对应的命令已结束时，下一条命令在同一标签中运行。命令仍在运行时会被拒绝，并返回该命令和它最后的输出：智能体必须先用 `stop_run` 停止它，或者换一个名称。任何进程都不会被悄悄停掉。
 - **跟进命令。** `wait_for_run` 等待命令结束，或等待输出中出现指定文本（例如服务器的“正在监听”一行）；`read_run_output` 从任意位置读取输出；`get_run_status` 报告命令是在运行、成功、失败、崩溃，还是被智能体或你停止；`send_run_input` 向命令的输入写入文本和 Enter，Ctrl+C 会停止命令，Ctrl+D 结束它的输入。
 - **你可以随时干预。** 你在标签输入行中输入的内容、重新运行、停止和关闭标签，都会连同时间一起告诉智能体。正在进行的等待会立即返回，并建议智能体停下手头的工作，回复你已收到干预，等你确认后再继续。
-- **已结束的标签会置灰。** 已结束的标签超过 **显示的已结束智能体标签数**（默认 1）时，最旧的会移入标签栏末尾的归档，显示为 **归档(n)**。归档超过 **保留的已归档智能体标签数**（默认 999）时，最旧的会被关闭。正在运行的命令永远不会被归档或关闭。这两项设置位于 **设置 › 智能体 › IDE MCP 服务器**。
+- **已结束的标签会置灰。** 已结束的标签超过 **显示的已结束智能体标签数**（默认 1）时，最旧的会移入标签栏末尾的归档，显示为 **归档(n)**。归档超过 **保留的已归档智能体标签数**（默认 999）时，最旧的会被关闭。正在运行的命令永远不会被归档或关闭。这两项设置位于 **设置 › 智能体 › MCP › IDE 服务器**。
 
 插件可以添加更多工具，它们会出现在同一个列表中。标记为破坏性操作的插件工具同样会先请求确认。
 
@@ -138,7 +140,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 五个工具在本地桌面端操作项目的[开发容器](/zh/guide/remote/containers)。`devcontainer_status` 和 `devcontainer_logs` 只读取 Docker 的状态，在所有本地项目中都可用。`devcontainer_up`、`devcontainer_exec` 和 `devcontainer_stop` 需要项目已被信任，并且会先询问，勇敢模式下除外。
 
-- `devcontainer_status` 列出项目的 `devcontainer.json` 文件和容器（含状态、镜像和端口），并说明 Docker 和 Dev Containers CLI 是否就绪。
+- `devcontainer_status` 列出项目的 `devcontainer.json` 文件和容器（含状态、镜像和端口），并说明 Docker 和 Dev Containers CLI 是否就绪。Docker 就绪时，`resources` 包含所选配置的资源限制、用量、OOM 状态和主机要求。
 - `devcontainer_logs` 返回容器日志的最后若干行（默认 200 行，最多 5000 行）。
 - `devcontainer_up` 启动容器，需要时先构建。`rebuild: true` 会删除容器并重新构建；`noCache`（仅与 `rebuild` 一起使用）跳过构建缓存。它最多等待 `timeout` 毫秒（默认 30 分钟，且必须大于 0），超时后会停止 Dev Containers CLI。
 - `devcontainer_exec` 在容器中执行命令，使用与容器内终端相同的用户和环境。它和 `run_command` 一样在运行工具窗口的标签页中运行，接受相同的 `name`、`timeout`、`pattern`、`maxLinesCount` 和 `truncateMode` 参数，另有 `envs` 和 `config`，之后用 `wait_for_run`、`read_run_output` 和 `stop_run` 跟进。此工具需要窗口。
@@ -155,7 +157,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 ## 后台项目
 
-默认情况下，服务器只为在窗口中打开的项目提供服务。**无窗口时提供服务** 让它也能为没有窗口的文件夹提供服务：第一次针对其中某个路径的工具调用会打开该项目，空闲一段时间后 OpenIDEA 再把它卸载。这项设置在 **设置 › 智能体 › IDE MCP 服务器** 的 **后台项目** 下，默认关闭。
+默认情况下，服务器只为在窗口中打开的项目提供服务。**无窗口时提供服务** 让它也能为没有窗口的文件夹提供服务：第一次针对其中某个路径的工具调用会打开该项目，空闲一段时间后 OpenIDEA 再把它卸载。这项设置在 **设置 › 智能体 › MCP › IDE 服务器** 的 **后台项目** 下，默认关闭。
 
 **无窗口时提供服务** 决定为哪些文件夹提供服务：
 
@@ -202,7 +204,7 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 ## 远程开发
 
-在远程窗口（[SSH](/zh/guide/remote/ssh)、WSL 或[容器](/zh/guide/remote/containers)）中，`openidea-server` 会在远程主机上运行自己的 MCP 服务器，可在该远程窗口的 **Settings › Agents › IDE MCP Server** 中独立配置。远程窗口内启动的编程智能体会立即可用内置工具；在远程主机终端运行的外部客户端可使用 **Copy Stdio Config**（`~/.openidea/bin/openidea-server --mcp-stdio`）或 **Copy HTTP Config**，桌面端客户端则可在 **Ports** 工具窗口转发该端口后连接。远程服务器只为其窗口中打开的项目提供服务：[后台项目](#后台项目)由桌面上的 OpenIDEA 提供，远程窗口的设置里 **后台项目** 分组不可编辑。[开发容器工具](#开发容器)在桌面端针对本地文件夹运行；在容器中打开的窗口是远程窗口，它的 MCP 服务器无法访问桌面端的 Docker。
+在远程窗口（[SSH](/zh/guide/remote/ssh)、WSL 或[容器](/zh/guide/remote/containers)）中，`openidea-server` 会在远程主机上运行自己的 MCP 服务器，可在该远程窗口的 **设置 › 智能体 › MCP › IDE 服务器** 中独立配置。远程窗口内启动的编程智能体会立即可用内置工具；在远程主机终端运行的外部客户端可使用 **Copy Stdio Config**（`~/.openidea/bin/openidea-server --mcp-stdio`）或 **Copy HTTP Config**，桌面端客户端则可在 **Ports** 工具窗口转发该端口后连接。远程服务器只为其窗口中打开的项目提供服务：[后台项目](#后台项目)由桌面上的 OpenIDEA 提供，远程窗口的设置里 **后台项目** 分组不可编辑。[开发容器工具](#开发容器)在桌面端针对本地文件夹运行；在容器中打开的窗口是远程窗口，它的 MCP 服务器无法访问桌面端的 Docker。
 
 ## 限制
 

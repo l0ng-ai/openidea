@@ -35,7 +35,7 @@ test("an inline change keeps its actions and original code readable at the edito
       ];
       const storeModule = "/src/features/vcs/store.ts";
       const { useVcs } = await import(/* @vite-ignore */ storeModule);
-      useVcs.setState({ available: true, version: useVcs.getState().version + 1 });
+      useVcs.setState({ available: true, roots: ["/dev/acme-api"], version: useVcs.getState().version + 1 });
     },
     { original, content },
   );

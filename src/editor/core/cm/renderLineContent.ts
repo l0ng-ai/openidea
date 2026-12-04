@@ -20,6 +20,8 @@ export interface ClassMark {
   from: number;
   to: number;
   cls: string;
+  /** Present only when the decoration already carried a host-checked style. */
+  style?: string;
 }
 
 /** The decoration sets of the {@link previewHighlights} sources (compare them to see a change). */
@@ -33,7 +35,8 @@ export function previewMarks(state: EditorState, from: number, to: number): Clas
   for (const set of previewHighlightSets(state))
     set.between(from, to, (f, t, deco) => {
       const cls = deco.spec.class as string | undefined;
-      if (cls && t > from && f < to) out.push({ from: Math.max(f, from), to: Math.min(t, to), cls });
+      const style = (deco.spec.attributes as { style?: string } | undefined)?.style;
+      if (cls && t > from && f < to) out.push({ from: Math.max(f, from), to: Math.min(t, to), cls, style });
     });
   return out;
 }
@@ -76,16 +79,17 @@ export function renderSyntaxRange(
 ) {
   let pos = start;
   let next = 0;
-  const span = (cls: string, child: Node) => {
+  const span = (cls: string, child: Node, style?: string) => {
     const el = document.createElement("span");
     el.className = cls;
+    if (style) el.setAttribute("style", style);
     el.appendChild(child);
     return el;
   };
   // The text up to `to`, in the syntax class with the marks covering it inside, as the editor nests them.
   const node = (to: number, cls: string): Node => {
     let out: Node = document.createTextNode(doc.sliceString(pos, to));
-    for (const m of marks) if (m.from <= pos && m.to >= to) out = span(m.cls, out);
+    for (const m of marks) if (m.from <= pos && m.to >= to) out = span(m.cls, out, m.style);
     pos = to;
     return cls ? span(cls, out) : out;
   };

@@ -1,4 +1,5 @@
 import { MOVE_TO_FILE_COMMAND, moveToFile } from "./typescriptCommands";
+import { chooseRoslynAction, ROSLYN_NESTED_COMMAND } from "./roslynActions";
 import { serverCodeLenses } from "./serverCodeLens";
 /**
  * LSP-backed editor features: completion, diagnostics, hover / quick docs,
@@ -29,6 +30,7 @@ import { inlayExtension } from "./inlay";
 import { inlineCompletionExtension, registerInlineCompletionActions } from "./inlineCompletion";
 import { semanticExtension } from "./semantic";
 import { usagesLensExtension } from "./codeLens";
+import { unimplementedFunctionsExtension } from "./semantic/cpp/unimplemented";
 import { autoImportExtension } from "./autoImport";
 import { jsxAttrValueExtension } from "./jsxAttrValue";
 import { importsOnPasteExtension, registerImportsOnPasteActions } from "./importsOnPaste";
@@ -45,14 +47,23 @@ import { MemberChooserDialog } from "./MemberChooserDialog";
 import { DOCUMENTATION_WINDOW } from "./docs";
 import { prefetchMarkdown } from "./markdown";
 import { outsideProjectBanner } from "./outsideProject";
-import { implementationGutter, pythonStubGutter, registerNavigationActions } from "@/editor/navigation";
+import {
+  implementationGutter,
+  pythonStubGutter,
+  registerNavigationActions,
+  springBeanGutter,
+} from "@/editor/navigation";
 import {
   ChangeSignatureDialog,
   ExtractInterfaceDialog,
   HierarchyDialog,
+  PythonMoveDialog,
   JAVA_REFACTORING_COMMAND,
   runJavaRefactoringCommand,
 } from "@/editor/refactor";
+
+/** Languages clangd serves: their prototypes without a definition are greyed out. */
+const C_FAMILY = new Set(["c", "cpp", "objective-c", "objective-cpp"]);
 
 export function lspExtensions(ctx: EditorDocContext): Extension[] {
   return [
@@ -73,6 +84,7 @@ export function lspExtensions(ctx: EditorDocContext): Extension[] {
     inlineCompletionExtension(),
     semanticExtension(ctx),
     usagesLensExtension(),
+    ...(C_FAMILY.has(ctx.language ?? "") ? [unimplementedFunctionsExtension()] : []),
     autoImportExtension(),
     jsxAttrValueExtension(ctx.language),
     importsOnPasteExtension(),
@@ -127,22 +139,25 @@ export function activate(): () => void {
     // After the run icons (order 55), as their own gutter column.
     registerEditorContribution({ id: "lsp.lineMarkers", order: 56, extensions: implementationGutter }),
     registerEditorContribution({ id: "lsp.pythonStubs", order: 57, extensions: pythonStubGutter }),
+    registerEditorContribution({ id: "lsp.springBeans", order: 58, extensions: springBeanGutter }),
     // After the templates (order 90): live template / postfix expansion keeps ⇥ first.
     registerEditorContribution({ id: "lsp.parameterTab", order: 95, extensions: () => parameterTabKeys }),
     registerOverlay({ id: "editor-lsp.popups", component: LspPopups }),
     registerOverlay({ id: "editor-lsp.hierarchyDialog", component: HierarchyDialog }),
     registerOverlay({ id: "editor-lsp.changeSignatureDialog", component: ChangeSignatureDialog }),
     registerOverlay({ id: "editor-lsp.extractInterfaceDialog", component: ExtractInterfaceDialog }),
+    registerOverlay({ id: "editor-lsp.pythonMoveDialog", component: PythonMoveDialog }),
     registerOverlay({ id: "editor-lsp.memberChooser", component: MemberChooserDialog }),
     registerClientCommand(JAVA_REFACTORING_COMMAND, runJavaRefactoringCommand),
     registerClientCommand(MOVE_TO_FILE_COMMAND, moveToFile),
+    registerClientCommand(ROSLYN_NESTED_COMMAND, chooseRoslynAction),
     registerEditorBanner(outsideProjectBanner),
     registerStatusItem({ id: "editor-lsp.usagesStatus", align: "left", priority: 10, component: UsagesStatus }),
     // IDEA's Documentation tool window: right side, listed once F1 moved documentation there.
     registerToolWindow({
       id: DOCUMENTATION_WINDOW,
       title: "Documentation",
-      icon: "info",
+      icon: "toolwindow-documentation",
       anchor: "right",
       secondary: true,
       stripe: "onUse",
