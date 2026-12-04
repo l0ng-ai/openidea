@@ -10,6 +10,7 @@ import {
   isAltGrTyping,
   isValidBinding,
   letterOf,
+  limitKeyActions,
   normalizeBinding,
   parseDoubleModifier,
   PRESETS,
@@ -393,20 +394,87 @@ describe("keymap", () => {
       }
     });
 
-    it("prefers a preset's matching keyWhen over a context-free user binding sharing the stroke", async () => {
-      const specific = vi.fn();
-      const general = vi.fn();
-      registerAction({ id: "t.presetKeyWhenMatch", title: "preset specific", keyWhen: "terminalFocus", run: specific });
-      registerAction({ id: "t.userKeyWhenless", title: "general", run: general });
-      PRESETS["__test-keymap-7889"] = { "t.presetKeyWhenMatch": ["Ctrl+Shift+T"] };
-      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.userKeyWhenless": ["Ctrl+Shift+T"] } });
+    it("moves lists and text fields with a rebound caret key when no text editor takes it (#7714)", async () => {
+      registerAction({ id: "editor.down", title: "down", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.left", title: "left", when: "editorTextFocus", run: vi.fn() });
+      registerAction({ id: "editor.lineStartWithSelection", title: "home", when: "editorTextFocus", run: vi.fn() });
+      useKeymap.setState({
+        overrides: {
+          "editor.down": ["Meta+J"],
+          "editor.left": ["Ctrl+H"],
+          "editor.lineStartWithSelection": ["Meta+Shift+H"],
+        },
+      });
+      uninstall = installKeyboardDispatcher(window);
+      const list = document.createElement("div");
+      list.tabIndex = 0;
+      const keys: string[] = [];
+      list.addEventListener("keydown", (e) => {
+        keys.push(`${e.shiftKey ? "Shift+" : ""}${e.key}`);
+        if (e.key === "ArrowDown") e.preventDefault();
+      });
+      const field = document.createElement("input");
+      field.value = "hello";
+      document.body.append(list, field);
+      try {
+        const j = new KeyboardEvent("keydown", {
+          key: "j",
+          code: "KeyJ",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        list.dispatchEvent(j);
+        expect(keys).toEqual(["ArrowDown"]);
+        expect(j.defaultPrevented).toBe(true);
+
+        field.focus();
+        field.setSelectionRange(3, 3);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "h", code: "KeyH", ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+        expect([field.selectionStart, field.selectionEnd]).toEqual([2, 2]);
+        field.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "H",
+            code: "KeyH",
+            metaKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        expect([field.selectionStart, field.selectionEnd, field.selectionDirection]).toEqual([0, 2, "backward"]);
+      } finally {
+        list.remove();
+        field.remove();
+        useKeymap.setState({ overrides: {} });
+      }
+    });
+
+    it("runs only the actions a component limits a keystroke to (#7889)", async () => {
+      const terminalNew = vi.fn();
+      const reopen = vi.fn();
+      registerAction({ id: "t.terminalNewTab", title: "new tab", keyWhen: "terminalFocus", run: terminalNew });
+      registerAction({ id: "t.reopenClosedTab", title: "reopen", run: reopen });
+      PRESETS["__test-keymap-7889"] = { "t.terminalNewTab": ["Ctrl+Shift+T"] };
+      useKeymap.setState({ preset: "__test-keymap-7889", overrides: { "t.reopenClosedTab": ["Ctrl+Shift+T"] } });
       setContext("terminalFocus", true);
       uninstall = installKeyboardDispatcher(window);
+      const press = (limited: boolean) => {
+        const e = new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true });
+        if (limited) limitKeyActions(e, (id) => id === "t.terminalNewTab");
+        window.dispatchEvent(e);
+      };
       try {
-        window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyT", key: "T", ctrlKey: true, shiftKey: true }));
+        press(true);
         await Promise.resolve();
-        expect(specific).toHaveBeenCalledOnce();
-        expect(general).not.toHaveBeenCalled();
+        expect(terminalNew).toHaveBeenCalledOnce();
+        expect(reopen).not.toHaveBeenCalled();
+        // Without a limit the user's binding wins, as everywhere else.
+        press(false);
+        await Promise.resolve();
+        expect(reopen).toHaveBeenCalledOnce();
       } finally {
         clearContext("terminalFocus");
         delete PRESETS["__test-keymap-7889"];

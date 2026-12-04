@@ -608,6 +608,77 @@ export function createDoubleModifierRecognizer(now: () => number = () => perform
   };
 }
 
+/**
+ * Caret actions whose keys also move through lists, trees and popups and the caret of text
+ * fields, as IDEA's list, table and tree actions use the shortcuts of EditorUp, EditorDown and
+ * the rest: a user who moves the caret with ⌘J / ⌘K gets the same keys everywhere.
+ */
+const NAVIGATION_KEYS: Readonly<Record<string, { key: string; shift: boolean }>> = {
+  "editor.up": { key: "ArrowUp", shift: false },
+  "editor.down": { key: "ArrowDown", shift: false },
+  "editor.left": { key: "ArrowLeft", shift: false },
+  "editor.right": { key: "ArrowRight", shift: false },
+  "editor.lineStart": { key: "Home", shift: false },
+  "editor.lineEnd": { key: "End", shift: false },
+  "editor.upWithSelection": { key: "ArrowUp", shift: true },
+  "editor.downWithSelection": { key: "ArrowDown", shift: true },
+  "editor.leftWithSelection": { key: "ArrowLeft", shift: true },
+  "editor.rightWithSelection": { key: "ArrowRight", shift: true },
+  "editor.lineStartWithSelection": { key: "Home", shift: true },
+  "editor.lineEndWithSelection": { key: "End", shift: true },
+};
+/** The navigation keys the dispatcher sends in place of a caret action's own key. */
+const translatedKeys = new WeakSet<Event>();
+
+/**
+ * Presses `key` on `target` for a caret action that has nothing to move there: a list, tree
+ * or popup handles it as its own arrow / Home / End key; a text field it leaves alone moves
+ * its caret. False when the key would do nothing.
+ */
+function pressNavigationKey(target: HTMLElement, { key, shift }: { key: string; shift: boolean }): boolean {
+  const ev = new KeyboardEvent("keydown", {
+    key,
+    code: key,
+    shiftKey: shift,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  translatedKeys.add(ev);
+  target.dispatchEvent(ev);
+  if (ev.defaultPrevented) return true;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
+  return moveFieldCaret(target, key, shift);
+}
+
+/** A text field's caret moved as its own key would: by a character, or to the start / end of its text. */
+function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: string, shift: boolean): boolean {
+  let start: number | null, end: number | null;
+  try {
+    ({ selectionStart: start, selectionEnd: end } = field);
+  } catch {
+    return false;
+  }
+  if (start === null || end === null) return false;
+  const backward = field.selectionDirection === "backward";
+  const anchor = backward ? end : start;
+  const head = backward ? start : end;
+  const length = field.value.length;
+  const multiline = field instanceof HTMLTextAreaElement;
+  const lineStart = multiline ? field.value.lastIndexOf("\n", head - 1) + 1 : 0;
+  const lineEnd = multiline ? (field.value.indexOf("\n", head) + 1 || length + 1) - 1 : length;
+  let to: number;
+  if (key === "ArrowLeft") to = !shift && start !== end ? start : Math.max(0, head - 1);
+  else if (key === "ArrowRight") to = !shift && start !== end ? end : Math.min(length, head + 1);
+  else if (key === "Home") to = lineStart;
+  else if (key === "End") to = lineEnd;
+  else if (multiline) return false;
+  else to = key === "ArrowUp" ? 0 : length;
+  if (shift) field.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? "backward" : "forward");
+  else field.setSelectionRange(to, to);
+  return true;
+}
+
 function isPlainTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -764,6 +835,17 @@ export const FORWARDABLE_ACTIONS: ReadonlySet<string> = new Set([
 ]);
 
 const restrictedKeys = new WeakSet<Event>();
+/** Keydowns whose target hands the keymap only some actions (a terminal: IDEA's allowed actions). */
+const keyActionLimits = new WeakMap<Event, (id: string) => boolean>();
+
+/**
+ * Lets only the actions `allowed` accepts run for keydown `e`. A component that passes a
+ * keystroke on for one of its allowed actions (the terminal's New Tab) uses it so that
+ * another action sharing the key, such as a user's binding without a context, doesn't run there.
+ */
+export function limitKeyActions(e: Event, allowed: (id: string) => boolean): void {
+  keyActionLimits.set(e, allowed);
+}
 
 function isForwardableAction(id: string, target: EventTarget | null): boolean {
   if (FORWARDABLE_ACTIONS.has(id)) return true;
@@ -870,12 +952,14 @@ export function installKeyboardDispatcher(
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (translatedKeys.has(e)) return;
     if (suspended > 0) {
       reset();
       doubleModifier.reset();
       return;
     }
     const restricted = restrictedKeys.has(e);
+    const limit = keyActionLimits.get(e);
     if (restricted) {
       reset();
       if (KEY_MODIFIER[e.key]) return;
@@ -917,11 +1001,8 @@ export function installKeyboardDispatcher(
     // context runs before one without it: the context-specific claim beats the
     // context-free one at equal specificity, so Eclipse's Alt+Shift+R renames
     // in the project view instead of reaching the Git log's Edit Commit
-    // Message. A preset binding scoped to the focused component (its `keyWhen`
-    // needs some focus to hold, like `terminalFocus`) also runs before a user
-    // binding without a context, so the terminal keeps its New Tab key; a broad
-    // guard such as `!popupOpen` does not outrank the user. An unmatching
-    // `keyWhen` fails the enablement check below.
+    // Message. An unmatching `keyWhen` fails the enablement check below, and
+    // when no `keyWhen` matches, the preset/override order decides as before.
     const { overrides } = useKeymap.getState();
     const isOverridden = (id: string) => Object.hasOwn(overrides, id);
     const keyWhenMatches = (id: string) => {
@@ -931,24 +1012,39 @@ export function installKeyboardDispatcher(
     const ordered = exact.reverse();
     const overridePreferred: string[] = [];
     const overrideFallback: string[] = [];
-    const presetFocused: string[] = [];
     const presetPreferred: string[] = [];
     const presetFallback: string[] = [];
     for (const id of ordered) {
       const specific = keyWhenMatches(id);
       if (isOverridden(id)) (specific ? overridePreferred : overrideFallback).push(id);
-      else if (!specific) presetFallback.push(id);
-      else (evaluateWhen(getAction(id)!.keyWhen, {}) ? presetPreferred : presetFocused).push(id);
+      else (specific ? presetPreferred : presetFallback).push(id);
     }
-    for (const id of [
-      ...overridePreferred,
-      ...presetFocused,
-      ...overrideFallback,
-      ...presetPreferred,
-      ...presetFallback,
-    ]) {
+    for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
-      if (action && actionEnabledForKey(action, e) && (!restricted || isForwardableAction(id, e.target))) {
+      // A caret action pressed where there is no text editor to move in: the key moves the
+      // focused list, tree, popup or text field instead, ahead of other actions on the key.
+      const navigation = NAVIGATION_KEYS[id];
+      if (
+        navigation &&
+        !restricted &&
+        (!limit || limit(id)) &&
+        !(action && actionEnabledForKey(action, e)) &&
+        seq !== (navigation.shift ? `Shift+${navigation.key}` : navigation.key)
+      ) {
+        const target = e.composedPath()[0] ?? e.target;
+        if (target instanceof HTMLElement && pressNavigationKey(target, navigation)) {
+          e.preventDefault();
+          e.stopPropagation();
+          reset();
+          return;
+        }
+      }
+      if (
+        action &&
+        (!limit || limit(id)) &&
+        actionEnabledForKey(action, e) &&
+        (!restricted || isForwardableAction(id, e.target))
+      ) {
         e.preventDefault();
         e.stopPropagation();
         reset();

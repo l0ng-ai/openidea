@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { autocompletion, completionStatus, selectedCompletion, startCompletion } from "@codemirror/autocomplete";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { matchActions } from "@/features/search/everywhere/model";
 import { resolveActionId } from "@/features/vim/rc";
@@ -115,6 +116,33 @@ describe("Caret movement actions", () => {
     for (const preset of [intellijMacos, intellijWindows]) {
       for (const [id] of TEXT_ACTIONS) expect(preset[id]).toEqual([]);
     }
+  });
+
+  it("moves the completion popup's selection while it is open (#7714)", async () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "a",
+        selection: EditorSelection.cursor(1),
+        extensions: [
+          autocompletion({
+            override: [() => ({ from: 0, options: [{ label: "alpha" }, { label: "apple" }, { label: "axis" }] })],
+            activateOnTyping: false,
+            interactionDelay: 0,
+          }),
+        ],
+      }),
+      parent: document.body,
+    });
+    views.push(view);
+    _setFocusedCellEditor(view);
+    startCompletion(view);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    expect(selectedCompletion(view.state)?.label).toBe("alpha");
+    await executeAction("editor.down");
+    expect(selectedCompletion(view.state)?.label).toBe("apple");
+    await executeAction("editor.up");
+    expect(selectedCompletion(view.state)?.label).toBe("alpha");
+    expect(view.state.selection.main.head).toBe(1);
   });
 
   it("moves to the document start / end and extends the selection from its anchor", async () => {

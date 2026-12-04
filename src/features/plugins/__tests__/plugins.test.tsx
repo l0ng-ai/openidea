@@ -32,6 +32,7 @@ import {
   pluginActionId,
   startPluginBridge,
   syncProjection,
+  trackPluginTheme,
 } from "../bridge";
 import { iconResolver, selectedIconTheme, useIconThemes } from "../iconThemes";
 import { markerIcon, placeMarkers } from "../lineMarkerGutter";
@@ -425,6 +426,47 @@ describe("store", () => {
     } finally {
       stop.forEach((s) => s());
       useThemeOverride.setState({ theme: null });
+      useProject.setState({ settings: null as never });
+    }
+  });
+
+  it("restyles the selected plugin theme in place when its plugin reloads with new tokens", async () => {
+    const stop = [syncProjection(), followThemeSetting(), trackPluginTheme()];
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {});
+    try {
+      useProject.setState({ settings: { appearance: { theme: "plugin:theme-harbor-night/harbor-night" } } as never });
+      await refreshPlugins();
+      await waitFor(() => expect(usePlugins.getState().activeTheme?.theme.id).toBe("harbor-night"));
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #1f252e");
+
+      // A reload swaps the contribution: the host announces the new theme and the list follows.
+      const snapshot = await backend.list();
+      const edit = <T extends { tokens?: Record<string, string> }>(t: T): T => ({
+        ...t,
+        tokens: { ...t.tokens, "--bg-frame": "#123456" },
+      });
+      const reloaded = {
+        ...snapshot,
+        ui: snapshot.ui.map((c) => (c.point === "themes" ? { ...c, decl: edit(c.decl as never) } : c)),
+        activeTheme: { ...snapshot.activeTheme!, theme: edit(snapshot.activeTheme!.theme) },
+      };
+      const setTheme = vi.spyOn(backend, "setTheme");
+      setPluginsBackend({ ...backend, list: async () => reloaded });
+      observer.observe(root, { attributes: true, attributeOldValue: true, attributeFilter: ["data-plugin-theme"] });
+      handlePluginEvent({ type: "themeChanged", theme: reloaded.activeTheme });
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      await refreshPlugins();
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: #123456");
+      expect(setTheme).not.toHaveBeenCalled();
+      // The theme attribute was never dropped on the way (no flash to the built-in theme).
+      expect(observer.takeRecords().every((r) => r.oldValue === "theme-harbor-night/harbor-night")).toBe(true);
+      expect(usePlugins.getState().activeTheme?.theme.tokens["--bg-frame"]).toBe("#123456");
+    } finally {
+      observer.disconnect();
+      stop.forEach((s) => s());
       useProject.setState({ settings: null as never });
     }
   });
