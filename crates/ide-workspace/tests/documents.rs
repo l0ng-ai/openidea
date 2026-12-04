@@ -57,6 +57,26 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn unwatched_sync_leaves_covered_documents_to_the_watcher() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    for path in [&watched, &unwatched] {
+        fs::write(path, "original\n").unwrap();
+    }
+    let watched_doc = f.docs.open(&watched).unwrap();
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    for path in [&watched, &unwatched] {
+        fs::write(path, "rewritten source\n").unwrap();
+    }
+
+    f.docs.sync_unwatched_from_disk(|path| path == watched);
+
+    assert_eq!(f.docs.snapshot(watched_doc.id).unwrap().version, watched_doc.version);
+    assert_eq!(f.docs.snapshot(unwatched_doc.id).unwrap().text, "rewritten source\n");
+}
+
+#[test]
 fn own_disk_changes_preserve_the_open_documents_encoding() {
     let f = fixture();
     let path = f.root.join("query.sql");
