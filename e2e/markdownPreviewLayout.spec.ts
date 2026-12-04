@@ -15,6 +15,19 @@ async function choosePreviewLayout(page: Page, layout: "Side by side" | "Stacked
   await expect(settings).toBeHidden();
 }
 
+async function chooseSoftLineBreaks(page: Page, mode: "Standard Markdown" | "Break on single newline") {
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("textbox", { name: "Search settings" }).fill("Soft line breaks");
+  await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
+  const select = settings.getByRole("button", { name: "Soft line breaks", exact: true });
+  await expect(select).toBeVisible();
+  await select.click();
+  await page.getByRole("option", { name: mode, exact: true }).click();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+}
+
 async function ratio(editor: Locator, preview: Locator, axis: "height" | "width") {
   const [source, rendered] = await Promise.all([editor.boundingBox(), preview.boundingBox()]);
   return source![axis] / (source![axis] + rendered![axis]);
@@ -337,6 +350,43 @@ test("Markdown settings can stack the preview and remember each direction's spli
   await page.getByRole("button", { name: "Editor and Preview" }).click();
   await expect(divider).toHaveAttribute("aria-orientation", "horizontal");
   await expect.poll(() => ratio(editor, preview, "height")).toBeCloseTo(stackedRatio, 2);
+});
+
+test("Markdown soft line breaks setting updates open previews and survives tab switches", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/soft-breaks.md";
+  const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nSecond paragraph\n";
+  await page.evaluate(
+    async ({ path, source }) => {
+      const backendPath = "/src/editor/core/backend.ts";
+      const servicePath = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(backendPath);
+      const { editorService } = await import(servicePath);
+      docBackend().files.set(path, source);
+      await editorService().openFile(path);
+    },
+    { path, source },
+  );
+
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const paragraphs = preview.locator("p");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await chooseSoftLineBreaks(page, "Break on single newline");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await openFromTree(page, "App.tsx");
+  await page.getByRole("tab", { name: /soft-breaks\.md/ }).click();
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+
+  await chooseSoftLineBreaks(page, "Standard Markdown");
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
 });
 
 test("wrapped Markdown uses the source pane width beside the preview", async ({ workbench: page }) => {
