@@ -4242,7 +4242,7 @@ impl HostApi for PluginApi {
         if private {
             ide_vfs::write_atomic_private(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         } else {
-            ide_vfs::write_atomic(real, bytes).map(drop).map_err(|e| not_writable(real, e))
+            ide_vfs::save_file(real, bytes).map(drop).map_err(|e| not_writable(real, e))
         }
     }
 }

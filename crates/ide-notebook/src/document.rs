@@ -259,7 +259,7 @@ impl NotebookDocument {
         }
         if self.is_dirty() {
             let text = self.to_text();
-            ide_vfs::write_atomic_strict(&self.path, text.as_bytes())?;
+            ide_vfs::save_file_strict(&self.path, text.as_bytes())?;
             self.baseline_text = text.into();
             self.baseline = self.root.clone();
         }
