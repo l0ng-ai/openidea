@@ -94,7 +94,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  closeBlamePopup();
+  // Inside act: the popup's root renders the close now, not after the test environment is gone.
+  act(() => closeBlamePopup());
   view?.destroy();
   view = undefined;
   vi.useRealTimers();
