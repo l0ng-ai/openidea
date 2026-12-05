@@ -2508,10 +2508,12 @@ export const commands = {
 	/**  Lists incoming remote updates for a Subversion working copy (`svn status -u --xml`). */
 	svnIncoming: (request: RequestId, repo: string | null) => typedError<SvnIncomingChange[], IdeError>(__TAURI_INVOKE("svn_incoming", { request, repo })),
 	/**
-	 *  Incoming: for each Subversion working copy, the revisions committed to its URL after its
-	 *  BASE revision, from BASE+1 to HEAD, as IntelliJ's Incoming tab lists them.
+	 *  Incoming: for each Subversion working copy, the revisions the server has that it does not, as
+	 *  IntelliJ's Incoming tab lists them. The working copies are read side by side, so one whose
+	 *  server does not answer does not hold up the others. `quiet` (the tab reading by itself, not a
+	 *  Refresh) asks for no login: a working copy that needs one shows the error instead.
 	 */
-	svnIncomingRevisions: (request: RequestId) => typedError<SvnIncomingRevisions, IdeError>(__TAURI_INVOKE("svn_incoming_revisions", { request })),
+	svnIncomingRevisions: (request: RequestId, quiet: boolean) => typedError<SvnIncomingRevisions, IdeError>(__TAURI_INVOKE("svn_incoming_revisions", { request, quiet })),
 	/**  Repository URL of `path` inside a Subversion working copy. */
 	svnItemUrl: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_item_url", { path })),
 	/**  Lists direct child entries of a remote repository URL (`svn list --xml`). */
@@ -2569,8 +2571,11 @@ export const commands = {
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
 	 */
 	svnVersion: (executable: string) => typedError<SvnVersion, IdeError>(__TAURI_INVOKE("svn_version", { executable })),
-	/**  Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project. */
-	svnWorkingCopyInfo: (repo: string | null) => typedError<SvnWorkingCopyInfo[], IdeError>(__TAURI_INVOKE("svn_working_copy_info", { repo })),
+	/**
+	 *  Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project,
+	 *  with their switched folders; `request` stops the scan for those.
+	 */
+	svnWorkingCopyInfo: (request: RequestId, repo: string | null) => typedError<SvnWorkingCopyInfo[], IdeError>(__TAURI_INVOKE("svn_working_copy_info", { request, repo })),
 	/**  `ERROR` / `MISSING` nodes (e.g. a missing `;`) in document order. */
 	syntaxErrors: (doc: DocId, request: number | null) => typedError<SyntaxErrors, IdeError>(__TAURI_INVOKE("syntax_errors", { doc, request })),
 	/**
@@ -9776,6 +9781,13 @@ export type ExternalTool = {
 	workingDirectory?: string,
 	synchronizeAfter?: boolean,
 	openConsole?: boolean,
+};
+
+/**  The files of an external an update fetched: another repository, at its own revision. */
+export type ExternalUpdateReport = {
+	root: string,
+	items: UpdatedItemReport[],
+	toRevision: string | null,
 };
 
 /**
@@ -17963,6 +17975,9 @@ export type SvnIncomingPath = {
 	/**  The file in the working copy, for a path under the working copy's URL. */
 	local: string | null,
 	kind: string,
+	/**  The repository path it was copied from (`svn copy`, or the new half of a move). */
+	copyFrom?: string | null,
+	copyFromRevision?: number | null,
 };
 
 /**  A revision committed after a working copy's BASE: a row of the Incoming tab. */
@@ -18929,6 +18944,8 @@ export type UpdateReport = {
 	/**  The working copy's revision before and after the update. */
 	fromRevision?: string | null,
 	toRevision?: string | null,
+	/**  Externals the update fetched, each with its own revision. */
+	externals?: ExternalUpdateReport[],
 };
 
 export type UpdateSource = "github" | "cnb";
@@ -18946,6 +18963,10 @@ export type UpdateStatus = {
 export type UpdatedItemReport = {
 	path: string,
 	action: string,
+	/**  Its path in the repository (`/trunk/src/a.txt`), when known. */
+	repoPath?: string | null,
+	/**  Its own revision before the update, when not the working copy's (`from_revision`). */
+	fromRevision?: string | null,
 };
 
 export type UpstreamTracking = {
