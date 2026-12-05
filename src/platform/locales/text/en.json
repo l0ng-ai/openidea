@@ -5950,5 +5950,8 @@
   "Open this task in its project window": "Open this task in its project window",
   "Agent notice: error": "Error",
   "Agent notice: warning": "Warning",
-  "Agent notice: information": "Information"
+  "Agent notice: information": "Information",
+  "{n} file changed": "{n} file changed",
+  "{n} files changed": "{n} files changed",
+  "Open the changes of the last turn": "Open the changes of the last turn"
 }

@@ -1691,6 +1691,31 @@
   color: var(--danger);
 }
 
+/* The turn's diff counts under a user message: a quiet link-shaped button. */
+.turnDiff {
+  align-self: flex-end;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.85em;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.turnDiff:hover {
+  color: var(--fg-secondary);
+  text-decoration: underline;
+}
+.turnDiff:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+
 /* Subagents: a card per subagent in its parent's conversation, and the way into its own. */
 .subagent {
   display: flex;

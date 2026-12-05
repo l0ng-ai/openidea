@@ -12830,5 +12830,8 @@
   "Open this task in its project window": "在项目窗口中打开此任务",
   "Agent notice: error": "错误",
   "Agent notice: warning": "警告",
-  "Agent notice: information": "提示"
+  "Agent notice: information": "提示",
+  "{n} file changed": "已更改 {n} 个文件",
+  "{n} files changed": "已更改 {n} 个文件",
+  "Open the changes of the last turn": "打开上一轮的更改"
 }
