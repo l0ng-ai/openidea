@@ -112,6 +112,24 @@ register_plugin!(TodoFinder, views);
 在发起调用的窗口中把插件的某个视图切到前台。对工具窗口来说，`ctx.editor()` 是窗口中当前活动的文本编辑器，
 所以工具栏按钮可以操作用户正在编辑的内容。
 
+### 边栏徽章（API 1.21）
+
+调用 `host::set_view_badge(view, badge)` 可在发起调用的窗口中为插件声明的 `[[contributes.views]]`
+工具窗口边栏图标设置计数或短标记（无需权限）：
+
+```rust
+let count = findings.len();
+host::set_view_badge("findings", (count > 0).then(|| count.to_string()).as_deref())?;
+// 或显式清除：
+host::set_view_badge("findings", None)?;
+```
+
+- 徽章文本最多 4 个字符（超长或含控制字符会返回 `Error::Invalid`）。
+- 大于 99 的数字字符串会显示为 `"99+"`；`None`、`""` 或 `"0"` 会隐藏并清除徽章。
+- 徽章按窗口隔离，插件禁用、重载或卸载时自动清除，并遵循 **设置 › 外观 › 工具窗口 › 显示工具窗口徽章**。
+- 分组视图（`group = ...`）中，每个成员视图的徽章显示在对应标签页上；边栏图标在所有可见徽章均为数字时显示总和（超过 99 显示 `"99+"`），包含非数字文本时显示首个带徽章可见成员的文本。
+- 传入未声明的视图会返回 `Error::NotFound`。
+
 ### 主体类型
 
 | 主体                                 | 说明                                                                                                                                                                                  |

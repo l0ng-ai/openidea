@@ -6,6 +6,7 @@ import type { DocumentColor } from "@/platform/ipc";
 const ipc = vi.hoisted(() => ({
   lspDocumentColors: vi.fn(),
   lspColorPresentations: vi.fn(),
+  pluginLanguageVisuals: vi.fn(),
 }));
 vi.mock("@/platform/ipc", async (original) => ({
   ...(await original<typeof import("@/platform/ipc")>()),
@@ -16,6 +17,8 @@ vi.mock("@/ui", async (original) => ({ ...(await original<typeof import("@/ui")>
 const { lspColorPreview, serverOnlyColors } = await import("./lspColors");
 const { disposeColorPicker } = await import("./ColorPicker");
 const { mapColors } = await import("./providerSwatch");
+const { colorPreviewGutter } = await import("./gutter");
+const { pluginColorPreview } = await import("./pluginColors");
 const { useProject } = await import("@/platform/project");
 const views: EditorView[] = [];
 afterEach(() => {
@@ -50,8 +53,46 @@ function open(doc: string, language: string) {
   return view;
 }
 const swatches = (view: EditorView) => [
-  ...view.dom.querySelectorAll<HTMLButtonElement>(".cm-lsp-color-preview button"),
+  ...view.dom.querySelectorAll<HTMLButtonElement>('button[data-color-source^="lsp:"]'),
 ];
+
+it("shares the four swatch slots across built-in, plugin and server colors on each line", async () => {
+  vi.useFakeTimers();
+  ipc.pluginLanguageVisuals.mockResolvedValue({
+    status: "ok",
+    data: { version: 1, injections: [], gutterActions: [], colors: [["p", color(1, 8, 10, [1, 0, 0])]] },
+  });
+  ipc.lspDocumentColors.mockResolvedValue({
+    status: "ok",
+    data: [
+      ...Array.from({ length: 5 }, (_, i) => color(0, i * 8, i * 8 + 7, [1, 0, 0])),
+      ...Array.from({ length: 5 }, (_, i) => color(1, 11 + i * 3, 13 + i * 3, [1, 0, 0])),
+      ...Array.from({ length: 5 }, (_, i) => color(2, i * 3, i * 3 + 2, [1, 0, 0])),
+    ],
+  });
+  const ctx = { doc: 1, path: "/p/a.css", language: "css", uiMode: null, readOnly: false };
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: `${Array(5).fill("#112233").join(" ")}\n#112233 p0 p1 p2 p3 p4 p5\np0 p1 p2 p3 p4`,
+      extensions: [colorPreviewGutter(ctx), pluginColorPreview(ctx), lspColorPreview(ctx)],
+    }),
+    parent: document.body,
+  });
+  views.push(view);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(view.dom.querySelectorAll(".cm-openidea-gutter-colors span[title]")).toHaveLength(5);
+  expect(view.dom.querySelectorAll('button[data-color-source^="plugin:"]')).toHaveLength(1);
+  expect(view.dom.querySelectorAll(".cm-gutter.cm-openidea-gutter-colors")).toHaveLength(1);
+  const rows = [...view.dom.querySelectorAll(".cm-openidea-gutter-colors .cm-gutterElement")].filter((row) =>
+    row.querySelector("[title]"),
+  );
+  expect(rows.map((row) => row.querySelectorAll("[title]").length)).toEqual([4, 4, 4]);
+  const serverSwatch = swatches(view)[0]!;
+  await act(async () => fireEvent.mouseDown(serverSwatch, { button: 0 }));
+  expect(screen.queryByRole("dialog", { name: "Color picker" })).not.toBeInTheDocument();
+  await act(async () => fireEvent.click(serverSwatch));
+  expect(screen.getByRole("dialog", { name: "Color picker" })).toBeInTheDocument();
+});
 
 it("drops server colors the built-in literal preview already shows at the same range", () => {
   const state = EditorState.create({ doc: CSS });

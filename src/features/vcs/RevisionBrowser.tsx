@@ -201,7 +201,7 @@ function RevisionSource({ repo, revision, path, external }: RevisionData) {
           parent: host.current,
           state: EditorState.create({
             doc: text ?? "",
-            extensions: [viewerBase({ readOnly: true }), ...(language ? [language] : [])],
+            extensions: [viewerBase({ readOnly: true, path: absolute }), ...(language ? [language] : [])],
           }),
         });
       })

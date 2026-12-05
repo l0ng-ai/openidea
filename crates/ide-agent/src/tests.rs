@@ -79,6 +79,10 @@ struct FakeAgent {
     open_errors: Mutex<VecDeque<(i64, String, Option<Value>)>>,
     /// Recorded `(method, _meta.openidea.memory)` payloads across `session/new`, `session/load`, and `session/fork`.
     memory_calls: Mutex<Vec<(String, Option<Value>)>>,
+    /// What the client answered to the requests sent with [`FakeAgent::ask_aside`], by label.
+    aside: Arc<Mutex<Vec<(String, Value)>>>,
+    /// How far a test let a scenario that waits for it go on.
+    go: AtomicU32,
 }
 
 impl FakeAgent {
@@ -145,6 +149,117 @@ impl FakeAgent {
                 "recipientSessionId": root, "content": [{"type": "text", "text": "lexer.rs"}]}),
         );
         self.say(root, "Found it");
+    }
+
+    /// Sends a request without waiting for its answer, as a subagent working beside its
+    /// parent does; the answer is noted in `aside` under `label`.
+    fn ask_aside(&self, label: &str, method: &str, params: Value) {
+        let (peer, aside, label, method) = (self.latest(), self.aside.clone(), label.to_owned(), method.to_owned());
+        tokio::runtime::Handle::current().spawn(async move {
+            let answer = peer.request::<_, Value>(&method, params, None).await;
+            aside.lock().push((label, answer.unwrap_or_else(|e| json!(e.to_string()))));
+        });
+    }
+
+    /// Waits up to 5 s for `done`.
+    fn wait_until(&self, done: impl Fn(&Self) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !done(self) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Waits until the test lets the scenario past `step` (see `go`), for at most 10 s.
+    async fn step(&self, step: u32) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while self.go.load(Ordering::Acquire) < step && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Subagent `c1` of `root` asks for permission while it works, and the turn goes on as
+    /// `then` says.
+    fn subagent_asks(&self, root: &str, then: &str) -> Value {
+        self.update(
+            root,
+            json!({"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore",
+                "capabilities": {"cancel": {}}, "state": {"state": "running"}}),
+        );
+        self.ask_aside(
+            "permission",
+            "session/request_permission",
+            json!({"sessionId": "c1", "toolCall": {"toolCallId": "c1-t1", "title": "Run ls"},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+        );
+        let stopped = || {
+            self.update(
+                root,
+                json!({"sessionUpdate": "subagent_update", "sessionId": "c1",
+                    "state": {"state": "idle", "stopReason": "cancelled"}}),
+            )
+        };
+        let cancelled = |agent: &Self| agent.calls.lock().iter().any(|c| c == "session/cancel");
+        match then {
+            // Stop Subagent: the agent reports the subagent stopped once its requests are answered.
+            "the user stops it" => {
+                self.ask_aside(
+                    "form",
+                    "elicitation/create",
+                    json!({"sessionId": "c1", "mode": "form", "message": "Which layout?",
+                        "requestedSchema": {"type": "object", "properties": {"layout": {"type": "string", "title": "Layout"}}}}),
+                );
+                self.wait_until(cancelled);
+                self.wait_until(|agent| agent.aside.lock().len() == 2);
+                stopped();
+            }
+            "it stops" => {
+                self.wait_until(|agent| agent.go.load(Ordering::Acquire) >= 1);
+                stopped();
+                self.wait_until(|agent| !agent.aside.lock().is_empty());
+            }
+            // The subagent works on after the turn it started in.
+            "the user stops the task" => {
+                self.wait_until(cancelled);
+                return json!({"stopReason": "cancelled"});
+            }
+            _ => {}
+        }
+        json!({"stopReason": "end_turn"})
+    }
+
+    /// Asks twice and takes both requests back at step 1: the first with ACP's
+    /// `$/cancel_request`, the second as a `Peer` does when its request is cancelled
+    /// (`$/cancelRequest`). The turn ends at step 2.
+    fn asks_then_withdraws(&self, session: &str) {
+        let peer = self.latest();
+        let token = ide_core::CancellationToken::new();
+        let ask = |title: &str, cancel| {
+            peer.request::<_, Value>(
+                "session/request_permission",
+                json!({"sessionId": session, "toolCall": {"toolCallId": title, "title": title},
+                    "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+                cancel,
+            )
+        };
+        let first = async {
+            tokio::select! {
+                biased;
+                answer = ask("Run make", None) => {
+                    self.aside.lock().push(("first".to_owned(), answer.unwrap_or_else(|e| json!(e.to_string()))));
+                }
+                () = self.step(2) => {}
+            }
+        };
+        let take_back = async {
+            self.step(1).await;
+            // The first request is this connection's first, which `Peer` numbers 1.
+            peer.notify("$/cancel_request", json!({"requestId": 1})).unwrap();
+            token.cancel();
+            self.step(2).await;
+        };
+        let second = ask("Run make test", Some(token.clone()));
+        // Polled in order, so the first request is sent first.
+        let _ = tokio::runtime::Handle::current().block_on(async { tokio::join!(biased; first, second, take_back) });
     }
 }
 
@@ -371,6 +486,17 @@ impl Handler for FakeAgent {
                 if text == "delegate" {
                     self.delegate(&session);
                     return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if let Some(then) = text.strip_prefix("subagent asks, then ") {
+                    return Ok(self.subagent_asks(&session, then));
+                }
+                if text == "ask, then withdraw" {
+                    self.asks_then_withdraws(&session);
+                    return Ok(json!({"stopReason": "end_turn"}));
+                }
+                if let Some(reason) = text.strip_prefix("stop with ") {
+                    self.say(&session, "Here is the fix:\n```rust\nfn parse(input: &str) -> Result<");
+                    return Ok(json!({"stopReason": reason}));
                 }
                 if text == "late option" {
                     // An option the session offers only once it runs.
@@ -2926,6 +3052,184 @@ async fn subagents_get_their_own_conversation() {
     check(&manager(tmp.path(), Arc::new(FakeAgent::default())));
 }
 
+/// A task started with `prompt` against a fake agent of its own.
+async fn started(dir: &Path, prompt: &str) -> (Arc<FakeAgent>, AgentManager, String) {
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(dir, agent.clone());
+    let task = mgr
+        .create(NewAgentTask { prompt: text(prompt), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    (agent, mgr, task.id)
+}
+
+/// The ids of the requests task `id` shows unanswered, once there are `n`.
+async fn open_requests(mgr: &AgentManager, id: &str, n: usize) -> Vec<u32> {
+    for _ in 0..500 {
+        let open: Vec<u32> = mgr
+            .entries(id, None)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEntry::Permission { id, chosen: None, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        if open.len() == n {
+            return open;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("task never showed {n} open requests");
+}
+
+/// What the card of request `request` records as chosen.
+fn chosen(mgr: &AgentManager, id: &str, request: u32) -> Option<String> {
+    mgr.entries(id, None)
+        .unwrap()
+        .into_iter()
+        .find_map(|e| match e {
+            AgentEntry::Permission { id, chosen, .. } if id == request => Some(chosen),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// Waits up to 5 s for `done`.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The agent's answers to the requests it sent aside, by label.
+fn aside_answers(agent: &FakeAgent) -> Vec<(String, Value)> {
+    let mut answers = agent.aside.lock().clone();
+    answers.sort_by(|a, b| a.0.cmp(&b.0));
+    answers
+}
+
+fn cancelled() -> Value {
+    json!({"outcome": {"outcome": "cancelled"}})
+}
+
+/// Stopping a subagent answers what it asked as cancelled, before the agent reports it stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_subagent_cancels_its_open_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, task) = started(tmp.path(), "subagent asks, then the user stops it").await;
+    let requests = open_requests(&mgr, &task, 2).await;
+    mgr.cancel(&task, Some("c1".into())).unwrap();
+    until(|| agent.aside.lock().len() == 2).await;
+    let answers = aside_answers(&agent);
+    wait_for(&mgr, &task, AgentStatus::Ready).await;
+    let cards: Vec<_> = requests.iter().map(|&r| chosen(&mgr, &task, r)).collect();
+    shut_down(&mgr, &agent).await;
+    assert_eq!(answers, [("form".to_owned(), json!({"action": "cancel"})), ("permission".to_owned(), cancelled())]);
+    assert_eq!(cards, [Some("Cancelled".to_owned()), Some("Cancelled".to_owned())]);
+}
+
+/// A subagent that works on keeps its request when the task's turn is stopped and ends: the
+/// user can still answer it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_keeps_its_open_request_past_the_stopped_turn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, task) = started(tmp.path(), "subagent asks, then the user stops the task").await;
+    let request = open_requests(&mgr, &task, 1).await[0];
+    mgr.cancel(&task, None).unwrap();
+    wait_for(&mgr, &task, AgentStatus::Ready).await;
+    let after_the_turn = (chosen(&mgr, &task, request), aside_answers(&agent));
+    let answered = mgr.respond(&task, request, Some("yes".into()));
+    until(|| !agent.aside.lock().is_empty()).await;
+    let answers = aside_answers(&agent);
+    let card = chosen(&mgr, &task, request);
+
+    // It asks again with no turn running; answered, the task is Ready again.
+    let peer = agent.latest();
+    let again = tokio::spawn(async move {
+        peer.request::<_, Value>(
+            "session/request_permission",
+            json!({"sessionId": "c1", "toolCall": {"toolCallId": "c1-t2", "title": "Run pwd"},
+                "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}]}),
+            None,
+        )
+        .await
+    });
+    wait_for(&mgr, &task, AgentStatus::NeedsInput).await;
+    let second = open_requests(&mgr, &task, 1).await[0];
+    mgr.respond(&task, second, Some("yes".into())).unwrap();
+    let _ = again.await;
+    let status = mgr.task(&task).unwrap().state.lock().task.status;
+    shut_down(&mgr, &agent).await;
+    assert_eq!(after_the_turn, (None, Vec::new()));
+    assert!(answered.is_ok(), "{answered:?}");
+    assert_eq!(answers, [("permission".to_owned(), json!({"outcome": {"outcome": "selected", "optionId": "yes"}}))]);
+    assert_eq!(card.as_deref(), Some("Allow"));
+    assert_eq!(status, AgentStatus::Ready);
+}
+
+/// A subagent that stops has no use for what it still waits for: its requests are cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_that_stops_has_its_open_request_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, task) = started(tmp.path(), "subagent asks, then it stops").await;
+    let request = open_requests(&mgr, &task, 1).await[0];
+    agent.go.store(1, Ordering::Release);
+    until(|| !agent.aside.lock().is_empty()).await;
+    let answers = aside_answers(&agent);
+    wait_for(&mgr, &task, AgentStatus::Ready).await;
+    let card = chosen(&mgr, &task, request);
+    shut_down(&mgr, &agent).await;
+    assert_eq!(answers, [("permission".to_owned(), cancelled())]);
+    assert_eq!(card.as_deref(), Some("Cancelled"));
+}
+
+/// A request the agent takes back closes while the turn goes on, answered as cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_can_withdraw_its_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (agent, mgr, task) = started(tmp.path(), "ask, then withdraw").await;
+    let requests = open_requests(&mgr, &task, 2).await;
+    agent.go.store(1, Ordering::Release);
+    let closed = || requests.iter().all(|&r| chosen(&mgr, &task, r).is_some());
+    until(|| closed() && !agent.aside.lock().is_empty()).await;
+    let cards: Vec<_> = requests.iter().map(|&r| chosen(&mgr, &task, r)).collect();
+    let answers = aside_answers(&agent);
+    agent.go.store(2, Ordering::Release);
+    wait_for(&mgr, &task, AgentStatus::Ready).await;
+    shut_down(&mgr, &agent).await;
+    assert_eq!(cards, [Some("Cancelled".to_owned()), Some("Cancelled".to_owned())]);
+    assert_eq!(answers, [("first".to_owned(), cancelled())]);
+}
+
+/// A turn that ends at one of the agent's limits says so, as a refusal does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_stopped_by_a_limit_says_so() {
+    for (reason, message) in [
+        ("max_tokens", "The reply was cut off: the agent reached its output token limit."),
+        ("max_turn_requests", "The turn stopped: the agent reached its limit of model requests per turn."),
+        ("refusal", "The agent declined to continue."),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text(&format!("stop with {reason}")),
+                provider: "claude".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let entries = mgr.entries(&task.id, None).unwrap();
+        assert_eq!(entries.last(), Some(&AgentEntry::Error { message: message.into() }), "{reason}: {entries:?}");
+        mgr.shutdown();
+    }
+}
+
 #[test]
 fn image_blocks_declare_the_type_of_their_bytes() {
     let image = |mime: &str, data: &str| AgentImage {
@@ -3466,7 +3770,7 @@ async fn persistent_project_trust_needs_confirmation_even_with_bypass() {
         let handle = handle.clone();
         let params = params.clone();
         let epoch = handle.shared.shutdown_epoch();
-        tokio::task::spawn_blocking(move || handle.ask_permission(&params, epoch))
+        tokio::task::spawn_blocking(move || handle.ask_permission(&params, None, epoch))
     };
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
     assert!(!asking.is_finished());
@@ -6684,6 +6988,7 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::from([("slack".into(), false)]),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -6717,25 +7022,28 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cursor_and_hermes() {
+async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("AGENTS.md"), "# Workspace Rules\nRun vitest first.\n").unwrap();
-    std::fs::write(root.join("CLAUDE.local.md"), "Noisy local draft\n").unwrap();
 
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(root, agent.clone());
     mgr.set_memory_policy_hook(Box::new({
         let root = root.to_path_buf();
         move || memory::MemoryPolicy {
-            user: AgentMemorySettings { auto_memory: AutoMemoryMode::ReadWrite, ..Default::default() },
+            user: AgentMemorySettings {
+                providers: BTreeMap::from([
+                    ("claude".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                    ("codex".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                ]),
+            },
             workspace: AgentMemorySettings::default(),
             workspace_trusted: true,
             workspace_roots: vec![root.clone()],
         }
     }));
 
-    // 1. Claude task with initial `ReadOnly` + muted `CLAUDE.local.md`, then updated while idle, forked, and deleted.
+    // 1. Native Claude task with initial `Off`, then updated while idle, then forked.
     let claude_task = mgr
         .create(NewAgentTask {
             project_root: None,
@@ -6744,12 +7052,10 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
-            memory_overrides: Some(AgentMemoryOverrides {
-                auto_memory: Some(AutoMemoryMode::ReadOnly),
-                entries: BTreeMap::from([("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off)]),
-            }),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
         })
@@ -6760,51 +7066,64 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new");
         let mem = payload.unwrap();
-        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["autoMemory"], "off");
         assert_eq!(mem["claudeAutoMemory"], false);
-        assert!(
-            mem["claudeMdExcludes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str().is_some_and(|s| s.ends_with("CLAUDE.local.md")))
-        );
     }
 
-    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `Off`.
+    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `ReadWrite`.
     let updated = mgr
-        .set_memory_overrides(
-            &claude_task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
+        .set_memory_overrides(&claude_task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadWrite) })
         .unwrap();
-    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     mgr.prompt(&claude_task.id, text("again"), false).await.unwrap();
     wait_for(&mgr, &claude_task.id, AgentStatus::Ready).await;
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/load");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readWrite");
+        assert_eq!(mem["claudeAutoMemory"], true);
     }
 
     // Forking carries `memory_overrides` onto the forked task and sends `_meta.openidea.memory` on `session/fork`.
     let forked = mgr.fork(&claude_task.id, None).await.unwrap();
-    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/fork");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        assert_eq!(payload.unwrap()["autoMemory"], "readWrite");
     }
-    mgr.delete(&claude_task.id, false).await.unwrap();
-    assert!(!memory::farm_dir(&mgr.shared.paths.store_dir, &claude_task.id).exists());
 
-    // 2. Codex, Copilot, Cursor (ACP), and Hermes (ACP) each receive their normalized `_meta.openidea.memory`.
-    for (provider, expected_field) in [
-        ("codex", Some("codexUseMemories")),
-        ("copilot", Some("copilotEnableMemory")),
-        ("cursor", None),
-        ("hermes", None),
-    ] {
+    // 2. Native Codex delivers `codexUseMemories` / `codexGenerateMemories`.
+    let codex_task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("again"),
+            provider: "codex".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            worktree_path: None,
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
+            idle: false,
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &codex_task.id, AgentStatus::Ready).await;
+    {
+        let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
+        assert_eq!(method, "session/new");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["codexUseMemories"], true);
+        assert_eq!(mem["codexGenerateMemories"], false);
+    }
+
+    // 3. ACP and non-native providers (copilot, cursor, hermes, claude-acp) receive NO `_meta.openidea.memory`.
+    for provider in ["copilot", "cursor", "hermes", "claude-acp"] {
         let t = mgr
             .create(NewAgentTask {
                 project_root: None,
@@ -6813,12 +7132,10 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
                 config: Vec::new(),
                 isolation: Isolation::Local,
                 base: None,
+                worktree_path: None,
                 mcp_overrides: BTreeMap::new(),
                 skill_overrides: BTreeMap::new(),
-                memory_overrides: Some(AgentMemoryOverrides {
-                    auto_memory: Some(AutoMemoryMode::ReadOnly),
-                    entries: BTreeMap::new(),
-                }),
+                memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
             })
@@ -6827,11 +7144,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         wait_for(&mgr, &t.id, AgentStatus::Ready).await;
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new", "provider {provider}");
-        let mem = payload.expect("memory delivery present");
-        assert_eq!(mem["autoMemory"], "readOnly", "provider {provider}");
-        if let Some(field) = expected_field {
-            assert!(mem.get(field).is_some(), "provider {provider} missing {field}: {mem}");
-        }
+        assert!(payload.is_none(), "provider {provider} should not receive memory delivery: {payload:?}");
     }
 
     mgr.shutdown();
@@ -6866,6 +7179,7 @@ async fn per_session_skill_overrides_filter_commands_persist_and_reload_when_idl
             config: Vec::new(),
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::from([
@@ -7015,6 +7329,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![AgentConfigChoice { id: "context_tier".into(), value: "long_context".into() }],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7043,6 +7358,7 @@ async fn copilot_falls_back_to_acp_when_headless_probe_session_or_prompt_fails()
             config: vec![],
             isolation: Isolation::Local,
             base: None,
+            worktree_path: None,
             mcp_overrides: BTreeMap::new(),
             idle: false,
             skill_overrides: BTreeMap::new(),
@@ -7745,12 +8061,8 @@ async fn metadata_edits_do_not_bump_updated_ms() {
         mgr.set_skill_overrides(&task.id, BTreeMap::from([("triage".into(), AgentSkillMode::Off)])).unwrap();
     assert_eq!(after_skill.updated_ms, fixed_ms);
 
-    let after_memory = mgr
-        .set_memory_overrides(
-            &task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
-        .unwrap();
+    let after_memory =
+        mgr.set_memory_overrides(&task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }).unwrap();
     assert_eq!(after_memory.updated_ms, fixed_ms);
 }
 
@@ -7771,4 +8083,163 @@ async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
     // The single-threaded runtime has not started the spawned turn yet.
     assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_worktree_delete_preserves_checkout_across_subdirs() {
+    let repo = Checkout::new(Eol::Lf);
+    std::fs::create_dir_all(repo.dir.join("packages").join("app")).unwrap();
+    repo.write("packages/app/a.txt", "hello\n");
+    repo.commit("init");
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let root_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Reuse the same worktree for a task rooted in a subdirectory of the repository.
+    let sub_task = mgr
+        .create(NewAgentTask {
+            project_root: Some(IpcPath(repo.dir.join("packages").join("app"))),
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(root_task.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert_ne!(root_task.cwd.0, sub_task.cwd.0);
+    assert!(sub_task.cwd.0.starts_with(&root_task.cwd.0));
+
+    // Deleting the root task with `remove_worktree = true` MUST keep the shared worktree intact.
+    mgr.delete(&root_task.id, true).await.unwrap();
+    assert!(sub_task.cwd.0.exists(), "shared worktree was deleted while subdir sibling still exists");
+
+    // Deleting the final surviving task removes the worktree.
+    mgr.delete(&sub_task.id, true).await.unwrap();
+    assert!(!root_task.cwd.0.exists(), "worktree should be removed once no tasks share it");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn checkout_branch_guards_archived_untrusted_busy_siblings_and_updates_base_commit() {
+    let repo = Checkout::new(Eol::Lf);
+    repo.write("a.txt", "base\n");
+    repo.commit("init");
+    // Create a diverged branch with its own commit.
+    repo.git(&["checkout", "-q", "-b", "feat/diverged"]);
+    repo.write("diverged.txt", "from diverged\n");
+    repo.commit("diverged commit");
+    let diverged_head = worktree::head_of(&repo.dir).unwrap().1;
+    repo.git(&["checkout", "-q", "main"]);
+
+    let mgr = manager(&repo.dir, Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let wt_a = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let wt_b = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Worktree,
+            worktree_path: Some(wt_a.cwd.clone()),
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let original_base_commit = wt_a.base_commit.clone();
+
+    // 1. Busy sibling blocks checkout on the shared worktree.
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = true;
+    let err = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("running"), "unexpected error: {err}");
+    mgr.task(&wt_b.id).unwrap().state.lock().busy = false;
+
+    // 2. Creating a new branch (`create == true`) updates `branch` on both siblings while preserving `base_commit`.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", true).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/new-from-wt"));
+    assert_eq!(snap_a.base_commit, original_base_commit);
+    assert_eq!(snap_b.base_commit, original_base_commit);
+
+    // 3. Switching to an existing diverged branch (`create == false`) updates `branch`, `base`,
+    //    and `base_commit` on both siblings so unrelated commits don't pollute Changes.
+    let out = mgr.checkout_branch(&wt_a.id, "feat/diverged", false).await.unwrap();
+    assert_eq!(out, ide_vcs::CheckoutOutcome::Done);
+    let snap_a = mgr.task_snapshot(&wt_a.id).unwrap();
+    let snap_b = mgr.task_snapshot(&wt_b.id).unwrap();
+    assert_eq!(snap_a.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_b.branch.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base.as_deref(), Some("feat/diverged"));
+    assert_eq!(snap_a.base_commit.as_deref(), Some(diverged_head.as_str()));
+    assert_eq!(snap_b.base_commit.as_deref(), Some(diverged_head.as_str()));
+    let grouped = mgr.grouped_changes(&wt_a.id).await.unwrap();
+    assert!(grouped.commits.is_empty(), "unrelated commits on switched branch leaked into Changes");
+    assert!(grouped.uncommitted.is_empty());
+
+    // 4. Archived task rejects branch checkout.
+    mgr.archive(&wt_a.id).unwrap();
+    let err = mgr.checkout_branch(&wt_a.id, "feat/new-from-wt", false).await.unwrap_err();
+    assert!(err.to_string().contains("archived"), "unexpected error: {err}");
+
+    // 5. Untrusted local repo rejects `checkout_branch`.
+    let local_task = mgr
+        .create(NewAgentTask {
+            provider: "claude".into(),
+            prompt: text("again"),
+            isolation: Isolation::Local,
+            idle: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    mgr.set_repo_trust_hook(Arc::new(|_| false));
+    let err = mgr.checkout_branch(&local_task.id, "feat/diverged", false).await.unwrap_err();
+    assert!(err.to_string().contains("not trusted"), "unexpected error: {err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rollback_clears_prompt_suggestions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    {
+        let handle = mgr.task(&task.id).unwrap();
+        *handle.state.lock().task.prompt_suggestions = vec!["Follow up".into()];
+    }
+    assert_eq!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.as_slice(), ["Follow up"]);
+
+    mgr.rollback(&task.id, 0, false).await.unwrap();
+    assert!(mgr.task_snapshot(&task.id).unwrap().prompt_suggestions.is_empty());
 }

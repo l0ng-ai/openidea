@@ -536,6 +536,7 @@ export const intellijWindows: Record<string, string[]> = {
   // Pull Requests tool window (Create in its title bar, Refresh per tab) and the review's viewed toggle.
   "github.createPullRequest": ["Alt+Insert"],
   "github.refresh": ["Ctrl+F5"],
+  "github.issue.refresh": ["Ctrl+F5"],
   "github.pullRequest.refresh": ["Ctrl+F5"],
   "github.pullRequest.timeline.refresh": ["Ctrl+F5"],
   // Git Log / File History (IDEA's Vcs.Log.Refresh takes Refresh's shortcut).

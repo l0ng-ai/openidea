@@ -162,8 +162,8 @@ In the composer, `/skills` (or the **Add Context** menu) opens the per-session p
 
 **Settings › Agents › Rules & Memory** brings together instruction files (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `GEMINI.md`), path-scoped rules (`.claude/rules`, `.github/instructions`, `.cursor/rules`) and cross-session auto-memories (Claude Code's `~/.claude/projects/…/memory`, Codex's `~/.codex/memories`, Hermes' `MEMORY.md` and `USER.md`), deduplicating symlinks and `@AGENTS.md` wrapper imports without modifying tracked repository files.
 
-- **Auto-Memory policy (`Inherit`, `Read & Write`, `Read Only`, `Off`)**: set globally or per workspace, or overridden per task in the composer's **Memory** picker (`/memory` or `/memories` in the composer, or **Memory…** in the **+** menu). **Read Only** recalls past notes without saving new ones from exploratory conversations.
-- **Per-file modes (`Auto`, `Always`, `Off`)**: `Off` keeps a file out of new sessions; `Always` also passes another agent's file to every agent (for example a Cursor rule to Claude Code).
+- **Rules & Instructions**: inspect which agent natively loads each file, spot size or unresolved `@import` warnings, create new instruction or rule files, and jump straight to the editor. Each agent loads its own native instruction files directly.
+- **Per-provider Auto-Memory**: configure cross-session auto-memory using the modes each native driver enforces — **Default / On / Off** for Claude Code, **Default / Read & Write / Read Only / Off** for Codex (saved globally, per workspace, or overridden per task in the composer's **Memory** picker via `/memory` or `/memories`), and **On / Off** for Hermes Agent (saved directly in `~/.hermes/config.yaml`). Other agents manage auto-memory in their own settings.
 - **Promote to AGENTS.md**: move a learned auto-memory note into `AGENTS.md`, under a heading of your choice, so every agent reads it.
 
 ### Agent plugins

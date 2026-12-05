@@ -145,7 +145,7 @@ test("commit options align author fields and keep the date editable in a narrow 
   await expect(compactAuthor).toHaveValue(name);
 });
 
-test("the Commit window gives its message preferred focus", async ({ workbench: page }) => {
+test("the Commit window focuses changes first and Commit action focuses the message", async ({ workbench: page }) => {
   await stubRepository(page);
   const stripe = page.locator('[data-stripe-button="commit"]');
   const panel = page.getByRole("region", { name: "Commit", exact: true });
@@ -154,9 +154,7 @@ test("the Commit window gives its message preferred focus", async ({ workbench: 
   await stripe.click();
 
   const message = panel.getByRole("textbox", { name: "Commit message" });
-  await expect(message).toBeFocused();
   const changes = panel.getByRole("tree", { name: "Changes" });
-  await changes.focus();
   await expect(changes).toBeFocused();
   await page.keyboard.press("Meta+k");
   await expect(message).toBeFocused();

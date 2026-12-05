@@ -1,0 +1,33 @@
+.picker {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.trigger {
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  font-size: inherit;
+}
+
+.branchTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.branchPrefix {
+  flex: none;
+  color: var(--fg-faint);
+}
+
+.branchName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -883,7 +883,13 @@ pub async fn app_install_update(
                 let exe = tauri::utils::platform::current_exe()?;
                 return ide_tools::portable_update::install(&exe, &bytes);
             }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                return crate::updates::install_rpm(&bytes);
+            }
+            update.install(bytes).map_err(|e| {
+                tracing::error!(target = %update.target, error = %e, "update install failed");
+                IdeError::internal(e.to_string())
+            })
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?;

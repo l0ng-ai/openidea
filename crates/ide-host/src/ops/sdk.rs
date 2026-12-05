@@ -321,51 +321,76 @@ pub async fn sdk_project_libraries(
     let (root, cache, settings) = (project.root.clone(), project.build_cache_dir(), project.settings.effective());
     let cancel = host.begin_project_request(window, request);
     let container = container_python::library_group(host, &root, &settings);
-    let libraries = {
-        let (root, settings, cancel, on_groups) = (root.clone(), settings.clone(), cancel.clone(), on_groups.clone());
-        tokio::task::spawn_blocking(move || {
-            if let Some(group) = &container {
-                let _ = on_groups.send(vec![group.clone()]);
-            }
-            let groups = ide_sdk::libraries::project_libraries_stream(&root, &settings, &[], &cancel, &|groups| {
-                let _ = on_groups.send(groups);
-            });
-            container.into_iter().chain(groups).collect::<Vec<_>>()
-        })
-    };
-    let dependencies = {
-        let cancel = cancel.clone();
-        tokio::task::spawn_blocking(move || {
-            if cancel.is_cancelled() {
-                return Vec::new();
-            }
-            let model = crate::ops::build::load(&root, &cache, &settings);
-            let deps: Vec<ide_sdk::libraries::BuildDependency> = ide_build::dependency_coordinates(&root, &model)
-                .into_iter()
-                .map(|c| ide_sdk::libraries::BuildDependency {
-                    gradle: c.gradle,
-                    group: c.group_id,
-                    artifact: c.artifact_id,
-                    version: c.version,
-                })
-                .collect();
-            if cancel.is_cancelled() {
-                return Vec::new();
-            }
-            let groups = ide_sdk::libraries::dependency_groups(&root, &settings, &deps);
-            if !cancel.is_cancelled() {
-                let _ = on_groups.send(groups.clone());
-            }
-            groups
-        })
-    };
-    let (libraries, dependencies) = tokio::join!(libraries, dependencies);
+    let settings_key = serde_json::to_string(&(&settings.languages, &settings.project_structure)).unwrap_or_default();
+    let result = project
+        .libraries_flight
+        .run(
+            |epoch| (epoch, settings_key.clone()),
+            &cancel,
+            on_groups,
+            |leader_cancel, fanout| {
+                let (root, cache, settings, container) =
+                    (root.clone(), cache.clone(), settings.clone(), container.clone());
+                async move {
+                    let libraries = {
+                        let (root, settings, cancel, on_groups) =
+                            (root.clone(), settings.clone(), leader_cancel.clone(), fanout.clone());
+                        tokio::task::spawn_blocking(move || {
+                            if let Some(group) = &container {
+                                let _ = on_groups.send(vec![group.clone()]);
+                            }
+                            let groups = ide_sdk::libraries::project_libraries_stream(
+                                &root,
+                                &settings,
+                                &[],
+                                &cancel,
+                                &|groups| {
+                                    let _ = on_groups.send(groups);
+                                },
+                            );
+                            container.into_iter().chain(groups).collect::<Vec<_>>()
+                        })
+                    };
+                    let dependencies = {
+                        let cancel = leader_cancel.clone();
+                        tokio::task::spawn_blocking(move || {
+                            if cancel.is_cancelled() {
+                                return Vec::new();
+                            }
+                            let model = crate::ops::build::load(&root, &cache, &settings);
+                            let deps: Vec<ide_sdk::libraries::BuildDependency> =
+                                ide_build::dependency_coordinates(&root, &model)
+                                    .into_iter()
+                                    .map(|c| ide_sdk::libraries::BuildDependency {
+                                        gradle: c.gradle,
+                                        group: c.group_id,
+                                        artifact: c.artifact_id,
+                                        version: c.version,
+                                    })
+                                    .collect();
+                            if cancel.is_cancelled() {
+                                return Vec::new();
+                            }
+                            let groups = ide_sdk::libraries::dependency_groups(&root, &settings, &deps);
+                            if !cancel.is_cancelled() {
+                                let _ = fanout.send(groups.clone());
+                            }
+                            groups
+                        })
+                    };
+                    let (libraries, dependencies) = tokio::join!(libraries, dependencies);
+                    if leader_cancel.is_cancelled() {
+                        return Err(IdeError::cancelled());
+                    }
+                    Ok(ide_sdk::libraries::merge_groups(
+                        [libraries.map_err(join_error)?, dependencies.map_err(join_error)?].concat(),
+                    ))
+                }
+            },
+        )
+        .await;
     host.end_request(request);
-    if cancel.is_cancelled() {
-        return Err(IdeError::cancelled());
-    }
-    let groups =
-        ide_sdk::libraries::merge_groups([libraries.map_err(join_error)?, dependencies.map_err(join_error)?].concat());
+    let groups = result?;
     if host.project(window).is_ok_and(|current| std::sync::Arc::ptr_eq(&current, &project)) {
         host.mcp_reports
             .set_libraries(window, groups.iter().flat_map(|g| g.roots.iter().map(|r| r.path.0.clone())).collect());
@@ -683,6 +708,60 @@ mod tests {
         assert_eq!(&*list[0].project, other.as_path());
         assert_eq!(&*list[0].sdk.path, python.as_path());
         assert_eq!(list[0].sdk.name, "Python 3.12 (shop)");
+        host.close_project("main");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn watcher_invalidates_cached_java_source_scan_for_nested_java_file() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src/com")).unwrap();
+
+        let jdk = base.join("jdk21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.1\"\n").unwrap();
+        let java_bin = jdk.join("bin/java");
+        std::fs::write(&java_bin, "#!/bin/sh\necho 'openjdk version \"21.0.1\"' >&2\n").unwrap();
+        std::fs::set_permissions(&java_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.trust.decide(&root, true, false).unwrap();
+        host.open_project("main", &root).unwrap();
+        host.project("main")
+            .unwrap()
+            .settings
+            .set(
+                ide_workspace::SettingsScope::Project,
+                "languages.java.jdk",
+                serde_json::to_value(jdk.to_string_lossy().as_ref()).unwrap(),
+            )
+            .unwrap();
+
+        // Initially no `.java` files exist; `has_java_sources` caches `false` under the active watcher.
+        let initial = sdk_project_libraries(&host, "main", RequestId(1), Channel::new(|_| {})).await.unwrap();
+        assert!(!initial.iter().any(|g| g.kind == "jdk"), "{initial:?}");
+
+        // Create a `.java` file two levels down (`src/com/App.java` — `root`'s mtime is unchanged).
+        std::fs::write(root.join("src/com/App.java"), "class App {}").unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut found_jdk = false;
+        let mut req = 2u32;
+        while Instant::now() < deadline {
+            let groups = sdk_project_libraries(&host, "main", RequestId(req), Channel::new(|_| {})).await.unwrap();
+            req += 1;
+            if groups.iter().any(|g| g.kind == "jdk") {
+                found_jdk = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(found_jdk, "watcher should invalidate cached has_java_sources for nested .java creation");
         host.close_project("main");
     }
 }

@@ -48,7 +48,7 @@
   gap: var(--space-2);
   min-width: 0;
   height: var(--h-row);
-  padding: 0 6px;
+  padding: 0 12px;
   overflow: hidden;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
@@ -155,6 +155,29 @@
   color: var(--fg-subtle);
 }
 
+/* Unified priority-ordered notice stack attached above the composer: consecutive rows join edge-to-edge. */
+.bannerStack {
+  display: flex;
+  flex-direction: column;
+}
+.bannerStack:empty {
+  display: none;
+}
+.bannerStack > * {
+  border-radius: 0;
+}
+.bannerStack > :not(:first-child) {
+  margin-top: -1px;
+}
+.bannerStack > :first-child {
+  border-top-left-radius: var(--island-radius);
+  border-top-right-radius: var(--island-radius);
+}
+.bannerStack > :last-child {
+  border-bottom-left-radius: var(--island-radius);
+  border-bottom-right-radius: var(--island-radius);
+}
+
 /* Inset session notices share the composer and permission card geometry. */
 .banner {
   flex: none;
@@ -163,10 +186,10 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
   min-height: calc(var(--h-control) + var(--space-2) * 2);
-  padding: var(--space-1-5) var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
   background: var(--bg-feedback-warning);
   border: 1px solid var(--border-feedback-warning);
-  border-radius: var(--radius-control);
+  border-radius: var(--island-radius);
   color: var(--fg-strong);
 }
 .bannerNeutral {
@@ -538,87 +561,10 @@
   overflow-wrap: anywhere;
 }
 
-/* In-place bubble editor: matches the Islands composer frame and keeps the text origin fixed. */
+/* In-place bubble editor wrapper: preserves the replaced bubble's width on open. */
 .editCard {
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-tab);
-  background: var(--bg-elev);
-  box-shadow: inset 0 0 0 1px var(--border-popup);
-  cursor: text;
-  transition:
-    background var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease);
-}
-.editCard:focus-within {
-  background: var(--bg-field, var(--bg-button));
-  box-shadow:
-    inset 0 0 0 1px var(--focus-ring),
-    0 0 0 1px var(--focus-ring);
-}
-@media (prefers-reduced-motion: reduce) {
-  .editCard {
-    transition: none;
-  }
-}
-
-.editField {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  max-height: 280px;
-}
-
-.editMirror,
-.editMessage {
-  grid-area: 1 / 1;
-  min-width: 0;
-  margin: 0;
-  padding: 6px 10px 4px;
-  border: 0;
-  font: inherit;
-  line-height: 1.4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  box-sizing: border-box;
-}
-
-.editMirror {
-  visibility: hidden;
-  pointer-events: none;
-  max-height: 280px;
-  overflow: hidden;
-  -webkit-user-select: none;
-  user-select: none;
-}
-
-.editMessage {
   width: 100%;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  resize: none;
-  background: transparent;
-  color: var(--fg-strong);
-  caret-color: var(--fg-strong);
-  outline: none;
-}
-
-.editImages {
-  padding: 0 10px 4px;
-}
-.editImages .images {
-  margin-top: 0;
-}
-
-.editFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 2px 6px 6px 10px;
-  cursor: default;
+  min-width: 0;
 }
 
 .editHint {
@@ -1407,30 +1353,81 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
 }
 .queued {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1-5);
   min-height: var(--h-field);
-  padding: 0 4px 0 8px;
+  padding: 4px 4px 4px 8px;
   border-radius: var(--radius-row);
   background: var(--bg-elev);
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
+.queuedIcon {
+  flex: none;
+  margin-top: 4px;
+}
+.queuedBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+}
 .queuedText {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.queuedAttachments {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny, 11px);
+  font-variant-numeric: tabular-nums;
+}
+.queuedActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0-5);
+}
+.queuedEditBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: calc(var(--h-control) + var(--space-1) * 2);
+  padding: var(--space-1) var(--space-1-5) var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--island-radius);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+  color: var(--fg-secondary);
+}
+.queuedEditLabel {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.queuedEditHint {
+  color: var(--fg-muted);
+}
 
 /* Meters that don't fit wrap onto a hidden second row instead of being cut in half. */
 .meters {
   flex: 0 1 auto;
   min-width: 0;
-  height: 22px;
+  height: var(--h-control);
   overflow: hidden;
   display: inline-flex;
   flex-wrap: wrap;
@@ -2135,6 +2132,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-0-5);
+  max-height: 180px;
+  overflow-y: auto;
   padding: 2px var(--space-2) 4px calc(var(--space-2) * 2);
   font-size: var(--fs-small);
 }
@@ -2270,12 +2269,13 @@
 }
 .meterButton {
   composes: meter;
+  height: var(--h-control);
   color: inherit;
   font: inherit;
   border: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-toolbar-button);
   background: transparent;
-  padding: 0 5px;
+  padding: 0 6px;
   transition:
     background var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);

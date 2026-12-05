@@ -567,6 +567,28 @@ async fn dumps_and_restores_with_the_client_tools() -> IdeResult<()> {
 }
 
 #[tokio::test]
+async fn a_script_keeps_begin_atomic_bodies_whole() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for cleanup in ["DROP PROCEDURE IF EXISTS oi_split_insert", "DROP TABLE IF EXISTS oi_split"] {
+        db.execute("p", cleanup, 1, &c).await?;
+    }
+    // The example of the CREATE PROCEDURE manual page, run statement by statement as the console does.
+    let script = "CREATE TABLE oi_split (n integer);\nCREATE PROCEDURE oi_split_insert(a integer, b integer)\n\
+                  LANGUAGE SQL\nBEGIN ATOMIC\n  INSERT INTO oi_split VALUES (a);\n  INSERT INTO oi_split VALUES (b);\nEND;\n\
+                  CALL oi_split_insert(1, 2);";
+    for statement in ide_db::split::split(script, DbDriver::Postgres) {
+        db.execute("p", &statement.text, 10, &c).await?;
+    }
+    assert_eq!(db.execute("p", "SELECT count(*) FROM oi_split", 1, &c).await?.rows, [[Some("2".into())]]);
+    for cleanup in ["DROP PROCEDURE oi_split_insert", "DROP TABLE oi_split"] {
+        db.execute("p", cleanup, 1, &c).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn later_pages_continue_the_result_where_the_previous_page_stopped() -> IdeResult<()> {
     let tmp = tempfile::tempdir().unwrap();
     let Some(db) = manager(&tmp).await else { return Ok(()) };

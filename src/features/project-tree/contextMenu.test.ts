@@ -96,6 +96,29 @@ afterEach(() => {
 });
 
 describe("project view context menu", () => {
+  it("offers virtual folders only to context contributors that accept them", () => {
+    const ordinary = vi.fn(() => [{ label: "Filesystem command", run: () => undefined }]);
+    const virtual = vi.fn(() => [{ label: "Group command", run: () => undefined }]);
+    disposers.push(
+      registerMenuGroup({ id: "test.paths", menus: ["projectView"], items: ordinary }),
+      registerMenuGroup({ id: "test.groups", menus: ["projectView"], virtualProjectFolders: true, items: virtual }),
+    );
+    const previousMode = useProjectTree.getState().mode;
+    useProjectTree.setState({ mode: "plugin:p:groups" });
+    try {
+      const group = { ...node("project-group:mod/A", true), virtualFolder: true, virtualFolderId: "mod/A" } as const;
+      expect(labels(contextMenuItems([group])).filter((label) => label !== "-")).toEqual(["Group command"]);
+      expect(ordinary).not.toHaveBeenCalled();
+      expect(virtual).toHaveBeenCalledWith("projectView", {
+        paths: [],
+        dirs: [],
+        projectView: { viewId: "plugin:p:groups", nodes: [{ id: "mod/A", kind: "virtualFolder" }] },
+      });
+    } finally {
+      useProjectTree.setState({ mode: previousMode });
+    }
+  });
+
   it("offers directory comparison only for two folders and Compare With for a single folder", () => {
     expect(labels(contextMenuItems([node("/p/left", true), node("/p/right", true)]))).toContain("Compare Directories");
     expect(labels(contextMenuItems([node("/p/left", true)]))).toContain("Compare With…");

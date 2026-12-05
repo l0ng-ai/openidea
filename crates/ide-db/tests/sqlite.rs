@@ -227,6 +227,37 @@ async fn pages_sorts_filters_and_edits_in_a_transaction() -> IdeResult<()> {
     Ok(())
 }
 
+/// Edits made from what the grid shows: a binary cell is `0x…` hex.
+#[tokio::test]
+async fn submits_binary_keys_and_values_as_bytes() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    for sql in [
+        "CREATE TABLE files (id BLOB PRIMARY KEY, name TEXT, data BLOB)",
+        "INSERT INTO files VALUES (x'0102', 'a', x'CAFE'), (x'0304', 'b', NULL)",
+    ] {
+        db.execute("s1", sql, 1, &c).await?;
+    }
+    let page = db.table_page("s1", "main", "files", None, &[], 0, 10, &c).await?;
+    let shown: Vec<_> = page.result.rows.iter().map(|r| r[0].clone().unwrap()).collect();
+    assert_eq!(shown, ["0x0102", "0x0304"]);
+    let cell = |column: &str, value: &str| CellValue { column: column.into(), value: Some(value.into()) };
+    let edits = [
+        DbRowEdit::Update {
+            key: vec![cell("id", "0x0102")],
+            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+        },
+        DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
+        DbRowEdit::Insert { values: vec![cell("id", "0x05"), cell("name", "0x0A"), cell("data", "0x")] },
+    ];
+    assert_eq!(db.apply_edits("s1", "main", "files", &edits).await?, 3);
+    let r = db.execute("s1", "SELECT hex(id), name, typeof(data), hex(data) FROM files ORDER BY id", 10, &c).await?;
+    let cells = |row: &[&str]| row.iter().map(|v| Some(v.to_string())).collect::<Vec<_>>();
+    // A hex-looking value of a text column stays text.
+    assert_eq!(r.rows, [cells(&["0102", "renamed", "blob", "CAFF"]), cells(&["05", "0x0A", "blob", ""])]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_connection_and_disconnect() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
@@ -414,6 +445,38 @@ async fn lists_triggers_and_their_ddl() -> IdeResult<()> {
     assert!(ddl.starts_with("CREATE TRIGGER users_touch"), "{ddl}");
     // SQLite has neither routines nor sequences.
     assert_eq!(db.schema_objects("s1", "main").await?, ide_db::SchemaObjects::default());
+    Ok(())
+}
+
+#[tokio::test]
+async fn scripts_and_execute_at_the_caret_keep_trigger_bodies_whole() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    // A script runs its statements one by one, as the console and Run SQL Script do.
+    let script = "CREATE TABLE log (msg TEXT);\nCREATE TRIGGER users_added AFTER INSERT ON users BEGIN\n  \
+                  INSERT INTO log VALUES ('added ' || NEW.name);\n  UPDATE users SET note = 'logged' WHERE id = NEW.id;\nEND;\n\
+                  INSERT INTO users (name) VALUES ('dee');";
+    for statement in ide_db::split::split(script, DbDriver::Sqlite) {
+        db.execute("s1", &statement.text, 10, &c).await?;
+    }
+    let r = db
+        .execute("s1", "SELECT (SELECT group_concat(msg) FROM log), (SELECT note FROM users WHERE name = 'dee')", 1, &c)
+        .await?;
+    assert_eq!(r.rows, [[Some("added dee".into()), Some("logged".into())]]);
+    // Execute with the caret on the body's DELETE creates the trigger and deletes nothing.
+    let console = "CREATE TRIGGER users_gone AFTER DELETE ON users BEGIN\n  DELETE FROM log;\nEND;";
+    let caret = console.find("FROM log").unwrap() as u32;
+    let statement = ide_db::split::statement_at(console, caret, DbDriver::Sqlite).unwrap();
+    db.execute("s1", &statement.text, 10, &c).await?;
+    let r = db
+        .execute(
+            "s1",
+            "SELECT (SELECT count(*) FROM log), (SELECT count(*) FROM sqlite_master WHERE type = 'trigger')",
+            1,
+            &c,
+        )
+        .await?;
+    assert_eq!(r.rows, [[Some("1".into()), Some("2".into())]]);
     Ok(())
 }
 

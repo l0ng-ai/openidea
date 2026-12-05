@@ -146,7 +146,7 @@ Ruff 只为位于 Ruff 配置之下的文件启动：`ruff.toml`、`.ruff.toml`�
 | 运行上下文配置 | `⌃⇧R` | `Ctrl+Shift+F10` |
 | 调试上下文配置 | `⌃⇧D` | 无               |
 
-**使用覆盖率运行** 使用项目解释器中的 coverage.py，**性能分析** 使用 py-spy。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
+**使用覆盖率运行** 使用项目解释器中的 coverage.py，**性能分析** 使用 yappi、py-spy 或标准库的 cProfile。缺少时 IDE 会提示，并给出安装命令（例如 uv 项目中的 `uv add --dev coverage`）。详见[覆盖率](/zh/guide/coverage)和[性能分析](/zh/guide/profiler)。
 
 Jupyter Notebook（`.ipynb`）在 Python 解释器上运行，见 [Notebook](/zh/guide/notebook)。
 
@@ -216,5 +216,5 @@ Django 项目（上层目录有 `manage.py`）中 `templates` 目录里的 HTML 
 
 - 同一时间只运行一个类型检查器。Ruff 只在有 Ruff 配置的项目中运行。
 - 代码智能和诊断都来自语言服务器，IDE 自身不做 Python 分析。
-- 覆盖率和性能分析需要你的环境中装有 coverage.py 和 py-spy，IDE 不自带这两个工具。
+- 覆盖率和性能分析需要你的环境中装有 coverage.py（性能分析可再装 yappi 或 py-spy），IDE 不自带这两个工具。
 - 左侧栏的运行图标基于逐行扫描，不常见的测试写法可能没有图标，但仍可以通过 pytest 配置运行。

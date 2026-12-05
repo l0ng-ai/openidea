@@ -50,6 +50,8 @@ async function showLog(page: Page, scenario: "synthetic" | "updateRefs" | "amend
           oldPath: null,
         }));
       h.vcs_log_details_batch = () => [];
+      // b is the parent of c in this fixture: rewording b validates that it is contained in HEAD.
+      h.vcs_merge_base = () => id("b");
       if (scenario !== "synthetic") {
         h.vcs_rebase_with_editor = ({ onEdit, operation }) => {
           if ((operation as { kind: string }).kind === "continue") {

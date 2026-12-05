@@ -32,6 +32,7 @@ mod event_wake;
 mod execution;
 mod external_watch;
 mod files_changed;
+mod git_actions;
 mod hover;
 mod http_stream;
 mod icon_extensions;
@@ -52,6 +53,7 @@ mod mcp;
 pub mod navigation;
 mod network_inbox;
 mod points;
+mod project_view;
 mod providers;
 pub mod remote;
 pub mod remote_host;
@@ -2112,6 +2114,11 @@ impl PluginHost {
         self.shared.status_snapshot(client)
     }
 
+    /// Active plugin view stripe badges for window `client` (API 1.21).
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<PluginViewBadge> {
+        self.shared.view_badges_snapshot(client)
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         self.shared.context_keys(client)
     }
@@ -2653,6 +2660,7 @@ impl PluginHost {
             selected_paths: Vec::new(),
             global_settings: false,
             command_chain: Vec::new(),
+            git_action: None,
         };
         let kinds: BTreeSet<EventKind> = queue.events.iter().map(WorkbenchEvent::kind).collect();
         let filesystem = kinds.contains(&EventKind::FilesChanged);

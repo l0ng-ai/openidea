@@ -12,6 +12,7 @@ import { useBuildPresentation } from "@/platform/projectPresentation";
 import type { RunConfigTypeContribution, RunConfigTypeField } from "@/workbench/contributions";
 import { formatArgs, parseArgs } from "./configs";
 import { commandName } from "./commandName";
+import { isGradleTestTask } from "./gradleModuleTests";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 
 /** Whether this window's commands run on Windows: the remote server's OS in a remote window, else the desktop's. */
@@ -241,7 +242,8 @@ const isSpringBootRun = (goal: string) =>
 const isMavenTestGoal = (goal: string) =>
   /^(test|verify|integration-test|surefire:test|failsafe:integration-test)$/.test(goal);
 const isBootRun = (task: string) => /(^|:)bootRun$/.test(task);
-const isGradleJvmTask = (task: string) => /(^|:)(test|bootRun|run|integrationTest|check)$/.test(task);
+const isGradleJvmTask = (task: string) =>
+  isGradleTestTask(task) || /(^|:)(bootRun|run|integrationTest|check)$/.test(task);
 
 /** What a build tool configuration does with VM options and Spring Boot profiles. */
 export interface ForkedJvm {

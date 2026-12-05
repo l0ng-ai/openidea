@@ -10,6 +10,7 @@ use crate::model::AgentEntry;
 use crate::timeline::{Timeline, blocks_text, content_text};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Where an entry lives: the task's own conversation (`None`) or a subagent's session.
 pub(crate) type Session = Option<String>;
@@ -107,7 +108,7 @@ impl Conversation {
                 out.push((parent, index));
                 if stopped && let Some(child) = self.timeline_mut(&Some(id.to_owned())) {
                     let id = Some(id.to_owned());
-                    out.extend(child.end_turn(None).into_iter().map(|i| (id.clone(), i)));
+                    out.extend(child.end_turn(None, &HashSet::new()).into_iter().map(|i| (id.clone(), i)));
                 }
             }
             "session_message" | "session_message_chunk" => {
@@ -169,18 +170,20 @@ impl Conversation {
         self.subagents.retain(|_| keep.next().unwrap_or(true));
     }
 
-    /// Settles what an ended turn of the task left open. Subagents work on (in the background).
-    pub fn end_turn(&mut self, done: Option<f64>) -> Vec<(Session, usize)> {
-        self.main.end_turn(done).into_iter().map(|i| (None, i)).collect()
+    /// Settles what an ended turn of the task left open. Subagents work on (in the background),
+    /// and the requests in `open`, which they asked, stay open.
+    pub fn end_turn(&mut self, done: Option<f64>, open: &HashSet<u32>) -> Vec<(Session, usize)> {
+        self.main.end_turn(done, open).into_iter().map(|i| (None, i)).collect()
     }
 
     /// Settles everything left open once the agent is gone, subagents included.
     pub fn settle(&mut self, now: f64) -> Vec<(Session, usize)> {
-        let mut out: Vec<(Session, usize)> = self.main.end_turn(None).into_iter().map(|i| (None, i)).collect();
+        let none = HashSet::new();
+        let mut out: Vec<(Session, usize)> = self.main.end_turn(None, &none).into_iter().map(|i| (None, i)).collect();
         out.extend(self.main.stop_subagents(now).into_iter().map(|i| (None, i)));
         for s in &mut self.subagents {
             let id = Some(s.id.clone());
-            let mut changed = s.timeline.end_turn(None);
+            let mut changed = s.timeline.end_turn(None, &none);
             changed.extend(s.timeline.stop_subagents(now));
             out.extend(changed.into_iter().map(|i| (id.clone(), i)));
         }

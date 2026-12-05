@@ -57,6 +57,57 @@ fn fixture() -> Fixture {
 }
 
 #[test]
+fn unwatched_sync_leaves_covered_documents_to_the_watcher() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    for path in [&watched, &unwatched] {
+        fs::write(path, "original\n").unwrap();
+    }
+    let watched_doc = f.docs.open(&watched).unwrap();
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    for path in [&watched, &unwatched] {
+        fs::write(path, "rewritten source\n").unwrap();
+    }
+
+    f.docs.sync_unwatched_from_disk(|path| path == watched);
+
+    assert_eq!(f.docs.snapshot(watched_doc.id).unwrap().version, watched_doc.version);
+    assert_eq!(f.docs.snapshot(unwatched_doc.id).unwrap().text, "rewritten source\n");
+}
+
+#[test]
+fn has_unwatched_documents_tracks_open_disk_buffers() {
+    let f = fixture();
+    let watched = f.root.join("watched.txt");
+    let unwatched = f.root.join("unwatched.txt");
+    let binary = f.root.join("blob.bin");
+    fs::write(&watched, "a\n").unwrap();
+    fs::write(&unwatched, "b\n").unwrap();
+    fs::write(&binary, b"\0\0binary").unwrap();
+    let is_watched = |path: &Path| path == watched;
+
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let _virtual_doc =
+        f.docs.open_virtual("test://virtual", LanguageId::plain_text(), "v", "utf-8", false, false).unwrap();
+    let untitled = f.docs.open_untitled(None).unwrap();
+    let _binary_doc = f.docs.open(&binary).unwrap();
+    let _watched_doc = f.docs.open(&watched).unwrap();
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let unwatched_doc = f.docs.open(&unwatched).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+
+    f.docs.close(unwatched_doc.id);
+    assert!(!f.docs.has_unwatched_documents(is_watched));
+
+    let saved_outside = f.root.join("saved-unwatched.txt");
+    f.docs.save_as(untitled.id, &saved_outside).unwrap();
+    assert!(f.docs.has_unwatched_documents(is_watched));
+}
+
+#[test]
 fn own_disk_changes_preserve_the_open_documents_encoding() {
     let f = fixture();
     let path = f.root.join("query.sql");
@@ -877,6 +928,113 @@ fn load_changes_from_disk_tells_the_editor_a_new_bom() {
     assert_eq!(seen, [("utf-8".to_owned(), true)]);
 }
 
+/// Opens a file, has `reload` rewrite it with the other line separator and read it again: the
+/// buffer, the editor and the next save follow the file's new separator.
+fn assert_reload_takes_the_line_separator(reload: impl Fn(&Fixture, &DocumentInfo, &str)) {
+    for (before, after, expected) in
+        [("a\r\nb\r\n", "a\nc\n", LineEnding::Lf), ("a\nb\n", "a\r\nc\r\n", LineEnding::CrLf)]
+    {
+        let f = fixture();
+        let path = f.root.join("plain.txt");
+        fs::write(&path, before).unwrap();
+        let info = f.docs.open(&path).unwrap();
+        reload(&f, &info, after);
+        let snapshot = f.docs.snapshot(info.id).unwrap();
+        assert_eq!(snapshot.line_ending, expected, "{after:?}");
+        let announced = f.events.lock().iter().rev().find_map(|e| match e {
+            IdeEvent::DocEncoding { doc, line_ending, .. } if *doc == info.id => Some(line_ending.clone()),
+            _ => None,
+        });
+        assert_eq!(announced.as_deref(), Some(expected.name()), "{after:?}");
+        // Converting every line back is a change the user never made.
+        f.docs.edit(info.id, snapshot.version, change(0, 0, "// ")).unwrap();
+        f.docs.save(info.id).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("// a{0}c{0}", expected.as_str()), "{after:?}");
+    }
+}
+
+#[test]
+fn load_changes_from_disk_takes_the_files_line_separator() {
+    assert_reload_takes_the_line_separator(|f, info, after| {
+        // The file was rewritten under unsaved changes.
+        f.docs.edit(info.id, info.version, change(0, 0, "x")).unwrap();
+        fs::write(&info.path, after).unwrap();
+        f.docs.discard_and_reload(info.id).unwrap();
+    });
+}
+
+#[test]
+fn reload_from_disk_takes_the_files_line_separator() {
+    // File › Reload from Disk is Reload with Encoding in the current encoding.
+    assert_reload_takes_the_line_separator(|f, info, after| {
+        fs::write(&info.path, after).unwrap();
+        f.docs.set_encoding(info.id, &info.encoding, true).unwrap();
+    });
+}
+
+#[test]
+fn reloading_text_without_a_line_break_keeps_the_separator() {
+    let f = fixture();
+    let mut defaults = f.docs.file_defaults();
+    defaults.line_ending = LineEnding::CrLf;
+    f.docs.set_file_defaults(defaults);
+    // An empty file opens with the separator of the settings.
+    let empty = f.root.join("empty.txt");
+    fs::write(&empty, "").unwrap();
+    let info = f.docs.open(&empty).unwrap();
+    f.docs.set_encoding(info.id, &info.encoding, true).unwrap();
+    assert_eq!(f.docs.snapshot(info.id).unwrap().line_ending, LineEnding::CrLf);
+
+    let path = f.root.join("plain.txt");
+    fs::write(&path, "a\r\nb\r\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    fs::write(&path, "one line").unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    let snapshot = f.docs.snapshot(info.id).unwrap();
+    assert_eq!((snapshot.text.as_str(), snapshot.line_ending), ("one line", LineEnding::CrLf));
+}
+
+#[test]
+fn an_open_file_follows_its_read_only_attribute_on_disk() {
+    let f = fixture();
+    let path = f.root.join("locked.txt");
+    fs::write(&path, "text\n").unwrap();
+    let info = f.docs.open(&path).unwrap();
+    assert!(!info.read_only);
+
+    // Another program clears the write bits (`chmod a-w`, a VCS sync): text and stamp stay as they were.
+    ide_vfs::set_writable(&path, false).unwrap();
+    f.docs.on_disk_changed(std::slice::from_ref(&path));
+    assert!(f.docs.snapshot(info.id).unwrap().read_only);
+    let refused = f.docs.edit(info.id, info.version, change(0, 0, "x")).unwrap_err();
+    assert_eq!(refused.kind, ErrorKind::PermissionDenied);
+
+    // Made writable again, seen when the window regains focus.
+    ide_vfs::set_writable(&path, true).unwrap();
+    f.docs.sync_from_disk();
+    assert!(!f.docs.snapshot(info.id).unwrap().read_only);
+    f.docs.edit(info.id, info.version, change(0, 0, "x")).unwrap();
+
+    // Load Changes from Disk reads it with the new text.
+    fs::write(&path, "new\n").unwrap();
+    ide_vfs::set_writable(&path, false).unwrap();
+    f.docs.discard_and_reload(info.id).unwrap();
+    let snapshot = f.docs.snapshot(info.id).unwrap();
+    assert_eq!((snapshot.text.as_str(), snapshot.read_only, snapshot.dirty), ("new\n", true, false));
+
+    let announced: Vec<bool> = f
+        .events
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            IdeEvent::DocReadOnly { doc, read_only } if *doc == info.id => Some(*read_only),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announced, [true, false, true]);
+    ide_vfs::set_writable(&path, true).unwrap();
+}
+
 #[test]
 fn utf8_bom_is_added_and_removed_on_save() {
     let f = fixture();
@@ -1516,6 +1674,33 @@ fn a_failed_save_as_leaves_no_file_behind() {
     let target = f.root.join("copy.txt");
     assert!(f.docs.copy_as(info.id, &target).is_err());
     assert!(!target.exists());
+}
+
+#[test]
+fn copying_a_clean_open_file_copies_its_bytes() {
+    let f = fixture();
+    for (name, bytes) in [
+        ("mixed.txt", b"first\r\nsecond\nthird\r\nfourth\n".to_vec()),
+        // Opened as text, which shows a binary file empty and read-only.
+        ("image.png", vec![0x89, b'P', b'N', b'G', 0, 0, 0, 13, 0xff]),
+    ] {
+        let source = f.root.join(name);
+        fs::write(&source, &bytes).unwrap();
+        let info = f.docs.open(&source).unwrap();
+        let target = f.root.join(format!("copy-{name}"));
+        assert!(f.docs.copy_as(info.id, &target).unwrap());
+        let copied = fs::read(&target).unwrap();
+        assert!(copied == bytes, "{name} copied as {:?}", String::from_utf8_lossy(&copied));
+    }
+
+    // With its file gone, the buffer is all there is to copy.
+    let source = f.root.join("gone.txt");
+    fs::write(&source, "kept in the editor\n").unwrap();
+    let info = f.docs.open(&source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let target = f.root.join("copy-gone.txt");
+    assert!(f.docs.copy_as(info.id, &target).unwrap());
+    assert_eq!(fs::read_to_string(&target).unwrap(), "kept in the editor\n");
 }
 
 #[test]
@@ -2313,4 +2498,38 @@ fn a_deleted_file_is_reported_as_a_disk_conflict_until_saved() {
     f.docs.edit(id, 1, change(0, 0, "y")).unwrap();
     assert!(f.docs.autosave(id).unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "yxold\n");
+}
+
+#[test]
+fn pom_encodings_that_arrive_later_decode_clean_open_files_again() {
+    let f = fixture();
+    let src = f.root.join("app/src");
+    fs::create_dir_all(&src).unwrap();
+    let latin = ide_vfs::encode("Größe = \"€\"", "iso-8859-15", false).unwrap();
+    let (clean, dirty, chosen, outside) =
+        (src.join("A.java"), src.join("B.java"), src.join("C.java"), f.root.join("D.java"));
+    for path in [&clean, &dirty, &chosen, &outside] {
+        fs::write(path, &latin).unwrap();
+    }
+    let a = f.docs.open(&clean).unwrap();
+    let b = f.docs.open(&dirty).unwrap();
+    f.docs.replace_all(b.id, "edited").unwrap();
+    let c = f.docs.open(&chosen).unwrap();
+    f.docs.set_encoding(c.id, "windows-1252", true).unwrap();
+    let d = f.docs.open(&outside).unwrap();
+    assert_ne!(a.encoding, "iso-8859-15");
+
+    f.docs.set_pom_encodings(vec![(src.clone(), "iso-8859-15".into())]);
+    let s = f.docs.snapshot(a.id).unwrap();
+    assert_eq!((s.text.as_str(), s.encoding.as_str(), s.dirty), ("Größe = \"€\"", "iso-8859-15", false));
+    assert!(f.events.lock().iter().any(
+        |e| matches!(e, IdeEvent::DocEncoding { doc, encoding, .. } if *doc == a.id && encoding == "iso-8859-15")
+    ));
+    assert_eq!(f.docs.snapshot(b.id).unwrap().text, "edited", "unsaved changes stay");
+    assert_eq!(f.docs.snapshot(c.id).unwrap().encoding, "windows-1252", "a chosen encoding stays");
+    assert_eq!(f.docs.snapshot(d.id).unwrap().encoding, d.encoding, "outside the module");
+
+    // The POM no longer names it: back to what the file is detected as.
+    f.docs.set_pom_encodings(Vec::new());
+    assert_eq!(f.docs.snapshot(a.id).unwrap().encoding, a.encoding);
 }

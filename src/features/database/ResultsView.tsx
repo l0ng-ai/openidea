@@ -48,6 +48,7 @@ import {
   type EditBlockReason,
 } from "./resultEditing";
 import { formatElapsed, pageWindow } from "./resultView";
+import { literalKind } from "./sqlLiteral";
 import { resultTabMenu } from "./resultTabActions";
 import { nameMatcher } from "./sql/dialect";
 import {
@@ -441,7 +442,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       if (keyCells.length) await loadCells(tab, keyCells);
       const list = buildRowEdits(resultNames, rowsOf(r), pk, edits);
       // The Output log shows what the submit is about to change.
-      for (const s of editStatements(driver, target.schema ?? "", target.table, list))
+      const kindOf = (column: string) =>
+        literalKind(driver, r.columns[resultNames.indexOf(column)]?.typeName ?? "", false);
+      for (const s of editStatements(driver, target.schema ?? "", target.table, list, kindOf))
         log("statement", s, undefined, tab.path);
       const n = await withConnection(tab.sourceId, () =>
         call(commands.dbApplyEdits(tab.sourceId, target.schema ?? "", target.table, list)),

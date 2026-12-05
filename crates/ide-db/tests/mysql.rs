@@ -2,7 +2,7 @@
 //! `OPENIDEA_TEST_MYSQL=host:port:user:password` names a throwaway server.
 
 use ide_core::{CancellationToken, IdeResult};
-use ide_db::{DataSource, DbDriver, DbManager, DbOptions};
+use ide_db::{CellValue, DataSource, DbDriver, DbManager, DbOptions, DbRowEdit};
 
 const SCHEMAS: [&str; 2] = ["oi_bin_meta", "oi_数据"];
 
@@ -301,6 +301,78 @@ async fn dumps_and_restores_with_the_client_tools() -> IdeResult<()> {
     for stmt in ["DROP DATABASE oi_dump_src", "DROP DATABASE oi_dump_dst"] {
         db.execute("m", stmt, 1, &c).await?;
     }
+    Ok(())
+}
+
+/// Edits made from what the grid shows: a binary cell is `0x…` hex.
+#[tokio::test]
+async fn submits_binary_keys_and_values_as_bytes_and_a_missed_key_fails() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for sql in [
+        "DROP DATABASE IF EXISTS oi_binary",
+        "CREATE DATABASE oi_binary",
+        "CREATE TABLE oi_binary.files (id BINARY(16) PRIMARY KEY, name VARCHAR(20), data VARBINARY(8))",
+        "INSERT INTO oi_binary.files VALUES (UUID_TO_BIN('3f06af63-a93c-11e4-9797-00505690773f'), 'a', 0xCAFE), \
+         (0x01, 'b', NULL)",
+    ] {
+        db.execute("m", sql, 1, &c).await?;
+    }
+    let page = db.table_page("m", "oi_binary", "files", None, &[], 0, 10, &c).await?;
+    let mut ids: Vec<String> = page.result.rows.iter().map(|r| r[0].clone().unwrap()).collect();
+    ids.sort();
+    assert_eq!(ids, ["0x01000000000000000000000000000000", "0x3F06AF63A93C11E4979700505690773F"]);
+    let cell = |column: &str, value: &str| CellValue { column: column.into(), value: Some(value.into()) };
+    let edits = [
+        DbRowEdit::Update {
+            key: vec![cell("id", &ids[1])],
+            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+        },
+        DbRowEdit::Delete { key: vec![cell("id", &ids[0])] },
+    ];
+    assert_eq!(db.apply_edits("m", "oi_binary", "files", &edits).await?, 2);
+    let r = db.execute("m", "SELECT HEX(id), name, HEX(data), LENGTH(data) FROM oi_binary.files", 10, &c).await?;
+    let row = ["3F06AF63A93C11E4979700505690773F", "renamed", "CAFF", "2"].map(|v| Some(v.to_owned()));
+    assert_eq!(r.rows, [row]);
+    // The connection counts matched rows: an edit that leaves the row as it is counts it, and a
+    // key that matches no row fails instead of reporting 0 rows changed.
+    let same = DbRowEdit::Update { key: vec![cell("id", &ids[1])], values: vec![cell("name", "renamed")] };
+    assert_eq!(db.apply_edits("m", "oi_binary", "files", &[same]).await?, 1);
+    let missed = DbRowEdit::Update { key: vec![cell("id", "0x02")], values: vec![cell("name", "lost")] };
+    let error = db.apply_edits("m", "oi_binary", "files", &[missed]).await.unwrap_err();
+    assert!(error.message.contains("expected to change 1 row, changed 0"), "{}", error.message);
+    db.execute("m", "DROP DATABASE oi_binary", 1, &c).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_script_keeps_routine_bodies_and_delimiter_blocks_whole() -> IdeResult<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp, "").await else { return Ok(()) };
+    let c = CancellationToken::new();
+    for stmt in ["DROP DATABASE IF EXISTS oi_split", "CREATE DATABASE oi_split"] {
+        db.execute("m", stmt, 1, &c).await?;
+    }
+    // A trigger written without DELIMITER, one as mysqldump writes it (in executable comments), then
+    // a procedure in the mysql client's DELIMITER form.
+    let script = "CREATE TABLE oi_split.t (id INT PRIMARY KEY, a INT, b INT);\n\
+                  CREATE TABLE oi_split.log (id INT);\n\
+                  CREATE TRIGGER oi_split.t_bi BEFORE INSERT ON oi_split.t FOR EACH ROW BEGIN\n  \
+                  SET NEW.a = 1;\n  SET NEW.b = 2;\nEND;\nDELIMITER ;;\n\
+                  /*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER oi_split.t_ai AFTER INSERT ON \
+                  oi_split.t FOR EACH ROW BEGIN\n  INSERT INTO oi_split.log VALUES (NEW.id);\nEND */;;\n\
+                  DELIMITER //\nCREATE PROCEDURE oi_split.p()\nBEGIN\n  \
+                  INSERT INTO oi_split.t (id) VALUES (1);\n  INSERT INTO oi_split.t (id) VALUES (2);\nEND //\n\
+                  DELIMITER ;\nCALL oi_split.p();";
+    for statement in ide_db::split::split(script, DbDriver::Mysql) {
+        db.execute("m", &statement.text, 10, &c).await?;
+    }
+    let r = db
+        .execute("m", "SELECT count(*), sum(a), sum(b), (SELECT count(*) FROM oi_split.log) FROM oi_split.t", 1, &c)
+        .await?;
+    assert_eq!(r.rows, [[Some("2".into()), Some("2".into()), Some("4".into()), Some("2".into())]]);
+    db.execute("m", "DROP DATABASE oi_split", 1, &c).await?;
     Ok(())
 }
 

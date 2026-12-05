@@ -223,6 +223,20 @@ function groupDiffData(tree: readonly ChangeNode[], path: string): DiffData {
 }
 
 /**
+ * One diff of Show Diff's `targets`: several as one chain; one with the other files of its
+ * group (IntelliJ's chain of the change's changelist), as the diff window shows them.
+ */
+function targetsDiffData(tree: readonly ChangeNode[], targets: readonly (ChangeNode | string)[]): DiffData {
+  const [first] = targets;
+  if (targets.length > 1)
+    return withChain(
+      targets.map((t) => (typeof t === "string" ? workingDiffData(t) : changeNodeDiff(t))),
+      0,
+    );
+  return typeof first === "string" ? groupDiffData(tree, first) : changeNodeDiffData(tree, first!);
+}
+
+/**
  * Show Diff's files as tree nodes where the side of the index is known: the changes
  * tree's selected file nodes, else the nodes of `paths` the tree lists once. A
  * partially staged file listed under both staging groups stays a path: its whole
@@ -891,9 +905,10 @@ export function registerVcsActions(): () => void {
       category: "Git",
       icon: "diff",
       when: VCS,
-      // ⌘D duplicates the line inside a text editor; Git › Show Diff still works there.
-      // In the Git Log's changed files it shows the commit's diff instead.
-      keyWhen: "!editorTextFocus && !diffEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
+      // ⌘D duplicates the line inside a text editor, a diff or a preview; Git › Show Diff still
+      // works there. In the Git Log's changed files it shows the commit's diff instead.
+      keyWhen:
+        "!editorTextFocus && !diffEditorFocus && !embeddedEditorFocus && !vcsLogChangesFocus && !vcsLogRevisionFocus",
       run: async ({ arg, ctx }) => {
         // A view with changes of its own (two revisions, a shelf, a stash) shows its selection.
         const source = arg === undefined ? focusedDiffSource() : null;
@@ -922,17 +937,7 @@ export function registerVcsActions(): () => void {
         // The modal interface has one front diff window (#1863): a file with its group
         // as the F7 chain, or several selected files as the chain.
         if (isModalCommit()) {
-          const [first] = targets;
-          const data =
-            targets.length > 1
-              ? withChain(
-                  targets.map((t) => (typeof t === "string" ? workingDiffData(t) : changeNodeDiff(t))),
-                  0,
-                )
-              : typeof first === "string"
-                ? groupDiffData(tree, first)
-                : changeNodeDiffData(tree, first!);
-          await openVcsDiff({ ...data, line });
+          await openVcsDiff({ ...targetsDiffData(tree, targets), line });
           return;
         }
         // Several selected changed files (a changelist node) open as one diff chain,
@@ -967,9 +972,13 @@ export function registerVcsActions(): () => void {
         const source = arg === undefined ? focusedDiffSource() : null;
         if (source) return showSourceDiffInNewWindow(source);
         const viewed = requested ?? focusedDiffNavigator()?.viewer?.()?.data;
-        const path = focusedSelection(arg, ctx)[0];
+        const paths = focusedSelection(arg, ctx);
+        const path = paths[0];
         if (!viewed && arg === undefined && path && !statusOf(path)) return notifyNoLocalChanges(path);
-        const data = viewed ?? (path ? workingDiffData(path) : null);
+        // As Show Diff: the window gets the files of the change set it was opened from.
+        const tree = currentChangeTree();
+        const fromTree = !argPaths(arg)?.length && commitWindowFocused();
+        const data = viewed ?? (path ? targetsDiffData(tree, showDiffTargets(tree, paths, fromTree)) : null);
         if (!data) {
           notifications().notify({ group: "vcs", level: "info", title: "Select a changed file to show its diff" });
           return;
@@ -1418,6 +1427,19 @@ export function registerVcsActions(): () => void {
       visibleWhen: SUBVERSION,
       keywords: ["svn", "branches", "trunk", "tags"],
       run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
+    },
+    {
+      // Version Control › Show Tool Window Tab › Show Working Copies (`Svn.Show.Working.Copies`).
+      id: "svn.showWorkingCopies",
+      title: "Show Working Copies",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "working copies information"],
+      run: () => {
+        selectGitTab("svnInfo");
+        showGitWindow();
+      },
     },
     {
       id: "svn.cleanup",
