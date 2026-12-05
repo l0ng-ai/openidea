@@ -59,9 +59,9 @@ import styles from "./Run.module.css";
 
 /**
  * Debug adapters with a real launch template (`debugger/launch.ts`, `debugger/java.ts`),
- * verified against small programs. Others (dart, …) only got
- * generic launch arguments and are left out until they have one; a configuration that
- * already names one keeps it.
+ * verified against small programs. Other language-configured adapters are appended by
+ * `useLanguageAdapters()` with generic launch arguments; a configuration that names
+ * an unlisted adapter keeps it as "(no launch template)".
  */
 const ADAPTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: "netcoredbg", label: "netcoredbg (.NET)" },
@@ -93,9 +93,10 @@ function useLanguageAdapters(): ReadonlyArray<{ id: string; label: string }> {
         const seen = new Set(ADAPTERS.map((a) => a.id));
         const found: { id: string; label: string }[] = [];
         for (const l of languages) {
-          if (!l.debugAdapter || seen.has(l.debugAdapter)) continue;
-          seen.add(l.debugAdapter);
-          found.push({ id: l.debugAdapter, label: `${l.debugAdapter} (${l.name})` });
+          const id = l.debugAdapter?.trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          found.push({ id, label: `${id} (${l.name})` });
         }
         if (live) setAdapters(found);
       })
@@ -449,7 +450,7 @@ export function ConfigForm({
   const adapterOptions: SelectOption[] = [
     { value: "", label: "None" },
     ...ADAPTERS.map((a) => ({ value: a.id, label: tx(a.label) })),
-    ...languageAdapters.map((a) => ({ value: a.id, label: a.label })),
+    ...languageAdapters.map((a) => ({ value: a.id, label: a.label, verbatim: true })),
   ];
   if (
     config.debugAdapter &&
