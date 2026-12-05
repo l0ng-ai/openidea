@@ -363,6 +363,25 @@ describe("current line decoration", () => {
     expect(hint()).toBeNull();
   });
 
+  it("blames a staged rename, which HEAD has under its old name", async () => {
+    const moved = {
+      path: ctx.path,
+      relPath: "file.ts",
+      staged: "renamed",
+      unstaged: null,
+      renamedFrom: "old.ts",
+    } as const;
+    useVcs.setState({ byPath: new Map([[ctx.path, moved]]) });
+    mocks.file.mockImplementation(async (path: string) => ({
+      status: "ok",
+      data: path === "/repo/old.ts" ? "x" : null,
+    }));
+    editor();
+    await tick();
+    expect(mocks.file).toHaveBeenCalledWith("/repo/old.ts", "HEAD");
+    expect(hint()?.textContent).toContain("Alice Smith");
+  });
+
   it("skips paths outside repositories", async () => {
     editor("one", { ...ctx, path: "/elsewhere/file.ts" });
     await tick();
