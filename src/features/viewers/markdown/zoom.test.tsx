@@ -13,7 +13,8 @@ import {
 import { fontZoom, resetAllEditorsFontZoom, setFontZoom } from "@/editor/core/cm/prefs";
 import { fontExtension } from "@/editor/core/cm/setup";
 import type { EditorSlot } from "@/editor/core/model/slot";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
+import { applyKeymapSettings, installKeyboardDispatcher } from "@/platform/keymap";
 import { useContextKeys } from "@/platform/context";
 import { intellijMacos } from "@/platform/keymaps/intellij-macos";
 import { intellijWindows } from "@/platform/keymaps/intellij-windows";
@@ -26,6 +27,7 @@ vi.mock("@/editor/core/controller", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   editorController: () => ({
     slotFor: () => activeSlot,
+    ensureSlot: async () => null,
     get activeSlot() {
       return activeSlot;
     },
@@ -36,6 +38,7 @@ const { registerEditorActions } = await import("@/editor/core/actions");
 const { registerMarkdownLiveSource, useLiveMarkdown } = await import("./live");
 const { MarkdownEditor } = await import("./MarkdownEditor");
 const { useMarkdownModes } = await import("./modes");
+const { markdownPreviewFontActions } = await import("./previewFontActions");
 
 const mdCtx: EditorDocContext = { doc: 1, path: "/p/README.md", language: "markdown", uiMode: null, readOnly: false };
 const tsCtx: EditorDocContext = { doc: 2, path: "/p/a.ts", language: "typescript", uiMode: null, readOnly: false };
@@ -241,6 +244,51 @@ describe("editor font size actions", () => {
     expect(zoom(md)).toBe(0);
     expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("0px");
     expect(preview.style.getPropertyValue("--markdown-zoom-scale")).toBe("1");
+  });
+
+  it("takes ⌘/Ctrl+= and ⌘/Ctrl+- in the focused preview, leaving them to fold in the editor (#7380)", async () => {
+    const md = open(mdCtx);
+    activate(md);
+    act(() => useMarkdownModes.setState((s) => ({ byTab: { ...s.byTab, t: "split" } })));
+    render(
+      <MarkdownEditor path={mdCtx.path} tabId="t">
+        <div />
+      </MarkdownEditor>,
+    );
+    disposers.push(registerActions(markdownPreviewFontActions()));
+    const unfold = vi.fn();
+    const fold = vi.fn();
+    disposers.push(
+      registerActions([
+        { id: "code.unfold", title: "Expand", keyWhen: "editorFocus", run: unfold },
+        { id: "code.fold", title: "Collapse", keyWhen: "editorFocus", run: fold },
+      ]),
+    );
+    disposers.push(installKeyboardDispatcher(window));
+    const press = async (preset: string, key: string, mod: "metaKey" | "ctrlKey") => {
+      applyKeymapSettings(preset, {});
+      document.activeElement!.dispatchEvent(
+        new KeyboardEvent("keydown", { key, code: key === "=" ? "Equal" : "Minus", [mod]: true, bubbles: true }),
+      );
+      await act(() => Promise.resolve());
+    };
+    const preview = screen.getByRole("document", { name: "Markdown preview" });
+
+    act(() => preview.focus());
+    await press("intellij-macos", "=", "metaKey");
+    await press("intellij-windows", "=", "ctrlKey");
+    expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("2px");
+    await press("intellij-macos", "-", "metaKey");
+    expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
+    expect(unfold).not.toHaveBeenCalled();
+    expect(fold).not.toHaveBeenCalled();
+
+    act(() => preview.blur());
+    expect(useContextKeys.getState().markdownPreviewFocus).toBe(false);
+    act(() => md.contentDOM.focus());
+    await press("intellij-windows", "=", "ctrlKey");
+    expect(unfold).toHaveBeenCalledOnce();
+    expect(preview.style.getPropertyValue("--markdown-font-zoom")).toBe("1px");
   });
 
   it("sizes embedded excalidraw.svg, graph SVGs and raster images so they scale with font zoom", async () => {

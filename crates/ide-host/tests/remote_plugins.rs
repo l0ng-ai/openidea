@@ -1091,7 +1091,7 @@ async fn remote_focus_preserves_the_editor_for_following_plugin_events() {
         let events: Value = serde_json::from_str(received.as_str().unwrap()).unwrap();
         let event = events.as_array().unwrap().iter().rev().find(|e| e["kind"] == "input-mode-changed").unwrap();
         if focused {
-            assert_eq!(event["editor"], json!([path, [[4, 2, 4, 5]]]));
+            assert_eq!(event["editor"], json!([path, [[4, 2, 4, 5]], null]));
         } else {
             assert!(event["editor"].is_null(), "lost focus must clear the previous editor: {event}");
         }

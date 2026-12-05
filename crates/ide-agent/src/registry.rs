@@ -320,7 +320,7 @@ fn is_builtin(id: &str) -> bool {
 }
 
 fn on_path(command: &str) -> bool {
-    which::which(command).is_ok()
+    ide_core::process::find_executable(command, &ide_core::tool_path::search_path()).is_some()
 }
 
 /// `1.10.0` > `1.9.2`; a release is newer than its pre-releases.
@@ -587,6 +587,7 @@ fn install_entry_with(
     }
     let agent = CustomAgent {
         name: Some(entry.name.clone()),
+        base: None,
         driver: Driver::Acp,
         command: exe.to_string_lossy().into_owned(),
         args,
@@ -708,7 +709,8 @@ fn install_npm(
     emit: Emit,
 ) -> IdeResult<PathBuf> {
     let (name, _) = split_npm_spec(&p.package);
-    let npm = which::which("npm").map_err(|_| IdeError::unavailable(format!("npm is required to install {name}")))?;
+    let npm = ide_core::process::find_executable("npm", &ide_core::tool_path::search_path())
+        .ok_or_else(|| IdeError::unavailable(format!("npm is required to install {name}")))?;
     install_npm_with(&npm, p, entry, dir, platform, public_fallback, cancel, emit)
 }
 
@@ -789,7 +791,8 @@ fn install_uv(
         _ => format!("{name}=={}", entry.version),
     };
     check_spec(&spec)?;
-    let uv = which::which("uv").map_err(|_| IdeError::unavailable(format!("uv is required to install {name}")))?;
+    let uv = ide_core::process::find_executable("uv", &ide_core::tool_path::search_path())
+        .ok_or_else(|| IdeError::unavailable(format!("uv is required to install {name}")))?;
     let bin = dir.join("bin");
     let mut cmd = Command::new(uv);
     cmd.args(["tool", "install", "--force"])
@@ -983,6 +986,7 @@ mod tests {
         let entries = parse(INDEX).unwrap();
         let installed = |id: &str, version: &str| CustomAgent {
             name: None,
+            base: None,
             driver: Driver::Acp,
             command: "/x".into(),
             args: vec![],
@@ -1220,6 +1224,7 @@ esac
 
         CustomAgent {
             name: Some("GitHub Copilot".into()),
+            base: None,
             driver: Driver::Acp,
             command: "/data/tools/copilot/1.0.104/node_modules/.bin/copilot".into(),
             args: vec!["--acp".into()],

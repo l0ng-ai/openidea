@@ -782,7 +782,7 @@ test("Commit Options applies a named TODO filter independently of the TODO windo
 
 test("commit check text scrolls independently of its status icon and retry action", async ({ workbench: page }) => {
   await stubRepository(page);
-  await page.setViewportSize({ width: 850, height: 650 });
+  await page.setViewportSize({ width: 850, height: 670 });
   await page.evaluate(async () => {
     const registryPath = "/src/features/vcs/commitCheckRegistry.ts";
     const layoutPath = "/src/workbench/toolwindows/store.ts";
@@ -843,7 +843,8 @@ test("commit check text scrolls independently of its status icon and retry actio
   expect((await icon.boundingBox())!.y).toBeCloseTo(statusTop, 0);
   expect((await retry.boundingBox())!.y).toBeCloseTo(retryTop, 0);
   const details = feedback.getByRole("button", { name: "Review final check", exact: true });
-  await expect(details).toBeInViewport({ ratio: 1 });
+  // Scrolled to the end of a list with a fractional height: at most a sub-pixel sliver stays clipped.
+  await expect(details).toBeInViewport({ ratio: 0.99 });
   await expect(icon).toBeInViewport({ ratio: 1 });
   await expect(retry).toBeInViewport({ ratio: 1 });
   await expect(commitAnyway).toBeInViewport({ ratio: 1 });

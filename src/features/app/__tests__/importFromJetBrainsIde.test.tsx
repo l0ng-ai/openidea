@@ -106,14 +106,19 @@ describe("Manage IDE Settings › Import Settings from JetBrains IDE…", () => 
     });
     const list = screen.getByRole("listbox");
     expect(list).toHaveClass(pickerStyles.list!, listStyles.list!);
-    expect(list).toHaveFocus();
+    // A 60-item pick gets the filter field, and it — not the list — holds focus (the pick
+    // dialog's keyboard contract: arrows typed in the field move the list's selection).
+    const field = screen.getByRole("textbox", { name: "Import Settings from JetBrains IDE" });
+    expect(field).toHaveFocus();
     expect(screen.getAllByRole("option")[0]).toHaveAttribute("aria-setsize", "60");
     expect(screen.getAllByRole("button").length).toBeLessThan(6);
+    // Narrow from 60 rows to the one wanted, then Enter takes the highlighted row.
     await act(async () => {
-      fireEvent.keyDown(list, { key: "End" });
+      fireEvent.change(field, { target: { value: "2025.59" } });
     });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "OK" }));
+      fireEvent.keyDown(field, { key: "Enter" });
       await done;
     });
     expect(importJetBrainsSettings).toHaveBeenCalledExactlyOnceWith(ides[59]!.path);

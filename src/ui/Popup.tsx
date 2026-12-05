@@ -1,7 +1,7 @@
 /**
  * Anchored popover: portal + flip/shift positioning, Escape / outside-click /
  * window-deactivation dismissal (top-most popup only for Escape), optional
- * focus trap and focus restore, optional resize from the right and bottom edges.
+ * focus trap and focus restore, optional title-bar dragging and edge resizing.
  */
 import {
   createContext,
@@ -51,6 +51,8 @@ export interface PopupProps {
   anchor: PopupAnchor;
   placement?: Placement;
   offset?: number;
+  /** Fit the initial placement, then keep the current position unless the popup no longer fits. */
+  fitToScreen?: boolean;
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
@@ -71,6 +73,8 @@ export interface PopupProps {
   maxWidthOverAnchor?: number;
   /** Plain surface without border/shadow styling. */
   unstyled?: boolean;
+  /** Move by descendants marked `data-popup-drag`, except interactive controls. */
+  draggable?: boolean;
   /**
    * `both`: the right and bottom edges and their corner resize the popup (IDEA's resizable
    * popups); it keeps its anchored top-left corner. For a popup whose content doesn't scroll
@@ -81,6 +85,8 @@ export interface PopupProps {
   minHeight?: number;
   /** Size to open at, such as one remembered from `onResized`. While a size applies the popup has `data-resized`. */
   initialSize?: { w: number; h: number } | null;
+  /** Called before the first size change of a manual resize gesture. */
+  onResizeStart?: () => void;
   /** The size a resize ended at. */
   onResized?: (size: { w: number; h: number }) => void;
 }
@@ -143,6 +149,7 @@ function PopupInner({
   anchor,
   placement = "bottom-start",
   offset = 4,
+  fitToScreen = false,
   children,
   className,
   style,
@@ -155,34 +162,53 @@ function PopupInner({
   matchWidth = false,
   maxWidthOverAnchor,
   unstyled = false,
+  draggable = false,
   resizable,
   minWidth = 200,
   minHeight = 120,
   initialSize,
+  onResizeStart,
   onResized,
   ...aria
 }: PopupProps) {
-  const centered = anchor === "center";
-  const reference = toReference(anchor);
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const moved = position !== null;
+  const centered = anchor === "center" && !moved;
+  const reference = toReference(position ?? anchor);
   const hasInlineMaxHeight = style?.maxHeight != null && style.maxHeight !== "";
   const atPoint = !!anchor && typeof anchor === "object" && "x" in anchor && !("getBoundingClientRect" in anchor);
-  const middleware = useMemo(
-    () => [
-      offsetMw(offset),
+  const fittedPosition = useRef<{ anchor: PopupAnchor; x: number; y: number } | null>(null);
+  const middleware = useMemo(() => {
+    const preservePosition: Middleware = {
+      name: "preservePosition",
+      options: anchor,
+      fn: () =>
+        fittedPosition.current?.anchor === anchor ? { x: fittedPosition.current.x, y: fittedPosition.current.y } : {},
+    };
+    const rememberPosition: Middleware = {
+      name: "rememberPosition",
+      fn({ x, y }) {
+        fittedPosition.current = { anchor, x, y };
+        return {};
+      },
+    };
+    return [
+      offsetMw(moved ? 0 : offset),
       hasInlineMaxHeight ? null : measureNaturalHeight,
-      flip({ padding: 6 }),
+      moved || fitToScreen ? null : flip({ padding: 6 }),
+      fitToScreen && !moved ? preservePosition : null,
       // At a point (a context menu) nothing is covered by moving up: fit the screen before scrolling.
-      shift({ padding: 6, crossAxis: atPoint }),
+      shift({ padding: 6, crossAxis: atPoint || moved || fitToScreen }),
       sizeMw({
         padding: 6,
         apply({ rects, elements, availableHeight, availableWidth, middlewareData }) {
           const floatingStyle = elements.floating.style;
-          const maxHeight = Math.max(120, availableHeight);
+          const maxHeight = Math.max(fitToScreen ? 0 : 120, availableHeight);
           if (!hasInlineMaxHeight && (rects.floating.height > maxHeight || floatingStyle.maxHeight)) {
             floatingStyle.maxHeight = `${maxHeight}px`;
             // A popup as wide as its content: a scrollbar that only appears on overflow takes its
             // width from the content (menu labels get cut). Always shown, it widens the popup instead.
-            if (rects.floating.height > maxHeight) floatingStyle.overflowY = "scroll";
+            if (rects.floating.height > maxHeight && !(fitToScreen && resizable)) floatingStyle.overflowY = "scroll";
             const scrollTop = middlewareData.measureNaturalHeight?.scrollTop;
             if (scrollTop) elements.floating.scrollTop = scrollTop;
           }
@@ -192,11 +218,11 @@ function PopupInner({
           if (matchWidth) floatingStyle.minWidth = `${Math.min(rects.reference.width, width)}px`;
         },
       }),
-    ],
-    [hasInlineMaxHeight, offset, matchWidth, maxWidthOverAnchor, atPoint],
-  );
+      fitToScreen && !moved ? rememberPosition : null,
+    ];
+  }, [anchor, hasInlineMaxHeight, offset, matchWidth, maxWidthOverAnchor, atPoint, moved, fitToScreen, resizable]);
   const { refs, floatingStyles, isPositioned } = useFloating({
-    placement,
+    placement: moved ? "bottom-start" : placement,
     strategy: "fixed",
     transform: false,
     middleware,
@@ -214,6 +240,15 @@ function PopupInner({
   const outer = useContext(PopupAncestry);
   const ancestry = useMemo(() => [...outer, layerId], [outer]);
   const [size, setSize] = useState(() => (resizable && initialSize) || null);
+  const cancelDrag = useRef<(() => void) | null>(null);
+  const cancelResize = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      cancelDrag.current?.();
+      cancelResize.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     const layer = openLayer(() => elRef.current, closeOnDeactivate ? () => onCloseRef.current("outside") : undefined);
@@ -267,10 +302,47 @@ function PopupInner({
     target.focus({ preventScroll: true });
   }, [autoFocus]);
 
+  const drag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const el = elRef.current;
+    const target = e.target;
+    if (e.button !== 0 || !el || !(target instanceof Element) || !el.contains(target)) return;
+    if (
+      !target.closest("[data-popup-drag]") ||
+      target.closest('button, input, label, a, select, textarea, [contenteditable], [role="button"], [role="combobox"]')
+    )
+      return;
+    e.preventDefault();
+    cancelDrag.current?.();
+    const releaseCursor = lockDragCursor("move");
+    const start = { x: e.clientX, y: e.clientY };
+    const rect = el.getBoundingClientRect();
+    const move = (ev: PointerEvent) => {
+      if (!(ev.buttons & 1)) return up();
+      setPosition({
+        x: Math.max(6, Math.min(rect.left + ev.clientX - start.x, window.innerWidth - rect.width - 6)),
+        y: Math.max(6, Math.min(rect.top + ev.clientY - start.y, window.innerHeight - rect.height - 6)),
+      });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
+      releaseCursor();
+      cancelDrag.current = null;
+    };
+    cancelDrag.current = up;
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
+  };
+
   const resize = (edge: ResizeEdge) => (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = elRef.current;
     if (e.button !== 0 || !el) return;
     e.preventDefault();
+    cancelResize.current?.();
     const releaseCursor = lockDragCursor(EDGE_CURSOR[edge]);
     const start = { x: e.clientX, y: e.clientY };
     const rect = el.getBoundingClientRect();
@@ -279,20 +351,30 @@ function PopupInner({
       if (!(ev.buttons & 1)) return up();
       const w = edge === "bottom" ? rect.width : rect.width + ev.clientX - start.x;
       const h = edge === "right" ? rect.height : rect.height + ev.clientY - start.y;
+      if (!last) onResizeStart?.();
       last = {
         w: Math.min(Math.max(w, minWidth), window.innerWidth - rect.left - 6),
         h: Math.min(Math.max(h, minHeight), window.innerHeight - rect.top - 6),
       };
       setSize(last);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
       releaseCursor();
+      cancelResize.current = null;
+    };
+    const up = () => {
+      cleanup();
       if (last) onResized?.(last);
     };
+    cancelResize.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
   };
 
   return createPortal(
@@ -306,6 +388,7 @@ function PopupInner({
       aria-label={aria["aria-label"]}
       aria-describedby={aria["aria-describedby"]}
       tabIndex={-1}
+      onPointerDown={draggable ? drag : undefined}
       className={clsx(styles.popup, centered && styles.centered, !unstyled && styles.surface, className)}
       data-positioned={centered || isPositioned || undefined}
       data-resized={size ? "" : undefined}

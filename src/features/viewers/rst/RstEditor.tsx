@@ -9,11 +9,12 @@ import { highlightInto } from "@/editor/lsp/markdown";
 import { call, commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 import { openExternalUrl } from "@/platform/openUrl";
-import { maybeEditorService } from "@/workbench/contributions";
+import { maybeEditorService, useEditorShown } from "@/workbench/contributions";
 import { EmptyState, FloatingToolbar, Spinner, SplitGroup, SplitHandle, SplitPanel, selectableText } from "@/ui";
 import { modeOf } from "../layoutModes";
 import { ANCHOR_PREFIX, resolveLink, sanitizePreviewHtml } from "../markdown/render";
 import { createPreviewImageLoader } from "../previewImages";
+import { usePreviewSourcePath } from "../usePreviewSourcePath";
 import { useLiveRst } from "./live";
 import { RstLayoutActions, rstModes } from "./RstLayoutActions";
 import styles from "../markdown/Markdown.module.css";
@@ -60,8 +61,8 @@ function fill(root: HTMLElement, html: string, path: string) {
   return () => images.dispose();
 }
 
-function RstPreview({ path }: { path: string }) {
-  const text = useLiveRst((s) => s[path]);
+function RstPreview({ path, sourcePath }: { path: string; sourcePath: string }) {
+  const text = useLiveRst((s) => s[sourcePath]);
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -140,6 +141,8 @@ export function RstEditor({
   actionsInTabs?: boolean;
 }) {
   const mode = rstModes.useModes((s) => modeOf(s, tabId));
+  const shown = useEditorShown();
+  const sourcePath = usePreviewSourcePath(path, tabId, shown && mode !== "editor");
   useEffect(() => rstModes.pin(tabId), [tabId]);
   const ref = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
@@ -154,13 +157,13 @@ export function RstEditor({
       if (next === width) return;
       width = next;
       if (next <= 0) return;
-      for (const ed of editorsFor(path)) {
+      for (const ed of editorsFor(sourcePath)) {
         if (!ed.tabId || ed.tabId === tabId) ed.view.requestMeasure();
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [path, tabId]);
+  }, [sourcePath, tabId]);
 
   const splitBounds = mode === "split" ? { minSize: "10%", maxSize: "90%" } : {};
   return (
@@ -180,7 +183,7 @@ export function RstEditor({
         {mode === "split" && <SplitHandle aria-label={tx("Resize reStructuredText preview")} />}
         {mode !== "editor" && (
           <SplitPanel id="preview" style={{ overflow: "hidden" }} {...splitBounds}>
-            <RstPreview path={path} />
+            <RstPreview path={path} sourcePath={sourcePath} />
           </SplitPanel>
         )}
       </SplitGroup>

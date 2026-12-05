@@ -7,7 +7,7 @@
  * placeholders, typeset by the preview (`renderMath`). YAML front matter is shown
  * as a table of its top-level fields.
  */
-import { Marked, Renderer, type Token, type TokensList } from "marked";
+import { Marked, Renderer, type Token, type Tokens, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { mathExtension } from "@/editor/lsp/markdownMath";
 import { opensOtherShare } from "@/platform/paths";
@@ -23,17 +23,25 @@ export const markdownFenceMarker = Array.from(crypto.getRandomValues(new Uint32A
   value.toString(36),
 ).join("-");
 const defaultRenderer = new Renderer();
+const listItemLines = new WeakMap<Tokens.ListItem, number>();
 
 export const isRenderedFence = (pre: HTMLElement): boolean => pre.hasAttribute(FENCE_ATTR);
 
-const marked = previewParser(markdownFenceMarker);
+const marked = previewParser(markdownFenceMarker, false);
+const markedBreaks = previewParser(markdownFenceMarker, true);
 
-function previewParser(marker: string): Marked {
+function previewParser(marker: string, breaks = false): Marked {
   const fenceStart = `<pre ${FENCE_ATTR}="${marker}">`;
   return new Marked({
     gfm: true,
-    breaks: false,
+    breaks,
     renderer: {
+      listitem(item) {
+        const line = listItemLines.get(item);
+        if (line === undefined) return false;
+        const html = defaultRenderer.listitem.call(this, item);
+        return html.replace(/^<li>/, `<li data-markdown-line-offset="${line}">`);
+      },
       code(token) {
         const { text, lang, codeBlockStyle } = token;
         if (lang?.trim().split(/\s+/)[0]?.toLowerCase() === "mermaid")
@@ -74,6 +82,15 @@ function purify(): ReturnType<typeof DOMPurify> {
       const src = node.getAttribute("src");
       node.removeAttribute("src");
       if (src) node.setAttribute("data-src", src);
+    } else if (node.tagName === "VIDEO" || node.tagName === "AUDIO") {
+      const src = node.getAttribute("src");
+      node.removeAttribute("src");
+      if (src) node.setAttribute("data-src", src);
+      if (node.tagName === "VIDEO") {
+        const poster = node.getAttribute("poster");
+        node.removeAttribute("poster");
+        if (poster) node.setAttribute("data-poster", poster);
+      }
     }
     if (node.tagName === "A" && node.getAttribute("href")) node.setAttribute("rel", "noopener noreferrer");
   });
@@ -104,6 +121,21 @@ const countLines = (s: string) => {
   for (let i = s.indexOf("\n"); i >= 0; i = s.indexOf("\n", i + 1)) n++;
   return n;
 };
+
+function markListItems(list: Tokens.List, start: number) {
+  let line = start;
+  for (const item of list.items) {
+    listItemLines.set(item, line);
+    let cursor = 0;
+    for (const token of item.tokens) {
+      const index = item.text.indexOf(token.raw, cursor);
+      if (index < 0) break;
+      if (token.type === "list") markListItems(token as Tokens.List, line + countLines(item.text.slice(0, index)));
+      cursor = index + token.raw.length;
+    }
+    line += countLines(item.raw);
+  }
+}
 
 /** The YAML front matter at the start of `text`: its top-level fields and how many lines it spans. */
 export function frontMatter(text: string): { fields: [string, string][]; lines: number } | null {
@@ -202,8 +234,8 @@ function lexBlocks(body: string, parser: Marked): TokensList {
 }
 
 /** Top-level source ranges; an open HTML container groups its enclosed blocks. */
-export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker): MarkdownBlock[] {
-  const parser = marker === markdownFenceMarker ? marked : previewParser(marker);
+export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker, breaks = false): MarkdownBlock[] {
+  const parser = marker === markdownFenceMarker ? (breaks ? markedBreaks : marked) : previewParser(marker, breaks);
   const front = frontMatter(text);
   const body = front ? text.split("\n").slice(front.lines).join("\n") : text;
   const tokens = lexBlocks(body, parser);
@@ -218,6 +250,7 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker):
     const start = line;
     line += countLines(token.raw);
     if (token.type === "space" || token.type === "footnoteDefinition") continue;
+    if (token.type === "list" && !open.length) markListItems(token as Tokens.List, 0);
     const list = Object.assign([token], { links: tokens.links }) as TokensList;
     let body = parser.parser(list);
     if (token.type === "table") {
@@ -243,7 +276,34 @@ export function parseMarkdownBlocks(text: string, marker = markdownFenceMarker):
 
 const SANITIZE = {
   USE_PROFILES: { html: true },
-  ADD_ATTR: ["data-src", "data-line", "data-end-line", "data-markdown-table", "data-front-matter", "data-math"],
+  ADD_ATTR: [
+    "data-src",
+    "data-poster",
+    "playsinline",
+    "data-line",
+    "data-end-line",
+    "data-markdown-table",
+    "data-front-matter",
+    "data-math",
+    "data-mdx-callout",
+    "data-mdx-callout-title",
+    "data-mdx-cards",
+    "data-mdx-card",
+    "data-mdx-card-title",
+    "data-mdx-steps",
+    "data-mdx-step",
+    "data-mdx-step-title",
+    "data-mdx-tabs",
+    "data-mdx-tab",
+    "data-mdx-tab-title",
+    "data-mdx-accordions",
+    "data-mdx-frame",
+    "data-mdx-badge",
+    "data-mdx-update",
+    "data-mdx-update-head",
+    "data-mdx-param",
+    "data-mdx-param-head",
+  ],
   // The preview shares the IDE's document: a `<style>` in a file would restyle the whole IDE.
   // `srcset` and `<source>` would pick an image past the one the preview loads.
   FORBID_TAGS: ["style", "form", "source"],
@@ -283,16 +343,21 @@ export function headingLine(text: string, anchor: string): number | null {
   return null;
 }
 
-export function renderMarkdown(text: string): string {
-  return sanitizeWhole(parseMarkdownBlocks(text));
+export interface MarkdownRenderOptions {
+  /** Render each single newline inside a paragraph as a `<br>`. */
+  breaks?: boolean;
+}
+
+export function renderMarkdown(text: string, options?: MarkdownRenderOptions): string {
+  return sanitizeWhole(parseMarkdownBlocks(text, markdownFenceMarker, !!options?.breaks));
 }
 
 /**
  * `renderMarkdown` for a preview that re-renders as the file is edited: blocks sanitized for an
  * earlier render are reused, so an edit sanitizes only the blocks it changed. Same output.
  */
-export function createMarkdownRenderer(): (text: string) => string {
-  const render = createMarkdownMarkupRenderer();
+export function createMarkdownRenderer(options?: MarkdownRenderOptions): (text: string) => string {
+  const render = createMarkdownMarkupRenderer(options);
   return (text) => markdownMarkupHtml(render(text));
 }
 
@@ -300,11 +365,14 @@ export function markdownMarkupHtml(markup: MarkdownMarkup): string {
   return typeof markup === "string" ? markup : markup.map((b) => wrap(b.line, b.endLine, b.html)).join("");
 }
 
-export function createMarkdownMarkupRenderer(): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
+export function createMarkdownMarkupRenderer(
+  options?: MarkdownRenderOptions,
+): (source: string | readonly MarkdownBlock[]) => MarkdownMarkup {
+  const breaks = !!options?.breaks;
   // Sanitized wrapper contents by unsanitized block HTML; `null` for a block that leaks.
   let cache = new Map<string, string | null>();
   return (source) => {
-    const all = typeof source === "string" ? parseMarkdownBlocks(source) : source;
+    const all = typeof source === "string" ? parseMarkdownBlocks(source, markdownFenceMarker, breaks) : source;
     const misses = [...new Set(all.map((b) => b.html).filter((html) => !cache.has(html)))];
     for (const html of misses) if (PARSER_STATE.test(html)) cache.set(html, null);
     if (misses.length && !all.some((b) => cache.get(b.html) === null)) sanitizeApart(misses, cache);
@@ -438,7 +506,13 @@ export function resolveLink(file: string, href: string): LinkTarget | null {
  * between the blocks around it (`blocks` sorted by line, with their offsets).
  */
 export function previewOffsetForLine(
-  blocks: ReadonlyArray<{ line: number; top: number; endLine?: number; bottom?: number }>,
+  blocks: ReadonlyArray<{
+    line: number;
+    top: number;
+    endLine?: number;
+    bottom?: number;
+    offsetForLine?: (line: number) => number | undefined;
+  }>,
   line: number,
   end: number,
   sourceOffsets?: readonly number[],
@@ -457,6 +531,8 @@ export function previewOffsetForLine(
   const endLine = a.endLine ?? b?.line ?? a.line + 1;
   const bottom = a.bottom ?? b?.top ?? end;
   if (line < endLine) {
+    const precise = a.offsetForLine?.(line);
+    if (precise !== undefined) return precise;
     let progress = (line - a.line) / Math.max(1, endLine - a.line);
     if (sourceOffsets && endLine < sourceOffsets.length) {
       const row = Math.floor(line);

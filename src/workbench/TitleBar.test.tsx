@@ -6,7 +6,9 @@ vi.mock("./WindowControls", () => ({
   ),
 }));
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { registerActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { commands, type Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { usePlatform } from "@/platform/platformInfo";
@@ -250,5 +252,52 @@ describe("compact window header", () => {
     document.title = "ignored";
     render(<TitleBar compact lightEdit title="notes.txt" />);
     expect(document.querySelector("header[data-titlebar='compact']")!.textContent).toBe("notes.txt");
+  });
+});
+
+describe("main toolbar action buttons", () => {
+  it("keeps editor focus on click, and takes focus when a tool window has it", async () => {
+    const savedProject = useProject.getState();
+    const focused: (Element | null)[] = [];
+    disposers.push(
+      registerActions([
+        {
+          id: "code.foldAll",
+          title: "Collapse All",
+          category: "Folding",
+          icon: "collapse-all",
+          run: () => void focused.push(document.activeElement),
+        },
+      ]),
+    );
+    useProject.setState({
+      settings: {
+        appearance: {
+          mainToolbar: { left: [], center: ["action:code.foldAll"], right: [], hidden: [] },
+        },
+      } as Settings,
+    });
+    try {
+      render(
+        <>
+          <TitleBar />
+          <textarea aria-label="Editor" />
+        </>,
+      );
+      const editor = screen.getByRole("textbox", { name: "Editor" });
+      const button = screen.getByRole("button", { name: "Collapse All" });
+      editor.focus();
+      await userEvent.click(button);
+      expect(focused).toEqual([editor]);
+      expect(editor).toHaveFocus();
+
+      // Actions gated on `!toolWindowFocus` need the click to leave the tool window.
+      setContext("toolWindowFocus", true);
+      disposers.push(() => setContext("toolWindowFocus", false));
+      await userEvent.click(button);
+      expect(button).toHaveFocus();
+    } finally {
+      useProject.setState(savedProject);
+    }
   });
 });

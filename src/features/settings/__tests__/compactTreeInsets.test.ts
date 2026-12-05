@@ -14,19 +14,16 @@ const css = readFileSync(`${process.cwd()}/src/styles/tokens.css`, "utf8");
 const normal = readTokens(css, ":root");
 const compact = readTokens(css, ":root[data-compact]");
 
-const px = (v: string | undefined) => Number.parseFloat(v ?? "");
-
 describe("compact tree insets match JetBrains Tree.border", () => {
-  it("steps the tree inset and island gap from 6px to 4px", () => {
-    expect(normal["--tree-inset"]).toBe("6px");
-    expect(compact["--tree-inset"]).toBe("4px");
-    expect(normal["--island-gap"]).toBe("6px");
-    expect(compact["--island-gap"]).toBe("4px");
+  // The island gap sits between islands, not inside them: the tree pads the whole Tree.border.
+  it('pads trees 12px ("4,12,4,12") and 8px in compact ("2,8,2,8")', () => {
+    expect(normal["--tree-inset"]).toBe("12px");
+    expect(compact["--tree-inset"]).toBe("8px");
   });
 
-  it("adds up to JetBrains' 12px normal and 8px compact horizontal padding", () => {
-    expect(px(normal["--island-gap"]) + px(normal["--tree-inset"])).toBe(12);
-    expect(px(compact["--island-gap"]) + px(compact["--tree-inset"])).toBe(8);
+  it("steps the island gap from 6px to 4px", () => {
+    expect(normal["--island-gap"]).toBe("6px");
+    expect(compact["--island-gap"]).toBe("4px");
   });
 });
 

@@ -19,5 +19,8 @@ fn main() {
         // unoptimized debug frames overflow (STATUS_STACK_OVERFLOW). Match the 8 MB elsewhere.
         println!("cargo:rustc-link-arg=/STACK:8388608");
     }
+    // Tauri embeds the development Dock icon and the default window icon in the binary.
+    println!("cargo:rerun-if-changed=icons/icon.icns");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows)).expect("tauri build");
 }

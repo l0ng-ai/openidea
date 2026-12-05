@@ -73,7 +73,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 **停止** 会停止当前聚焦的运行标签页的进程；在其他地方触发时，如果只有一个进程在跑就直接停止，有多个时列出它们并提供 **全部停止**。进程不退出时再按一次停止即可强制结束。
 
-**运行任何内容…** 可以在项目目录运行一条 shell 命令、一个运行配置或一个构建工具目标。以 `mvn` 或 `gradle` 开头的命令会补全目标和任务。
+**运行任何内容…** 可以在项目目录运行一条 shell 命令、一个运行配置或一个构建工具目标。以 `mvn` 或 `gradle` 开头的命令会补全目标和任务。输入 `open` 可以选择最近的项目：项目已经打开时切换到对应窗口，否则按 **打开项目的位置** 设置打开。
 
 ## 编辑配置
 
@@ -111,7 +111,7 @@ description: "创建、编辑和启动运行配置，从装订区运行代码，
 
 ### 通用字段
 
-- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python 和 Node.js 配置（用 tsx 运行的 Node.js 暂不支持），见 [Python 调试](/zh/languages/python#调试) 与 [JavaScript 调试](/zh/languages/javascript#调试)。参见 [SSH](/zh/guide/remote/ssh)。
+- **运行于**：本地计算机，或在 **设置 › 构建、执行、部署 › 运行目标** 中添加的 SSH 主机。运行目标上可以调试 Python 和 Node.js 配置（用 tsx 运行的 Node.js 暂不支持），Docker 或 Compose 目标中还可以调试 PHP 配置，见 [Python 调试](/zh/languages/python#调试)、[JavaScript 调试](/zh/languages/javascript#调试) 与 [PHP 调试](/zh/languages/php#调试)。参见 [SSH](/zh/guide/remote/ssh)。
 - **工作目录**：相对于项目根目录，留空即项目根目录。可以使用路径宏 `$PROJECT_DIR$`、`$ContentRoot$`、`$MODULE_DIR$`、`$MODULE_WORKING_DIR$` 和 `$USER_HOME$`，在配置启动时展开，因此共享的配置在每台机器上都能用。
 - **环境变量**：`VAR=value` 形式，用 `;` 分隔。点旁边的列表按钮打开“环境变量”对话框，可以关闭 **包括系统环境变量**。
 - **调试适配器**：按“调试”时这个配置使用哪个调试器（如 `debugpy`、`js-debug`、`codelldb`、`delve`）。

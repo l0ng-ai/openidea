@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Merged into the bundle's Info.plist by Tauri. Without these strings macOS denies
+       camera and microphone access silently, for the web view and for programs run
+       from the IDE (terminal, run configurations), and never lists the app in
+       Privacy & Security. -->
+  <key>NSCameraUsageDescription</key>
+  <string>A program started in OpenIDEA wants to use the camera.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>A program started in OpenIDEA wants to use the microphone.</string>
+</dict>
+</plist>

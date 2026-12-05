@@ -1,4 +1,4 @@
-package openidea:plugin@1.19.0;
+package openidea:plugin@1.21.0;
 
 /// Plugin-owned project data sources. Requires database.sources and project trust.
 /// Runs on the Database subsystem's host, including on remote project servers.
@@ -31,4 +31,102 @@ interface database {
     /// Requests the project's usual connection/introspection in the invoking window.
     /// Invalid outside a command/event of that project's window.
     connect: func(project: borrow<project>, id: string) -> result<_, error>;
+
+    /// A table/view in an already connected data source of this project (API 1.20).
+    /// source-id is the host's connection target id, including its database suffix.
+    record table-ref {
+        source-id: string,
+        catalog: option<string>,
+        schema: string,
+        table: string,
+    }
+    record column-schema {
+        name: string,
+        data-type: string,
+        nullable: bool,
+        default-value: option<string>,
+        primary-key: bool,
+        comment: option<string>,
+    }
+    record index-schema {
+        name: string,
+        unique: bool,
+        columns: list<string>,
+    }
+    record foreign-key-schema {
+        columns: list<string>,
+        referenced-schema: string,
+        referenced-table: string,
+        referenced-columns: list<string>,
+    }
+    record table-schema {
+        comment: option<string>,
+        columns: list<column-schema>,
+        indexes: list<index-schema>,
+        foreign-keys: list<foreign-key-schema>,
+    }
+    /// Read metadata of any already connected project source, including user-owned
+    /// sources. Requires the separate database.schema grant and a trusted project.
+    /// Never connects a source, returns credentials/rows, or executes caller SQL.
+    describe-table: func(project: borrow<project>, table: table-ref) -> result<table-schema, error>;
+
+    /// Non-secret identity of an already connected project data source (API 1.21).
+    record connected-source {
+        source-id: string,
+        name: string,
+        driver: string,
+        database: option<string>,
+    }
+    /// A table or view summary in a connected schema (API 1.21).
+    record table-summary {
+        name: string,
+        kind: string,
+        comment: option<string>,
+    }
+    /// Column metadata of a query result (API 1.21).
+    record query-column {
+        name: string,
+        type-name: string,
+    }
+    /// Bounded result of executing a SQL statement on a connected source (API 1.21).
+    record query-result {
+        columns: list<query-column>,
+        rows: list<list<option<string>>>,
+        affected: option<u64>,
+        has-more: bool,
+        elapsed-ms: u64,
+    }
+    /// Lists already connected project sources (non-secret identity only, API 1.21).
+    /// Requires database.schema and a trusted project; never connects sources or returns credentials.
+    connected-sources: func(project: borrow<project>) -> result<list<connected-source>, error>;
+    /// Lists schemas of an already connected project source (API 1.21).
+    /// Requires database.schema and a trusted project; never connects sources or returns credentials.
+    list-schemas: func(project: borrow<project>, source-id: string) -> result<list<string>, error>;
+    /// Lists tables and views in a schema of an already connected project source (API 1.21).
+    /// Requires database.schema and a trusted project; never connects sources or returns credentials.
+    list-tables: func(project: borrow<project>, source-id: string, schema: string) -> result<list<table-summary>, error>;
+    /// Executes a SQL statement on an already connected project source (API 1.21).
+    /// Requires the separate high-risk database.query grant and a trusted project.
+    /// Never connects a disconnected source or returns credentials; max-rows is clamped to 1..=1000.
+    execute-query: func(
+        project: borrow<project>,
+        source-id: string,
+        sql: string,
+        max-rows: option<u32>,
+    ) -> result<query-result, error>;
+    /// Opens the IDE's native Query Console for `source-id` in the invoking window,
+    /// optionally prefilling `sql` and switching to `schema` (API 1.21).
+    /// Requires `database.schema`, a trusted project, and an interactive window call.
+    open-console: func(
+        project: borrow<project>,
+        source-id: string,
+        sql: option<string>,
+        schema: option<string>,
+    ) -> result<_, error>;
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    /// Requires `database.query`, a trusted project, and an interactive window call.
+    open-table-data: func(
+        project: borrow<project>,
+        table: table-ref,
+    ) -> result<_, error>;
 }

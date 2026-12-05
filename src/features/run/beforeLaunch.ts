@@ -3,6 +3,7 @@
  * configuration starts; the first failure aborts the launch.
  */
 import { useProject } from "@/platform/project";
+import { buildToolLaunchConfig } from "@/platform/buildModel";
 import { buildCMake, isCMakeBuild } from "./cmake";
 import { dotnetProjectFile } from "./dotnetTypes";
 import { useBuildPresentation } from "@/platform/projectPresentation";
@@ -16,6 +17,7 @@ import { externalToolConfig } from "./externalTools";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
 import { runConfigurationToCompletion } from "./configurationChecks";
 import { startRun, useRun } from "./store";
+import { buildTomcatArtifact, TOMCAT_BUILD_TASK } from "./tomcat";
 
 export const BUILD_ACTION = "build.buildProject";
 
@@ -24,6 +26,9 @@ export type BeforeLaunchKind =
   | "build"
   | "buildModule"
   | "buildArtifacts"
+  | typeof TOMCAT_BUILD_TASK
+  | "maven"
+  | "gradle"
   | "tool"
   | "command"
   | "toolWindow"
@@ -34,6 +39,9 @@ export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   build: "Build Project",
   buildModule: "Build Module",
   buildArtifacts: "Build Artifacts",
+  [TOMCAT_BUILD_TASK]: "Build",
+  maven: "Run Maven Goal",
+  gradle: "Run Gradle Task",
   dotnetBuild: "Build .NET project",
   tool: "Run External Tool",
   command: "Run Shell Command",
@@ -52,6 +60,11 @@ export function taskLabel(task: BeforeLaunchTask, configs: readonly RunConfig[] 
       return target ? `Build Module '${target}'` : "Build Module";
     case "buildArtifacts":
       return "Build Artifacts";
+    case TOMCAT_BUILD_TASK:
+      return TASK_LABELS[TOMCAT_BUILD_TASK];
+    case "maven":
+    case "gradle":
+      return target ? `${tx(TASK_LABELS[task.kind])}: ${target}` : tx(TASK_LABELS[task.kind]);
     case "dotnetBuild":
       return "Build .NET project";
     case "tool":
@@ -83,6 +96,7 @@ async function runToEnd(
   const session = await startRun(config, undefined, undefined, {
     chain,
     show,
+    noDevice: true,
     onExit: (code, stopped) => done(code === 0 && !stopped),
   });
   if (!session || session.status === "failed") return false;
@@ -122,6 +136,17 @@ async function runTask(
     }
     case "buildArtifacts":
       return buildTask("build.buildArtifacts", { activate: false, wait: true });
+    case TOMCAT_BUILD_TASK:
+      await buildTomcatArtifact(config);
+      return null;
+    case "maven":
+    case "gradle": {
+      const run = task.projectDir ? buildToolLaunchConfig(task.kind, target, task.projectDir) : null;
+      if (!run) return tx("The build tool project is unavailable or the command line is empty");
+      return (await runToEnd({ ...run, id: `${run.id}:before:${config.id}` }, chain, show, signal))
+        ? null
+        : tx`Build tool task '${target}' failed`;
+    }
     case "run": {
       if (chain.includes(target)) return "The before launch tasks run in a cycle";
       const other = useRun.getState().configs.find((c) => c.id === target);

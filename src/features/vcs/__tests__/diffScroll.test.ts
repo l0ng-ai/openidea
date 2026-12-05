@@ -2,7 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { Chunk, MergeView } from "@codemirror/merge";
 import { EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { bandAt, bandPath, transferY, PaddedPanes, UnalignedPanes, type Band } from "../diffScroll";
+import {
+  bandAt,
+  bandPath,
+  navigationScrollDuration,
+  transferY,
+  PaddedPanes,
+  UnalignedPanes,
+  type Band,
+} from "../diffScroll";
 import { collapsedDiffLines } from "../collapsedDiffLines";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -114,6 +122,7 @@ describe("synchronized navigation scrolling", () => {
         dom,
         scrollDOM,
         state: { doc: text },
+        defaultLineHeight: LINE,
         get documentTop() {
           return -scrollDOM.scrollTop;
         },
@@ -158,6 +167,36 @@ describe("synchronized navigation scrolling", () => {
       p.controller.destroy();
       frame.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it("animates Next Difference for at most 100 ms however far it goes, as IntelliJ does", () => {
+    expect([0, 1, 6, 11, 5000].map((lines) => navigationScrollDuration(lines * LINE, LINE))).toEqual([
+      0, 0, 50, 100, 100,
+    ]);
+  });
+
+  it.each(["a", "b"] as const)("brings the other pane along in the same frame of a long jump from %s", (side) => {
+    // Issue #7433: 150 lines down, the jump ends within 100 ms and both panes arrive together.
+    const frames: FrameRequestCallback[] = [];
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((f) => frames.push(f));
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const p = panes();
+    try {
+      const leader = p[side];
+      const follower = p[side === "a" ? "b" : "a"];
+      p.controller.scrollTo(side, { top: 3000, behavior: "smooth" });
+      for (const time of [16, 50, 100]) {
+        frames.shift()!(time);
+        expect(follower.scrollDOM.scrollTop, `${time} ms`).toBe(leader.scrollDOM.scrollTop);
+      }
+      expect(leader.scrollDOM.scrollTop).toBe(3000);
+      expect(frames).toEqual([]);
+      expect(leader.scrollDOM.scrollTo).not.toHaveBeenCalled();
+    } finally {
+      p.controller.destroy();
+      frame.mockRestore();
+      now.mockRestore();
     }
   });
 
@@ -277,6 +316,23 @@ describe("wheel over a pane that cannot scroll further", () => {
       moved(p.b).mockClear();
       p.wheel(p.a.scrollDOM, 120);
       expect(moved(p.b)).not.toHaveBeenCalled();
+    } finally {
+      p.controller.destroy();
+      frame.mockRestore();
+    }
+  });
+
+  it.each([
+    [3, WheelEvent.DOM_DELTA_LINE, 3 * LINE],
+    [1, WheelEvent.DOM_DELTA_PAGE, 500],
+  ])("scrolls both panes from the divider in wheel delta mode %i/%i", (delta, mode, pixels) => {
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    const p = panes(true, { right: 200 });
+    try {
+      expect(p.wheel(p.divider, delta, mode)).toBe(true);
+      expect(p.b.scrollDOM.scrollTop).toBe(pixels);
+      p.b.scrollDOM.dispatchEvent(new Event("scroll"));
+      expect(p.a.scrollDOM.scrollTop).toBe(pixels);
     } finally {
       p.controller.destroy();
       frame.mockRestore();

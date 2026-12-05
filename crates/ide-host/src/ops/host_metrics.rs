@@ -85,7 +85,7 @@ fn volume_path(host: &Host, window: &str) -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| host.data_dir.clone())
 }
 
-fn disk_space(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn disk_space(path: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
     #[allow(clippy::unnecessary_cast)]
     {

@@ -19,7 +19,7 @@ import {
   type LogOptions,
 } from "./logOptions";
 import { clearConsole, errorMessage } from "./ops";
-import { currentRepo, currentRepoRoot, repoName, repoOf, useVcs } from "./store";
+import { currentRepo, currentRepoRoot, repoName, repoOf, useVcs, vcsKindOf } from "./store";
 import { chooseLogCommit } from "./CommitChooser";
 import { presentLogGraph } from "./logPresentation";
 import { toggleBookmark, updateBookmarks, useBookmarks } from "@/features/search/bookmarks/store";
@@ -311,25 +311,46 @@ export function setLogBranches(branches: readonly string[]) {
 }
 
 /**
- * Follows a branch rename: the Branch filter of every open view, the choice
+ * Follows a branch rename in `repo`: the Branch filter of every open view, the choice
  * remembered for the repository and "Log: branch" tabs keep tracking the branch
- * under its new name instead of filtering an unknown revision.
+ * under its new name instead of filtering an unknown revision. A view or tab scoped to
+ * other repositories keeps its branch of the same name.
  */
 export function renameBranchInLogFilters(repo: string, from: string, to: string) {
   const rename = (branches: readonly string[]) => branches.map((b) => (b === from ? to : b));
   const remembered = rememberedLogBranches(repo);
   if (remembered?.includes(from)) rememberLogBranches(repo, rename(remembered));
+  // Linked worktrees share their main repository's branches. A repository the project does not
+  // list (an external log) may be one of them, so only a listed one counts as another repository.
+  const { roots: listed, branchRoots } = useVcs.getState();
+  const group = (root: string) => branchRoots[root] ?? root;
+  const owns = (root: string) => group(root) === group(repo);
+  const isListed = (root: string) => listed.includes(root) || root in branchRoots;
+  // A repository no longer listed (its mapping removed meanwhile) can't be told apart: as before.
+  const other = (root: string) => isListed(repo) && isListed(root) && !owns(root);
+  const tabRoots = (tab: LogTab | undefined) =>
+    tab?.repositories?.length ? tab.repositories : tab?.repo ? [tab.repo] : [];
+  const renamed = (filters: LogFilters, tab: LogTab | undefined): LogFilters | null => {
+    if (!filters.branches.includes(from)) return null;
+    // The repositories the view queries, as logRepositoryScope picks them.
+    const roots = tabRoots(tab).length ? tabRoots(tab) : (filters.repositories ?? []);
+    const queried = filters.repositories?.length ? roots.filter((r) => filters.repositories!.includes(r)) : roots;
+    if (queried.length && queried.every(other)) return null;
+    return { ...filters, branches: rename(filters.branches) };
+  };
   const s = useGitLog.getState();
-  if (s.filters.branches.includes(from))
-    useGitLog.setState({ filters: { ...s.filters, branches: rename(s.filters.branches) } });
-  for (const [id, view] of parked)
-    if (view.filters.branches.includes(from))
-      setViewState(id, { filters: { ...view.filters, branches: rename(view.filters.branches) } });
-  if (s.logTabs.some((t) => t.kind === "branch" && t.target === from))
-    useGitLog.setState((l) => ({
-      logTabs: l.logTabs.map((t) => (t.kind === "branch" && t.target === from ? { ...t, target: to } : t)),
-    }));
-  if (s.filters.branches.includes(from)) void reloadLog();
+  const tabOf = (id: string) => s.logTabs.find((t) => t.id === id);
+  const shown = renamed(s.filters, tabOf(s.shownLog));
+  if (shown) useGitLog.setState({ filters: shown });
+  for (const [id, view] of parked) {
+    const next = renamed(view.filters, tabOf(id));
+    if (next) setViewState(id, { filters: next });
+  }
+  const follows = (t: LogTab) =>
+    t.kind === "branch" && t.target === from && !(tabRoots(t).length && tabRoots(t).every(other));
+  if (s.logTabs.some(follows))
+    useGitLog.setState((l) => ({ logTabs: l.logTabs.map((t) => (follows(t) ? { ...t, target: to } : t)) }));
+  if (shown) void reloadLog();
 }
 
 const loadPromises = new Map<string, Promise<void>>();
@@ -1362,10 +1383,14 @@ export async function revealCommit(id: string, repo = currentRepo(), tab = "log"
       state.selected === selected
     );
   };
+  const allowPrefix = vcsKindOf(repo) !== "subversion";
   const find = () =>
     useGitLog
       .getState()
-      .commits.find((c) => (!repo || !commitRepo(c) || commitRepo(c) === repo) && (c.id === id || c.id.startsWith(id)));
+      .commits.find(
+        (c) =>
+          (!repo || !commitRepo(c) || commitRepo(c) === repo) && (c.id === id || (allowPrefix && c.id.startsWith(id))),
+      );
   const waitReload = async () => {
     await reloadLog();
     // The log's first mount may replace this request with its own initial load.

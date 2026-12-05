@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-li
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { editorContributions, useShownLine, type EditorDocContext } from "@/editor/api";
+import { editorController } from "@/editor/core/controller";
 
 const { registerMarkdownLiveSource, useLiveMarkdown } = await import("./live");
 const { MarkdownEditor } = await import("./MarkdownEditor");
@@ -62,6 +63,19 @@ describe("Markdown Preview only", () => {
   const shown = () => renderHook(() => useShownLine(path)).result.current;
   const goTo = (line: number) =>
     act(() => view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(line + 1).from) }));
+
+  it("reads the document path reported by the editor when a tab opens through a symlink", async () => {
+    const controller = editorController();
+    vi.spyOn(controller, "ensureSlot").mockResolvedValue({ ctx } as NonNullable<ReturnType<typeof controller.slotFor>>);
+
+    render(
+      <MarkdownEditor path="/p/CLAUDE.md" tabId="t">
+        <div />
+      </MarkdownEditor>,
+    );
+
+    expect(await screen.findByRole("heading", { name: "H0" })).toBeInTheDocument();
+  });
 
   it("scrolls to where the hidden editor's caret is sent, again on the same place", () => {
     const el = preview();

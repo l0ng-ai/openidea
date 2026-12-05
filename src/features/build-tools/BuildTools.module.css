@@ -111,6 +111,12 @@
 .profile {
   min-width: 0;
 }
+/* Implicitly active (activeByDefault / settings.xml activeProfiles) profile: grey check until explicitly toggled. */
+.profileDefault input + [aria-hidden] {
+  background: var(--bg-checkbox, var(--bg-button));
+  box-shadow: inset 0 0 0 1px var(--border-checkbox, var(--control-off));
+  color: var(--fg-muted);
+}
 
 /* Execute Maven Goal / Gradle Task popup */
 .popup {

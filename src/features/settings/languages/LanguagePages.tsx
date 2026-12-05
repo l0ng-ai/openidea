@@ -6,17 +6,27 @@
 import { useProject } from "@/platform/project";
 import { useRunTargets } from "@/platform/pluginRunTargets";
 import { tx } from "@/platform/i18n";
-import { useEffect, useId, useMemo, useState } from "react";
-import { call, commands, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { call, commands, type ContainerPhp, type FlutterVersion, type Sdk } from "@/platform/ipc";
+import { inContainer } from "@/platform/remoteSettings";
 import { IconButton, Input, type SelectOption, T } from "@/ui";
 import { JAVA_LANGUAGE_LEVELS, PHP_LANGUAGE_LEVELS } from "@/platform/languageSettings";
-import { GlobListEditor, Row, Section, Select, Toggle } from "../components/Form";
+import { FormGroup, GlobListEditor, Row, Section, Select, Toggle, type RowProps } from "../components/Form";
 import { choosePath } from "@/platform/choosePath";
 import { usePageContext, useSetting } from "../components/context";
 import { SdkField, tildify, useDetected, useJdtlsJdk } from "./components";
 import { isMavenThreadCount } from "./mavenThreads";
+import { MavenSettingsFields } from "./MavenSettingsFields";
 import { PathField, PathInput } from "./PathInput";
 import styles from "./Sdk.module.css";
+
+function FieldRow({ children, ...row }: RowProps) {
+  return (
+    <Row {...row}>
+      <span className={styles.alignedField}>{children}</span>
+    </Row>
+  );
+}
 
 function SdkRow({
   k,
@@ -46,9 +56,9 @@ function RunTargetRow({ language }: { language: "php" | "node" }) {
   if (target && target !== "local" && !targets.some((t) => t.id === target))
     options.push({ value: target, label: tx`Run in target ${target}` });
   return (
-    <Row label="Run in target">
+    <FieldRow label="Run in target">
       <Select value={target ?? ""} options={options} onChange={setTarget} aria-label="Run in target" />
-    </Row>
+    </FieldRow>
   );
 }
 
@@ -79,19 +89,19 @@ export function NodePage() {
     [list],
   );
   return (
-    <div className={styles.page}>
-      <Section>
-        <Row
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
+        <FieldRow
           label="Preferred runtime"
           hint="Runs JavaScript and TypeScript files from the gutter and the editor's Run action."
         >
           <Select value={runtime} options={RUNTIME_OPTIONS} onChange={setRuntime} aria-label="Preferred runtime" />
-        </Row>
-        <Row label="Package manager" hint="Used by the npm run configurations detected from package.json scripts.">
+        </FieldRow>
+        <FieldRow label="Package manager" hint="Used by the npm run configurations detected from package.json scripts.">
           <Select value={pm} options={pmOptions} onChange={setPm} aria-label="Package manager" />
-        </Row>
+        </FieldRow>
       </Section>
-      <Section title="Node.js">
+      <Section title="Node.js" stackFields>
         <SdkRow
           k="languages.node.interpreter"
           label="Node interpreter"
@@ -104,7 +114,7 @@ export function NodePage() {
         />
         <RunTargetRow language="node" />
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -150,6 +160,42 @@ function useXdebug(php: Sdk | undefined): string | null | undefined {
   return found && found.php === php ? found.xdebug : undefined;
 }
 
+/**
+ * The PHP of the Docker or Compose run target `target`, read by running it in a new container;
+ * `refresh` reads it again (after the image changed).
+ */
+function useContainerPhp(target: string | null) {
+  const [state, setState] = useState<{ target: string; info: ContainerPhp | null; error: string | null } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const load = useCallback((target: string, refresh: boolean) => {
+    return call(commands.sdkContainerPhp(target, refresh))
+      .then((info) => ({ target, info, error: null }))
+      .catch((e: unknown) => ({ target, info: null, error: String((e as Error)?.message ?? e) }));
+  }, []);
+  useEffect(() => {
+    if (!target) return;
+    let live = true;
+    void load(target, false).then((s) => live && setState(s));
+    return () => {
+      live = false;
+    };
+  }, [target, load]);
+  const refresh = useCallback(() => {
+    if (!target) return;
+    setRefreshing(true);
+    void load(target, true)
+      .then(setState)
+      .finally(() => setRefreshing(false));
+  }, [target, load]);
+  const same = !!target && state?.target === target;
+  return {
+    info: same ? state.info : null,
+    error: same ? state.error : null,
+    loading: (!!target && !same) || refreshing,
+    refresh,
+  };
+}
+
 export function PhpPage() {
   const [interpreter] = useSetting<string>("languages.php.interpreter");
   const [level, setLevel] = useSetting<string>("languages.php.languageLevel");
@@ -160,15 +206,22 @@ export function PhpPage() {
   // Default runs the `php` on PATH: the list is newest first, so it isn't necessarily `list[0]`.
   const selected = list.find((s) => s.path === (interpreter || pathPhp));
   const xdebug = useXdebug(selected);
+  const [runTarget] = useSetting<string>("languages.php.runTarget");
+  const [defaultTarget] = useSetting<string>("run.defaultTarget");
+  const targets = useRunTargets();
+  // PHP runs in this Docker or Compose target: its PHP is the project's, not this machine's.
+  const targetId = runTarget === "local" ? "" : runTarget || defaultTarget || "";
+  const containerTarget = targets.find((t) => t.id === targetId && inContainer(t)) ?? null;
+  const container = useContainerPhp(containerTarget?.id ?? null);
   return (
-    <div className={styles.page}>
-      <Section>
-        <Row
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
+        <FieldRow
           label="PHP language level"
           hint="The PHP version Intelephense checks the code against: newer syntax and functions are reported. Auto uses config.platform.php from composer.json, else the lowest version require.php allows."
         >
           <Select value={level} options={PHP_LEVEL_OPTIONS} onChange={setLevel} aria-label="PHP language level" />
-        </Row>
+        </FieldRow>
         <Row
           label="Include paths"
           stacked
@@ -199,7 +252,7 @@ export function PhpPage() {
           />
         </Row>
       </Section>
-      <Section title="PHPStan">
+      <Section title="PHPStan" stackFields>
         <PathInput
           k="languages.php.phpstanConfig"
           label="Configuration file"
@@ -209,7 +262,7 @@ export function PhpPage() {
           file
         />
       </Section>
-      <Section title="CLI Interpreter">
+      <Section title="CLI Interpreter" stackFields>
         <RunTargetRow language="php" />
         <SdkRow
           k="languages.php.interpreter"
@@ -221,10 +274,37 @@ export function PhpPage() {
           aria-label="PHP interpreter"
           hint="Runs PHP scripts, PHPUnit, Composer and artisan, and the PHP-based language servers (phpactor). Its folder is put first on PATH, so vendor/bin/phpunit and other #!/usr/bin/env php scripts use it too."
         />
-        {selected?.version && <Row label="Version">{selected.version}</Row>}
-        {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+        {containerTarget ? (
+          <>
+            <Row
+              label="Version"
+              hint="The PHP of the run target, which runs PHP scripts, PHPUnit, Composer, artisan, PHPStan and PHP-CS-Fixer. The interpreter above still runs the PHP-based language servers."
+            >
+              <span className={styles.alignedField}>
+                {container.info
+                  ? tx`${container.info.phpVersion}, run target ${containerTarget.name}`
+                  : container.loading
+                    ? tx`Starting the PHP of ${containerTarget.name}…`
+                    : (container.error ?? "")}
+                <IconButton
+                  icon="refresh"
+                  size="small"
+                  title="Read the run target's PHP again"
+                  disabled={container.loading}
+                  onClick={container.refresh}
+                />
+              </span>
+            </Row>
+            {container.info && <Row label="Xdebug">{container.info.xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        ) : (
+          <>
+            {selected?.version && <Row label="Version">{selected.version}</Row>}
+            {xdebug !== undefined && <Row label="Xdebug">{xdebug ?? <T>Not installed</T>}</Row>}
+          </>
+        )}
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -262,8 +342,8 @@ export function RustPage() {
   const selected = list.find((s) => s.path === toolchain);
   const argsId = useId();
   return (
-    <div className={styles.page}>
-      <Section title="Toolchain">
+    <FormGroup className={styles.toolchainSettings}>
+      <Section title="Toolchain" stackFields>
         <SdkRow
           k="languages.rust.toolchain"
           label="Toolchain location"
@@ -283,8 +363,8 @@ export function RustPage() {
           hint="Sources of std for navigation and completion (RUST_SRC_PATH)."
         />
       </Section>
-      <Section title="External Linters">
-        <Row label="External tool">
+      <Section title="External Linters" stackFields>
+        <FieldRow label="External tool">
           <Select
             value={checkCommand}
             options={[
@@ -294,7 +374,7 @@ export function RustPage() {
             onChange={setCheckCommand}
             aria-label="External tool"
           />
-        </Row>
+        </FieldRow>
         <Toggle
           label="Run external linter on save"
           checked={checkOnSave}
@@ -302,8 +382,8 @@ export function RustPage() {
           hint="rust-analyzer runs the tool after each save and reports its diagnostics."
         />
       </Section>
-      <Section title="Rustfmt">
-        <Row
+      <Section title="Rustfmt" stackFields>
+        <FieldRow
           label="Additional arguments"
           htmlFor={argsId}
           hint="Passed to rustfmt when reformatting, e.g. --edition 2024"
@@ -315,9 +395,9 @@ export function RustPage() {
             value={rustfmtArgs}
             onChange={(e) => setRustfmtArgs(e.target.value)}
           />
-        </Row>
+        </FieldRow>
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -329,8 +409,8 @@ export function GoPage() {
   const { list } = useDetected("go");
   const defaultGopath = list.find((s) => s.extra)?.extra;
   return (
-    <div className={styles.page}>
-      <Section title="GOROOT">
+    <FormGroup className={styles.toolchainSettings}>
+      <Section title="GOROOT" stackFields>
         <SdkRow
           k="languages.go.goroot"
           label="GOROOT"
@@ -343,7 +423,7 @@ export function GoPage() {
           hint="Go SDK used by gopls and the go run / test configurations."
         />
       </Section>
-      <Section title="GOPATH">
+      <Section title="GOPATH" stackFields>
         <PathInput
           k="languages.go.gopath"
           label="Project GOPATH"
@@ -351,7 +431,7 @@ export function GoPage() {
           title="Select GOPATH"
         />
       </Section>
-      <Section title="Formatting">
+      <Section title="Formatting" stackFields>
         <Toggle
           label="Format with gofumpt"
           checked={gofumpt}
@@ -359,7 +439,7 @@ export function GoPage() {
           hint="gopls applies gofumpt's stricter rules on top of gofmt when reformatting."
         />
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -384,8 +464,8 @@ export function JavaPage() {
   );
   const id = useId();
   return (
-    <div className={styles.page}>
-      <Section title="Project JDK">
+    <FormGroup className={styles.toolchainSettings}>
+      <Section title="Project JDK" stackFields>
         <SdkRow
           k="languages.java.jdk"
           label="SDK"
@@ -397,7 +477,7 @@ export function JavaPage() {
           aria-label="Project JDK"
           hint="Compiles and runs the project: Run/Debug and JAVA_HOME for Maven and Gradle; it also runs jdtls when new enough for it."
         />
-        <Row
+        <FieldRow
           label="Language level"
           hint="Java source and bytecode compliance level when no build descriptor overrides it."
         >
@@ -407,9 +487,9 @@ export function JavaPage() {
             onChange={setLanguageLevel}
             aria-label="Java language level"
           />
-        </Row>
+        </FieldRow>
       </Section>
-      <Section title="Language Server">
+      <Section title="Language Server" stackFields>
         <Toggle
           label="Share JDT LS across builds"
           checked={shared}
@@ -433,7 +513,7 @@ export function JavaPage() {
           hint={jdtls.hint}
           minJava={jdtls.minJava}
         />
-        <Row
+        <FieldRow
           label="JVM options"
           htmlFor={id}
           hint="Passed to the JVM running jdtls (java.jdt.ls.vmargs), e.g. -Xmx4g. jdtls runs with -XX:+UseG1GC -XX:G1PeriodicGCInterval=60000 -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 -Xmx2G -Xms100m by default; an option set here replaces the default for the same setting, and another collector (e.g. -XX:+UseZGC) replaces the default collector options. A Lombok agent is added automatically: the one installed in Language Servers, else, when the project uses Lombok (its build, an inherited parent POM or Gradle build, or its sources' imports), the newest from the Maven / Gradle caches."
@@ -446,9 +526,9 @@ export function JavaPage() {
             placeholder="-Xmx4g"
             onChange={(e) => setVmArgs(e.target.value)}
           />
-        </Row>
+        </FieldRow>
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -460,8 +540,8 @@ export function GradlePage() {
   const [runUsing, setRunUsing] = useSetting<string>("languages.java.gradle.runUsing");
   const local = distribution === "local";
   return (
-    <div className={styles.gradleSettings}>
-      <Section>
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
         <PathInput
           k="languages.java.gradle.userHome"
           label="Gradle user home"
@@ -470,8 +550,8 @@ export function GradlePage() {
           hint="Sets GRADLE_USER_HOME. Empty uses Gradle's default."
         />
       </Section>
-      <Section title="Build and Run">
-        <Row
+      <Section title="Build and Run" stackFields>
+        <FieldRow
           label="Build and run using"
           hint="Gradle runs a main class as a JavaExec task on its source set's runtime classpath (Gradle's resource processing included). OpenIDEA launches it on the Java language server's classpath."
         >
@@ -484,9 +564,9 @@ export function GradlePage() {
               { value: "ide", label: "OpenIDEA" },
             ]}
           />
-        </Row>
+        </FieldRow>
       </Section>
-      <Section title="Gradle runtime">
+      <Section title="Gradle runtime" stackFields>
         <Row
           label="Distribution"
           hint={
@@ -495,7 +575,7 @@ export function GradlePage() {
               : "Uses the Gradle wrapper when present, otherwise the project-pinned mise/asdf Gradle, then Gradle on PATH."
           }
         >
-          <div className={styles.gradleDistribution}>
+          <div className={local ? styles.localDistribution : styles.alignedField}>
             <Select
               value={distribution}
               onChange={setDistribution}
@@ -526,7 +606,7 @@ export function GradlePage() {
           hint="JDK used for Gradle sync, tasks, run configurations and tests. An explicit JAVA_HOME in a run configuration takes precedence."
         />
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 
@@ -541,8 +621,8 @@ export function MavenPage() {
   const [activeProfiles, setActiveProfiles] = useSetting<string>("languages.java.maven.activeProfiles");
   const id = useId();
   return (
-    <div className={styles.mavenSettings}>
-      <Section>
+    <FormGroup className={styles.toolchainSettings}>
+      <Section stackFields>
         <Toggle
           label="Always update snapshots"
           checked={updateSnapshots}
@@ -578,32 +658,7 @@ export function MavenPage() {
         </Row>
       </Section>
       <Section title="Environment" stackFields>
-        <SdkRow
-          k="languages.java.maven.home"
-          label="Maven home path"
-          kind="maven"
-          emptyLabel="Auto"
-          emptyDetail="Maven wrapper, else mvn on PATH"
-          directory
-          browseTitle="Select Maven Home Directory"
-          aria-label="Maven home path"
-          hint="Runs sync, builds and Maven run configurations. A chosen home is used instead of the project's mvnw. Bypassed while the Maven daemon is enabled."
-        />
-        <PathInput
-          k="languages.java.maven.userSettings"
-          label="User settings file"
-          placeholder="~/.m2/settings.xml"
-          title="Select Maven settings.xml"
-          file
-          hint="Passed as -s (mirrors, servers, proxies)."
-        />
-        <PathInput
-          k="languages.java.maven.localRepository"
-          label="Local repository"
-          placeholder="From settings.xml, else ~/.m2/repository"
-          title="Select Local Repository"
-          hint="Passed as -Dmaven.repo.local."
-        />
+        <MavenSettingsFields />
         <PathInput
           k="languages.java.maven.toolchains"
           label="Toolchains file"
@@ -613,7 +668,7 @@ export function MavenPage() {
           hint="Passed as -t; selects the JDKs Maven compiles with."
         />
       </Section>
-      <Section title="Importing">
+      <Section title="Importing" stackFields>
         <Toggle
           label="Automatically download sources"
           checked={downloadSources}
@@ -628,7 +683,7 @@ export function MavenPage() {
           onChange={setDelegateBuild}
           hint="Run and Debug build Maven modules with Maven (the project's javac) instead of the Java language server. Editor problems still come from the language server."
         />
-        <Row
+        <FieldRow
           label="Run tests using"
           hint="OpenIDEA runs a JUnit 4 or JUnit 5 test from the gutter on the Java language server's test classpath, without starting Maven, with the POM's Surefire configuration (argLine, system properties, environment variables, working directory). Maven runs it through Surefire, with filtered test resources."
         >
@@ -641,7 +696,7 @@ export function MavenPage() {
               { value: "maven", label: "Maven" },
             ]}
           />
-        </Row>
+        </FieldRow>
         <SdkRow
           k="languages.java.maven.runnerJre"
           label="JRE"
@@ -652,7 +707,7 @@ export function MavenPage() {
           aria-label="JRE"
           hint="JDK used for Maven sync, builds, goals and tests. An explicit JAVA_HOME in a run configuration takes precedence."
         />
-        <Row
+        <FieldRow
           label="Active profiles"
           htmlFor={`${id}-profiles`}
           hint="Comma-separated profiles (-P), combined with Maven tool window choices; !id excludes a profile. A run configuration’s own -P replaces these profiles."
@@ -666,9 +721,9 @@ export function MavenPage() {
             onChange={(e) => setActiveProfiles(e.target.value)}
             aria-label="Active profiles"
           />
-        </Row>
+        </FieldRow>
       </Section>
-      <Section>
+      <Section stackFields>
         <Toggle
           label="Use Maven Daemon (mvnd)"
           checked={daemon}
@@ -683,7 +738,7 @@ export function MavenPage() {
           hint="The mvnd home (or its executable). Empty = $MVND_HOME, else mvnd on PATH."
         />
       </Section>
-    </div>
+    </FormGroup>
   );
 }
 

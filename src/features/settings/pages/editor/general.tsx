@@ -7,6 +7,7 @@
  */
 import { useEffect, useId, useState } from "react";
 import clsx from "clsx";
+import { MAX_CODE_INSIGHT_FILE_SIZE_MB } from "@/platform/editorSettings";
 import { commands, isTauri } from "@/platform/ipc";
 import { Checkbox, Icon, Radio, type IconName } from "@/ui";
 import { Row, SearchLabel, Select } from "../../components/Form";
@@ -208,6 +209,20 @@ const GENERAL = editorPage({
       ],
     },
     {
+      title: "Large Files",
+      items: [
+        {
+          t: "number",
+          key: `${P}.maxCodeInsightFileSizeMb`,
+          label: "Maximum file size for code insight",
+          min: 1,
+          max: MAX_CODE_INSIGHT_FILE_SIZE_MB,
+          unit: "MiB",
+          hint: "Reopen files to apply the new limit.",
+        },
+      ],
+    },
+    {
       title: "Save Files",
       items: [
         {
@@ -337,7 +352,14 @@ const APPEARANCE = editorPage({
           t: "check",
           key: `${P}.appearance.indentGuides`,
           label: "Show indent guides",
-          children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuides`, label: "Rainbow indent guides" }],
+          children: [
+            {
+              t: "check",
+              key: `${P}.appearance.rainbowIndentGuides`,
+              label: "Rainbow indent guides",
+              children: [{ t: "check", key: `${P}.appearance.rainbowIndentGuidesFill`, label: "Fill indent levels" }],
+            },
+          ],
         },
       ],
     },

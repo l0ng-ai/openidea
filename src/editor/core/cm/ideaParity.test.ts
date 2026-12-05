@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { deleteCharBackward, indentLess, insertNewlineAndIndent } from "@codemirror/commands";
 import { codeFolding, foldEffect, foldService, foldedRanges, indentService, indentUnit } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import {
@@ -69,6 +70,7 @@ function show(view: EditorView): string {
 }
 
 const javascript = await languages.find((l) => l.name === "JavaScript")!.load();
+const typescript = await languages.find((l) => l.name === "TypeScript")!.load();
 const yaml = await languages.find((l) => l.name === "YAML")!.load();
 const goLang = await languages.find((l) => l.name === "Go")!.load();
 
@@ -130,6 +132,28 @@ describe("Move Statement", () => {
     const v = make("|a();\nfunction f() {\n  b();\n}", javascript);
     moveStatementDown(v);
     expect(v.state.doc.toString()).toBe("function f() {\n  b();\n}\na();");
+    moveStatementUp(v);
+    expect(show(v)).toBe("|a();\nfunction f() {\n  b();\n}");
+  });
+
+  it("moves a method up past the previous one, over a blank line first", () => {
+    const v = make(
+      "class E {\n  // a\n  a() {\n    x();\n  }\n\n  // b\n  public |b() {\n    y();\n  }\n}",
+      typescript,
+    );
+    moveStatementUp(v);
+    expect(show(v)).toBe("class E {\n  // a\n  a() {\n    x();\n  }\n  // b\n  public |b() {\n    y();\n  }\n\n}");
+    moveStatementUp(v);
+    const first = "class E {\n  // b\n  public |b() {\n    y();\n  }\n  // a\n  a() {\n    x();\n  }\n\n}";
+    expect(show(v)).toBe(first);
+    moveStatementUp(v);
+    expect(show(v)).toBe(first);
+  });
+
+  it("still moves up into an `if` whose condition holds a function", () => {
+    const v = make("if (xs.some((x) => x)) {\n  a();\n}\n|b();", javascript);
+    moveStatementUp(v);
+    expect(show(v)).toBe("if (xs.some((x) => x)) {\n  a();\n  |b();\n}");
   });
 });
 
@@ -318,6 +342,61 @@ describe("paste reformatting", () => {
     const v = make("outer:\n  key: 1\n\n|\ntrailing: 2", [yaml, pasteReindentFilter("indentBlock")]);
     paste(v, "a: 1\n      b: 2");
     expect(v.state.doc.toString()).toBe("outer:\n  key: 1\n\n  a: 1\n  b: 2\ntrailing: 2");
+  });
+
+  it.each(["indentEachLine", "indentBlock"] as const)(
+    "keeps column 0 in YAML (%s) when the user deletes auto-inserted indentation before pasting",
+    (mode) => {
+      const block = "test:\n  test2:\n    test3: xxx";
+      const v = make(block + "|", [yaml, pasteReindentFilter(mode)]);
+      insertNewlineAndIndent(v);
+      while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+      paste(v, block);
+      expect(v.state.doc.toString()).toBe(`${block}\n${block}`);
+    },
+  );
+
+  it("keeps column 0 in YAML across an extra Enter after clearing indentation", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    indentLess(v);
+    indentLess(v);
+    insertNewlineAndIndent(v);
+    paste(v, block);
+    expect(v.state.doc.toString()).toBe(`${block}\n\n${block}`);
+  });
+
+  it("clears the explicit column-0 override once the caret moves away and returns", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const v = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(v);
+    while (v.state.doc.lineAt(v.state.selection.main.head).text.length > 0) deleteCharBackward(v);
+    const blankPos = v.state.selection.main.head;
+    v.dispatch({ selection: { anchor: 0 } });
+    v.dispatch({ selection: { anchor: blankPos } });
+    paste(v, "sibling: yyy");
+    expect(v.state.doc.toString()).toBe(`${block}\n    sibling: yyy`);
+  });
+
+  it("keeps an explicit YAML indent when a root key follows below", () => {
+    const doc = "test:\n  test2:\n    test3: xxx\n  |\ntrailing: 1";
+    const v = make(doc, [yaml, pasteReindentFilter("indentEachLine")]);
+    paste(v, "sibling:\n  leaf: 2");
+    expect(v.state.doc.toString()).toBe("test:\n  test2:\n    test3: xxx\n  sibling:\n    leaf: 2\ntrailing: 1");
+  });
+
+  it("still indents onto the kept auto-indent in YAML for multi-line and single-line pastes", () => {
+    const block = "test:\n  test2:\n    test3: xxx";
+    const multi = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(multi);
+    paste(multi, block);
+    expect(multi.state.doc.toString()).toBe(`${block}\n    test:\n      test2:\n        test3: xxx`);
+
+    const single = make(block + "|", [yaml, pasteReindentFilter("indentEachLine")]);
+    insertNewlineAndIndent(single);
+    paste(single, "test4: yyy");
+    expect(single.state.doc.toString()).toBe(`${block}\n    test4: yyy`);
   });
 });
 

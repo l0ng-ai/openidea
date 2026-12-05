@@ -1034,6 +1034,7 @@ mod backend;
 mod bek;
 mod blame;
 mod block_history;
+mod case_rename;
 pub mod changelists;
 mod cherry_pick_plan;
 mod cli;
@@ -1506,7 +1507,9 @@ impl Repo {
     }
     pub fn log_users(&self) -> IdeResult<Vec<String>> {
         let _scope = self.execution_scope();
-        let out = cli::run(self.root(), &["log", "--all", "--format=%an <%ae>"], None)?;
+        // `%aN <%aE>`: the User filter lists mailmap-mapped identities, so one canonical entry
+        // covers all name variants of the same person.
+        let out = cli::run(self.root(), &["log", "--all", "--format=%aN <%aE>"], None)?;
         Ok(out
             .stdout_str()
             .lines()
@@ -1641,6 +1644,12 @@ impl Repo {
         let _scope = self.execution_scope();
         history::commit_files(self, commit)
     }
+    /// What `commit` did to the one file `path`, as `commit_files` lists it; `None` when it left
+    /// the file as it was. Does not read the commit's other changes.
+    pub fn commit_file_change(&self, commit: &str, path: &str) -> IdeResult<Option<ChangedFile>> {
+        let _scope = self.execution_scope();
+        history::commit_file_change(self, commit, path)
+    }
     /// Combined changes of several commits (oldest first): per file, before the first commit
     /// that touched it ↔ after the last one (IDEA's multi-commit Git Log selection).
     pub fn commits_changes(&self, commits: &[String]) -> IdeResult<Vec<RevisionChange>> {
@@ -1683,7 +1692,8 @@ impl Repo {
         let rel = path.map(|p| self.rel_path(p)).transpose()?;
         let overrides = cli::filter_overrides(self.root(), cancel)?;
         let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
-        args.extend(["--literal-pathspecs", "--no-pager", "diff", "--no-ext-diff", "--no-textconv"]);
+        args.extend(["--literal-pathspecs", "--no-pager", "diff"]);
+        args.extend(patch::DIFF_FORMAT);
         args.extend_from_slice(cli::submodule_guards());
         args.extend([rev, "--"]);
         if let Some(rel) = &rel {

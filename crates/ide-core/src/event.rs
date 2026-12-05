@@ -11,6 +11,14 @@ use specta::Type;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+/// The execution target recorded with an MCP agent run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum McpAgentRunTarget {
+    Host,
+    Container { id: String },
+}
+
 /// What a built-in MCP tool asks the project window for. `AgentRun` runs `command` (a shell
 /// line) in the Run tool window's agent tab `name`, on pipes, answered once the process
 /// started or failed to. `RunConfiguration` starts a run configuration (a serialized
@@ -42,6 +50,7 @@ pub enum McpUiRequest {
         command: String,
         cwd: crate::IpcPath,
         env: BTreeMap<String, String>,
+        target: McpAgentRunTarget,
     },
     RunConfiguration {
         #[specta(type = specta_typescript::Unknown)]
@@ -99,6 +108,8 @@ pub enum IdeEvent {
     WindowGroupsChanged,
     /// A project was loaded or unloaded for the MCP server without a window of its own.
     McpBackgroundProjectsChanged,
+    /// Agent automations, run history, or session schedules changed on the host.
+    AutomationsChanged,
     /// A window entered or left full screen, itself or as a member of a full-screen window group.
     WindowFullscreenChanged,
     /// This remote window's connection ended or another window took over the session.
@@ -106,6 +117,14 @@ pub enum IdeEvent {
         host: String,
         #[serde(default)]
         taken_over: bool,
+        /// Plain-language explanation when a dev container exited from the OOM killer (`OOMKilled` / exit 137).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_message: Option<String>,
+        /// Local configuration file (`devcontainer.json` or Compose file) that sets the container's limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[specta(optional)]
+        oom_config_path: Option<String>,
     },
     ProjectTrustChanged {
         root: crate::IpcPath,
@@ -309,6 +328,18 @@ pub enum IdeEvent {
     AskpassDone {
         id: u64,
     },
+    /// An external `/api/file` request asks the target project window to confirm opening a file;
+    /// answered with `web_file_api_confirm`.
+    FileApiConfirm {
+        id: u64,
+        source: String,
+        path: crate::IpcPath,
+        line: Option<u32>,
+    },
+    /// File-open confirmation prompt `id` was answered or cancelled.
+    FileApiConfirmDone {
+        id: u64,
+    },
     /// The kernel of an open notebook changed state (`starting`, `idle`, `busy`,
     /// `dead`); `message` says why it failed to start or died.
     NotebookKernel {
@@ -428,6 +459,8 @@ pub enum LspRefreshKind {
     Inheritance,
     /// The Dart server published a document's Flutter outline.
     FlutterOutline,
+    /// Spring bean markers of open documents may have changed.
+    SpringBeanMarkers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

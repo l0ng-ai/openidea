@@ -51,6 +51,13 @@ const UNKNOWN_PROMPT: Duration = Duration::from_secs(5);
 /// How long a cancelled or timed-out svn gets to release its working-copy lock on `SIGTERM`.
 const KILL_GRACE: Duration = Duration::from_millis(500);
 
+/// Branch/tag layout configured per Subversion working copy root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchConfig {
+    pub trunk_url: String,
+    pub branch_locations: Vec<String>,
+}
+
 /// How svn runs, from Settings › Version Control › Subversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -62,11 +69,19 @@ pub struct Settings {
     pub config_dir: Option<PathBuf>,
     /// Extra environment, such as the app's `SSH_ASKPASS` for `svn+ssh://` URLs.
     pub env: Vec<(String, String)>,
+    /// Per-root configured trunk and branch/tag locations (`vcs.svn.branchConfigurations`).
+    pub branch_configurations: std::collections::BTreeMap<String, BranchConfig>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { executable: None, interactive: true, config_dir: None, env: Vec::new() }
+        Self {
+            executable: None,
+            interactive: true,
+            config_dir: None,
+            env: Vec::new(),
+            branch_configurations: std::collections::BTreeMap::new(),
+        }
     }
 }
 
@@ -92,6 +107,13 @@ pub enum Prompt {
 pub trait PromptHandler: Send + Sync {
     /// The answer, without a line break; `None` cancels the command.
     fn answer(&self, prompt: &Prompt) -> Option<String>;
+
+    /// [`answer`](Self::answer), given up (`None`) once `cancel` is cancelled: a handler that
+    /// waits for a person should stop waiting when the command is cancelled.
+    fn answer_until(&self, prompt: &Prompt, cancel: &CancellationToken) -> Option<String> {
+        let _ = cancel;
+        self.answer(prompt)
+    }
 }
 
 /// Whether svn runs interactively (answering its own prompts). Not on Windows: svn there asks on
@@ -371,12 +393,6 @@ impl Svn {
         cancel: Option<&CancellationToken>,
         on_line: Option<&dyn Fn(String)>,
     ) -> IdeResult<Vec<u8>> {
-        // A name svn would get as `?` fails here, saying why, not in svn as "not found".
-        if native_encoding() != encoding_rs::UTF_8 {
-            for arg in args {
-                native_bytes(&arg.to_string_lossy())?;
-            }
-        }
         let error = match self.run_once(args, timeout, cancel, on_line) {
             Err(e) if is_login_required(&e) => e,
             result => return result,
@@ -388,10 +404,13 @@ impl Svn {
         };
         // The repository URL svn names, if any, tells the user which login this is.
         let realm = error.message.split('\'').nth(1).unwrap_or_default().to_owned();
-        let Some(username) = handler.answer(&Prompt::Username { realm: realm.clone() }) else {
+        let never = CancellationToken::new();
+        let until = cancel.unwrap_or(&never);
+        let Some(username) = handler.answer_until(&Prompt::Username { realm: realm.clone() }, until) else {
             return Err(IdeError::cancelled());
         };
-        let Some(password) = handler.answer(&Prompt::Password { realm, username: username.clone() }) else {
+        let Some(password) = handler.answer_until(&Prompt::Password { realm, username: username.clone() }, until)
+        else {
             return Err(IdeError::cancelled());
         };
         with_credentials(&username, &password, || self.run_once(args, timeout, cancel, on_line))
@@ -430,19 +449,41 @@ impl Svn {
         let split = args.len().min(1);
         let argv: Vec<OsString> =
             args[..split].iter().cloned().chain(argv).chain(args[split..].iter().cloned()).collect();
+        // A name svn would get as `?` fails here, saying why, not in svn as "not found": the
+        // command's own and the options added here (configuration folder, user name). The
+        // password is checked too, without being repeated in the message.
+        if native_encoding() != encoding_rs::UTF_8 {
+            for arg in &argv {
+                native_bytes(&arg.to_string_lossy())?;
+            }
+        }
+        let input = stdin.as_deref().map(|password| password_input(password, native_encoding())).transpose()?;
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&self.cwd).args(&argv);
         for (key, value) in &settings.env {
             cmd.env(key, value);
         }
         locale(&mut cmd);
-        exec(cmd, stdin.as_deref(), prompts, timeout, cancel, on_line)
+        exec(cmd, input.as_deref(), prompts, timeout, cancel, on_line)
     }
+}
+
+/// What svn reads for `password` (with its line end): the bytes of the code page svn reads its
+/// input in (the system's on Windows), the very ones checked; refused, without repeating it,
+/// when the code page cannot hold it.
+fn password_input(password: &str, encoding: &'static encoding_rs::Encoding) -> IdeResult<Vec<u8>> {
+    native_bytes_in(password, encoding).map_err(|_| {
+        IdeError::invalid(format!(
+            "svn on Windows reads the password in the system code page ({}), which cannot hold it",
+            encoding.name()
+        ))
+        .with_tool("svn")
+    })
 }
 
 fn exec(
     mut cmd: Command,
-    input: Option<&str>,
+    input: Option<&[u8]>,
     prompts: Option<Arc<dyn PromptHandler>>,
     timeout: Duration,
     cancel: Option<&CancellationToken>,
@@ -454,21 +495,13 @@ fn exec(
     cmd.stdin(if piped_stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Interactive svn must not find the app's terminal: it would prompt there, not on its pipes.
     prepare(if prompts.is_some() { own_session(&mut cmd) } else { own_group(&mut cmd) });
-    // Windows: a child keeps a hidden console, where svn would ask instead of on its pipes.
-    // Without any console it asks on stdin / stderr (to be verified on Windows).
-    #[cfg(windows)]
-    if prompts.is_some() {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(DETACHED_PROCESS);
-    }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound { IdeError::missing_tool("svn") } else { IdeError::from(e) }
     })?;
     let mut stdin = child.stdin.take();
     if let (Some(text), Some(pipe)) = (input, stdin.as_mut()) {
         // A command that fails early closes its end; its message is the error then.
-        let _ = pipe.write_all(text.as_bytes());
+        let _ = pipe.write_all(text);
     }
     if prompts.is_none() {
         stdin = None;
@@ -525,7 +558,8 @@ fn exec(
             deadline = deadline.max(Instant::now() + timeout);
             let Some(prompt) = stderr.prompt() else { continue };
             let asked = Instant::now();
-            let answer = prompts.as_ref().and_then(|handler| handler.answer(&prompt));
+            let never = CancellationToken::new();
+            let answer = prompts.as_ref().and_then(|handler| handler.answer_until(&prompt, cancel.unwrap_or(&never)));
             deadline += asked.elapsed();
             match (answer, stdin.as_mut()) {
                 (Some(answer), Some(pipe)) => {
@@ -814,6 +848,15 @@ pub(crate) fn is_absent(error: &IdeError) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_is_sent_in_the_code_page_it_was_checked_in() {
+        let western = encoding_rs::WINDOWS_1252;
+        assert_eq!(password_input("café\r\n", western).unwrap(), b"caf\xe9\r\n");
+        assert_eq!(password_input("café\n", encoding_rs::UTF_8).unwrap(), "café\n".as_bytes());
+        let err = password_input("密码\r\n", western).unwrap_err();
+        assert!(!err.message.contains("密码"), "{err:?}");
+    }
 
     #[test]
     fn names_outside_the_code_page_svn_reads_in_are_refused() {

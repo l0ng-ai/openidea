@@ -87,6 +87,7 @@ beforeEach(() => {
   useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
   localStorage.removeItem(TEXT_SEARCH_OPTIONS_KEY);
   localStorage.removeItem(RECENT_FILES_SIZE_KEY);
+  localStorage.removeItem("openidea.search.everywhereSize.v1");
   vi.mocked(openLocation).mockClear();
 });
 
@@ -617,6 +618,7 @@ describe("Search Everywhere multi-selection", () => {
         container: null,
         path: `/p/${name}.ts`,
         relPath: `${name}.ts`,
+        definition: true,
         score: 1,
         indices: [0],
         range: { start: { line, col: 2 }, end: { line, col: 5 } },
@@ -1026,4 +1028,47 @@ it("restarts a custom query restored before its debounce expires", async () => {
   await act(async () => resolve({ items: [], hasMore: false }));
   expect(screen.getByText("Fresh route")).toBeVisible();
   act(remove);
+});
+
+describe("Search Everywhere resize", () => {
+  it("is resizable, persists its size globally, and keeps that size when empty", async () => {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all"));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(dialog).not.toHaveAttribute("data-resized");
+    expect(within(dialog).getByRole("separator", { name: "Resize" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(within(dialog).getByRole("separator", { name: "Resize" }), {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 820, clientY: 520 });
+    fireEvent.pointerUp(window);
+
+    expect(dialog).toHaveAttribute("data-resized");
+    expect([dialog.style.width, dialog.style.height]).toEqual(["820px", "520px"]);
+    expect(JSON.parse(localStorage.getItem("openidea.search.everywhereSize.v1")!)).toEqual({ w: 820, h: 520 });
+
+    act(() => hideSearchEverywhere());
+    act(() => showSearchEverywhere("classes", { query: "" }));
+    await tick();
+
+    const reopened = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(reopened).toHaveAttribute("data-resized");
+    expect([reopened.style.width, reopened.style.height]).toEqual(["820px", "520px"]);
+  });
+
+  it("clamps stored sizes to the minimum dimensions", async () => {
+    localStorage.setItem("openidea.search.everywhereSize.v1", JSON.stringify({ w: 200, h: 100 }));
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("classes", { query: "" }));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(dialog).toHaveAttribute("data-resized");
+    expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "240px"]);
+  });
 });

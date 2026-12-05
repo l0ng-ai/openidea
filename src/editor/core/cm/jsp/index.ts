@@ -8,7 +8,7 @@
  */
 import { LRLanguage, LanguageSupport, foldInside, foldNodeProp } from "@codemirror/language";
 import { html } from "@codemirror/lang-html";
-import { VERSIONED_SCRIPT_TYPES } from "../htmlScripts";
+import { HTML_SCRIPT_TYPES } from "../htmlScripts";
 import { javaLanguage } from "@codemirror/lang-java";
 import { styleTags, tags as t } from "@lezer/highlight";
 import {
@@ -24,7 +24,7 @@ import {
 import { JAVA_TAGS } from "../languages";
 import { parser } from "./parser";
 
-const baseHTML = html({ selfClosingTags: true, nestedLanguages: VERSIONED_SCRIPT_TYPES });
+const baseHTML = html({ selfClosingTags: true, nestedLanguages: HTML_SCRIPT_TYPES });
 
 const JSP_COMMENT = { block: { open: "<%--", close: "--%>" } };
 

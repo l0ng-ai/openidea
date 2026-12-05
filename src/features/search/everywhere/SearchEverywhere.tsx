@@ -2,7 +2,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { onSearchCategoriesChanged, onEndpointsChanged } from "@/workbench/contributions";
 import { useFilePresentation } from "@/ui/filePresentation";
 import { useRowHeight } from "@/ui/density";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import clsx from "clsx";
 import { actionToggled, executeAction, executeActionFrom, getAction } from "@/platform/actions";
 import { onIdeEvent, type ProjectFileSet } from "@/platform/ipc";
@@ -66,10 +66,14 @@ import {
   type SectionId,
 } from "./model";
 import {
+  SE_MIN_HEIGHT,
+  SE_MIN_WIDTH,
   hideSearchEverywhere,
+  loadSearchEverywhereSize,
   onSearchEverywhereQuery,
   pushRecentAction,
   pushSearchHistory,
+  saveSearchEverywhereSize,
   searchHistory,
   selectSearchEverywhereTab,
   setIncludeNonProject,
@@ -80,6 +84,7 @@ import {
 import styles from "./SearchEverywhere.module.css";
 import { isImeKey } from "@/platform/ime";
 import { nativePath } from "@/platform/paths";
+import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 type SeScope = "allPlaces" | ProjectFileSet;
 
@@ -134,6 +139,7 @@ const INITIAL_SELECTION: Selection = { key: null, anchorKey: null, lead: -1, anc
 function SearchEverywhereDialog() {
   const tx = useTx();
   const rowHeight = useRowHeight(ROW);
+  const [initialSize] = useState(loadSearchEverywhereSize);
   const tab = useSearchEverywhere((s) => s.tab);
   const hint = hintFor(tab, tx);
   const [tabs, setTabs] = useState(searchTabs);
@@ -586,7 +592,7 @@ function SearchEverywhereDialog() {
     <div
       ref={listRef}
       className={styles.results}
-      style={{ height: rows.length && !preview ? listHeight + 8 : undefined }}
+      style={rows.length && !preview ? ({ "--se-list-height": `${listHeight + 8}px` } as CSSProperties) : undefined}
     >
       {rows.length > 0 && (
         <List<SeRow>
@@ -643,6 +649,11 @@ function SearchEverywhereDialog() {
       open
       onClose={close}
       width={700}
+      resizable="both"
+      minWidth={SE_MIN_WIDTH}
+      minHeight={SE_MIN_HEIGHT}
+      initialSize={initialSize}
+      onResized={saveSearchEverywhereSize}
       position="top"
       transparentBackdrop
       aria-label={tx("Search Everywhere")}
@@ -879,6 +890,8 @@ function describe(row: SeRow | undefined): string {
     case "file":
       return row.rel;
     case "symbol":
+      // A library class: its archive and package, not the server's document URI.
+      return isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`;
     case "text":
       return `${row.rel}:${row.line + 1}`;
   }

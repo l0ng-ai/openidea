@@ -290,3 +290,120 @@ test("a long agent form scrolls above the composer instead of being cut off", as
   await expect(submit).toBeInViewport({ ratio: 1 });
   await expect(submit).toBeEnabled();
 });
+
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [760, 1400]) {
+    test(`settled long choices wrap without truncation at ${width}px in ${theme}`, async ({ workbench: page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const longQuestion =
+        "When creating a worktree for a nested repository inside an open parent folder, where should new worktrees be placed by default?";
+      const longChoice =
+        "Keep current default location; rely on auto-exclusion (Recommended) and verify workspace git roots stay isolated";
+      const shortQuestion = "Update existing workspace settings?";
+      const shortChoice = "Yes, migrate open projects automatically on startup with a backup";
+      const multiChoice =
+        "Compact table with per-repo status; Verify clean index, exclude nested target, and validate git version; Next minor release";
+      await page.evaluate(
+        async ({ task, theme, longQuestion, longChoice, shortQuestion, shortChoice, multiChoice }) => {
+          const storePath = "/src/features/agents/store.ts";
+          const themePath = "/src/workbench/theme.ts";
+          const store: typeof AgentStore = await import(storePath);
+          (await import(themePath)).previewTheme(theme);
+          store.useAgents.setState({
+            loaded: true,
+            tasks: new Map([[task.id, { ...task, status: "ready" }]]),
+            entries: new Map([
+              [
+                task.id,
+                [
+                  { type: "user", text: "Configure nested worktrees.", attachments: [] },
+                  {
+                    type: "permission",
+                    id: 1,
+                    title: longQuestion,
+                    options: [
+                      { id: "submit", name: "Submit", kind: "allow_once" },
+                      { id: "cancel", name: "Cancel", kind: "reject_once" },
+                    ],
+                    questions: [
+                      { header: "Worktree location", question: longQuestion, multiSelect: false, options: [] },
+                    ],
+                    chosen: longChoice,
+                  },
+                  {
+                    type: "permission",
+                    id: 2,
+                    title: shortQuestion,
+                    options: [{ id: "submit", name: "Submit", kind: "allow_once" }],
+                    questions: [{ header: "", question: shortQuestion, multiSelect: false, options: [] }],
+                    chosen: shortChoice,
+                  },
+                  {
+                    type: "permission",
+                    id: 3,
+                    title: "Please answer the following questions.",
+                    options: [],
+                    questions: [
+                      { header: "Layout", question: "Which layout should we use?", multiSelect: false, options: [] },
+                      { header: "Checks", question: "Which checks should run?", multiSelect: true, options: [] },
+                      { header: "Delivery", question: "When should it ship?", multiSelect: false, options: [] },
+                    ],
+                    chosen: multiChoice,
+                  },
+                ],
+              ],
+            ]),
+          });
+          store.openTaskInEditorLocation(task.id);
+        },
+        { task, theme, longQuestion, longChoice, shortQuestion, shortChoice, multiChoice },
+      );
+
+      const longRegion = page.getByRole("region", { name: longQuestion });
+      await expect(longRegion).toBeVisible();
+      const longAnswer = longRegion.getByText(longChoice, { exact: true });
+      await expect(longAnswer).toBeVisible();
+
+      const answerBox = await longAnswer.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          whiteSpace: style.whiteSpace,
+          textOverflow: style.textOverflow,
+          height: el.getBoundingClientRect().height,
+          lineHeight: parseFloat(style.lineHeight),
+        };
+      });
+      expect(answerBox.scrollWidth).toBeLessThanOrEqual(answerBox.clientWidth);
+      expect(answerBox.whiteSpace).toBe("pre-wrap");
+      expect(answerBox.textOverflow).not.toBe("ellipsis");
+      if (width === 760) expect(answerBox.height).toBeGreaterThan(answerBox.lineHeight * 1.5);
+
+      // Expanding the long question reveals the full wrapped text cleanly without horizontal overflow.
+      const summary = longRegion.locator("summary");
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      const expandedPrompt = longRegion.locator("[class*='_questionRecordContext_']").getByText(longQuestion);
+      await expect(expandedPrompt).toBeVisible();
+      const promptMetrics = await expandedPrompt.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      expect(promptMetrics.scrollWidth).toBeLessThanOrEqual(promptMetrics.clientWidth);
+
+      // Short question stays inline without a fold.
+      const shortRegion = page.getByRole("region", { name: shortQuestion });
+      await expect(shortRegion.locator("details")).toHaveCount(0);
+      await expect(shortRegion.getByText(shortChoice, { exact: true })).toBeVisible();
+
+      // Multi-question choice wraps cleanly and expands to list all 3 questions.
+      const multiRegion = page.getByRole("region", { name: "Please answer the following questions." });
+      await expect(multiRegion.getByText(multiChoice, { exact: true })).toBeVisible();
+      await multiRegion.locator("summary").click();
+      await expect(multiRegion.getByText("Which layout should we use?")).toBeVisible();
+      await expect(multiRegion.getByText("Which checks should run?")).toBeVisible();
+      await expect(multiRegion.getByText("When should it ship?")).toBeVisible();
+    });
+  }
+}

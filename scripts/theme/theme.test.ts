@@ -159,6 +159,12 @@ describe("IntelliJ theme import", () => {
     expect(s).toBeNull();
   });
 
+  it("takes the Git log's current branch background from the theme", () => {
+    const ui = { "VersionControl.Log.Commit.currentBranchBackground": "#2a3140" };
+    const { theme } = convertIntellijTheme(JSON.stringify({ name: "Log", dark: true, ui }));
+    expect(theme.tokens["--bg-log-current-branch"]).toBe("#2a3140");
+  });
+
   it("maps the selection foreground colour (#2446)", () => {
     const s = convertIcls(`<scheme name="Sel" version="142" parent_scheme="Default"><colors>
       <option name="SELECTION_BACKGROUND" value="214283" />

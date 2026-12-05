@@ -18,12 +18,20 @@ import { useConsoleFont } from "@/platform/consoleFont";
 import { Icon, showContextMenu } from "@/ui";
 import { spanStyle } from "@/ui/ansi";
 import { logLineColor } from "@/ui/logColors";
-import { compileConsoleRules, matchConsoleRules, styleSpans, type ConsoleRuleMatch } from "@/ui/consoleRules";
-import { useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
+import {
+  compileConsoleLinks,
+  compileConsoleRules,
+  matchConsoleLinks,
+  matchConsoleRules,
+  styleSpans,
+  type ConsoleRuleMatch,
+  type PluginConsoleLinkMatch,
+} from "@/ui/consoleRules";
+import { useConsoleLinks, useConsoleRules, useOccurrenceNavigator } from "@/workbench/contributions";
 import type { ConsoleLine, ConsoleModel } from "./console";
 import { findOutputLinks, type OutputLink } from "./links";
 import { debugConsoleUrl, openTarget, openUrl } from "./navigate";
-import { segmentLine, type SegmentMark } from "./segments";
+import { mergeSegmentLinks, segmentLine, type SegmentLink, type SegmentMark } from "./segments";
 import styles from "./Run.module.css";
 import { useConsoleSelection } from "./useConsoleSelection";
 import { useConsoleCaret } from "./useConsoleCaret";
@@ -45,6 +53,7 @@ const Line = memo(
     line,
     marks,
     rules,
+    pluginLinks,
     cwd,
     module,
     container,
@@ -53,6 +62,7 @@ const Line = memo(
     line: ConsoleLine;
     marks?: readonly SegmentMark[];
     rules?: ConsoleRuleMatch;
+    pluginLinks: readonly PluginConsoleLinkMatch[];
     length: number;
     cwd: string;
     /** The run's owning module, which picks between same-named files of a multi-module build. */
@@ -64,11 +74,18 @@ const Line = memo(
   }) {
     // Not memoised: the open (last) line mutates in place; `memo` below re-renders on length changes only.
     const spans = rules ? styleSpans(line.spans, rules) : line.spans;
-    const segments = segmentLine(spans, line.kind === "system" ? [] : findOutputLinks(line.text), marks);
-    const activate = (e: MouseEvent, link: OutputLink) => {
+    const links = line.kind === "system" ? [] : mergeSegmentLinks(findOutputLinks(line.text), pluginLinks);
+    const segments = segmentLine(spans, links, marks);
+    const activate = (e: MouseEvent, link: SegmentLink) => {
       e.preventDefault();
       if (window.getSelection()?.toString()) return;
-      if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
+      if (link.kind === "plugin") {
+        const text = line.text.slice(link.start, link.end);
+        void executeAction(
+          `plugin.${link.pluginId}.${link.command}`,
+          JSON.stringify({ text, line: line.text, argument: link.argument ?? null }),
+        );
+      } else if (link.kind !== "url") void openTarget(link.target, cwd, true, module, container);
       else if (!debugConsoleUrl(e, link.url)) void openUrl(link.url);
     };
     // A blank line is an empty row: its height comes from CSS, never from a character in the text.
@@ -76,20 +93,22 @@ const Line = memo(
     return (
       <>
         {segments.map((seg, i) => {
+          const base = seg.link?.kind === "plugin" && seg.link.style ? { ...seg.style, ...seg.link.style } : seg.style;
           // A match keeps the span's colours but takes the search background (as IDEA does).
           const style = seg.mark
             ? {
-                ...spanStyle(seg.style),
+                ...spanStyle(base),
                 backgroundColor: seg.current ? CURRENT_MARK_COLOR : MARK_COLOR,
                 color: "var(--fg-search-match)",
               }
-            : spanStyle(seg.style);
+            : spanStyle(base);
           const marked = seg.mark ? { "data-find-match": "", "data-find-current": seg.current ? "" : undefined } : {};
           return seg.link ? (
             <a
               // oxlint-disable-next-line react/no-array-index-key -- segments repeat; position in an immutable line is stable
               key={i}
               href={seg.link.kind === "url" ? seg.link.url : undefined}
+              title={seg.link.kind === "plugin" ? (seg.link.tooltip ?? undefined) : undefined}
               className={clsx(styles.link, seg.link.start === currentLink && styles.currentLink)}
               style={style}
               onClick={(e) => activate(e, seg.link!)}
@@ -122,6 +141,7 @@ const Line = memo(
     a.container === b.container &&
     a.marks === b.marks &&
     a.rules === b.rules &&
+    a.pluginLinks === b.pluginLinks &&
     a.currentLink === b.currentLink,
 );
 
@@ -316,6 +336,7 @@ export function ConsoleView({
   const patterns = useWorkflowSettings((s) => s.console.foldPatterns);
   const logColors = useWorkflowSettings((s) => s.console.logColors);
   const consoleRules = compileConsoleRules(useConsoleRules((s) => s.providers));
+  const consoleLinks = compileConsoleLinks(useConsoleLinks((s) => s.providers));
   // The Run console uses Tools › Terminal › Font (which can follow Editor › Font),
   // so the font and fallback configured there apply to process output too.
   const consoleFont = useConsoleFont();
@@ -863,6 +884,7 @@ export function ConsoleView({
             // A plugin's whole-line rule replaces the level colour. The level colour is the
             // inherited fallback; spans with their own ANSI colour win (rule styles replace those).
             const ruled = matchConsoleRules(line.text, line.kind, consoleRules);
+            const pluginLinks = matchConsoleLinks(line.text, line.kind, consoleLinks);
             const color = ruled?.line ? ruled.line.fg : logLineColor(line.text, line.kind, logColors);
             return (
               <div
@@ -877,6 +899,7 @@ export function ConsoleView({
                   line={line}
                   marks={marksByLine.get(row.index)}
                   rules={ruled}
+                  pluginLinks={pluginLinks}
                   length={line.text.length}
                   cwd={cwd}
                   module={module}

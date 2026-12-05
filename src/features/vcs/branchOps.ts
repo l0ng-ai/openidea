@@ -19,7 +19,7 @@ import { notifications } from "@/workbench/contributions";
 import { openWorktree } from "./openWorktree";
 import { githubHttpsFailureHelp } from "./githubHttpsFailure";
 import { activeRepository } from "./activeRepository";
-import { ask, confirmChecked } from "@/workbench/messages";
+import { ask, confirmChecked, showError } from "@/workbench/messages";
 import { branchNamePrefixes, isFavoriteBranch, isProtectedBranch, pushRecent, shortRemoteName } from "./branches";
 import { showCommitRanges } from "./CompareBranches";
 import type { AffectedFiles } from "./LocalChangesReviewDialog";
@@ -27,6 +27,7 @@ import { confirmDialog, promptText } from "./dialogs";
 import { cleanUpBranchNameOnTyping } from "@/platform/gitRefName";
 import {
   errorMessage,
+  logConsole,
   runBranchUpdates,
   runGitOperation,
   runOp,
@@ -206,6 +207,7 @@ async function reviewCheckout<T>(
         const shelved = workflowSettings().vcs.git.saveChangesPolicy === "shelve";
         notifications().notify({
           group: "vcs",
+          userInitiated: true,
           level: "warning",
           title: tx("Could not restore local changes after checkout"),
           body: outcome.message,
@@ -221,6 +223,7 @@ async function reviewCheckout<T>(
         const shelved = opts.mode === "smart" && workflowSettings().vcs.git.saveChangesPolicy === "shelve";
         notifications().notify({
           group: "vcs",
+          userInitiated: true,
           level: "warning",
           title: `${success()}, with conflicts`,
           body: outcome.files.join("\n"),
@@ -241,12 +244,9 @@ async function reviewCheckout<T>(
         const body = outcome.removed
           ? tx`The following untracked working tree files would be removed by checkout:\n${files}\nPlease move or remove them before you switch branches.`
           : tx`The following untracked working tree files would be overwritten by checkout:\n${files}\nPlease move or remove them before you switch branches.`;
-        notifications().notify({
-          group: "vcs",
-          level: "error",
-          title: "Untracked files prevent checkout",
-          body,
-        });
+        logConsole("err", body);
+        // oxlint-disable-next-line no-await-in-loop -- acknowledge the blocked checkout before a possible multi-root rollback
+        await showError(tx("Untracked files prevent checkout"), body);
         return undefined;
       }
       case "localChanges": {
@@ -353,8 +353,13 @@ async function remoteCheckoutTargets(name: string, roots: readonly (string | nul
 
 type BranchSource = string | NamedBranch | { tag: string };
 
+interface BranchPreset {
+  suggestedName: string;
+  onCreated?: (name: string) => void;
+}
+
 /** New Branch from the current HEAD or a selected revision. */
-export async function newBranch(from?: BranchSource, repo = currentRepo()) {
+export async function newBranch(from?: BranchSource, repo = currentRepo(), preset?: BranchPreset) {
   // A Subversion working copy has no local branches: New Branch is Create Branch or Tag.
   if (vcsKindOf(repo) === "subversion") {
     const { createSvnLine } = await import("./svn");
@@ -363,12 +368,17 @@ export async function newBranch(from?: BranchSource, repo = currentRepo()) {
   // Git's branches: the project's Git repositories only (a working copy has none to make).
   const roots = useVcs.getState().roots.filter((root) => vcsKindOf(root) === "git");
   if (!from && roots.length > 1) return createBranch(roots, from, repo && roots.includes(repo) ? repo : roots[0]);
-  return createBranch([repo], from);
+  return createBranch([repo], from, undefined, preset);
 }
 
 const ALL_BRANCH_REPOS = "*";
 
-async function createBranch(roots: readonly (string | null)[], from?: BranchSource, initialRepo?: string) {
+async function createBranch(
+  roots: readonly (string | null)[],
+  from?: BranchSource,
+  initialRepo?: string,
+  preset?: BranchPreset,
+) {
   if (!roots.length) return;
   const project = useProject.getState().project;
   const state = useVcs.getState();
@@ -419,7 +429,7 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
     label: "New branch name:",
     labelPlacement: "inline",
     // Kept even when that branch exists (the current one always does): the user edits it.
-    initial: suggestion,
+    initial: preset?.suggestedName ?? suggestion,
     prefixes: (scope) => (scope && scope !== ALL_BRANCH_REPOS ? (repoPrefixes.get(scope) ?? []) : allPrefixes),
     scope: multipleRoots
       ? {
@@ -550,7 +560,9 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
           },
           checkout,
         )) > 0;
-  if (!done || !checkout || useProject.getState().project !== project) return;
+  if (!done || useProject.getState().project !== project) return;
+  preset?.onCreated?.(r.value);
+  if (!checkout) return;
   // Each repository keeps its own recent branches.
   for (const repo of selected) {
     rememberBranch(head(repo), repo);
@@ -604,6 +616,7 @@ export async function checkoutRevision(scope?: CheckoutRevisionScope) {
     notifications().notify({
       group: "vcs",
       level: "error",
+      userInitiated: true,
       title: tx`Could not check out ${label}`,
       body: names ? tx`Revision was not found in ${names}` : tx("Revision was not found"),
     });
@@ -784,7 +797,13 @@ export async function renameBranch(branch: Branch) {
       success: tx`Renamed branch ${name} to ${to}`,
       onError: (message) => {
         // Unsetting the upstream can fail after the rename has succeeded.
-        notifications().notify({ group: "vcs", level: "error", title: tx`Rename branch ${name}`, body: message });
+        notifications().notify({
+          group: "vcs",
+          userInitiated: true,
+          level: "error",
+          title: tx`Rename branch ${name}`,
+          body: message,
+        });
         return true;
       },
     },
@@ -1420,7 +1439,12 @@ export async function checkoutAndUpdate(branch: NamedBranch, roots?: readonly st
   if (useProject.getState().project !== project) return;
   const repos: readonly (string | null)[] = roots ?? [currentRepo()];
   const heads = await Promise.all(
-    repos.map(async (repo) => [repo, await call(commands.vcsBranchInfo(repo)).catch(() => null)] as const),
+    repos.map(async (repo) => {
+      const head = await runOp(tx("Read repository HEAD"), () => call(commands.vcsBranchInfo(repo)), {
+        refresh: false,
+      });
+      return [repo, head] as const;
+    }),
   );
   if (useProject.getState().project !== project) return;
   const targets = heads
@@ -1478,7 +1502,7 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
       actions: [
         ...worktrees.map((path) => {
           const name = repoName(path);
-          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
+          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path) };
         }),
         ...(help ? [help.action] : []),
       ],
@@ -1701,10 +1725,10 @@ export async function checkoutInRepos(branch: NamedBranch, roots: readonly strin
 /** New Branch in every repository of `roots` (from HEAD or `from`), checked out by default. */
 export async function newBranchInRepos(roots: readonly string[], from?: BranchSource) {
   // Git branches in the Git repositories (a popup for several roots also lists working copies).
-  return createBranch(
-    roots.filter((root) => vcsKindOf(root) === "git"),
-    from,
-  );
+  const git = roots.filter((root) => vcsKindOf(root) === "git");
+  // Working copies only: the selected one's Create Branch or Tag, as for one root.
+  if (!git.length) return newBranch(from, currentRepo());
+  return createBranch(git, from);
 }
 
 /** Merges `branch` across repositories and reviews their conflicts together. */

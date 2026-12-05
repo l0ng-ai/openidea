@@ -37,7 +37,8 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import { indentGuides, rainbowIndentGuides } from "./indentGuides";
+import { highlightingLevelField } from "./localAppearance";
+import { indentGuides, rainbowIndentGuides, rainbowIndentGuidesFill } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
 import { scopeContext } from "./scopeContext";
 import { stickyMaxLines, stickyScroll } from "./stickyScroll";
@@ -68,6 +69,7 @@ import { overwriteField } from "./overwrite";
 import { imeSyllableSpaces } from "./imeCommit";
 import { stickySelectionField } from "./stickySelection";
 import { horizontalScrollHold } from "./horizontalScrollHold";
+import { shownLineNumbers } from "./lineNumberOptions";
 import { relativeLineNumbers } from "./relativeLineNumbers";
 import { clipboardDocumentPath, clipboardFilesExtension } from "./clipboard";
 import { primarySelectionYield } from "./primarySelection";
@@ -90,14 +92,14 @@ export const compartments = {
   caret: new Compartment(),
   prefs: new Compartment(),
   distractionFree: new Compartment(),
+  /** The lezer highlighter, so the None highlighting level can take all syntax colouring out. */
+  highlighting: new Compartment(),
 };
 
 /** Editor-group settings of an `editor` settings object (validated, with defaults). */
 export function prefsOf(settings: EditorSettings | undefined): EditorExtras {
   return editorPrefs({ editor: settings });
 }
-
-export { HEAVY_LIMIT } from "@/editor/api";
 
 export interface EffectiveIndent {
   tabSize: number;
@@ -272,7 +274,13 @@ export function heavyExtension(
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
     prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
-    appearance.indentGuides ? (prefs.appearance.rainbowIndentGuides ? rainbowIndentGuides : indentGuides) : [],
+    appearance.indentGuides
+      ? prefs.appearance.rainbowIndentGuides
+        ? prefs.appearance.rainbowIndentGuidesFill
+          ? rainbowIndentGuidesFill
+          : rainbowIndentGuides
+        : indentGuides
+      : [],
     prefs.rainbowBrackets
       ? rainbowBrackets({ ...prefs.rainbowBracketKinds, colors: prefs.rainbowBracketColors, syntax: bracketSyntax() })
       : [],
@@ -281,7 +289,7 @@ export function heavyExtension(
 }
 
 export function lineNumbersExtension(settings: EditorSettings | undefined, override?: boolean | null): Extension {
-  const a = prefsOf(settings).appearance;
+  const a = shownLineNumbers(prefsOf(settings).appearance);
   if (!(override ?? a.lineNumbers) || isDistractionFree()) return [];
   return a.lineNumberMode === "relative" || a.lineNumberMode === "hybrid"
     ? relativeLineNumbers(a.lineNumberMode === "hybrid")
@@ -461,7 +469,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
-    syntaxHighlighting(openideaHighlightStyle),
+    highlightingLevelField,
+    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

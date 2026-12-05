@@ -1,6 +1,8 @@
 //! Java project queries and class-file navigation for servers other than jdtls.
 
 use crate::jdtls::{JavaClasspath, SERVER as JDTLS};
+use crate::server::Server;
+use crate::types::LibrarySourceOrigin;
 use crate::{ErrorKind, LspManager, Target, uri};
 use ide_core::{CancellationToken, IdeError, IdeResult, LanguageId};
 use serde_json::{Value, json};
@@ -11,6 +13,9 @@ use std::time::Duration;
 /// `{ uri, scope: "runtime" | "test" }` → `{ projectRoot, classPaths, modulePaths, jdkHome }`.
 const CLASSPATH: &str = "java-analyzer/projectClasspath";
 const CLASS_FILE: &str = "java-analyzer/classFile";
+const SOURCE_ORIGIN: &str = "java-analyzer/sourceOrigin";
+/// Asked on every reveal of a cached library file, Autoscroll from Source included.
+const ORIGIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// Waiting for the server to start and import the project.
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -33,7 +38,7 @@ impl LspManager {
     /// named in settings: its `dap` subcommand debugs modules jdtls doesn't serve.
     pub fn java_analyzer_binary(&self, path: &Path) -> Option<PathBuf> {
         self.servers_for(&LanguageId::new("java"), path).into_iter().find_map(|s| {
-            let binary = s.resolved_binary.read().clone().unwrap_or_else(|| s.effective_config().command.into());
+            let binary = binary(&s);
             is_java_analyzer(&binary).then_some(binary)
         })
     }
@@ -73,7 +78,7 @@ impl LspManager {
                 Some((jar, entry)) => json!({ "archive": uri::path_to_uri_string(&jar), "entry": entry }),
                 None => disk_class_params(path, &internal_name.await?),
             };
-            let target = Target { server: server.clone(), run };
+            let target = Target::new(server.clone(), run);
             let result: Option<ClassFileDocument> =
                 self.call(&target, CLASS_FILE, params, None, REQUEST_TIMEOUT).await?;
             let doc = result
@@ -84,6 +89,47 @@ impl LspManager {
                 .ok_or_else(|| IdeError::new(ErrorKind::Protocol, format!("{CLASS_FILE}: expected a file URI")));
         }
         Err(crate::unsupported(&servers, "Java class-file resolution"))
+    }
+
+    /// The archive entry behind a library file that a running java-analyzer materialized in its
+    /// cache. `None` when no running server advertises the request or the file isn't in its cache.
+    pub async fn java_source_origin(&self, path: &Path) -> IdeResult<Option<LibrarySourceOrigin>> {
+        // The cache lies outside every server's root: ask the running instances that advertise
+        // the request, without routing (which may create an instance for the path).
+        let running: Vec<_> = self
+            .servers
+            .lock()
+            .iter()
+            .filter_map(|s| s.running().map(|run| (s.clone(), run)))
+            .filter(|(_, run)| run.caps.read().raw["experimental"][SOURCE_ORIGIN] == true)
+            .collect();
+        for (server, run) in running {
+            let target = Target::new(server, run);
+            let params = json!({ "uri": uri::path_to_uri_string(path) });
+            // Another instance (a different module's server) may have materialized the file.
+            let origin = match self
+                .call::<_, Option<RawSourceOrigin>>(&target, SOURCE_ORIGIN, params, None, ORIGIN_TIMEOUT)
+                .await
+            {
+                Ok(Some(origin)) => origin,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::debug!(server = target.server.name, "{SOURCE_ORIGIN}: {e}");
+                    continue;
+                }
+            };
+            let file = |u: &str| {
+                uri::uri_to_path(u).map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| {
+                    IdeError::new(ErrorKind::Protocol, format!("{SOURCE_ORIGIN}: expected a file URI, got {u}"))
+                })
+            };
+            return Ok(Some(LibrarySourceOrigin {
+                archive: file(&origin.archive)?,
+                entry: origin.entry,
+                binary_archive: origin.binary_archive.as_deref().map(file).transpose()?,
+            }));
+        }
+        Ok(None)
     }
 
     /// Runtime (`test == false`) or test classpath of the module at `path` from the first
@@ -127,6 +173,14 @@ impl LspManager {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSourceOrigin {
+    archive: String,
+    entry: String,
+    binary_archive: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
 struct ClassFileDocument {
     uri: String,
 }
@@ -166,6 +220,16 @@ fn parse(v: &Value) -> Option<ServerClasspath> {
     })
 }
 
+fn binary(server: &Server) -> PathBuf {
+    server.resolved_binary.read().clone().unwrap_or_else(|| server.effective_config().command.into())
+}
+
+/// Whether the server tells when it imported the project. java-analyzer, which a user may
+/// configure under jdtls' name, does not.
+pub(crate) fn reports_import(server: &Server) -> bool {
+    server.name == JDTLS && !is_java_analyzer(&binary(server))
+}
+
 /// `java-analyzer` or `java-analyzer.exe`, wherever it is installed.
 fn is_java_analyzer(binary: &Path) -> bool {
     binary.file_stem().is_some_and(|stem| stem == "java-analyzer")
@@ -203,6 +267,18 @@ mod tests {
         assert!(is_java_analyzer(Path::new("/tools/java-analyzer.exe")));
         assert!(!is_java_analyzer(Path::new("/opt/jdtls/bin/jdtls")));
         assert!(!is_java_analyzer(Path::new("/opt/java-analyzer/bin/start.sh")));
+    }
+
+    /// Nothing waits for the import of a server that never reports it.
+    #[test]
+    fn java_analyzer_under_jdtls_name_is_not_waited_for() {
+        let server = |name: &str, command: &str| {
+            let config = toml::from_str(&format!("name = \"{name}\"\ncommand = \"{command}\"")).unwrap();
+            Server::new(config, PathBuf::from("/p"), LanguageId::new("java"))
+        };
+        assert!(reports_import(&server("jdtls", "jdtls")));
+        assert!(!reports_import(&server("jdtls", "/tools/java-analyzer")));
+        assert!(!reports_import(&server("java-analyzer", "java-analyzer")));
     }
 
     #[test]

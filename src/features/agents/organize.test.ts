@@ -9,6 +9,7 @@ import {
   loadOrganize,
   parseOrganize,
   pinnedMembers,
+  projectGroups,
   pruneOrganize,
   reorderGroupsInOrganize,
   reorderTaskInOrganize,
@@ -218,5 +219,78 @@ describe("task organize", () => {
     const moved = reorderGroupsInOrganize(organize, "g3", "g1", "before");
     expect(moved.groups.map((g) => g.id)).toEqual(["g3", "g1", "g2"]);
     expect(reorderGroupsInOrganize(moved, "g1", "g3", "after")).toBe(moved);
+  });
+
+  it("groups non-urgent automated tasks under Automations while escalating Needs Input and Failed", () => {
+    const autoTask = (
+      id: string,
+      status: AgentTask["status"],
+      updatedMs: number,
+      createdMs: number,
+      runNumber = 1,
+    ): AgentTask => ({
+      ...task(id, status, updatedMs, createdMs),
+      automation: {
+        automationId: `auto-${id}`,
+        automationName: `Auto ${id}`,
+        runId: `run-${id}`,
+        runNumber,
+        triggerSummary: "Daily 09:00 (UTC)",
+      },
+    });
+
+    const manualRun = task("m-run", "running", 100, 100);
+    const manualReady = task("m-ready", "ready", 90, 90);
+    const autoAsk = autoTask("a-ask", "needsInput", 50, 50);
+    const autoFail = autoTask("a-fail", "failed", 60, 60);
+    const autoRun = autoTask("a-run", "running", 40, 10);
+    const autoReadyNewer = autoTask("a-newer", "ready", 200, 5, 4);
+    const autoReadyOlder = autoTask("a-older", "ready", 80, 70, 2);
+    const autoArch = autoTask("a-arch", "archived", 300, 1);
+
+    const all = [manualRun, manualReady, autoAsk, autoFail, autoRun, autoReadyOlder, autoReadyNewer, autoArch];
+    const groups = statusGroups(all, EMPTY_ORGANIZE);
+    expect(groups.map((g) => [g.status, g.label, g.tasks.map((t) => t.id)])).toEqual([
+      ["needsInput", "Needs Input", ["a-ask"]],
+      ["failed", "Failed", ["a-fail"]],
+      ["running", "Running", ["m-run"]],
+      ["ready", "Ready to Review", ["m-ready"]],
+      // Inside Automations: active/running first, then ready sorted by latest updatedMs (rolling SameTask on top)
+      ["automated", "Automations", ["a-run", "a-newer", "a-older"]],
+      ["archived", "Archived", ["a-arch"]],
+    ]);
+
+    // Reordering inside g:automated works, while manual tasks cannot land in g:automated.
+    const reordered = reorderTaskInOrganize(EMPTY_ORGANIZE, all, "a-older", "a-run", "before");
+    expect(
+      statusGroups(all, reordered)
+        .find((g) => g.status === "automated")
+        ?.tasks.map((t) => t.id),
+    ).toEqual(["a-older", "a-run", "a-newer"]);
+    expect(reorderTaskInOrganize(EMPTY_ORGANIZE, all, "m-ready", "a-newer", "before")).toBe(EMPTY_ORGANIZE);
+  });
+});
+
+describe("grouping by project", () => {
+  it("lists each project's active tasks in attention order and keeps archived and automated groups", () => {
+    const root: Record<string, string> = { a: "/w/api", b: "/w/web", c: "/w/api", d: "/w/api", e: "/other" };
+    const tasks = [
+      task("a", "ready", 3),
+      task("b", "running", 2),
+      task("c", "needsInput", 1),
+      task("d", "archived", 5),
+      task("e", "ready", 4),
+    ];
+    const split = projectGroups(
+      statusGroups(tasks, EMPTY_ORGANIZE),
+      ["/w/web", "/w/api", "/w/empty"],
+      (t) => root[t.id]!,
+    );
+    expect(split.projects.map((p) => [p.root, p.tasks.map((t) => t.id)])).toEqual([
+      ["/w/web", ["b"]],
+      ["/w/api", ["c", "a"]],
+      ["/other", ["e"]],
+    ]);
+    expect(split.rest.map((g) => [g.status, g.tasks.map((t) => t.id)])).toEqual([["archived", ["d"]]]);
   });
 });

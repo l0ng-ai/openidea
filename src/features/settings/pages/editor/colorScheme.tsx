@@ -93,6 +93,12 @@ export const COLOR_SCHEME_PAGES: PageSpec[] = [
           },
           {
             t: "check",
+            key: "editor.dimInactiveCode",
+            label: "Dim inactive preprocessor code",
+            hint: "Grey out the #if/#ifdef branches clangd reports as inactive (C and C++).",
+          },
+          {
+            t: "check",
             key: "editor.rainbowBrackets",
             label: "Rainbow brackets",
             hint: "Color (), [] and {} by nesting depth; unmatched brackets use the error color.",

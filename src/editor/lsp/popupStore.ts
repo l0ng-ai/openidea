@@ -75,6 +75,8 @@ export interface DefinitionTarget {
 export interface ReformatOptions {
   selectionOnly: boolean;
   optimizeImports: boolean;
+  /** Rearrange entries: class members in arrangement order (whole file only). */
+  rearrange: boolean;
 }
 
 export type LspPopup =
@@ -134,6 +136,8 @@ export type LspPopup =
       hasSelection: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
+      /** Whether Rearrange Code supports the file's language. */
+      canRearrange: boolean;
       initial: ReformatOptions;
       onRun: (options: ReformatOptions) => void;
     }
@@ -155,6 +159,8 @@ export type LspPopup =
       title: string;
       initial: string;
       note?: string;
+      /** Offers "Search in comments and strings" (Python). */
+      commentsOption?: boolean;
       themeClasses: string;
       onSubmit: (name: string) => void;
     }
@@ -163,7 +169,10 @@ export type LspPopup =
       title: string;
       summary: WorkspaceEditSummary;
       confirmLabel: string;
-      onConfirm: () => void;
+      /** `excluded`: indexes into `textMatches` the user unchecked. */
+      onConfirm: (excluded?: ReadonlySet<number>) => void;
+      /** Comment and string matches of a rename, each with its line and a checkbox to leave it out. */
+      textMatches?: (PreviewOccurrence & { path: string })[];
       /** Why confirmation is needed (shown as warnings above the changes). */
       warnings?: string[];
       /** Individual occurrences with line previews (single-file syntax-based renames). */

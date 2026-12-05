@@ -35,6 +35,11 @@
   min-width: 0;
   flex: 1;
 }
+.groupIcon {
+  flex: none;
+  color: var(--fg-muted);
+  --icon-color: currentColor;
+}
 .groupLabel {
   color: var(--fg-strong);
   font-weight: 600;
@@ -85,6 +90,30 @@
   border-radius: 50%;
   background: var(--accent);
 }
+.runNumber {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-tiny);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-subtle);
+}
+.autoCue {
+  flex: none;
+  color: var(--fg-subtle);
+  --icon-color: currentColor;
+}
+.autoTag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
 .taskProject {
   flex: 0 0 auto;
   max-width: 35%;
@@ -111,7 +140,7 @@
   min-width: 3ch;
   text-align: end;
 }
-/* Pin and Archive appear beside the age while the pointer is on the row. */
+/* Pin and Archive appear in place of the age while the pointer is on the row. */
 .rowActions {
   display: none;
   flex: none;
@@ -123,9 +152,10 @@
 .rowActions:focus-within {
   display: flex;
 }
+/* The actions take the age's place, as in IDEA's hover toolbars, so the title keeps its room. */
 .row:hover .age,
 .row:has(.rowActions:focus-within) .age {
-  margin-left: 0;
+  display: none;
 }
 /* The status mark sits in a fixed slot just before the age, so marks form a column. */
 .status {
@@ -263,7 +293,7 @@
 .taskSearch {
   flex: none;
   height: var(--h-list-row);
-  margin: 2px var(--tree-inset, 6px) 2px;
+  margin: 2px var(--tree-inset, 12px) 2px;
   border-radius: var(--radius-selection, 5px);
   transition: background var(--dur-fast) var(--ease);
 }
