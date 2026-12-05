@@ -25,25 +25,30 @@ pub(crate) struct DownloadedUpdate {
     pub path: PathBuf,
 }
 
-/// The `pkexec` arguments that install a downloaded `.rpm`, or `None` outside an RPM install on Linux.
+/// Whether this build installs its updates as an `.rpm`, through [`install_rpm`] rather than the plugin.
 ///
 /// The plugin's own `rpm -U` fails on RPM 6 (Fedora 43+), which refuses packages without an OpenPGP
-/// signature, and the release RPMs carry none. By now the download has passed the updater's minisign
-/// check (`verify_file`), and rpm still checks the payload digests.
-/// shortcut: drop `--nosignature` once CI signs the RPMs with `rpmsign --addsign`.
-pub fn rpm_install_args(
-    os: &str,
-    bundle: Option<tauri::utils::config::BundleType>,
-    package: &Path,
-) -> Option<Vec<std::ffi::OsString>> {
-    (os == "linux" && bundle == Some(tauri::utils::config::BundleType::Rpm))
-        .then(|| ["rpm", "-U", "--nosignature"].map(Into::into).into_iter().chain([package.into()]).collect())
+/// signature, and the release RPMs carry none.
+pub fn installs_rpm(os: &str, bundle: Option<tauri::utils::config::BundleType>) -> bool {
+    os == "linux" && bundle == Some(tauri::utils::config::BundleType::Rpm)
 }
 
-/// Runs `pkexec` with [`rpm_install_args`], keeping rpm's own message in the error and the log.
-pub fn install_rpm(args: &[std::ffi::OsString]) -> IdeResult<()> {
+/// The `pkexec` arguments that install `package`. The package has passed the updater's minisign
+/// check (`verify_file`) and rpm still checks the payload digests; drop `--nosignature` once CI
+/// signs the RPMs with `rpmsign --addsign`.
+pub fn rpm_install_args(package: &Path) -> Vec<std::ffi::OsString> {
+    ["rpm", "-U", "--nosignature"].map(Into::into).into_iter().chain([package.into()]).collect()
+}
+
+/// Installs the verified `bytes` with `pkexec rpm`, keeping rpm's own message in the error and the
+/// log. They go to a new file in a private temporary folder rather than being read again from the
+/// download cache, so what rpm installs as root is what the signature check saw.
+pub fn install_rpm(bytes: &[u8]) -> IdeResult<()> {
+    let dir = tempfile::Builder::new().prefix("openidea-update-").tempdir()?;
+    let package = dir.path().join("update.rpm");
+    std::fs::write(&package, bytes)?;
     let output = std::process::Command::new("pkexec")
-        .args(args)
+        .args(rpm_install_args(&package))
         .output()
         .map_err(|error| IdeError::unavailable(format!("cannot run pkexec: {error}")))?;
     if output.status.success() {
@@ -325,13 +330,13 @@ mod tests {
     #[test]
     fn rpm_installs_on_linux_skip_the_signature_check_only() {
         use tauri::utils::config::BundleType;
-        let package = Path::new("/home/u/.cache/updates/x.part");
-        let args = rpm_install_args("linux", Some(BundleType::Rpm), package).unwrap();
-        assert_eq!(args, ["rpm", "-U", "--nosignature", "/home/u/.cache/updates/x.part"]);
-        assert_eq!(rpm_install_args("linux", Some(BundleType::Deb), package), None);
-        assert_eq!(rpm_install_args("linux", Some(BundleType::AppImage), package), None);
-        assert_eq!(rpm_install_args("linux", None, package), None);
-        assert_eq!(rpm_install_args("macos", Some(BundleType::Rpm), package), None);
+        let args = rpm_install_args(Path::new("/tmp/openidea-update-x/update.rpm"));
+        assert_eq!(args, ["rpm", "-U", "--nosignature", "/tmp/openidea-update-x/update.rpm"]);
+        assert!(installs_rpm("linux", Some(BundleType::Rpm)));
+        assert!(!installs_rpm("linux", Some(BundleType::Deb)));
+        assert!(!installs_rpm("linux", Some(BundleType::AppImage)));
+        assert!(!installs_rpm("linux", None));
+        assert!(!installs_rpm("macos", Some(BundleType::Rpm)));
     }
 
     #[test]
