@@ -5,7 +5,7 @@
  * its declaration, and modern function syntaxes show the resolved value without a picker.
  */
 import { Facet, StateEffect, StateField, type EditorState, type Extension, type RangeSet } from "@codemirror/state";
-import { Decoration, EditorView, GutterMarker, WidgetType, gutter } from "@codemirror/view";
+import { Decoration, EditorView, GutterMarker, WidgetType, gutter, type ViewUpdate } from "@codemirror/view";
 import { isolateHistory } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import type { EditorDocContext } from "@/editor/api";
@@ -320,6 +320,15 @@ function swatchCount(view: EditorView, held: number): number {
   return held;
 }
 
+/**
+ * In markup (HTML, Vue…) a literal counts only inside a style, which the syntax tree tells: the
+ * background parse finishing after the editor opened changes the swatches of lines it reached.
+ */
+function parsedFurther(update: ViewUpdate): boolean {
+  const ctx = update.state.facet(colorContext);
+  return !!ctx && isMarkupLanguage(ctx.language) && syntaxTree(update.startState) !== syntaxTree(update.state);
+}
+
 export const colorGutter = gutter({
   class: `${styles.gutter} cm-openidea-gutter-colors`,
   markers: (view) => view.state.facet(colorMarkers).map((markers) => markers(view)),
@@ -330,7 +339,8 @@ export const colorGutter = gutter({
       !update.viewportChanged &&
       !update.geometryChanged &&
       update.startState.facet(colorContext) === update.state.facet(colorContext) &&
-      !update.transactions.some((tr) => tr.effects.length > 0)
+      !update.transactions.some((tr) => tr.effects.length > 0) &&
+      !parsedFurther(update)
     )
       return previous;
     const held = previous instanceof ColorSpacer ? previous.count : 0;
@@ -345,6 +355,7 @@ export const colorGutter = gutter({
   },
   lineMarkerChange: (update) =>
     update.docChanged ||
+    parsedFurther(update) ||
     update.startState.facet(colorContext) !== update.state.facet(colorContext) ||
     update.startState.readOnly !== update.state.readOnly ||
     update.transactions.some((tr) => tr.effects.some((e) => e.is(setVars))),
