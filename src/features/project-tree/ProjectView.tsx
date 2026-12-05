@@ -87,6 +87,7 @@ import {
   keyLike,
   memberNodes,
   nodeKeyFor,
+  pathOfKey,
   PLACEHOLDER_SUFFIX,
   visibleInfo,
   type ProjectNode,
@@ -693,8 +694,9 @@ export function ProjectView() {
   useEffect(() => {
     if (!revealRequest) return;
     const { path, focus, seq, explain } = revealRequest;
-    const exact = model.keyOfPath.get(path);
-    const loadingAncestors = info.pending.some((p) => p === path || isInside(path, p));
+    const exact = model.keyOfPath.get(path) ?? (model.byKey.has(path) ? path : undefined);
+    const waitPath = pathOfKey(path);
+    const loadingAncestors = info.pending.some((p) => p === waitPath || isInside(waitPath, p));
     if (!exact && loadingAncestors) return;
     const key = exact ?? nodeKeyFor(model, path);
     clearRevealRequest(seq);
