@@ -112,6 +112,19 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 测试树和重新运行失败测试等内容见[测试](/zh/guide/testing)。
 
+### 覆盖率
+
+`dotnet test` 配置支持**带覆盖率运行**（包括从行号栏运行单个测试），结果显示在[覆盖率视图](/zh/guide/coverage)中。每个测试项目都需要一个收集器包：
+
+| 测试运行器                 | 包                                          |
+| -------------------------- | ------------------------------------------- |
+| VSTest（默认）             | `coverlet.collector`                        |
+| Microsoft.Testing.Platform | `Microsoft.Testing.Extensions.CodeCoverage` |
+
+xUnit、NUnit 和 MSTest 模板默认已引用 `coverlet.collector`。如果配置所测试的项目缺少对应的包，会弹出带**安装**按钮的通知（执行 `dotnet add <项目> package …`）。测试解决方案的配置不做检查：没有引用包的项目不会出现在报告中。
+
+每次运行的结果写入单独的临时目录，因此不会混入 `TestResults` 里的旧报告；多个测试项目的报告会合并。中途停止的运行不显示覆盖率。带覆盖率运行前，请从测试参数中去掉自己指定的 `--results-directory`。
+
 ## 调试
 
 以 **调试** 方式运行 .NET 项目配置或项目视图中的项目文件时，IDE 会先构建项目，再向 MSBuild 查询输出程序集（Debug 配置下的 `TargetPath`），然后在 netcoredbg 下启动。缺少 netcoredbg 时会弹出通知提供安装。
