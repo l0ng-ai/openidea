@@ -1780,6 +1780,48 @@ pub async fn lsp_hierarchy_refactor(
     .await
 }
 
+/// What can move at `pos` and where it can go (java-analyzer's `moveInfo`).
+#[command(trust = trusted)]
+pub async fn lsp_move_info(host: &Host, window: &str, request: RequestId, doc: DocId, pos: Pos) -> IdeResult<MoveInfo> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = project.lsp.java_move_info(doc, pos, cancel).await;
+    host.end_request(request);
+    result
+}
+
+/// Checks the chosen move and computes its edit (java-analyzer's `move`).
+#[command(trust = trusted)]
+pub async fn lsp_move_edit(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    doc: DocId,
+    pos: Pos,
+    destination: MoveChoice,
+) -> IdeResult<ServerRefactored> {
+    let project = host.project(window)?;
+    let documents = project.documents.clone();
+    let version = blocking(move || documents.version(doc)).await?;
+    let cancel = host.begin_request(request);
+    let result = project.lsp.java_move_refactor(doc, pos, destination, cancel).await;
+    host.end_request(request);
+    let mut refactored = result?;
+    blocking(move || {
+        if project.documents.version(doc)? != version {
+            return Err(ide_core::IdeError::new(
+                ide_core::error::ErrorKind::OutOfSync,
+                "document changed while computing the refactoring; request it again",
+            ));
+        }
+        if let Some(edit) = &mut refactored.edit {
+            project.documents.prepare_workspace_edit(edit)?;
+        }
+        Ok(refactored)
+    })
+    .await
+}
+
 #[command(trust = trusted)]
 pub async fn lsp_signature_info(
     host: &Host,
@@ -3752,6 +3794,8 @@ ide_command::domain!(
     lsp_gotos,
     lsp_hierarchy_members,
     lsp_hierarchy_refactor,
+    lsp_move_info,
+    lsp_move_edit,
     lsp_hover,
     lsp_implementation_locations,
     lsp_file_references,

@@ -225,7 +225,11 @@ pub async fn change_signature(
     let problems: Vec<RefactoringProblem> = changed
         .warnings
         .iter()
-        .map(|message| RefactoringProblem { severity: ProblemSeverity::Warning, message: message.clone() })
+        .map(|message| RefactoringProblem {
+            severity: ProblemSeverity::Warning,
+            message: message.clone(),
+            location: None,
+        })
         .collect();
     if !problems.is_empty() && confirmation.as_deref() != Some(CONFIRMATION) {
         return Ok(ServerRefactored { problems, edit: None, confirmation: Some(CONFIRMATION.into()) });
