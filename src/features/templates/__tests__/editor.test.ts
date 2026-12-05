@@ -14,7 +14,6 @@ import {
   currentCompletions,
   hasNextSnippetField,
   snippet,
-  startCompletion,
 } from "@codemirror/autocomplete";
 import {
   EXCLUSIVE_COMPLETION_KEY,
@@ -93,9 +92,10 @@ describe("Tab expansion", () => {
   it("expands an abbreviation when Tab comes right after the lookup opens", async () => {
     // CodeMirror refuses to accept a completion for 75 ms after the lookup opens; a quick Tab
     // used to fall through to a literal tab character instead of expanding.
-    const v = await editor("typescript", "function f() {\n  fori", undefined, [completionExtension(), tabKeymap]);
+    const v = await editor("typescript", "function f() {\n  for", undefined, [completionExtension(), tabKeymap]);
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    startCompletion(v);
+    const end = v.state.doc.length;
+    v.dispatch({ changes: { from: end, insert: "i" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
     await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
     expect(tab(v)).toBe(true);
     now.mockRestore();
@@ -104,6 +104,16 @@ describe("Tab expansion", () => {
     const field = v.state.selection.main.from;
     expect(tab(v)).toBe(true);
     expect(v.state.selection.main.from).toBeGreaterThan(field);
+  });
+
+  it("leaves a lookup opened with Insert Live Template to Tab inside the interaction delay", async () => {
+    const v = await editor("typescript", "items.for", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    insertLiveTemplate(v);
+    await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+    tab(v);
+    now.mockRestore();
+    expect(v.state.doc.toString()).toMatch(/^items\.for/);
   });
 
   it("expands a PHP template in a class body", async () => {

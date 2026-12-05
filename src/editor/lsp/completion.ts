@@ -1083,6 +1083,10 @@ export function smartTypeCompletion(view: EditorView): boolean {
 /** Show suggestions as you type: sources only answer explicit requests when it is off. */
 function gated(source: CompletionSource): CompletionSource {
   return (ctx) => {
+    if (ctx.view) {
+      if (ctx.explicit) explicitLookups.add(ctx.view);
+      else explicitLookups.delete(ctx.view);
+    }
     if (ctx.state.field(smartLookup, false) && source !== claimingLspSource) return null;
     const only = exclusiveSource(ctx);
     if (only) return source === contributedSource ? only(ctx) : null;
@@ -1112,6 +1116,8 @@ export const COMMIT_CHARS = [".", ",", ";", "=", " ", ":", "("];
 const focusedLookups = new WeakSet<EditorView>();
 /** Explicit invocations waiting for their first result (single candidate → insert it). */
 const explicitPending = new WeakSet<EditorView>();
+/** Lookups requested explicitly by any entry point (⌃Space, ⌘J, a snippet field), not opened by typing. */
+const explicitLookups = new WeakSet<EditorView>();
 
 const NAVIGATION_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown"]);
 
@@ -1405,10 +1411,11 @@ export function completionExtension() {
             } finally {
               replaceMode = false;
             }
-            // An auto-popup refused only by CodeMirror's interactionDelay: close it so Tab does what it
-            // does without one (expand a template, move to a field) instead of inserting a tab.
-            // A lookup the user opened or navigated keeps Tab.
-            if (selectedCompletion(view.state) && !focusedLookups.has(view)) closeCompletion(view);
+            // A lookup that typing opened, refused only by CodeMirror's interactionDelay: close it so Tab
+            // does what it does without one (expand a template, move to a field) instead of inserting
+            // a tab. A lookup the user requested or navigated keeps Tab.
+            if (selectedCompletion(view.state) && !explicitLookups.has(view) && !focusedLookups.has(view))
+              closeCompletion(view);
             return false;
           },
         },
