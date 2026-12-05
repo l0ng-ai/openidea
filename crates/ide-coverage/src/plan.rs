@@ -665,7 +665,10 @@ mod tests {
             let report = root.join("lib/build/reports/jacoco/test/jacocoTestReport.xml");
             // With Isolated Projects the configuration cache is on: a miss, then a hit.
             for pass in if name == "isolated" { &["miss", "hit"][..] } else { &["run"][..] } {
-                let _ = std::fs::remove_file(&report);
+                // Fresh test results and execution data, so each pass runs the tests under the agent.
+                for dir in ["lib/build/jacoco", "lib/build/test-results", "lib/build/reports"] {
+                    let _ = std::fs::remove_dir_all(root.join(dir));
+                }
                 let out = std::process::Command::new(&gradle)
                     .args(["--console=plain", "--init-script"])
                     .arg(&script)
@@ -677,7 +680,13 @@ mod tests {
                 assert!(out.status.success(), "{name} {pass}:\n{text}");
                 let xml =
                     std::fs::read_to_string(&report).unwrap_or_else(|_| panic!("{name} {pass}: no report\n{text}"));
-                assert!(xml.contains(r#"<method name="one" desc="()I""#), "{name} {pass}: {xml}");
+                assert_eq!(text.contains("Reusing configuration cache."), *pass == "hit", "{name} {pass}:\n{text}");
+                let method =
+                    xml.split(r#"<method name="one" desc="()I""#).nth(1).and_then(|m| m.split("</method>").next());
+                assert!(
+                    method.is_some_and(|m| m.contains(r#"<counter type="LINE" missed="0" covered="1"/>"#)),
+                    "{name} {pass}: {xml}"
+                );
             }
         }
     }

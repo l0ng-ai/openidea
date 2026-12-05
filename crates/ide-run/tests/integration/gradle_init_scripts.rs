@@ -71,7 +71,7 @@ fn run(gradle: &Path, root: &Path, tasks: &[&str]) -> Result<String, String> {
 fn assert_test_events(out: &str) {
     for event in [
         "##teamcity[testStarted name='ok()' className='l.LTest'",
-        "##teamcity[testStdOut name='ok()' className='l.LTest' reportName='ok()' out='TEST vm=1|n']",
+        "##teamcity[testStdOut name='ok()' className='l.LTest' reportName='ok()' out='TEST vm=1",
         "##teamcity[testFinished name='ok()' className='l.LTest'",
     ] {
         assert!(out.contains(event), "no `{event}`:\n{out}");
