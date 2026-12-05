@@ -12,6 +12,7 @@ import { MCP_SERVER_PAGE } from "./mcpServer";
 import { preloadBuiltinPage } from "./lazyPage";
 import { OptionsPage } from "./OptionsPage";
 import { REMOTE_DEVELOPMENT_PAGE } from "./remoteDevelopment";
+import { WEB_SERVER_PAGE } from "./webServer";
 import { RUN_TARGET_PAGES } from "./runTargets";
 import { SCOPE_PAGES } from "./scopes";
 import { SETTINGS_SYNC_PAGE } from "./settingsSync";
@@ -37,6 +38,7 @@ const BUILTIN_PAGES = [
   ...TOOLS_PAGES,
   ...SSH_PAGES,
   REMOTE_DEVELOPMENT_PAGE,
+  WEB_SERVER_PAGE,
   ...LANGUAGE_PAGES,
 ];
 // Pages whose component another feature registers; listed here so their option labels stay searchable.
@@ -66,7 +68,14 @@ export function optionLabels(id: string): string[] {
 
 function toContribution(spec: PageSpec): SettingsPageContribution {
   const component = spec.component ?? (spec.sections ? () => <OptionsPage spec={spec} /> : undefined);
-  return { id: spec.id, title: spec.title, group: spec.group, order: spec.order, keywords: spec.keywords, component };
+  return {
+    id: spec.id,
+    title: spec.title,
+    group: spec.group,
+    order: spec.order,
+    keywords: spec.keywords,
+    component,
+  };
 }
 
 export function registerBuiltinPages(opts: { updates?: boolean } = {}): () => void {

@@ -138,8 +138,22 @@ fn parse_web_args(args: &[String]) -> Result<ParsedWebArgs, String> {
         auth_token = Some(web_server::generate_token());
     }
 
+    let config_dir = std::env::var_os("OPENIDEA_SERVER_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".openidea"))
+        .join("config");
+    let web_settings = ide_workspace::SettingsStore::load(&config_dir, project.as_deref()).effective().web_server;
+    let ide_core::settings::WebServerSettings { username, password, token } = web_settings;
+    if auth_token.is_none() && !no_auth && !token.is_empty() {
+        auth_token = Some(token);
+    }
+    let credentials = web_server::WebCredentials {
+        username: if username.is_empty() { "user".into() } else { username },
+        password: if password.is_empty() { "user".into() } else { password },
+    };
+
     Ok(ParsedWebArgs {
-        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token },
+        config: WebServerConfig { host, port, base_path, web_dir, project, trust_project, auth_token, credentials },
         home_override,
     })
 }

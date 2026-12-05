@@ -13465,5 +13465,13 @@
   "Set defaults with {host::localhost} or {port::5432}.": "使用 {host::localhost} 或 {port::5432} 设置默认值。",
   "Size project tabs to their names": "按项目名调整项目标签宽度",
   "Project tabs of a window group no longer share the row equally": "窗口组的项目标签不再平分整行宽度",
-  "Tests ({passed}/{total})": "测试 ({passed}/{total})"
+  "Tests ({passed}/{total})": "测试 ({passed}/{total})",
+  "Web Server": "Web 服务器",
+  "Sign-in": "登录",
+  "Show password": "显示密码",
+  "Hide password": "隐藏密码",
+  "Sign-in password for the web IDE. Default: user": "Web IDE 的登录密码。默认：user",
+  "Sign-in username for the web IDE. Default: user": "Web IDE 的登录用户名。默认：user",
+  "Access token": "访问令牌",
+  "Optional fixed token that also authenticates (?token= links and the Bearer header). Empty means the sign-in form is the only way in.": "可选的固定令牌，也可用于认证（?token= 链接和 Bearer 头）。留空表示只能通过登录表单进入。"
 }
