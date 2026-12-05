@@ -56,6 +56,11 @@ export function targetTypes(types: readonly unknown[], exclude: ReadonlySet<stri
     .sort((a, b) => text(a.name).localeCompare(text(b.name)));
 }
 
+/** The problem that stops a move: a fatal one. Errors and warnings are conflicts the user may accept. */
+export function stoppingProblem(problems: readonly RefactoringProblem[]): RefactoringProblem | undefined {
+  return problems.find((p) => p.severity === "fatal");
+}
+
 /** A problem's message with its location appended, for the confirmation dialog. */
 export function problemText(problem: RefactoringProblem): string {
   const location = problem.location;
@@ -90,7 +95,7 @@ async function move(view: EditorView, kind: string, request: MoveRequest) {
       moved = await lspRequest(() =>
         commands.lspJavaMove(nextRequestId(), ctx.doc, kind, JSON.stringify(request), token),
       );
-      const fatal = moved.problems.find((p) => p.severity === "fatal" || p.severity === "error");
+      const fatal = stoppingProblem(moved.problems);
       if (fatal || (!moved.edit && !moved.confirmation)) {
         showHint(view, cannotPerform(fatal?.message ?? moved.problems[0]?.message ?? "Nothing to change"));
         return;
@@ -298,9 +303,9 @@ async function runJavaMove(
     if (!isCancelled(e)) showHint(view, cannotPerform(errorText(e)));
     return;
   }
-  const blocking = moved.problems.find((p) => p.severity === "fatal" || p.severity === "error");
+  const blocking = stoppingProblem(moved.problems);
   if (blocking || !moved.edit) {
-    showHint(view, cannotPerform(blocking?.message ?? "Nothing to change"));
+    showHint(view, cannotPerform(blocking?.message ?? moved.problems[0]?.message ?? "Nothing to change"));
     return;
   }
   const conflicts = moved.problems.filter((p) => p.severity === "warning" || p.severity === "error");

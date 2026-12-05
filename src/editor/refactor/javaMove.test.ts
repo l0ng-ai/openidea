@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { moveDestinationRows, packageRow, problemText, runJavaRefactoringCommand, targetTypes } from "./javaMove";
-import type { MoveDestination, MoveInfo } from "@/bindings";
+import {
+  moveDestinationRows,
+  packageRow,
+  problemText,
+  runJavaRefactoringCommand,
+  stoppingProblem,
+  targetTypes,
+} from "./javaMove";
+import type { MoveDestination, MoveInfo, RefactoringProblem } from "@/bindings";
 
 describe("java move", () => {
   it("shows packages by name and marks the current one", () => {
@@ -60,6 +67,12 @@ describe("java move", () => {
     expect(rows[0]!.detail).toBe("Field");
     expect(rows[1]!.detail).toBe("Parameter");
     expect(rows[4]!.disabled).toBeTruthy();
+  });
+
+  it("stops only on a fatal problem and leaves errors and warnings to confirm", () => {
+    const problem = (severity: RefactoringProblem["severity"]) => ({ severity, message: severity, location: null });
+    expect(stoppingProblem([problem("warning"), problem("error")])).toBeUndefined();
+    expect(stoppingProblem([problem("error"), problem("fatal")])?.message).toBe("fatal");
   });
 
   it("appends a problem's location to its message", () => {
