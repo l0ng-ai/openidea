@@ -189,9 +189,11 @@ import { shortcutLabel } from "@/platform/keymap";
  * Text-editing actions: the editor has focus, or a popup (Find Action) runs them on it. Not a
  * tool window's speed search: it opens a layer too, but the keys belong to its tree (⌘⌫).
  * `suspendEditorKeys` is set only while dispatching a key that belongs to something else
- * (a commit message, the Push dialog), so Find Action can still run these actions.
+ * (a commit message, the Push dialog), so Find Action can still run these actions. Nor a
+ * popup's preview with focus (`embeddedEditorFocus`): its keys are for the preview.
  */
-export const TEXT_WHEN = "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys";
+export const TEXT_WHEN =
+  "editorTextFocus || textEditorActive && popupOpen && !toolWindowFocus && !suspendEditorKeys && !embeddedEditorFocus";
 const EDITOR_WHEN = "textEditorActive && (editorFocus || !toolWindowFocus)";
 const TABS_WHEN = "editorTabsOpen && !toolWindowFocus";
 /** IDEA's Next / Previous Tab: the editor tabs, or in a focused tool window its content tabs (terminal sessions, Run and Find tabs). */
@@ -206,10 +208,11 @@ function activeSlot(): EditorSlot | null {
   return slot && !slot.disposed ? slot : null;
 }
 
-/** `run` on the focused diff pane while a diff has focus, otherwise on the active editor. */
+/** `run` on the focused pane while a diff or a preview has focus, otherwise on the active editor. */
 function withTextView(run: (view: EditorView) => unknown, editable: boolean) {
   return () => {
-    if (!getContext().diffEditorFocus) return withView(run)();
+    const ctx = getContext();
+    if (!ctx.diffEditorFocus && !ctx.embeddedEditorFocus) return withView(run)();
     const view = focusedDiffPane(editable);
     if (view) run(view);
   };
@@ -899,12 +902,15 @@ export function registerEditorActions(): () => void {
     run: withView(run),
     ...extra,
   });
-  /** A text action that also runs in a diff: on its editable side (`edit`) or on either side (`caret`). */
+  /**
+   * A text action that also runs in a diff or a preview: on an editable one (`edit`) or on any
+   * (`caret`).
+   */
   const diffText =
     (editable: boolean) =>
     (id: string, title: string, run: (view: EditorView) => unknown, extra: Partial<Action> = {}): Action => ({
       ...text(id, title, run, extra),
-      when: `${TEXT_WHEN} || diffEditorFocus`,
+      when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus`,
       run: withTextView(run, editable),
     });
   const edit = diffText(true);
@@ -964,7 +970,7 @@ export function registerEditorActions(): () => void {
     id,
     title,
     category: "Edit",
-    when: `${TEXT_WHEN} || diffEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
+    when: `${TEXT_WHEN} || diffEditorFocus || embeddedEditorFocus || findBarFocus || findBarOpen && popupOpen && !toolWindowFocus`,
     run: ({ arg, ctx }) => {
       const view = typeof arg === "string" || ctx.findBarFocus ? findPanelTarget(arg)?.view() : null;
       if (view) {
@@ -1061,43 +1067,43 @@ export function registerEditorActions(): () => void {
     // Their keys (⌃K, ⇧⌘⌦) also edit a popup's text field, so they run only in a focused editor.
     edit("code.deleteToLineStart", "Delete to Line Start", (v) => deleteToLogicalLineStart(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.deleteToLineEnd", "Delete to Line End", (v) => deleteToLogicalLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineEnd", "Cut up to Line End", (v) => cutToLineEnd(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.cutLineBackward", "Cut Line Backward", (v) => cutLineBackward(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordStart", "Kill to Word Start", (v) => killToWordStart(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.killToWordEnd", "Kill to Word End", (v) => killToWordEnd(editorPrefs().smartKeys.camelHumps)(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit("code.hungryBackspace", "Hungry Backspace", (v) => hungryBackspace(v), {
       category: "Editor Actions",
-      keyWhen: "editorTextFocus || diffEditorFocus",
+      keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus",
     }),
     edit(
       "code.deleteToWordStartInDifferentHumpsMode",
       'Delete to Word Start in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToStart", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit(
       "code.deleteToWordEndInDifferentHumpsMode",
       'Delete to Word End in Different "CamelHumps" Mode',
       (v) => inDifferentHumpsMode("deleteToEnd", editorPrefs().smartKeys.camelHumps)(v),
-      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus" },
+      { category: "Editor Actions", keyWhen: "editorTextFocus || diffEditorFocus || embeddedEditorFocus" },
     ),
     edit("code.moveLineUp", "Move Line Up", (v) => moveLineUp(v)),
     edit("code.moveLineDown", "Move Line Down", (v) => moveLineDown(v)),
