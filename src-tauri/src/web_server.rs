@@ -235,4 +235,28 @@ mod tests {
 
         server.stop().await.unwrap();
     }
+
+    #[test]
+    fn stop_within_stops_a_running_server_synchronously() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("home");
+        let web_dir = tmp.path().join("dist");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), "<!doctype html><html><head></head><body></body></html>").unwrap();
+        // Multi-thread: like the quit path's runtime, workers must keep polling while
+        // `Handle::block_on` drives only the shutdown future (a current-thread runtime
+        // would park forever waiting for the serve task to observe the signal).
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let server = DesktopWebServer::default();
+        let mut s = settings();
+        s.port = Some(0);
+
+        let status = runtime.block_on(async { server.start_at(&s, &base, &web_dir).await }).unwrap();
+        assert!(status.running);
+
+        // The quit path: bounded, synchronous, idempotent when nothing runs.
+        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+        assert!(!server.is_running());
+        server.stop_within(&runtime.handle(), std::time::Duration::from_secs(3));
+    }
 }
