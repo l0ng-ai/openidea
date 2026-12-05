@@ -326,6 +326,47 @@ fn versioned_edit_of_a_closed_file_is_guarded_by_its_preconditions() {
 }
 
 #[test]
+fn a_server_edit_versions_files_the_editor_never_opened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = tmp.path().join("open.txt");
+    let created = tmp.path().join("created.txt");
+    std::fs::write(&open, "old\n").unwrap();
+    let docs = documents();
+    let info = docs.open(&open).unwrap();
+    let versioned = |path: &Path, version: u32, edits: Vec<TextEdit>| FileEdit::Edit {
+        path: path.to_owned().into(),
+        edits,
+        version: Some(version as i32),
+    };
+    let insert =
+        |text: &str| vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 0)), new_text: text.into() }];
+    let replace = vec![TextEdit { range: Range::new(Pos::new(0, 0), Pos::new(0, 3)), new_text: "new".into() }];
+    // gopls's "Extract declarations to new file": the open file at its version, and a new file it
+    // versions 0, as every file it read from disk.
+    let extract = |version| WorkspaceEdit {
+        files: vec![
+            versioned(&open, version, replace.clone()),
+            FileEdit::Create { path: created.clone().into(), overwrite: false },
+            versioned(&created, 0, insert("moved\n")),
+        ],
+        ..Default::default()
+    };
+    // Made before the user typed, it is refused as before.
+    let typed = docs
+        .edit(
+            info.id,
+            info.version,
+            ChangeSet { changes: vec![TextChange { from: 4, to: 4, insert: "more\n".into() }] },
+        )
+        .unwrap();
+    assert_eq!(docs.apply_server_edit(extract(info.version)).unwrap_err().kind, ErrorKind::OutOfSync);
+    assert!(!created.exists());
+    docs.apply_server_edit(extract(typed)).unwrap();
+    assert_eq!(docs.snapshot(info.id).unwrap().text, "new\nmore\n");
+    assert_eq!(std::fs::read_to_string(&created).unwrap(), "moved\n");
+}
+
+#[test]
 fn unversioned_preview_rejects_changed_disk_and_dirty_buffers() {
     let tmp = tempfile::tempdir().unwrap();
     for open in [false, true] {
@@ -576,6 +617,29 @@ fn external_write_not_yet_seen_by_watcher_is_not_overwritten() {
     assert_eq!(docs.apply_workspace_edit(&change).unwrap_err().kind, ErrorKind::OutOfSync);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "own\n");
     assert_eq!(docs.snapshot(info.id).unwrap().text, "old\n");
+}
+
+#[test]
+fn an_unmodified_native_to_ascii_buffer_matches_its_escaped_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("messages_fr.properties");
+    std::fs::write(&path, "greeting=Caf\\u00e9\nfarewell=Au revoir\n").unwrap();
+    let docs = documents();
+    let mut defaults = docs.file_defaults();
+    defaults.native_to_ascii = true;
+    docs.set_file_defaults(defaults);
+    let info = docs.open(&path).unwrap();
+    assert_eq!(info.text, "greeting=Café\nfarewell=Au revoir\n");
+    // The key on line 1 renamed, as Rename does with text occurrences.
+    let rename = FileEdit::Edit {
+        path: path.clone().into(),
+        version: None,
+        edits: vec![TextEdit { range: Range::new(Pos::new(1, 0), Pos::new(1, 8)), new_text: "goodbye".into() }],
+    };
+    docs.apply_workspace_edit(&WorkspaceEdit { files: vec![rename], ..Default::default() }).unwrap();
+    assert_eq!(docs.snapshot(info.id).unwrap().text, "greeting=Café\ngoodbye=Au revoir\n");
+    let disk = std::fs::read_to_string(&path).unwrap();
+    assert!(disk.is_ascii() && disk.ends_with("\ngoodbye=Au revoir\n"), "{disk:?}");
 }
 
 #[cfg(unix)]
