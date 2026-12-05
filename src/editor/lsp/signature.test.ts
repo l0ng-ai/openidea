@@ -255,6 +255,16 @@ describe("parameter info replies", () => {
     expect(shown(view)).toBeNull();
   });
 
+  it("doesn't open the auto-popup once the editor lost focus before it showed", async () => {
+    const view = editor("f", 1);
+    view.focus();
+    typeChar(view, "(");
+    view.contentDOM.blur();
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(lspSignatureHelp).not.toHaveBeenCalled();
+    expect(shown(view)).toBeNull();
+  });
+
   it("stays closed after Escape when an automatic reply was already on its way", async () => {
     const late = pending();
     lspSignatureHelp.mockResolvedValueOnce(named("f") as never).mockReturnValueOnce(late.promise as never);

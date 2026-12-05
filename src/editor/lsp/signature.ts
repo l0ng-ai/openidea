@@ -286,8 +286,8 @@ const signaturePlugin = ViewPlugin.fromClass(
       if (order) order.dismissed = order.sent;
     }
     update(u: ViewUpdate) {
-      // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below).
-      if (u.focusChanged && !u.view.hasFocus && u.startState.field(signatureField, false)) this.dismiss();
+      // Leaving the editor closes the tooltip like Escape does (`focusChangeEffect` below), and nothing pending opens it.
+      if (u.focusChanged && !u.view.hasFocus) this.dismiss();
       const active = u.state.field(signatureField, false);
       let typedTrigger = false;
       if (
