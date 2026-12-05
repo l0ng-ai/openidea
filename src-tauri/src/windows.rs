@@ -332,9 +332,8 @@ pub struct WindowsState {
     last_focused: Mutex<Option<String>>,
     /// Set by Quit while windows close in parallel.
     quitting: AtomicBool,
-    /// Keep the macOS app alive in the Dock after the last window closes (`closeWithoutWelcome`
+    /// Keep the app alive in the background after the last window closes (`closeWithoutWelcome`
     /// or active local agent automations/runs when `keepAliveInBackground` is enabled).
-    #[cfg(target_os = "macos")]
     pub keep_alive: AtomicBool,
     /// Coordinates parallel window/tab-group closes so clean tabs hide together in one frame
     /// and interactive prompts still run one at a time.
@@ -1380,6 +1379,7 @@ fn create_window_for(
         match crate::window_groups::join(app, target.label(), window.label()) {
             Ok(()) => {
                 tracing::debug!(target = target.label(), label = window.label(), "joined window group");
+                crate::tray::sync(app);
                 return Ok(window);
             }
             Err(error) => {
@@ -1401,6 +1401,7 @@ fn create_window_for(
         }
     }
     focus(&window);
+    crate::tray::sync(app);
     Ok(window)
 }
 
