@@ -155,7 +155,7 @@ fn detection_deduplicates_projects_and_generates_commands() {
     let test = configs.iter().find(|c| c.is_test).unwrap();
     assert_eq!(test.kind, "dotnet-test");
     assert_eq!(test.args, ["test", "src/Test/Test.csproj", "--framework", "net10.0"]);
-    assert!(test.debug_adapter.is_none());
+    assert_eq!(test.debug_adapter.as_deref(), Some("netcoredbg"));
     let mut edited = app.clone();
     edited.env.insert("DEMO".into(), "override".into());
     let resolved = resolve(root, edited.clone()).unwrap();
@@ -195,6 +195,34 @@ fn an_xunit_v3_testing_platform_project_gets_a_test_configuration() {
     assert_eq!(configs[0].args, ["test", "tests/App.Tests/App.Tests.csproj", "--framework", "net11.0"]);
 }
 
+#[test]
+fn directory_build_props_supplies_inherited_framework_and_test_metadata() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "Directory.Build.props",
+        r#"<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"#,
+    );
+    write(
+        root,
+        "tests/Directory.Build.props",
+        r#"<Project><Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" /><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>"#,
+    );
+    write(
+        root,
+        "tests/Domain.Tests/Domain.Tests.csproj",
+        r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><RootNamespace>Domain.Tests</RootNamespace></PropertyGroup></Project>"#,
+    );
+    let configs = detect(root);
+    assert_eq!(configs.len(), 1);
+    assert_eq!(configs[0].kind, "dotnet-test");
+    assert!(configs[0].is_test);
+    assert_eq!(configs[0].debug_adapter.as_deref(), Some("netcoredbg"));
+    assert_eq!(configs[0].extras.params["framework"], "net8.0");
+    assert_eq!(configs[0].args, ["test", "tests/Domain.Tests/Domain.Tests.csproj", "--framework", "net8.0"]);
+}
+
 /// The project files `dotnet new` writes for F# and Visual Basic (SDK 11), by kind.
 fn templates(lang: &str) -> [(&'static str, String, bool, bool); 5] {
     let exe = r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"#;
@@ -230,7 +258,7 @@ fn fsharp_and_vb_projects_follow_the_csharp_rules() {
             assert_eq!(own.len(), usize::from(run || test), "{ext} {kind}");
             for c in own {
                 assert_eq!(c.kind, if test { "dotnet-test" } else { "dotnet" }, "{ext} {kind}");
-                assert_eq!(c.debug_adapter.is_some(), run, "{ext} {kind}");
+                assert_eq!(c.debug_adapter.as_deref(), Some("netcoredbg"), "{ext} {kind}");
             }
         }
         let multi = configs.iter().find(|c| c.name == "WinExe (.NET Project)").unwrap();
