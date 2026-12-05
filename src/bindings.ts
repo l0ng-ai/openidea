@@ -17587,7 +17587,7 @@ export type SpringAopDirection =
  *  method (`ToAdvised`), whichever server found it.
  */
 export type SpringAopMarker = {
-	/**  The method's name. */
+	/**  The method's name range. */
 	range: Range,
 	name: string,
 	direction: SpringAopDirection,

@@ -6,8 +6,8 @@ import org.aspectj.lang.annotation.Before;
 import org.springframework.stereotype.Component;
 
 /**
- * {@code args(...)} is outside the first slice: this advice method and the methods its pointcut
- * names show no AOP icon.
+ * {@code args(...)} is outside the first slice: this advice contributes no AOP marker, and its
+ * advice method shows no icon.
  */
 @Aspect
 @Component

@@ -846,7 +846,7 @@ pub enum SpringBeanResolution {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpringAopMarker {
-    /// The method's name.
+    /// The method's name range.
     pub range: Range,
     pub name: String,
     pub direction: SpringAopDirection,
