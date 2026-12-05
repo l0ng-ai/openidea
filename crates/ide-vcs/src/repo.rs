@@ -658,6 +658,22 @@ pub(crate) fn to_string(b: &BStr) -> String {
     b.to_str_lossy().into_owned()
 }
 
+/// The encoding `commit`'s `encoding` header names (`i18n.commitEncoding` when it was made), when
+/// it is one other than UTF-8 that the IDE can decode.
+pub(crate) fn commit_encoding(commit: &gix::Commit<'_>) -> Option<&'static encoding_rs::Encoding> {
+    let label = commit.decode().ok()?.encoding?;
+    encoding_rs::Encoding::for_label(label.trim()).filter(|encoding| *encoding != encoding_rs::UTF_8)
+}
+
+/// Text of a commit (its message or a name in it) decoded from `encoding`, as `git log
+/// --encoding=UTF-8` shows it.
+pub(crate) fn commit_text(text: &BStr, encoding: Option<&'static encoding_rs::Encoding>) -> String {
+    match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling(text).0.into_owned(),
+        None => to_string(text),
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

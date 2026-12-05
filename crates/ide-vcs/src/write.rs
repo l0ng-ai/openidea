@@ -134,7 +134,8 @@ pub(crate) fn blame(
     };
     let text = current_text.map(str::to_owned).unwrap_or_else(|| decode(&disk, encoding).into_owned());
     let ignore = ignore_revs_args(r);
-    let mut args = vec!["--literal-pathspecs", "blame", "--porcelain"];
+    let mut args = cli::UTF8_LOG_OUTPUT.to_vec();
+    args.extend(["--literal-pathspecs", "blame", "--porcelain"]);
     if options.ignore_whitespace {
         args.push("-w");
     }
@@ -502,6 +503,28 @@ pub(crate) fn discard(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     Ok(())
 }
 
+/// `message` as `git commit -F` expects it: in `i18n.commitEncoding`, which Git names in the
+/// commit's `encoding` header (UTF-8 when unset or unknown). Text that encoding cannot represent
+/// is refused rather than committed as replacement characters.
+pub(crate) fn commit_message_bytes(r: &Repo, message: &str) -> IdeResult<Vec<u8>> {
+    let label = match r.gix()?.config_snapshot().string("i18n.commitEncoding") {
+        Some(label) => label.to_str_lossy().trim().to_owned(),
+        None => return Ok(message.as_bytes().to_vec()),
+    };
+    let Some(encoding) = encoding_rs::Encoding::for_label(label.as_bytes())
+        .filter(|encoding| *encoding != encoding_rs::UTF_8 && encoding.output_encoding() == *encoding)
+    else {
+        return Ok(message.as_bytes().to_vec());
+    };
+    let (bytes, _, unmappable) = encoding.encode(message);
+    if unmappable {
+        return Err(IdeError::invalid(format!(
+            "The commit message has characters that {label} (i18n.commitEncoding) cannot represent"
+        )));
+    }
+    Ok(bytes.into_owned())
+}
+
 pub(crate) fn commit_metadata_flags(
     sign_off: bool,
     run_hooks: bool,
@@ -550,6 +573,7 @@ pub(crate) fn commit(
         args.extend(["-F", "-"]);
         return crate::commit_rewrite::amend(r, target, message, &args, options, encoding);
     }
+    let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
         args.push("--no-edit");
         None
@@ -558,7 +582,8 @@ pub(crate) fn commit(
             return Err(IdeError::invalid("commit message is empty"));
         }
         args.extend(["-F", "-"]);
-        Some(message.as_bytes())
+        encoded = commit_message_bytes(r, message)?;
+        Some(encoded.as_slice())
     };
     if selects(options) {
         commit_selected(r, &args, stdin, options, encoding)?;
@@ -1456,7 +1481,8 @@ pub(crate) fn undo_commit(r: &Repo, commit: &str) -> IdeResult<String> {
             return Err(IdeError::invalid("only the latest commit of the current branch can be undone"));
         }
         let c = repo.find_commit(head).map_err(gx)?;
-        let message = crate::repo::to_string(c.message_raw_sloppy()).trim_end().to_string();
+        let encoding = crate::repo::commit_encoding(&c);
+        let message = crate::repo::commit_text(c.message_raw_sloppy(), encoding).trim_end().to_string();
         (message, c.parent_ids().count(), repo.head_name().map_err(gx)?.is_some())
     };
     match parents {
