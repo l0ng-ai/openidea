@@ -73,6 +73,8 @@ smoke! {
     nestjs: "nestjs", [], ["npm", "run", "build"];
     express: "express", [], ["node", "--check", "index.js"];
     fastify: "fastify", [], ["npm", "test"];
+    hono: "hono", [], ["npm", "run", "build"];
+    elysia: "elysia", [], ["bun", "build", "src/index.ts", "--target", "bun", "--outdir", "dist"];
     vue: "vue", [("router", "true"), ("pinia", "true"), ("vitest", "true"), ("eslint", "true")], ["npm", "run", "build"];
     expo: "expo", [], ["npx", "tsc", "--noEmit"];
     electron: "electron", [], ["npx", "tsc", "--noEmit"];
