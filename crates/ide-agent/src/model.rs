@@ -1113,8 +1113,8 @@ fn default_true() -> bool {
 }
 
 pub use ide_core::settings::{
-    AgentMemoryEntryPolicy, AgentMemoryMode, AgentMemorySettings, AgentPluginEntryPolicy, AgentPluginSettings,
-    AgentProviderMemoryPolicy, AgentSkillMode, AgentSkillPolicy, AutoMemoryMode,
+    AgentMemorySettings, AgentPluginEntryPolicy, AgentPluginSettings, AgentProviderMemoryPolicy, AgentSkillMode,
+    AgentSkillPolicy, AutoMemoryMode,
 };
 
 /// Kind of discovered agent memory entry.
@@ -1180,7 +1180,7 @@ impl AgentMemorySource {
     }
 }
 
-/// Which layer decided an [`AgentMemoryState::mode`] or [`AutoMemoryMode`].
+/// Which layer decided a provider's effective [`AutoMemoryMode`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentMemoryOrigin {
@@ -1189,8 +1189,8 @@ pub enum AgentMemoryOrigin {
     Session,
     Workspace,
     User,
-    /// Locked `Off` because the workspace is untrusted.
-    Trust,
+    /// Configured directly in the agent's own native config file (e.g. `~/.hermes/config.yaml`).
+    Native,
 }
 
 /// One discovered instruction file, rule file, or learned auto-memory note.
@@ -1237,18 +1237,6 @@ pub struct AgentMemoryEntry {
     pub plugin_name: Option<String>,
 }
 
-/// A discovered memory entry paired with its resolved [`AgentMemoryMode`] and origin.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentMemoryState {
-    pub entry: AgentMemoryEntry,
-    pub mode: AgentMemoryMode,
-    /// Optional provider filter from `[agents.memory.entries.<id>]`; empty means all agents.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<String>,
-    pub origin: AgentMemoryOrigin,
-}
-
 /// Live auto-memory status and capability summary for one agent family.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -1257,41 +1245,43 @@ pub struct AgentAutoMemoryStatus {
     pub label: String,
     pub mode: AutoMemoryMode,
     pub origin: AgentMemoryOrigin,
+    /// Auto-memory modes this provider enforces (empty when the agent manages auto-memory itself).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_modes: Vec<AutoMemoryMode>,
+    /// True when changing the mode edits the agent's own global config (e.g. `~/.hermes/config.yaml`)
+    /// rather than a project or per-session override.
+    #[serde(default)]
+    pub native_config_only: bool,
     pub note_count: u32,
     pub rollout_count: u32,
     pub approx_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub storage_path: Option<IpcPath>,
-    pub supports_auto_control: bool,
-    pub supports_file_exclusion: bool,
     pub supports_reset: bool,
 }
 
-/// Full catalog returned to Settings › Agents › Memory and the Composer `MemoryPicker`.
+/// Full catalog returned to Settings › Agents › Rules & Memory and the Composer `MemoryPicker`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentMemoryCatalog {
-    pub entries: Vec<AgentMemoryState>,
+    pub entries: Vec<AgentMemoryEntry>,
     pub providers: Vec<AgentAutoMemoryStatus>,
-    pub auto_memory: AutoMemoryMode,
-    pub auto_memory_origin: AgentMemoryOrigin,
+    pub workspace_trusted: bool,
 }
 
-/// Per-session memory overrides stored on an [`AgentTask`].
+/// Per-session auto-memory override stored on an [`AgentTask`] or automation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentMemoryOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub auto_memory: Option<AutoMemoryMode>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub entries: BTreeMap<String, AgentMemoryMode>,
 }
 
 impl AgentMemoryOverrides {
     pub fn is_empty(&self) -> bool {
-        self.auto_memory.is_none() && self.entries.is_empty()
+        self.auto_memory.is_none()
     }
 }
 

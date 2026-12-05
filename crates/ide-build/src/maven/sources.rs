@@ -43,7 +43,15 @@ impl Artifact {
 
 /// Resolve only jars inside the selected local repository, including custom repositories.
 pub fn artifact(jar: &Path, repository: &Path) -> Option<Artifact> {
-    let relative = jar.strip_prefix(repository).ok()?;
+    let (jar, relative) = match jar.strip_prefix(repository) {
+        Ok(rel) => (jar.to_path_buf(), rel.to_path_buf()),
+        Err(_) => {
+            let canon_repo = dunce::canonicalize(repository).ok()?;
+            let canon_jar = dunce::canonicalize(jar).unwrap_or_else(|_| jar.to_path_buf());
+            let rel = canon_jar.strip_prefix(&canon_repo).ok()?.to_path_buf();
+            (canon_jar, rel)
+        }
+    };
     let parts: Vec<&str> = relative
         .components()
         .map(|c| match c {
@@ -63,8 +71,8 @@ pub fn artifact(jar: &Path, repository: &Path) -> Option<Artifact> {
         group: parts[..n - 3].join("."),
         name: name.into(),
         version: version.into(),
-        binary: jar.to_owned(),
         sources: jar.with_file_name(format!("{name}-{version}-sources.jar")),
+        binary: jar,
     })
 }
 
@@ -291,6 +299,34 @@ mod tests {
             "/gradle/caches/modules-2/files-2.1/g/a/1/hash/a-1.jar",
         ] {
             assert_eq!(artifact(Path::new(path), repository), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn resolves_canonicalized_jar_against_non_canonical_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_repo = dir.path().join("real-repo");
+        let sibling = dir.path().join("other");
+        let jar = real_repo.join("org/example/demo/1.2.3/demo-1.2.3.jar");
+        fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(&jar, b"").unwrap();
+        let canon_jar = dunce::canonicalize(&jar).unwrap();
+        let non_canon_repo = sibling.join("..").join("real-repo");
+
+        let found = artifact(&canon_jar, &non_canon_repo).expect("should match via canonicalized repo fallback");
+        assert_eq!(found.group, "org.example");
+        assert_eq!(found.name, "demo");
+        assert_eq!(found.version, "1.2.3");
+        assert_eq!(found.sources, canon_jar.with_file_name("demo-1.2.3-sources.jar"));
+
+        #[cfg(unix)]
+        {
+            let link_repo = dir.path().join("m2-link");
+            std::os::unix::fs::symlink(&real_repo, &link_repo).unwrap();
+            let linked = artifact(&canon_jar, &link_repo).expect("should match through symlinked Maven repo");
+            assert_eq!(linked.group, "org.example");
+            assert_eq!(linked.sources, canon_jar.with_file_name("demo-1.2.3-sources.jar"));
         }
     }
 

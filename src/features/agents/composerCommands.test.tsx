@@ -124,8 +124,7 @@ beforeEach(() => {
     data: {
       entries: [],
       providers: [],
-      autoMemory: "inherit",
-      autoMemoryOrigin: "none",
+      workspaceTrusted: true,
     },
   });
   clipboardImage.mockReset().mockResolvedValue({

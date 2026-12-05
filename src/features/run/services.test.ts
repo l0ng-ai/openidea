@@ -277,6 +277,22 @@ describe("run configurations in Services", () => {
     expect(runServiceItems([build], [], ["spring-boot"])[0]!.children).toEqual([]);
   });
 
+  it("shows same-named applications of several modules apart", () => {
+    const app = (id: string, module: string): RunConfig => ({
+      ...config(id, "spring-boot"),
+      name: "Application",
+      module,
+    });
+    const items = runServiceItems(
+      [app("application:svc-a:com.acme.Application", "svc-a"), app("application:svc-b:com.acme.Application", "svc-b")],
+      [],
+      ["spring-boot"],
+    );
+    expect(items[0]!.children!.map((c) => c.label)).toEqual(["Application (svc-a)", "Application (svc-b)"]);
+    const one = runServiceItems([app("application:api:com.acme.Application", "api")], [], ["spring-boot"]);
+    expect(one[0]!.children!.map((c) => c.label)).toEqual(["Application"]);
+  });
+
   it("shows the HTTP port of a running application instead of its state", () => {
     const app = config("spring:app", "spring-boot");
     const running = session("s1", app, "running", 1, { httpPort: 8080 });

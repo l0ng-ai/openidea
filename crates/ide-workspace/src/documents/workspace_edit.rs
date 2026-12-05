@@ -665,7 +665,9 @@ impl Documents {
             for key in &keys {
                 registry.by_key.insert(key.clone(), *id);
             }
-            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys });
+            let syncable_path = (state.uri.is_none() && !state.binary && !ide_vfs::is_archive_path(&state.path))
+                .then(|| state.path.clone());
+            registry.docs.insert(*id, RegEntry { slot: Arc::new(Mutex::new(state)), refs: 1, keys, syncable_path });
         }
         let files = edit
             .files

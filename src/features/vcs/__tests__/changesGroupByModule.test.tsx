@@ -146,6 +146,7 @@ describe("Group By › Module in ChangesTree", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
               projectRoot: "/w/base",
             },
             {
@@ -163,6 +164,7 @@ describe("Group By › Module in ChangesTree", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
               projectRoot: "/w/basemdm",
             },
           ],

@@ -244,6 +244,7 @@ describe("Commit changes tree file icons", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
             },
             {
               dir: "app",
@@ -260,6 +261,7 @@ describe("Commit changes tree file icons", () => {
               dependencies: [],
               profiles: [],
               javaVersion: 21,
+              sourceEncoding: null,
             },
           ],
           profiles: [],
