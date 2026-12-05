@@ -9,6 +9,7 @@ import {
   parseJavaArgs,
   resolveJavaCommand,
 } from "@/platform/javaLaunch";
+import { useBuildModel } from "@/platform/buildModel";
 import { usePlatform } from "@/platform/platformInfo";
 import { useProject } from "@/platform/project";
 import { applicationConfig, jvmModuleDir, jvmTestConfig } from "./application";
@@ -490,6 +491,43 @@ describe("debugging build tool configurations", () => {
     expect(gradleTest.args).not.toContain("--debug-jvm");
     expect(jdwpLaunch(cfg({ id: "p", kind: "maven", args: ["package"] }))).toBeNull();
     expect(jdwpLaunch(cfg({ id: "n", kind: "npm", args: ["test"] }))).toBeNull();
+  });
+
+  it("debugs the Test tasks Gradle reported, whatever their name", () => {
+    const functional = cfg({ id: "ft", kind: "gradle", args: [":app:functionalTest"] });
+    expect(jdwpLaunch(functional)).toBeNull();
+    useBuildModel.setState({
+      model: {
+        maven: null,
+        sbt: [],
+        gradle: [
+          {
+            dir: "",
+            projects: [
+              {
+                path: ":app",
+                name: "app",
+                dir: "app",
+                buildFile: null,
+                tasks: [],
+                testTasks: [{ name: "functionalTest", sourceFolders: ["app/src/functionalTest/java"] }],
+              },
+            ],
+            javaVersion: null,
+            command: "gradle",
+            env: {},
+            syncedAt: 1,
+            stale: false,
+            syncError: null,
+          },
+        ],
+      },
+    } as never);
+    try {
+      expect(jdwpLaunch(functional)!.args).toEqual([":app:functionalTest", DELEGATED_DEBUG]);
+    } finally {
+      useBuildModel.setState({ model: null });
+    }
   });
 
   const AGENT = /-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127\.0\.0\.1:0$/;
