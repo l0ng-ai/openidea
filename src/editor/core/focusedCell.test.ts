@@ -33,8 +33,9 @@ afterEach(() => {
   _setFocusedCellEditor(null);
   // A live view's pending focus timer would run after jsdom is torn down.
   for (const view of cells.splice(0)) {
+    const host = view.dom.parentElement;
     view.destroy();
-    view.dom.parentElement?.remove();
+    host?.remove();
   }
   toggleReadOnlyMock.mockClear();
 });
