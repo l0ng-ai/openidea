@@ -926,6 +926,27 @@ async fn an_archived_task_keeps_no_command_list_and_completes_the_known_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_memory_notice_without_the_capability_lands_as_plain_agent_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    // The no-capability fallback: jcode without `session.notices` sends a plain chunk.
+    *agent.startup_notice.lock() = Some("[Jcode memory injected: 3 memories, 2100 chars]".into());
+    let task = mgr
+        .create(NewAgentTask { prompt: text("hello"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
+    let entries = mgr.entries(&task.id, None).unwrap();
+    assert!(
+        entries.contains(&AgentEntry::Agent { text: "[Jcode memory injected: 3 memories, 2100 chars]".into() }),
+        "{entries:?}"
+    );
+    assert!(!entries.iter().any(|e| matches!(e, AgentEntry::Notice { .. })));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn archiving_a_task_keeps_the_permission_answer_that_is_settling() {
     let tmp = tempfile::tempdir().unwrap();
     let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));

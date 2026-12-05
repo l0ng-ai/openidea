@@ -15,6 +15,7 @@ const SUBAGENT: &str = include_str!("../../tests/fixtures/acp-v2/subagent.jsonl"
 const CANCEL: &str = include_str!("../../tests/fixtures/acp-v2/cancel.jsonl");
 const RESUME: &str = include_str!("../../tests/fixtures/acp-v2/resume.jsonl");
 const INITIALIZE_V1: &str = include_str!("../../tests/fixtures/acp-v2/initialize-v1.jsonl");
+const NOTICE: &str = include_str!("../../tests/fixtures/acp-v2/notice.jsonl");
 
 #[test]
 fn auth_required_matches_authentication_words_and_sign_in_phrases() {
@@ -133,7 +134,9 @@ fn the_negotiating_request_carries_both_versions() {
     );
     // Forms only: URL mode would open pages the agent names.
     assert_eq!(p["clientCapabilities"]["elicitation"], json!({ "form": {} }));
-    assert_eq!(p["clientCapabilities"]["session"], json!({ "promptSuggestions": {} }));
+    // jcode publishes its memory activity as `notice` updates when told we take them.
+    assert_eq!(p["clientCapabilities"]["session"]["notices"], json!({}));
+    assert_eq!(p["clientCapabilities"]["session"]["promptSuggestions"], json!({}));
     assert_eq!(p["capabilities"]["session"], json!({ "promptSuggestions": {} }));
     // What we sent in the capture is what claude-agent-acp negotiated v2 and v1 from.
     let sent = frames(TURN, "out")[0]["params"]["clientCapabilities"].clone();
@@ -330,6 +333,36 @@ fn a_captured_v2_turn_folds_into_the_timeline() {
     );
     assert_eq!(diffs, &[AgentToolDiff { path: IpcPath("/work/proj/note.txt".into()), added: 1, removed: 0 }]);
     assert_eq!(e[3], AgentEntry::Agent { text: "done".into() });
+}
+
+/// jcode's memory notices arrive as `notice` updates and fold one muted entry each.
+#[test]
+fn notice_updates_fold_into_their_own_entries() {
+    let mut n = Normalizer::default();
+    let mut t = Timeline::default();
+    for (session, update) in updates(NOTICE) {
+        for u in n.normalize(&session, &update) {
+            t.apply(&u);
+        }
+    }
+    let e = &t.entries;
+    assert_eq!(
+        e[0],
+        AgentEntry::Notice {
+            title: "Memory injected".into(),
+            description: "3 relevant memories injected into context (2100 chars, 50ms old)".into(),
+            severity: "info".into(),
+        }
+    );
+    assert_eq!(
+        e[1],
+        AgentEntry::Notice {
+            title: "Memory activity".into(),
+            description: "Stored 1 memory from this turn".into(),
+            severity: "info".into(),
+        }
+    );
+    assert_eq!(e[2], AgentEntry::Agent { text: "It is in lexer.rs".into() });
 }
 
 #[test]

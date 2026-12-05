@@ -738,6 +738,13 @@ pub enum AgentEntry {
         /// Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled".
         chosen: Option<String>,
     },
+    /// An informational notice from the agent (ACP `notice` update), shown as a muted row.
+    Notice {
+        title: String,
+        description: String,
+        /// `info` today; `warning`/`error` if an agent sends them.
+        severity: String,
+    },
     Error {
         message: String,
     },

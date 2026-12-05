@@ -3794,7 +3794,11 @@ questions?: AgentQuestion[];
  */
 form?: AgentForm | null; 
 /**  Name of the chosen option, or `None` while pending. Cancelled requests read "Cancelled". */
-chosen: string | null } | { type: "error"; message: string };
+chosen: string | null } | 
+/**  An informational notice from the agent (ACP `notice` update), shown as a muted row. */
+{ type: "notice"; title: string; description: string; 
+/**  `info` today; `warning`/`error` if an agent sends them. */
+severity: string } | { type: "error"; message: string };
 
 /**  Streamed to the window that subscribed (`AgentManager::subscribe_as`). */
 export type AgentEvent = AgentEvent_Serialize | AgentEvent_Deserialize;

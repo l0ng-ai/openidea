@@ -135,6 +135,17 @@ impl Timeline {
                 self.plan = Some(index);
                 out.changed.push(index);
             }
+            "notice" => {
+                let entry = AgentEntry::Notice {
+                    title: str_field(update, "title"),
+                    description: str_field(update, "description"),
+                    severity: {
+                        let s = str_field(update, "severity");
+                        if s.is_empty() { "info".to_owned() } else { s }
+                    },
+                };
+                out.changed.push(self.push(entry));
+            }
             _ => {}
         }
         out
@@ -479,6 +490,20 @@ mod tests {
         }
         assert!(t.apply(&update).changed.is_empty());
         assert!(matches!(&t.entries[0], AgentEntry::Question { chosen: Some(answer), .. } if answer == "One"));
+    }
+
+    #[test]
+    fn notice_updates_get_their_own_entries_and_unknown_kinds_stay_empty() {
+        let mut t = Timeline::default();
+        assert_eq!(t.apply(&json!({"sessionUpdate": "future_kind", "x": 1})).changed, Vec::<usize>::new());
+        assert_eq!(t.apply(&json!({"sessionUpdate": "notice"})).changed, vec![0]);
+        assert!(matches!(
+            &t.entries[0],
+            AgentEntry::Notice { title, description, severity }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
+        let saved = serde_json::to_string(&t.entries).unwrap();
+        assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
     }
 
     #[test]
