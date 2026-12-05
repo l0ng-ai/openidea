@@ -1244,6 +1244,18 @@ export const commands = {
 	lspJavaMove: (request: RequestId, doc: DocId, kind: string, args: string, confirmation: string | null) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_java_move", { request, doc, kind, args, confirmation })),
 	lspJavaMoveDestinations: (request: RequestId, doc: DocId, kind: string, args: string) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_java_move_destinations", { request, doc, kind, args })),
 	lspJavaSourceTypes: (request: RequestId, doc: DocId, projectName: string | null) => typedError<string[], IdeError>(__TAURI_INVOKE("lsp_java_source_types", { request, doc, projectName })),
+	/**
+	 *  The archive entry behind a library file in java-analyzer's cache, for selecting it under
+	 *  External Libraries. `None` for other files and servers without the request.
+	 */
+	lspLibrarySourceOrigin: (path: string) => typedError<{
+	/**  The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub. */
+	archive: string,
+	/**  The path inside `archive`, with the module directory in a JDK 9+ `src.zip`. */
+	entry: string,
+	/**  The class jar when `archive` is a sources jar. */
+	binaryArchive: string | null,
+} | null, IdeError>(__TAURI_INVOKE("lsp_library_source_origin", { path })),
 	lspLibrarySources: (request: RequestId, uri: string, pos: Pos, sources: string | null) => typedError<{
 	/**
 	 *  File path; for virtual targets the URI itself (equal to `uri`), which
@@ -12314,6 +12326,8 @@ export type LanguageInfo_Deserialize = {
 	indent: IndentConfig_Deserialize | null,
 	/**  A debug adapter is configured (breakpoints make sense in these files). */
 	debuggable?: boolean,
+	/**  The configured debug adapter (`[debugger] adapter`), offered for run configurations. */
+	debugAdapter?: string | null,
 	/**  Names of the configured language servers (Settings › Inspections). */
 	languageServers?: string[],
 	/**  Exact file names and file-name patterns of the definition (Settings › File Types). */
@@ -12337,6 +12351,8 @@ export type LanguageInfo_Serialize = {
 	indent: IndentConfig_Serialize | null,
 	/**  A debug adapter is configured (breakpoints make sense in these files). */
 	debuggable?: boolean,
+	/**  The configured debug adapter (`[debugger] adapter`), offered for run configurations. */
+	debugAdapter?: string | null,
 	/**  Names of the configured language servers (Settings › Inspections). */
 	languageServers?: string[],
 	/**  Exact file names and file-name patterns of the definition (Settings › File Types). */
@@ -12600,6 +12616,16 @@ export type LibraryRoot = {
 	name: string,
 	/**  A folder, or an archive's root (`<archive>!`). */
 	path: IpcPath,
+};
+
+/**  The archive entry a library file in java-analyzer's cache was extracted or generated from. */
+export type LibrarySourceOrigin = {
+	/**  The sources jar or `src.zip` of extracted sources; the class jar or directory of a generated stub. */
+	archive: string,
+	/**  The path inside `archive`, with the module directory in a JDK 9+ `src.zip`. */
+	entry: string,
+	/**  The class jar when `archive` is a sources jar. */
+	binaryArchive: string | null,
 };
 
 /**  Coverage of one source line. */
@@ -13672,6 +13698,10 @@ export type MethodSignature = {
 	methodName: string,
 	parameters: SignatureParameter[],
 	exceptions: SignatureException[],
+	/**  A constructor has no return type; the dialog hides that field. */
+	isConstructor?: boolean,
+	/**  jdtls can keep the old signature as a delegating overload; java-analyzer cannot. */
+	delegateSupported?: boolean,
 };
 
 /**  Per-function totals (a recursive function's samples count once in `total`). */
