@@ -74,7 +74,7 @@ interface Deps {
 export function installWindowDrag({
   enabled = guessOs() === "macos" || guessOs() === "windows",
   start = () => commands.windowStartDrag(),
-  toggleMaximize = () => invoke("plugin:window|internal_toggle_maximize"),
+  toggleMaximize = () => invoke("plugin:window|internal_toggle_maximize").catch(() => {}),
   startOnMove = guessOs() === "windows",
   isFullscreen = () => false,
 }: Deps = {}): () => void {
@@ -86,12 +86,12 @@ export function installWindowDrag({
     e.button === 0 && (e.detail === 1 || e.detail === 2) && isDragRegion(e.composedPath()) && !isFullscreen();
 
   const onMouseDown = (e: MouseEvent) => {
+    pending = false;
     if (!inRegion(e)) return;
     // Zoom happens on mouseup on macOS, as in AppKit, so moving away cancels it.
     // On Windows it happens on the second press, matching Tauri's drag-region script.
     if (e.detail === 2) {
       down = { x: e.clientX, y: e.clientY };
-      pending = false;
       if (startOnMove) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -111,7 +111,11 @@ export function installWindowDrag({
     if (e.buttons & 1) void start();
   };
   const onMouseMove = (e: MouseEvent) => {
-    if (!pending || !(e.buttons & 1)) return;
+    if (!pending) return;
+    if (!(e.buttons & 1)) {
+      pending = false;
+      return;
+    }
     if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < DRAG_MOVE_THRESHOLD) return;
     pending = false;
     void start();
@@ -122,14 +126,21 @@ export function installWindowDrag({
     if (e.button !== 0 || e.detail !== 2 || e.clientX !== down.x || e.clientY !== down.y) return;
     if (isDragRegion(e.composedPath()) && !isFullscreen()) void toggleMaximize();
   };
+  const clearPending = () => {
+    pending = false;
+  };
 
   document.addEventListener("mousedown", onMouseDown);
-  if (startOnMove) document.addEventListener("mousemove", onMouseMove);
+  if (startOnMove) {
+    document.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("blur", clearPending);
+  }
   document.addEventListener("mouseup", onMouseUp);
   return () => {
     document.removeEventListener("mousedown", onMouseDown);
     document.removeEventListener("mousemove", onMouseMove);
     document.removeEventListener("mouseup", onMouseUp);
+    window.removeEventListener("blur", clearPending);
   };
 }
 

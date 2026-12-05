@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFullscreenDragGuard, installWindowDrag } from "./window-drag";
 
+const invokeMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>());
+
+vi.mock("@tauri-apps/api/core", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/core")>()),
+  invoke: invokeMock,
+}));
+
 describe("installWindowDrag", () => {
   let uninstall: () => void;
   let bar: HTMLElement;
@@ -143,6 +150,43 @@ describe("installWindowDrag startOnMove (Windows)", () => {
     mouse(region, "mousedown", { detail: 2, buttons: 1, clientX: 10, clientY: 10 });
     expect(start).not.toHaveBeenCalled();
     expect(toggleMaximize).not.toHaveBeenCalled();
+  });
+
+  it("disarms a pending drag on window blur after a missed mouseup", () => {
+    mouse(region, "mousedown", { buttons: 1, clientX: 10, clientY: 10 });
+    window.dispatchEvent(new Event("blur"));
+    mouse(document, "mousemove", { buttons: 1, clientX: 30, clientY: 10 });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("disarms a pending drag when mousemove arrives with the primary button released", () => {
+    mouse(region, "mousedown", { buttons: 1, clientX: 10, clientY: 10 });
+    mouse(document, "mousemove", { buttons: 0, clientX: 11, clientY: 10 });
+    mouse(document, "mousemove", { buttons: 1, clientX: 30, clientY: 10 });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("disarms a pending drag when a later mousedown happens outside the drag region", () => {
+    const content = document.body.appendChild(document.createElement("div"));
+    try {
+      mouse(region, "mousedown", { buttons: 1, clientX: 10, clientY: 10 });
+      mouse(content, "mousedown", { buttons: 1, clientX: 12, clientY: 100 });
+      mouse(content, "mousemove", { buttons: 1, clientX: 50, clientY: 100 });
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      content.remove();
+    }
+  });
+
+  it("uses native internal_toggle_maximize by default and ignores rejections", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockRejectedValueOnce(new Error("window is not maximizable"));
+    uninstall();
+    uninstall = installWindowDrag({ enabled: true, start, startOnMove: true });
+    mouse(region, "mousedown", { detail: 2, buttons: 1, clientX: 10, clientY: 10 });
+    expect(invokeMock).toHaveBeenCalledWith("plugin:window|internal_toggle_maximize");
+    // Flush microtasks so an unhandled rejection would surface in vitest.
+    await new Promise((resolve) => setTimeout(resolve, 0));
   });
 });
 
