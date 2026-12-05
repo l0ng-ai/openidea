@@ -467,6 +467,27 @@ pub static TOOLS: &[ToolSpec] = &[
         homepage: "https://github.com/bash-lsp/bash-language-server",
         needs: &[],
     },
+    // Rust linter/formatter for bash, zsh and POSIX sh; `shuck server` speaks LSP over stdio.
+    ToolSpec {
+        name: "shuck",
+        display: "shuck (Shell)",
+        kind: LanguageServer,
+        commands: &["shuck"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "ewhauser/shuck" },
+            assets: &[
+                rule(Mac, Arm64, "shuck-cli-aarch64-apple-darwin.tar.xz"),
+                rule(Linux, Arm64, "shuck-cli-aarch64-unknown-linux-gnu.tar.xz"),
+                rule(Linux, X64, "shuck-cli-x86_64-unknown-linux-gnu.tar.xz"),
+                rule(Windows, X64, "shuck-cli-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["shuck"],
+        },
+        fallback: None,
+        version: ver("shuck"),
+        homepage: "https://github.com/ewhauser/shuck",
+        needs: &[],
+    },
     ToolSpec {
         name: "yaml-language-server",
         display: "YAML Language Server",
@@ -476,6 +497,29 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: V,
         homepage: "https://github.com/redhat-developer/yaml-language-server",
+        needs: &[],
+    },
+    // Rust YAML server of the Rust Language Server Project; no arguments: LSP over stdio.
+    ToolSpec {
+        name: "rlsp-yaml",
+        display: "rlsp-yaml (YAML)",
+        kind: LanguageServer,
+        commands: &["rlsp-yaml"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "chdalski/rlsp" },
+            assets: &[
+                rule(Mac, Arm64, "rlsp-yaml-aarch64-apple-darwin.tar.gz"),
+                rule(Mac, X64, "rlsp-yaml-x86_64-apple-darwin.tar.gz"),
+                rule(Linux, Arm64, "rlsp-yaml-aarch64-unknown-linux-gnu.tar.gz"),
+                rule(Linux, X64, "rlsp-yaml-x86_64-unknown-linux-gnu.tar.gz"),
+                rule(Windows, X64, "rlsp-yaml-x86_64-pc-windows-msvc.zip"),
+            ],
+            locate: &["rlsp-yaml"],
+        },
+        // No CLI surface: the binary only serves LSP over stdio, so no version query.
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/chdalski/rlsp",
         needs: &[],
     },
     ToolSpec {
@@ -860,6 +904,29 @@ pub static TOOLS: &[ToolSpec] = &[
         fallback: None,
         version: ver("marksman"),
         homepage: "https://github.com/artempyanykh/marksman",
+        needs: &[],
+    },
+    // Rust Markdown server for PKM features (wiki links, backlinks, daily notes);
+    // no arguments: LSP over stdio. Wants didChangeWatchedFiles dynamic registration.
+    ToolSpec {
+        name: "markdown-oxide",
+        display: "Markdown Oxide",
+        kind: LanguageServer,
+        commands: &["markdown-oxide"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "Feel-ix-343/markdown-oxide" },
+            assets: &[
+                rule(Mac, Arm64, "markdown-oxide-v*-aarch64-apple-darwin"),
+                rule(Mac, X64, "markdown-oxide-v*-x86_64-apple-darwin"),
+                rule(Linux, Arm64, "markdown-oxide-v*-aarch64-unknown-linux-gnu"),
+                rule(Linux, X64, "markdown-oxide-v*-x86_64-unknown-linux-gnu"),
+                rule(Windows, X64, "markdown-oxide-v*-x86_64-pc-windows-gnu.exe"),
+            ],
+            locate: &["markdown-oxide"],
+        },
+        fallback: None,
+        version: ver("markdown-oxide"),
+        homepage: "https://github.com/Feel-ix-343/markdown-oxide",
         needs: &[],
     },
     ToolSpec {

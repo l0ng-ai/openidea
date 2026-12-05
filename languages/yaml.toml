@@ -35,6 +35,14 @@ install-hint = "npm i -g yaml-language-server"
   "*.compose.*.yaml",
 ]
 
+# Rust YAML server (YAML 1.2, SchemaStore, Kubernetes): only while yaml-language-server
+# is missing. SchemaStore is on by default; schemas above are not re-sent to it.
+[[language-servers]]
+name = "rlsp-yaml"
+fallback = true
+command = "rlsp-yaml"
+install-hint = "cargo install rlsp-yaml (https://github.com/chdalski/rlsp)"
+
 # PHPantom, where it is the project's PHP server: completion, navigation and
 # references of the PHP classes, services, routes and other names Symfony and
 # Drupal configuration uses, and problems for the ones nothing declares.

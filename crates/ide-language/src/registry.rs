@@ -882,12 +882,15 @@ mod tests {
             ("typescript", vec!["vtsls", "typescript-language-server"]),
             ("java", vec!["jdtls", "java-analyzer", "kmp-lsp"]),
             ("kotlin", vec!["kotlin-lsp", "kotlin-language-server", "kmp-lsp"]),
+            ("markdown", vec!["marksman", "markdown-oxide"]),
+            ("shellscript", vec!["bash-language-server", "shuck"]),
+            ("yaml", vec!["yaml-language-server", "rlsp-yaml"]),
         ] {
             let cfg = reg.get(&LanguageId::new(lang)).unwrap();
             let got: Vec<(&str, bool)> = cfg
                 .language_servers
                 .iter()
-                .filter(|s| !s.require_root_marker && s.features.is_empty())
+                .filter(|s| !s.require_root_marker && s.features.is_empty() && s.joins.is_none())
                 .map(|s| (s.name.as_str(), s.fallback))
                 .collect();
             let expected: Vec<(&str, bool)> = servers.iter().enumerate().map(|(i, name)| (*name, i > 0)).collect();
