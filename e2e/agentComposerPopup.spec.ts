@@ -1,5 +1,5 @@
 import type { Locator, Page } from "@playwright/test";
-import type { AgentTask } from "../src/bindings";
+import type { AgentMemoryCatalog, AgentTask } from "../src/bindings";
 import { expect, test } from "./fixtures";
 
 const task: AgentTask = {
@@ -180,69 +180,62 @@ test("slash command arguments autocomplete subcommands, skills, and inline hints
 test("/memory opens Session Memory and navigates to Settings › Agents › Rules & Memory", async ({
   workbench: page,
 }) => {
-  await page.evaluate(async () => {
+  const catalog: AgentMemoryCatalog = {
+    workspaceTrusted: true,
+    providers: [
+      {
+        provider: "codex",
+        label: "Codex",
+        mode: "readWrite",
+        origin: "workspace",
+        noteCount: 2,
+        rolloutCount: 4,
+        approxTokens: 280,
+        storagePath: "/Users/dev/.codex/memories",
+        supportedModes: ["inherit", "readWrite", "readOnly", "off"],
+        nativeConfigOnly: false,
+        supportsReset: true,
+      },
+    ],
+    entries: [
+      {
+        id: "workspace::AGENTS.md",
+        title: "AGENTS.md",
+        description: "Shared Rust & TypeScript architecture conventions",
+        kind: "instruction",
+        source: "workspace",
+        alsoIn: ["claudeWorkspace"],
+        path: "/dev/acme-api/AGENTS.md",
+        approxTokens: 540,
+        lineCount: 112,
+        byteLen: 2160,
+        writable: false,
+        valid: true,
+      },
+      {
+        id: "codexAuto::MEMORY.md",
+        title: "MEMORY.md",
+        description: "Consolidated Codex session learnings",
+        kind: "autoNote",
+        source: "codexAuto",
+        path: "/Users/dev/.codex/memories/MEMORY.md",
+        approxTokens: 180,
+        lineCount: 38,
+        byteLen: 720,
+        writable: true,
+        valid: true,
+      },
+    ],
+  };
+
+  await page.evaluate(async (catalogData) => {
     const memModelPath = "/src/features/agents/memoryModel.ts";
     const { useMemoryCatalog } = await import(memModelPath);
     useMemoryCatalog.setState({
       loaded: true,
-      catalog: {
-        autoMemory: "readWrite",
-        autoMemoryOrigin: "workspace",
-        providers: [
-          {
-            provider: "codex",
-            label: "Codex",
-            mode: "readWrite",
-            origin: "workspace",
-            noteCount: 2,
-            rolloutCount: 4,
-            approxTokens: 280,
-            storagePath: "/Users/dev/.codex/memories",
-            supportsAutoControl: true,
-            supportsFileExclusion: false,
-            supportsReset: true,
-          },
-        ],
-        entries: [
-          {
-            entry: {
-              id: "workspace::AGENTS.md",
-              title: "AGENTS.md",
-              description: "Shared Rust & TypeScript architecture conventions",
-              kind: "instruction",
-              source: "workspace",
-              alsoIn: ["claudeWorkspace"],
-              path: "/dev/acme-api/AGENTS.md",
-              approxTokens: 540,
-              lineCount: 112,
-              byteLen: 2160,
-              writable: false,
-              valid: true,
-            },
-            mode: "auto",
-            origin: "none",
-          },
-          {
-            entry: {
-              id: "codexAuto::MEMORY.md",
-              title: "MEMORY.md",
-              description: "Consolidated Codex session learnings",
-              kind: "autoNote",
-              source: "codexAuto",
-              path: "/Users/dev/.codex/memories/MEMORY.md",
-              approxTokens: 180,
-              lineCount: 38,
-              byteLen: 720,
-              writable: true,
-              valid: true,
-            },
-            mode: "auto",
-            origin: "none",
-          },
-        ],
-      },
+      catalog: catalogData,
     });
-  });
+  }, catalog);
 
   const { editor } = await openTask(page);
   await editor.pressSequentially("/memory");

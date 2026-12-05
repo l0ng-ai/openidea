@@ -1185,6 +1185,16 @@ pub fn init(dir: &Path) -> IdeResult<()> {
     cli::run(dir, &["init", "-q"], None).map(|_| ())
 }
 
+/// Checks a complete reference name using Git's reference naming rules.
+pub fn is_valid_reference_name(reference: &str) -> bool {
+    gix::validate::reference::name(reference.into()).is_ok()
+}
+
+/// Whether `id` is a complete hexadecimal Git object ID.
+pub fn is_full_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Line hunks of `new_text` against `old_text` (CRLF-normalised, Histogram diff), in the
 /// order [`build_partial_patch`] indexes them.
 pub fn diff_hunks(old_text: &str, new_text: &str) -> Vec<LineHunk> {
@@ -1239,6 +1249,12 @@ impl Repo {
     /// Whether this repository's worktree or git directory has been detected as missing/invalid.
     pub fn is_stale(&self) -> bool {
         self.stale.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// Whether the full object ID identifies a commit in this repository.
+    pub fn contains_commit_id(&self, id: &str) -> IdeResult<bool> {
+        let _scope = self.execution_scope();
+        let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(repo::gx)?;
+        Ok(self.gix()?.try_find_header(id).map_err(repo::gx)?.is_some_and(|h| h.kind() == gix::object::Kind::Commit))
     }
     /// git's own folders for this worktree: its git dir and the common one (they differ for a
     /// linked worktree, whose `.git` file points into the main repository).

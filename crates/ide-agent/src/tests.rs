@@ -6717,25 +6717,28 @@ async fn per_session_mcp_overrides_filter_session_and_reload_when_idle() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cursor_and_hermes() {
+async fn per_session_memory_overrides_deliver_only_for_native_claude_and_codex() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    std::fs::write(root.join("AGENTS.md"), "# Workspace Rules\nRun vitest first.\n").unwrap();
-    std::fs::write(root.join("CLAUDE.local.md"), "Noisy local draft\n").unwrap();
 
     let agent = Arc::new(FakeAgent::default());
     let mgr = manager(root, agent.clone());
     mgr.set_memory_policy_hook(Box::new({
         let root = root.to_path_buf();
         move || memory::MemoryPolicy {
-            user: AgentMemorySettings { auto_memory: AutoMemoryMode::ReadWrite, ..Default::default() },
+            user: AgentMemorySettings {
+                providers: BTreeMap::from([
+                    ("claude".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                    ("codex".into(), AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite }),
+                ]),
+            },
             workspace: AgentMemorySettings::default(),
             workspace_trusted: true,
             workspace_roots: vec![root.clone()],
         }
     }));
 
-    // 1. Claude task with initial `ReadOnly` + muted `CLAUDE.local.md`, then updated while idle, forked, and deleted.
+    // 1. Native Claude task with initial `Off`, then updated while idle, then forked.
     let claude_task = mgr
         .create(NewAgentTask {
             project_root: None,
@@ -6746,10 +6749,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
             base: None,
             mcp_overrides: BTreeMap::new(),
             skill_overrides: BTreeMap::new(),
-            memory_overrides: Some(AgentMemoryOverrides {
-                auto_memory: Some(AutoMemoryMode::ReadOnly),
-                entries: BTreeMap::from([("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off)]),
-            }),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
             idle: false,
             ephemeral: false,
         })
@@ -6760,51 +6760,63 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new");
         let mem = payload.unwrap();
-        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["autoMemory"], "off");
         assert_eq!(mem["claudeAutoMemory"], false);
-        assert!(
-            mem["claudeMdExcludes"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str().is_some_and(|s| s.ends_with("CLAUDE.local.md")))
-        );
     }
 
-    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `Off`.
+    // Updating `set_memory_overrides` while idle recycles the session so the next turn reloads (`session/load`) with `ReadWrite`.
     let updated = mgr
-        .set_memory_overrides(
-            &claude_task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
+        .set_memory_overrides(&claude_task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadWrite) })
         .unwrap();
-    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(updated.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     mgr.prompt(&claude_task.id, text("again"), false).await.unwrap();
     wait_for(&mgr, &claude_task.id, AgentStatus::Ready).await;
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/load");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readWrite");
+        assert_eq!(mem["claudeAutoMemory"], true);
     }
 
     // Forking carries `memory_overrides` onto the forked task and sends `_meta.openidea.memory` on `session/fork`.
     let forked = mgr.fork(&claude_task.id, None).await.unwrap();
-    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::Off));
+    assert_eq!(forked.memory_overrides.as_ref().unwrap().auto_memory, Some(AutoMemoryMode::ReadWrite));
     {
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/fork");
-        assert_eq!(payload.unwrap()["autoMemory"], "off");
+        assert_eq!(payload.unwrap()["autoMemory"], "readWrite");
     }
-    mgr.delete(&claude_task.id, false).await.unwrap();
-    assert!(!memory::farm_dir(&mgr.shared.paths.store_dir, &claude_task.id).exists());
 
-    // 2. Codex, Copilot, Cursor (ACP), and Hermes (ACP) each receive their normalized `_meta.openidea.memory`.
-    for (provider, expected_field) in [
-        ("codex", Some("codexUseMemories")),
-        ("copilot", Some("copilotEnableMemory")),
-        ("cursor", None),
-        ("hermes", None),
-    ] {
+    // 2. Native Codex delivers `codexUseMemories` / `codexGenerateMemories`.
+    let codex_task = mgr
+        .create(NewAgentTask {
+            project_root: None,
+            prompt: text("again"),
+            provider: "codex".into(),
+            config: Vec::new(),
+            isolation: Isolation::Local,
+            base: None,
+            mcp_overrides: BTreeMap::new(),
+            skill_overrides: BTreeMap::new(),
+            memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) }),
+            idle: false,
+            ephemeral: false,
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &codex_task.id, AgentStatus::Ready).await;
+    {
+        let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
+        assert_eq!(method, "session/new");
+        let mem = payload.unwrap();
+        assert_eq!(mem["autoMemory"], "readOnly");
+        assert_eq!(mem["codexUseMemories"], true);
+        assert_eq!(mem["codexGenerateMemories"], false);
+    }
+
+    // 3. ACP and non-native providers (copilot, cursor, hermes, claude-acp) receive NO `_meta.openidea.memory`.
+    for provider in ["copilot", "cursor", "hermes", "claude-acp"] {
         let t = mgr
             .create(NewAgentTask {
                 project_root: None,
@@ -6815,10 +6827,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
                 base: None,
                 mcp_overrides: BTreeMap::new(),
                 skill_overrides: BTreeMap::new(),
-                memory_overrides: Some(AgentMemoryOverrides {
-                    auto_memory: Some(AutoMemoryMode::ReadOnly),
-                    entries: BTreeMap::new(),
-                }),
+                memory_overrides: Some(AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }),
                 idle: false,
                 ephemeral: false,
             })
@@ -6827,11 +6836,7 @@ async fn per_session_memory_overrides_deliver_across_claude_codex_copilot_acp_cu
         wait_for(&mgr, &t.id, AgentStatus::Ready).await;
         let (method, payload) = agent.memory_calls.lock().last().cloned().unwrap();
         assert_eq!(method, "session/new", "provider {provider}");
-        let mem = payload.expect("memory delivery present");
-        assert_eq!(mem["autoMemory"], "readOnly", "provider {provider}");
-        if let Some(field) = expected_field {
-            assert!(mem.get(field).is_some(), "provider {provider} missing {field}: {mem}");
-        }
+        assert!(payload.is_none(), "provider {provider} should not receive memory delivery: {payload:?}");
     }
 
     mgr.shutdown();
@@ -7745,12 +7750,8 @@ async fn metadata_edits_do_not_bump_updated_ms() {
         mgr.set_skill_overrides(&task.id, BTreeMap::from([("triage".into(), AgentSkillMode::Off)])).unwrap();
     assert_eq!(after_skill.updated_ms, fixed_ms);
 
-    let after_memory = mgr
-        .set_memory_overrides(
-            &task.id,
-            AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off), entries: BTreeMap::new() },
-        )
-        .unwrap();
+    let after_memory =
+        mgr.set_memory_overrides(&task.id, AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::Off) }).unwrap();
     assert_eq!(after_memory.updated_ms, fixed_ms);
 }
 

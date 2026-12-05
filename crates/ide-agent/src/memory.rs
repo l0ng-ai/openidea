@@ -1,14 +1,14 @@
-//! Unified Agent Memory hub (#6810): discovers curated instruction files, path-scoped
-//! rules, and cross-session learned auto-memories across every coding agent (`claude`,
-//! `codex`, `copilot`, `cursor`, `gemini`, `hermes`, `opencode`, and custom ACP agents),
-//! deduplicates symlinks and `@AGENTS.md` imports, resolves `[agents.memory]` policies
-//! under Workspace Trust without mutating tracked repository files, stages per-session
-//! `_meta.openidea.memory` delivery for each driver.
+//! Unified Agent Rules & Memory hub: discovers curated instruction files, path-scoped
+//! rules, and cross-session learned auto-memories across coding agents (`claude`, `codex`,
+//! `copilot`, `cursor`, `gemini`, `hermes`, and custom ACP agents), deduplicates symlinks
+//! and `@AGENTS.md` wrapper imports, resolves per-provider auto-memory policies under
+//! Workspace Trust, and builds native per-session `_meta.openidea.memory` payloads only
+//! for drivers that enforce them (`claude`, `codex`).
 
 use crate::{
-    AgentAutoMemoryStatus, AgentMemoryCatalog, AgentMemoryCreateTarget, AgentMemoryEntry, AgentMemoryEntryPolicy,
-    AgentMemoryKind, AgentMemoryMode, AgentMemoryOrigin, AgentMemoryOverrides, AgentMemorySettings, AgentMemorySource,
-    AgentMemoryState, AutoMemoryMode, CreateAgentMemoryInput, McpScope, PromoteAgentMemoryInput, hermes,
+    AgentAutoMemoryStatus, AgentMemoryCatalog, AgentMemoryCreateTarget, AgentMemoryEntry, AgentMemoryKind,
+    AgentMemoryOrigin, AgentMemoryOverrides, AgentMemorySettings, AgentMemorySource, AutoMemoryMode,
+    CreateAgentMemoryInput, McpScope, PromoteAgentMemoryInput, hermes,
 };
 use ide_core::output_encoding::strip_ansi;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,11 @@ const CLAUDE_MEMORY_INDEX_WARN_LINES: u32 = 180;
 const CLAUDE_MEMORY_INDEX_BYTE_CAP: u64 = 25 * 1024;
 const CLAUDE_MEMORY_INDEX_WARN_BYTES: u64 = 22 * 1024;
 const INSTRUCTION_WARN_LINES: u32 = 200;
-const MAX_STAGED_SYSTEM_BYTES: usize = 32 * 1024;
+
+const CLAUDE_AUTO_MODES: &[AutoMemoryMode] = &[AutoMemoryMode::Inherit, AutoMemoryMode::ReadWrite, AutoMemoryMode::Off];
+const CODEX_AUTO_MODES: &[AutoMemoryMode] =
+    &[AutoMemoryMode::Inherit, AutoMemoryMode::ReadWrite, AutoMemoryMode::ReadOnly, AutoMemoryMode::Off];
+const HERMES_AUTO_MODES: &[AutoMemoryMode] = &[AutoMemoryMode::ReadWrite, AutoMemoryMode::Off];
 
 const SKIP_MONOREPO_DIRS: &[&str] =
     &["node_modules", "target", "dist", "build", "out", "vendor", "coverage", ".git", ".openidea", ".idea"];
@@ -46,56 +50,43 @@ impl Default for MemoryPolicy {
     }
 }
 
-/// Per-session memory payload attached to `session/new`, `session/load`, and `session/fork`
-/// at `_meta.openidea.memory`.
+/// Per-session auto-memory payload attached to `session/new`, `session/load`, and `session/fork`
+/// at `_meta.openidea.memory` for native drivers that enforce it (`claude`, `codex`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Delivery {
     pub auto_memory: AutoMemoryMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_auto_memory: Option<bool>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub claude_md_excludes: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claude_instruction_files: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claude_add_dir: Option<PathBuf>,
-    #[serde(skip_serializing_if = "is_false")]
-    pub claude_additional_dirs_claude_md: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_use_memories: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_generate_memories: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub codex_developer_instructions: Option<String>,
-    #[serde(skip_serializing_if = "is_false")]
-    pub copilot_exclude_store_memory: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub copilot_enable_memory: Option<bool>,
-    #[serde(skip_serializing_if = "is_false")]
-    pub copilot_disable_custom_instructions: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub copilot_system_message: Option<String>,
 }
 
-fn is_false(b: &bool) -> bool {
-    !*b
+/// Normalizes a provider id to its auto-memory policy key.
+/// Native `claude` and `codex` keep their exact ids (distinct from `claude-acp` / `codex-acp`,
+/// whose external ACP adapters do not consume `_meta.openidea.memory`); Hermes profiles collapse
+/// onto `"hermes"`.
+pub fn provider_key(provider: &str) -> &str {
+    let trimmed = provider.trim();
+    if trimmed == "hermes" || trimmed.starts_with("hermes-") { "hermes" } else { trimmed }
 }
 
-pub fn normalize_provider_id(provider: &str) -> &str {
-    let base = provider.strip_suffix("-acp").unwrap_or(provider);
-    if base == "hermes" || base.starts_with("hermes-") { "hermes" } else { base }
-}
-
-pub fn matches_agent_filter(agents: &[String], provider: &str) -> bool {
-    if agents.is_empty() {
-        return true;
+/// Auto-memory modes enforced by `provider`. Empty means the agent manages auto-memory itself.
+pub fn supported_auto_memory_modes(provider: &str) -> &'static [AutoMemoryMode] {
+    match provider_key(provider) {
+        "claude" => CLAUDE_AUTO_MODES,
+        "codex" => CODEX_AUTO_MODES,
+        "hermes" => HERMES_AUTO_MODES,
+        _ => &[],
     }
-    let target = normalize_provider_id(provider);
-    agents.iter().any(|raw| {
-        let trimmed = raw.trim();
-        trimmed.eq_ignore_ascii_case(provider) || normalize_provider_id(trimmed).eq_ignore_ascii_case(target)
-    })
+}
+
+/// True when `provider`'s auto-memory mode is persisted directly in its own native config file
+/// (e.g. `~/.hermes/config.yaml`) rather than per-project settings or per-session overrides.
+pub fn is_native_config_auto_memory(provider: &str) -> bool {
+    provider_key(provider) == "hermes"
 }
 
 fn source_key(source: AgentMemorySource) -> &'static str {
@@ -473,7 +464,7 @@ pub fn discover_memories_with_plugins(
     out
 }
 
-/// Resolves the full [`AgentMemoryCatalog`] (entries + per-provider auto-memory statuses)
+/// Resolves the full [`AgentMemoryCatalog`] (discovered entries + per-provider auto-memory statuses)
 /// against `policy` and optional per-session `session_overrides`.
 pub fn resolve_catalog(
     entries: Vec<AgentMemoryEntry>,
@@ -481,105 +472,45 @@ pub fn resolve_catalog(
     policy: &MemoryPolicy,
     home: Option<&Path>,
 ) -> AgentMemoryCatalog {
-    let resolved_entries = resolve_entries(entries, session_overrides, policy);
-    let (auto_memory, auto_memory_origin) = resolve_global_auto_memory(session_overrides, policy);
-    let providers = build_provider_statuses(&resolved_entries, session_overrides, policy, home);
-    AgentMemoryCatalog { entries: resolved_entries, providers, auto_memory, auto_memory_origin }
+    let providers = build_provider_statuses(&entries, session_overrides, policy, home);
+    AgentMemoryCatalog { entries, providers, workspace_trusted: policy.workspace_trusted }
 }
 
-/// Resolves every discovered memory entry's effective [`AgentMemoryMode`] with precedence:
-/// `Workspace Trust > Session Override > Workspace Settings > User Settings > Default (Auto)`.
-pub fn resolve_entries(
-    entries: Vec<AgentMemoryEntry>,
-    session_overrides: Option<&AgentMemoryOverrides>,
-    policy: &MemoryPolicy,
-) -> Vec<AgentMemoryState> {
-    let mut out = Vec::with_capacity(entries.len());
-    for entry in entries {
-        if entry.source.is_workspace() && !policy.workspace_trusted {
-            out.push(AgentMemoryState {
-                entry,
-                mode: AgentMemoryMode::Off,
-                agents: Vec::new(),
-                origin: AgentMemoryOrigin::Trust,
-            });
-            continue;
-        }
-        let ws_pol = lookup_entry_policy(&policy.workspace.entries, &entry.id)
-            .filter(|p| policy.workspace_trusted || p.mode == AgentMemoryMode::Off);
-        let user_pol = lookup_entry_policy(&policy.user.entries, &entry.id);
-        let agents = ws_pol
-            .filter(|p| !p.agents.is_empty())
-            .or_else(|| user_pol.filter(|p| !p.agents.is_empty()))
-            .map(|p| p.agents.clone())
-            .unwrap_or_default();
-
-        let (mode, origin) =
-            if let Some(chosen) = session_overrides.and_then(|s| lookup_session_entry(&s.entries, &entry.id)) {
-                (chosen, AgentMemoryOrigin::Session)
-            } else if let Some(ws) = ws_pol {
-                (ws.mode, AgentMemoryOrigin::Workspace)
-            } else if let Some(us) = user_pol {
-                (us.mode, AgentMemoryOrigin::User)
-            } else {
-                (AgentMemoryMode::Auto, AgentMemoryOrigin::None)
-            };
-        out.push(AgentMemoryState { entry, mode, agents, origin });
-    }
-    out
-}
-
-pub fn resolve_global_auto_memory(
-    session_overrides: Option<&AgentMemoryOverrides>,
-    policy: &MemoryPolicy,
-) -> (AutoMemoryMode, AgentMemoryOrigin) {
-    if let Some(mode) = session_overrides.and_then(|s| s.auto_memory) {
-        return (mode, AgentMemoryOrigin::Session);
-    }
-    let ws_mode = policy.workspace.auto_memory;
-    if ws_mode != AutoMemoryMode::Inherit && (policy.workspace_trusted || ws_mode == AutoMemoryMode::Off) {
-        return (ws_mode, AgentMemoryOrigin::Workspace);
-    }
-    if policy.user.auto_memory != AutoMemoryMode::Inherit {
-        return (policy.user.auto_memory, AgentMemoryOrigin::User);
-    }
-    (AutoMemoryMode::Inherit, AgentMemoryOrigin::None)
-}
-
-/// Resolves the effective [`AutoMemoryMode`] for one `provider` (`claude`, `codex`, `copilot`, `hermes`, etc.).
+/// Resolves the effective [`AutoMemoryMode`] for one `provider` that supports OpenIDEA-managed
+/// settings/session overrides (`claude`, `codex`).
+/// Precedence: `Session Override > Workspace Settings (when trusted or Off) > User Settings > Inherit`.
 pub fn resolve_provider_auto_memory(
     provider: &str,
     session_overrides: Option<&AgentMemoryOverrides>,
     policy: &MemoryPolicy,
 ) -> (AutoMemoryMode, AgentMemoryOrigin) {
-    if let Some(mode) = session_overrides.and_then(|s| s.auto_memory) {
+    let supported = supported_auto_memory_modes(provider);
+    if supported.is_empty() || is_native_config_auto_memory(provider) {
+        return (AutoMemoryMode::Inherit, AgentMemoryOrigin::None);
+    }
+    let accepts = |mode: AutoMemoryMode| mode != AutoMemoryMode::Inherit && supported.contains(&mode);
+    if let Some(mode) = session_overrides.and_then(|s| s.auto_memory)
+        && accepts(mode)
+    {
         return (mode, AgentMemoryOrigin::Session);
     }
-    let key = normalize_provider_id(provider);
+    let key = provider_key(provider);
     if let Some(ws_prov) = policy.workspace.providers.get(key)
-        && ws_prov.auto_memory != AutoMemoryMode::Inherit
+        && accepts(ws_prov.auto_memory)
         && (policy.workspace_trusted || ws_prov.auto_memory == AutoMemoryMode::Off)
     {
         return (ws_prov.auto_memory, AgentMemoryOrigin::Workspace);
     }
-    if policy.workspace.auto_memory != AutoMemoryMode::Inherit
-        && (policy.workspace_trusted || policy.workspace.auto_memory == AutoMemoryMode::Off)
-    {
-        return (policy.workspace.auto_memory, AgentMemoryOrigin::Workspace);
-    }
     if let Some(user_prov) = policy.user.providers.get(key)
-        && user_prov.auto_memory != AutoMemoryMode::Inherit
+        && accepts(user_prov.auto_memory)
     {
         return (user_prov.auto_memory, AgentMemoryOrigin::User);
-    }
-    if policy.user.auto_memory != AutoMemoryMode::Inherit {
-        return (policy.user.auto_memory, AgentMemoryOrigin::User);
     }
     (AutoMemoryMode::Inherit, AgentMemoryOrigin::None)
 }
 
 fn build_provider_statuses(
-    states: &[AgentMemoryState],
+    entries: &[AgentMemoryEntry],
     session_overrides: Option<&AgentMemoryOverrides>,
     policy: &MemoryPolicy,
     home: Option<&Path>,
@@ -587,11 +518,9 @@ fn build_provider_statuses(
     let stats_for = |src: AgentMemorySource| -> (u32, u32) {
         let mut count = 0u32;
         let mut tokens = 0u32;
-        for s in states.iter().filter(|s| s.entry.source == src) {
+        for e in entries.iter().filter(|e| e.source == src) {
             count += 1;
-            if s.mode != AgentMemoryMode::Off {
-                tokens = tokens.saturating_add(s.entry.approx_tokens);
-            }
+            tokens = tokens.saturating_add(e.approx_tokens);
         }
         (count, tokens)
     };
@@ -614,19 +543,12 @@ fn build_provider_statuses(
         codex_dir.as_ref().map(|d| markdown_files(&d.join("rollout_summaries"), 1).len() as u32).unwrap_or(0);
     let (codex_mode, codex_origin) = resolve_provider_auto_memory("codex", session_overrides, policy);
 
-    let (copilot_mode, copilot_origin) = resolve_provider_auto_memory("copilot", session_overrides, policy);
-
     let (hermes_notes, hermes_tokens) = stats_for(AgentMemorySource::HermesAuto);
     let hermes_dir = hermes_root(home).map(|r| r.join("memories"));
-    let (mut hermes_mode, hermes_origin) = resolve_provider_auto_memory("hermes", session_overrides, policy);
-    if hermes_mode == AutoMemoryMode::Inherit
-        && let Some(root) = hermes_root(home)
-        && let Some(cfg_mode) = read_hermes_config_memory_mode(&root)
-    {
-        hermes_mode = cfg_mode;
-    }
-
-    let (acp_mode, acp_origin) = resolve_provider_auto_memory("acp", session_overrides, policy);
+    let (hermes_mode, hermes_origin) = match hermes_root(home).and_then(|root| read_hermes_config_memory_mode(&root)) {
+        Some(cfg_mode) => (cfg_mode, AgentMemoryOrigin::Native),
+        None => (AutoMemoryMode::ReadWrite, AgentMemoryOrigin::Native),
+    };
 
     vec![
         AgentAutoMemoryStatus {
@@ -634,12 +556,12 @@ fn build_provider_statuses(
             label: "Claude Code".into(),
             mode: claude_mode,
             origin: claude_origin,
+            supported_modes: CLAUDE_AUTO_MODES.to_vec(),
+            native_config_only: false,
             note_count: claude_notes,
             rollout_count: 0,
             approx_tokens: claude_tokens,
             storage_path: claude_dir.map(Into::into),
-            supports_auto_control: true,
-            supports_file_exclusion: true,
             supports_reset: true,
         },
         AgentAutoMemoryStatus {
@@ -647,295 +569,81 @@ fn build_provider_statuses(
             label: "Codex".into(),
             mode: codex_mode,
             origin: codex_origin,
+            supported_modes: CODEX_AUTO_MODES.to_vec(),
+            native_config_only: false,
             note_count: codex_notes,
             rollout_count: codex_rollouts,
             approx_tokens: codex_tokens,
             storage_path: codex_dir.map(Into::into),
-            supports_auto_control: true,
-            supports_file_exclusion: false,
             supports_reset: true,
-        },
-        AgentAutoMemoryStatus {
-            provider: "copilot".into(),
-            label: "GitHub Copilot".into(),
-            mode: copilot_mode,
-            origin: copilot_origin,
-            note_count: 0,
-            rollout_count: 0,
-            approx_tokens: 0,
-            storage_path: home.map(|h| h.join(".copilot").into()),
-            supports_auto_control: true,
-            supports_file_exclusion: false,
-            supports_reset: false,
         },
         AgentAutoMemoryStatus {
             provider: "hermes".into(),
             label: "Hermes Agent".into(),
             mode: hermes_mode,
             origin: hermes_origin,
+            supported_modes: HERMES_AUTO_MODES.to_vec(),
+            native_config_only: true,
             note_count: hermes_notes,
             rollout_count: 0,
             approx_tokens: hermes_tokens,
             storage_path: hermes_dir.map(Into::into),
-            supports_auto_control: true,
-            supports_file_exclusion: false,
             supports_reset: true,
-        },
-        AgentAutoMemoryStatus {
-            provider: "acp".into(),
-            label: "Cursor / Gemini / ACP".into(),
-            mode: acp_mode,
-            origin: acp_origin,
-            note_count: 0,
-            rollout_count: 0,
-            approx_tokens: 0,
-            storage_path: None,
-            supports_auto_control: false,
-            supports_file_exclusion: false,
-            supports_reset: false,
         },
     ]
 }
 
-/// Directory under `<store_dir>/session-memory/<task_id>` holding per-session staged rules.
-pub fn farm_dir(store_dir: &Path, task_id: &str) -> PathBuf {
-    store_dir.join("session-memory").join(task_id)
+/// Builds the per-session [`Delivery`] payload (`_meta.openidea.memory`) for a native driver
+/// (`"claude"` or `"codex"`). Returns `None` when `auto_memory` is `Inherit` or the driver
+/// does not consume `_meta.openidea.memory`.
+pub fn build_delivery(driver_key: &str, auto_memory: AutoMemoryMode) -> Option<Delivery> {
+    if auto_memory == AutoMemoryMode::Inherit {
+        return None;
+    }
+    match driver_key {
+        "claude" => match auto_memory {
+            AutoMemoryMode::ReadWrite => {
+                Some(Delivery { auto_memory, claude_auto_memory: Some(true), ..Delivery::default() })
+            }
+            AutoMemoryMode::Off => {
+                Some(Delivery { auto_memory, claude_auto_memory: Some(false), ..Delivery::default() })
+            }
+            AutoMemoryMode::Inherit | AutoMemoryMode::ReadOnly => None,
+        },
+        "codex" => match auto_memory {
+            AutoMemoryMode::ReadWrite => Some(Delivery {
+                auto_memory,
+                codex_use_memories: Some(true),
+                codex_generate_memories: Some(true),
+                ..Delivery::default()
+            }),
+            AutoMemoryMode::ReadOnly => Some(Delivery {
+                auto_memory,
+                codex_use_memories: Some(true),
+                codex_generate_memories: Some(false),
+                ..Delivery::default()
+            }),
+            AutoMemoryMode::Off => Some(Delivery {
+                auto_memory,
+                codex_use_memories: Some(false),
+                codex_generate_memories: Some(false),
+                ..Delivery::default()
+            }),
+            AutoMemoryMode::Inherit => None,
+        },
+        _ => None,
+    }
 }
 
-/// Removes a deleted task's staged memory folder, if any.
-pub fn remove_farm(store_dir: &Path, task_id: &str) {
-    let _ = std::fs::remove_dir_all(farm_dir(store_dir, task_id));
-}
-
-/// Computes the per-session [`Delivery`] payload (`_meta.openidea.memory`) for `provider`,
-/// staging non-native rules into `farm` where needed (e.g. Claude `.claude/rules/`).
-pub fn stage(
-    farm: &Path,
-    provider: &str,
-    states: &[AgentMemoryState],
-    auto_memory: AutoMemoryMode,
-    cwd: &Path,
-    home: Option<&Path>,
-) -> std::io::Result<Delivery> {
-    let norm = normalize_provider_id(provider);
-    let mut out = Delivery { auto_memory, ..Delivery::default() };
-
-    let claude_rules_dir = farm.join(".claude/rules");
-    match std::fs::remove_dir_all(&claude_rules_dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+/// Explicitly updates Hermes's native `config.yaml` (`memory_enabled` and `user_profile_enabled`).
+/// Never called during session startup — only when the user changes Hermes's setting directly.
+pub fn set_hermes_auto_memory(provider: &str, mode: AutoMemoryMode, home: Option<&Path>) -> Result<(), String> {
+    if !matches!(mode, AutoMemoryMode::ReadWrite | AutoMemoryMode::Off) {
+        return Err("Hermes auto-memory supports only On (readWrite) or Off".into());
     }
-
-    match norm {
-        "claude" => {
-            out.claude_auto_memory = match auto_memory {
-                AutoMemoryMode::Inherit => None,
-                AutoMemoryMode::ReadWrite => Some(true),
-                // Claude Code has one boolean (`autoMemoryEnabled`): ReadOnly and Off both stop background writes;
-                // existing `MEMORY.md` entries that remain `Auto`/`Always` can still be staged as read-only rules.
-                AutoMemoryMode::ReadOnly | AutoMemoryMode::Off => Some(false),
-            };
-
-            let mut agents_md_active = false;
-            let mut agents_md_off = false;
-            let mut claude_md_active = false;
-
-            for state in states {
-                let effective_on = state.mode != AgentMemoryMode::Off && matches_agent_filter(&state.agents, provider);
-                let p = state.entry.path.0.as_path();
-                let fname = file_name(p).unwrap_or_default();
-
-                if matches!(state.entry.source, AgentMemorySource::Workspace) && fname == "AGENTS.md" {
-                    if effective_on {
-                        agents_md_active = true;
-                    } else {
-                        agents_md_off = true;
-                    }
-                }
-                if matches!(state.entry.source, AgentMemorySource::ClaudeWorkspace)
-                    && matches!(fname.as_str(), "CLAUDE.md" | "CLAUDE.local.md")
-                    && effective_on
-                {
-                    claude_md_active = true;
-                }
-
-                if !effective_on {
-                    if !state.entry.source.is_auto() {
-                        out.claude_md_excludes.push(p.to_string_lossy().replace('\\', "/"));
-                    }
-                    continue;
-                }
-
-                // Stage `Always` rules from other agents, or a `ReadOnly` `ClaudeAuto` `MEMORY.md`,
-                // into `<farm>/.claude/rules/`.
-                let stage_into_claude = (auto_memory == AutoMemoryMode::ReadOnly
-                    && state.entry.source == AgentMemorySource::ClaudeAuto
-                    && fname == "MEMORY.md")
-                    || (state.mode == AgentMemoryMode::Always
-                        && !matches!(
-                            state.entry.source,
-                            AgentMemorySource::ClaudeWorkspace | AgentMemorySource::ClaudeUser
-                        ));
-
-                if stage_into_claude {
-                    stage_claude_rule(&claude_rules_dir, state)?;
-                }
-            }
-
-            if agents_md_active && claude_md_active {
-                out.claude_instruction_files = Some("claude-md-and-agents-md".into());
-            } else if agents_md_off {
-                out.claude_instruction_files = Some("claude-md".into());
-            }
-
-            if claude_rules_dir.exists() {
-                out.claude_add_dir = Some(farm.to_path_buf());
-                out.claude_additional_dirs_claude_md = true;
-            }
-        }
-        "codex" => {
-            match auto_memory {
-                AutoMemoryMode::Inherit => {}
-                AutoMemoryMode::ReadWrite => {
-                    out.codex_use_memories = Some(true);
-                    out.codex_generate_memories = Some(true);
-                }
-                AutoMemoryMode::ReadOnly => {
-                    out.codex_use_memories = Some(true);
-                    out.codex_generate_memories = Some(false);
-                }
-                AutoMemoryMode::Off => {
-                    out.codex_use_memories = Some(false);
-                    out.codex_generate_memories = Some(false);
-                }
-            }
-            let extra = collect_staged_text(states, provider, cwd, home, |s| {
-                s.mode == AgentMemoryMode::Always
-                    && !matches!(s.entry.source, AgentMemorySource::CodexUser | AgentMemorySource::CodexAuto)
-            });
-            if !extra.is_empty() {
-                out.codex_developer_instructions = Some(extra);
-            }
-        }
-        "copilot" => {
-            match auto_memory {
-                AutoMemoryMode::Inherit => {}
-                AutoMemoryMode::ReadWrite => {
-                    out.copilot_enable_memory = Some(true);
-                }
-                AutoMemoryMode::ReadOnly => {
-                    out.copilot_enable_memory = Some(true);
-                    out.copilot_exclude_store_memory = true;
-                }
-                AutoMemoryMode::Off => {
-                    out.copilot_enable_memory = Some(false);
-                    out.copilot_exclude_store_memory = true;
-                }
-            }
-            let native_instructions: Vec<&AgentMemoryState> = states
-                .iter()
-                .filter(|s| {
-                    matches!(
-                        s.entry.source,
-                        AgentMemorySource::Workspace
-                            | AgentMemorySource::ClaudeWorkspace
-                            | AgentMemorySource::GithubWorkspace
-                            | AgentMemorySource::CopilotUser
-                    )
-                })
-                .collect();
-            if !native_instructions.is_empty()
-                && native_instructions
-                    .iter()
-                    .all(|s| s.mode == AgentMemoryMode::Off || !matches_agent_filter(&s.agents, provider))
-            {
-                out.copilot_disable_custom_instructions = true;
-            }
-            let extra = collect_staged_text(states, provider, cwd, home, |s| {
-                s.mode == AgentMemoryMode::Always
-                    && !matches!(s.entry.source, AgentMemorySource::GithubWorkspace | AgentMemorySource::CopilotUser)
-            });
-            if !extra.is_empty() {
-                out.copilot_system_message = Some(extra);
-            }
-        }
-        "hermes" => {
-            if auto_memory != AutoMemoryMode::Inherit
-                && let Some(root) = hermes_root(home)
-                && let Some(prof_home) = hermes::profile_home(&root, provider)
-            {
-                let _ = write_hermes_config_memory_mode(&prof_home, auto_memory);
-            }
-        }
-        _ => {}
-    }
-
-    Ok(out)
-}
-
-fn stage_claude_rule(rules_dir: &Path, state: &AgentMemoryState) -> std::io::Result<()> {
-    let Ok(raw) = std::fs::read_to_string(&state.entry.path.0) else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(rules_dir)?;
-    let fm = Frontmatter::parse(&raw);
-    let body = raw.get(fm.body..).unwrap_or(raw.as_str()).trim();
-    if body.is_empty() {
-        return Ok(());
-    }
-    let slug = sanitize_slug(&state.entry.id);
-    let out_text = if state.mode != AgentMemoryMode::Always && !state.entry.paths.is_empty() {
-        let mut header = String::from("---\npaths:\n");
-        for p in &state.entry.paths {
-            header.push_str(&format!("  - \"{}\"\n", p.replace('"', "\\\"")));
-        }
-        header.push_str("---\n\n");
-        header.push_str(body);
-        header.push('\n');
-        header
-    } else {
-        format!("{body}\n")
-    };
-    std::fs::write(rules_dir.join(format!("{slug}.md")), out_text)
-}
-
-fn collect_staged_text<F>(
-    states: &[AgentMemoryState],
-    provider: &str,
-    _cwd: &Path,
-    _home: Option<&Path>,
-    include: F,
-) -> String
-where
-    F: Fn(&AgentMemoryState) -> bool,
-{
-    let mut buf = String::new();
-    for state in states {
-        if state.mode == AgentMemoryMode::Off || !matches_agent_filter(&state.agents, provider) {
-            continue;
-        }
-        if !include(state) {
-            continue;
-        }
-        // Path-scoped rules only enter un-scoped system prompts when explicitly set to `Always`.
-        if state.mode != AgentMemoryMode::Always && !state.entry.paths.is_empty() {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(&state.entry.path.0) else {
-            continue;
-        };
-        let fm = Frontmatter::parse(&raw);
-        let body = raw.get(fm.body..).unwrap_or(raw.as_str()).trim();
-        if body.is_empty() {
-            continue;
-        }
-        let chunk = format!("## Memory ({})\n{}\n\n", state.entry.title, body);
-        if buf.len() + chunk.len() > MAX_STAGED_SYSTEM_BYTES {
-            break;
-        }
-        buf.push_str(&chunk);
-    }
-    buf.trim().to_owned()
+    let root = hermes_root(home).ok_or("Home directory is unavailable")?;
+    let prof_home = hermes::profile_home(&root, provider).unwrap_or(root);
+    write_hermes_config_memory_mode(&prof_home, mode).map_err(|e| e.to_string())
 }
 
 // ─── File Operations: Create, Promote, Delete & Reset ───────────────────────────────
@@ -1064,9 +772,7 @@ pub fn promote_memory(
 pub fn delete_memory(id: &str, entries: &[AgentMemoryEntry]) -> Result<(), String> {
     let entry = entries.iter().find(|e| e.id == id).ok_or_else(|| format!("Memory entry `{id}` was not found"))?;
     if !entry.writable {
-        return Err(
-            "Curated instruction and rule files cannot be deleted here; open the file or set its mode to Off.".into()
-        );
+        return Err("Curated instruction and rule files cannot be deleted here; open the file in the editor.".into());
     }
     match std::fs::remove_file(&entry.path.0) {
         Ok(()) => Ok(()),
@@ -1079,7 +785,7 @@ pub fn delete_memory(id: &str, entries: &[AgentMemoryEntry]) -> Result<(), Strin
 pub fn reset_provider_memory(provider: &str, workspaces: &[PathBuf], home: Option<&Path>) -> Result<u32, String> {
     let home = home.ok_or("Home directory is unavailable")?;
     let mut removed = 0u32;
-    match normalize_provider_id(provider) {
+    match provider_key(provider) {
         "claude" => {
             for dir in claude_auto_memory_dirs(&home.join(".claude"), home, workspaces) {
                 for f in markdown_files(&dir, 2) {
@@ -1134,19 +840,6 @@ fn validate_slug(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-fn sanitize_slug(raw: &str) -> String {
-    let mut out = String::new();
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            out.push(ch.to_ascii_lowercase());
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() { "memory".into() } else { trimmed.to_owned() }
-}
-
 fn format_markdown_with_frontmatter(
     description: Option<&str>,
     paths_key: &str,
@@ -1199,17 +892,6 @@ fn format_cursor_mdc(description: Option<&str>, globs: &[String], always_apply: 
     }
     out.push_str(&format!("alwaysApply: {always_apply}\n---\n\n{body}\n"));
     out
-}
-
-fn lookup_entry_policy<'a>(
-    map: &'a BTreeMap<String, AgentMemoryEntryPolicy>,
-    id: &str,
-) -> Option<&'a AgentMemoryEntryPolicy> {
-    map.get(id).or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| v))
-}
-
-fn lookup_session_entry(map: &BTreeMap<String, AgentMemoryMode>, id: &str) -> Option<AgentMemoryMode> {
-    map.get(id).copied().or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(id)).map(|(_, v)| *v))
 }
 
 fn claude_auto_memory_dirs(claude_home: &Path, home: &Path, workspaces: &[PathBuf]) -> Vec<PathBuf> {
@@ -1899,111 +1581,112 @@ mod tests {
     }
 
     #[test]
-    fn policy_resolution_enforces_workspace_trust_and_precedence() {
+    fn policy_resolution_enforces_workspace_trust_and_provider_capabilities() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         let home = tmp.path().join("home");
         write(&ws.join("AGENTS.md"), "Workspace instructions\n");
-        write(&home.join(".claude/CLAUDE.md"), "User memory\n");
+        write(&home.join(".hermes/profile.yaml"), "display_name: default\n");
 
         let entries = discover_memories(std::slice::from_ref(&ws), Some(&home));
 
-        let mut ws_settings = AgentMemorySettings { auto_memory: AutoMemoryMode::ReadWrite, ..Default::default() };
-        // Untrusted workspace tries to turn user memory `Always` on (ignored!) and another `Off` (honored).
-        ws_settings.entries.insert(
-            "claudeUser::CLAUDE.md".into(),
-            AgentMemoryEntryPolicy { mode: AgentMemoryMode::Always, agents: Vec::new() },
-        );
+        let mut ws_settings = AgentMemorySettings::default();
+        ws_settings
+            .providers
+            .insert("claude".into(), crate::AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::ReadWrite });
+        ws_settings
+            .providers
+            .insert("codex".into(), crate::AgentProviderMemoryPolicy { auto_memory: AutoMemoryMode::Off });
 
         let untrusted = MemoryPolicy {
             user: AgentMemorySettings::default(),
-            workspace: ws_settings.clone(),
+            workspace: ws_settings,
             workspace_trusted: false,
             workspace_roots: vec![ws.clone()],
         };
         let cat = resolve_catalog(entries.clone(), None, &untrusted, Some(&home));
-        // Workspace entry locked `Off` by Trust
-        let ws_state = cat.entries.iter().find(|s| s.entry.id == "workspace::AGENTS.md").unwrap();
-        assert_eq!((ws_state.mode, ws_state.origin), (AgentMemoryMode::Off, AgentMemoryOrigin::Trust));
-        // Untrusted workspace could NOT escalate `claudeUser::CLAUDE.md` or `autoMemory`
-        let user_state = cat.entries.iter().find(|s| s.entry.id == "claudeUser::CLAUDE.md").unwrap();
-        assert_eq!((user_state.mode, user_state.origin), (AgentMemoryMode::Auto, AgentMemoryOrigin::None));
-        assert_eq!(cat.auto_memory, AutoMemoryMode::Inherit);
+        assert!(!cat.workspace_trusted);
+        // Untrusted workspace cannot enable Claude auto-memory, but can turn Codex auto-memory off.
+        let claude = cat.providers.iter().find(|p| p.provider == "claude").unwrap();
+        assert_eq!((claude.mode, claude.origin), (AutoMemoryMode::Inherit, AgentMemoryOrigin::None));
+        assert_eq!(claude.supported_modes, [AutoMemoryMode::Inherit, AutoMemoryMode::ReadWrite, AutoMemoryMode::Off]);
+        let codex = cat.providers.iter().find(|p| p.provider == "codex").unwrap();
+        assert_eq!((codex.mode, codex.origin), (AutoMemoryMode::Off, AgentMemoryOrigin::Workspace));
+        let hermes = cat.providers.iter().find(|p| p.provider == "hermes").unwrap();
+        assert!(hermes.native_config_only);
+        assert_eq!((hermes.mode, hermes.origin), (AutoMemoryMode::ReadWrite, AgentMemoryOrigin::Native));
 
-        // Session override wins in a trusted workspace
+        // Session override wins in a trusted workspace, and unsupported modes are ignored.
         let trusted = MemoryPolicy { workspace_trusted: true, ..untrusted };
-        let session = AgentMemoryOverrides {
-            auto_memory: Some(AutoMemoryMode::ReadOnly),
-            entries: BTreeMap::from([("workspace::AGENTS.md".into(), AgentMemoryMode::Off)]),
-        };
-        let cat2 = resolve_catalog(entries, Some(&session), &trusted, Some(&home));
-        assert_eq!((cat2.auto_memory, cat2.auto_memory_origin), (AutoMemoryMode::ReadOnly, AgentMemoryOrigin::Session));
-        let ws_state2 = cat2.entries.iter().find(|s| s.entry.id == "workspace::AGENTS.md").unwrap();
-        assert_eq!((ws_state2.mode, ws_state2.origin), (AgentMemoryMode::Off, AgentMemoryOrigin::Session));
+        let session_ro = AgentMemoryOverrides { auto_memory: Some(AutoMemoryMode::ReadOnly) };
+        assert_eq!(
+            resolve_provider_auto_memory("claude", Some(&session_ro), &trusted),
+            (AutoMemoryMode::ReadWrite, AgentMemoryOrigin::Workspace)
+        );
+        assert_eq!(
+            resolve_provider_auto_memory("codex", Some(&session_ro), &trusted),
+            (AutoMemoryMode::ReadOnly, AgentMemoryOrigin::Session)
+        );
+        // External ACP adapters and unsupported providers never report OpenIDEA auto-memory control.
+        assert!(supported_auto_memory_modes("claude-acp").is_empty());
+        assert!(supported_auto_memory_modes("codex-acp").is_empty());
+        assert!(supported_auto_memory_modes("copilot").is_empty());
+        assert!(supported_auto_memory_modes("cursor").is_empty());
     }
 
     #[test]
-    fn stages_per_driver_delivery_for_claude_codex_copilot_and_hermes() {
+    fn builds_delivery_only_for_native_claude_and_codex_and_keeps_hermes_explicit() {
         let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
         let home = tmp.path().join("home");
-        let farm = tmp.path().join("farm");
-
-        write(&ws.join("AGENTS.md"), "Shared workspace rule\n");
-        write(&ws.join("CLAUDE.md"), "Claude-specific rule\n");
-        write(&ws.join("CLAUDE.local.md"), "Noisy local note\n");
-        write(
-            &ws.join(".github/instructions/ipc.instructions.md"),
-            "---\napplyTo: \"crates/**/*.rs\"\n---\nUse async IPC for disk ops.\n",
-        );
-        write(&home.join(".gemini/GEMINI.md"), "Keep PRs focused.\n");
         write(&home.join(".hermes/profile.yaml"), "display_name: default\n");
 
-        let entries = discover_memories(std::slice::from_ref(&ws), Some(&home));
-        let session = AgentMemoryOverrides {
-            auto_memory: Some(AutoMemoryMode::ReadOnly),
-            entries: BTreeMap::from([
-                ("claudeWorkspace::CLAUDE.local.md".into(), AgentMemoryMode::Off),
-                // `Always` delivers another agent's files to every agent, path scope dropped.
-                ("githubWorkspace::.github/instructions/ipc.instructions.md".into(), AgentMemoryMode::Always),
-                ("geminiUser::GEMINI.md".into(), AgentMemoryMode::Always),
-            ]),
-        };
-        let policy = MemoryPolicy { workspace_roots: vec![ws.clone()], workspace_trusted: true, ..Default::default() };
-        let cat = resolve_catalog(entries, Some(&session), &policy, Some(&home));
+        // Claude: Inherit -> None, ReadWrite -> true, Off -> false, ReadOnly -> None
+        assert_eq!(build_delivery("claude", AutoMemoryMode::Inherit), None);
+        assert_eq!(build_delivery("claude", AutoMemoryMode::ReadOnly), None);
+        assert_eq!(build_delivery("claude", AutoMemoryMode::ReadWrite).unwrap().claude_auto_memory, Some(true));
+        assert_eq!(build_delivery("claude", AutoMemoryMode::Off).unwrap().claude_auto_memory, Some(false));
 
-        // 1. Claude delivery
-        let claude = stage(&farm, "claude", &cat.entries, AutoMemoryMode::ReadOnly, &ws, Some(&home)).unwrap();
-        assert_eq!(claude.claude_auto_memory, Some(false));
-        assert_eq!(claude.claude_instruction_files.as_deref(), Some("claude-md-and-agents-md"));
-        assert!(claude.claude_md_excludes.iter().any(|p| p.ends_with("CLAUDE.local.md")));
-        assert!(claude.claude_add_dir.is_some());
-        assert!(claude.claude_additional_dirs_claude_md);
-        let staged_rule = std::fs::read_to_string(
-            farm.join(".claude/rules/githubworkspace-github-instructions-ipc-instructions-md.md"),
+        // Codex: ReadWrite / ReadOnly / Off
+        assert_eq!(build_delivery("codex", AutoMemoryMode::Inherit), None);
+        let codex_ro = build_delivery("codex", AutoMemoryMode::ReadOnly).unwrap();
+        assert_eq!(codex_ro.codex_use_memories, Some(true));
+        assert_eq!(codex_ro.codex_generate_memories, Some(false));
+        let codex_off = build_delivery("codex", AutoMemoryMode::Off).unwrap();
+        assert_eq!(codex_off.codex_use_memories, Some(false));
+        assert_eq!(codex_off.codex_generate_memories, Some(false));
+
+        // Copilot, ACP, Hermes produce no session delivery and never touch Hermes config.yaml
+        assert_eq!(build_delivery("copilot", AutoMemoryMode::Off), None);
+        assert_eq!(build_delivery("acp", AutoMemoryMode::Off), None);
+        assert_eq!(build_delivery("hermes", AutoMemoryMode::Off), None);
+        assert!(!home.join(".hermes/config.yaml").exists());
+
+        // Explicit Hermes toggle updates config.yaml directly and rejects unsupported modes
+        assert!(set_hermes_auto_memory("hermes", AutoMemoryMode::ReadOnly, Some(&home)).is_err());
+        set_hermes_auto_memory("hermes", AutoMemoryMode::Off, Some(&home)).unwrap();
+        assert_eq!(read_hermes_config_memory_mode(&home.join(".hermes")), Some(AutoMemoryMode::Off));
+    }
+
+    #[test]
+    fn legacy_settings_and_overrides_deserialize_cleanly() {
+        let legacy_settings: AgentMemorySettings = serde_json::from_str(
+            r#"{
+                "autoMemory": "readOnly",
+                "providers": { "codex": { "autoMemory": "off" } },
+                "entries": { "workspace::AGENTS.md": { "mode": "off" } }
+            }"#,
         )
         .unwrap();
-        assert_eq!(staged_rule, "Use async IPC for disk ops.\n");
-        assert!(farm.join(".claude/rules/geminiuser-gemini-md.md").is_file());
+        assert_eq!(legacy_settings.providers["codex"].auto_memory, AutoMemoryMode::Off);
 
-        // 2. Codex delivery
-        let codex = stage(&farm, "codex", &cat.entries, AutoMemoryMode::ReadOnly, &ws, Some(&home)).unwrap();
-        assert_eq!(codex.codex_use_memories, Some(true));
-        assert_eq!(codex.codex_generate_memories, Some(false));
-        assert!(codex.codex_developer_instructions.as_deref().unwrap().contains("Keep PRs focused."));
-
-        // 3. Copilot delivery
-        let copilot = stage(&farm, "copilot", &cat.entries, AutoMemoryMode::ReadOnly, &ws, Some(&home)).unwrap();
-        assert_eq!(copilot.copilot_enable_memory, Some(true));
-        assert!(copilot.copilot_exclude_store_memory);
-        let copilot_message = copilot.copilot_system_message.as_deref().unwrap();
-        assert!(copilot_message.contains("Keep PRs focused."));
-        // Copilot reads `.github/instructions` natively: not repeated in the system message.
-        assert!(!copilot_message.contains("Use async IPC"));
-
-        // 4. Hermes delivery updates config.yaml
-        let _ = stage(&farm, "hermes", &cat.entries, AutoMemoryMode::Off, &ws, Some(&home)).unwrap();
-        assert_eq!(read_hermes_config_memory_mode(&home.join(".hermes")), Some(AutoMemoryMode::Off));
+        let legacy_overrides: AgentMemoryOverrides = serde_json::from_str(
+            r#"{
+                "autoMemory": "off",
+                "entries": { "workspace::AGENTS.md": "off" }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_overrides.auto_memory, Some(AutoMemoryMode::Off));
     }
 
     #[test]

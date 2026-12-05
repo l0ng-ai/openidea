@@ -70,7 +70,17 @@ function initScriptEvents({ kind, attrs }: ServiceMessage, outcomes: Map<string,
     case "testFinished": {
       const status = outcomes.get(key) ?? "passed";
       const durationMs = attrs.duration ? Number(attrs.duration) : undefined;
-      return [{ type: "result", path, status, ...(durationMs === undefined ? {} : { durationMs }) }];
+      // Match the normalization of the XML testcase name in ide-run::junit.
+      const reportName = attrs.reportName?.split("(")[0]!.trim() || attrs.reportName;
+      return [
+        {
+          type: "result",
+          path,
+          status,
+          ...(durationMs === undefined ? {} : { durationMs }),
+          ...(reportName ? { reportName } : {}),
+        },
+      ];
     }
   }
   return [];
@@ -131,13 +141,15 @@ export function jvmParser(): TestOutputParser {
         const failed = Number(m[2]) + Number(m[3]);
         const run = Number(m[1]);
         const skipped = Number(m[4]);
+        failure = null;
+        // Surefire reports empty suites (e.g. containers of nested tests); they are not ignored tests.
+        if (run === 0 && failed === 0 && skipped === 0) return events;
         events.push({
           type: "result",
           path: [m[6]!],
           status: failed > 0 ? "failed" : skipped === run ? "skipped" : "passed",
           durationMs: parseDuration(m[5]),
         });
-        failure = null;
         return events;
       }
       if ((m = SUREFIRE_TOTAL_RE.exec(line))) {

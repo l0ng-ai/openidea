@@ -521,6 +521,7 @@ export const vscodeMacos: Record<string, string[]> = {
   "services.addService": [],
   "github.createPullRequest": [],
   "github.refresh": [],
+  "github.issue.refresh": [],
   "github.pullRequest.refresh": [],
   "github.pullRequest.timeline.refresh": [],
   "github.pullRequest.toggleViewed": [],

@@ -2480,7 +2480,7 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     assert!(cloud_mcp.args.iter().any(|a| a == "--region=us-west-2"));
 
     let mems = ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap();
-    assert!(mems.entries.iter().any(|e| e.entry.plugin_id.as_deref() == Some(plug_id.as_str())));
+    assert!(mems.entries.iter().any(|e| e.plugin_id.as_deref() == Some(plug_id.as_str())));
 
     // 3. Disabling the parent bundle atomically drops its projected skill, MCP server, and rule!
     ide_host::ops::agent::agent_plugins_set_enabled(
@@ -2503,11 +2503,12 @@ async fn agent_plugins_ipc_installs_for_a_harness_and_projects_native_children()
     );
     assert!(!ide_host::ops::agent::agent_mcp_list(&h.host, "main").unwrap().iter().any(|m| m.name == "cloud-mcp"));
     assert!(
-        !ide_host::ops::agent::agent_memory_list(&h.host, "main").await.unwrap().entries.iter().any(|e| e
-            .entry
-            .plugin_id
-            .as_deref()
-            == Some(plug_id.as_str()))
+        !ide_host::ops::agent::agent_memory_list(&h.host, "main")
+            .await
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.plugin_id.as_deref() == Some(plug_id.as_str()))
     );
 
     // 4. Approving capabilities other than the ones shown is refused.

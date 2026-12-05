@@ -2,10 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   AgentMemoryCatalog,
+  AgentMemoryEntry,
   AgentMemoryKind,
-  AgentMemoryMode,
   AgentMemorySource,
-  AgentMemoryState,
   AutoMemoryMode,
   CreateAgentMemoryInput,
   McpScope,
@@ -22,45 +21,38 @@ function makeEntry(
   title: string,
   source: AgentMemorySource,
   kind: AgentMemoryKind,
-  mode: AgentMemoryMode = "auto",
-  extra: Partial<AgentMemoryState["entry"]> = {},
-  origin: AgentMemoryState["origin"] = "none",
-): AgentMemoryState {
+  extra: Partial<AgentMemoryEntry> = {},
+): AgentMemoryEntry {
   return {
-    entry: {
-      id,
-      title,
-      description: `${title} guidance`,
-      kind,
-      source,
-      path: `/repo/${title}`,
-      approxTokens: 120,
-      lineCount: 40,
-      byteLen: 480,
-      writable: kind === "autoNote",
-      valid: true,
-      ...extra,
-    },
-    mode,
-    origin,
+    id,
+    title,
+    description: `${title} guidance`,
+    kind,
+    source,
+    path: `/repo/${title}`,
+    approxTokens: 120,
+    lineCount: 40,
+    byteLen: 480,
+    writable: kind === "autoNote",
+    valid: true,
+    ...extra,
   };
 }
 
 const INITIAL_CATALOG: AgentMemoryCatalog = {
-  autoMemory: "inherit",
-  autoMemoryOrigin: "none",
+  workspaceTrusted: true,
   providers: [
     {
       provider: "claude",
       label: "Claude Code",
-      mode: "readWrite",
+      mode: "inherit",
       origin: "none",
+      supportedModes: ["inherit", "readWrite", "off"],
+      nativeConfigOnly: false,
       noteCount: 2,
       rolloutCount: 0,
       approxTokens: 240,
       storagePath: "/home/.claude/projects/repo/memory",
-      supportsAutoControl: true,
-      supportsFileExclusion: true,
       supportsReset: true,
     },
     {
@@ -68,62 +60,61 @@ const INITIAL_CATALOG: AgentMemoryCatalog = {
       label: "Codex",
       mode: "readOnly",
       origin: "workspace",
+      supportedModes: ["inherit", "readWrite", "readOnly", "off"],
+      nativeConfigOnly: false,
       noteCount: 1,
       rolloutCount: 3,
       approxTokens: 120,
       storagePath: "/home/.codex/memories",
-      supportsAutoControl: true,
-      supportsFileExclusion: false,
+      supportsReset: true,
+    },
+    {
+      provider: "hermes",
+      label: "Hermes Agent",
+      mode: "readWrite",
+      origin: "native",
+      supportedModes: ["readWrite", "off"],
+      nativeConfigOnly: true,
+      noteCount: 0,
+      rolloutCount: 0,
+      approxTokens: 0,
+      storagePath: "/home/.hermes/memories",
       supportsReset: true,
     },
   ],
   entries: [
-    makeEntry("workspace::AGENTS.md", "AGENTS.md", "workspace", "instruction", "auto", {
+    makeEntry("workspace::AGENTS.md", "AGENTS.md", "workspace", "instruction", {
       alsoIn: ["claudeWorkspace"],
     }),
-    makeEntry("claudeAuto::feedback_tests.md", "feedback_tests.md", "claudeAuto", "autoNote", "auto", {
+    makeEntry("claudeAuto::feedback_tests.md", "feedback_tests.md", "claudeAuto", "autoNote", {
       category: "feedback",
     }),
-    makeEntry("claudeAuto::MEMORY.md", "MEMORY.md", "claudeAuto", "autoNote", "auto", {
+    makeEntry("claudeAuto::MEMORY.md", "MEMORY.md", "claudeAuto", "autoNote", {
       valid: false,
       warnings: ["`MEMORY.md` exceeds Claude Code's startup limit"],
     }),
-    makeEntry("cursorWorkspace::react.mdc", "react.mdc", "cursorWorkspace", "rule", "auto", {
+    makeEntry("cursorWorkspace::react.mdc", "react.mdc", "cursorWorkspace", "rule", {
       paths: ["src/**/*.tsx"],
     }),
-    makeEntry(
-      "copilotUser::legacy.instructions.md",
-      "legacy.instructions.md",
-      "copilotUser",
-      "rule",
-      "off",
-      {},
-      "user",
-    ),
+    makeEntry("copilotUser::legacy.instructions.md", "legacy.instructions.md", "copilotUser", "rule"),
   ],
 };
 
 function createBackend() {
   let state: AgentMemoryCatalog = structuredClone(INITIAL_CATALOG);
-  const setModeCalls: Array<{ id: string; scope: McpScope; mode: AgentMemoryMode }> = [];
-  const setAutoCalls: Array<{ scope: McpScope; provider: string | null; mode: AutoMemoryMode }> = [];
+  const setAutoCalls: Array<{ scope: McpScope; provider: string; mode: AutoMemoryMode }> = [];
   const createCalls: CreateAgentMemoryInput[] = [];
   const promoteCalls: PromoteAgentMemoryInput[] = [];
   const resetCalls: string[] = [];
 
   const backend: MemoryBackend = {
     list: vi.fn(async () => state),
-    setMode: vi.fn(async (id, scope, mode) => {
-      setModeCalls.push({ id, scope, mode });
-      state = {
-        ...state,
-        entries: state.entries.map((e) => (e.entry.id === id ? { ...e, mode } : e)),
-      };
-      return state;
-    }),
     setAuto: vi.fn(async (scope, provider, mode) => {
       setAutoCalls.push({ scope, provider, mode });
-      state = { ...state, autoMemory: mode };
+      state = {
+        ...state,
+        providers: state.providers.map((p) => (p.provider === provider ? { ...p, mode } : p)),
+      };
       return state;
     }),
     create: vi.fn(async (input) => {
@@ -138,12 +129,12 @@ function createBackend() {
       promoteCalls.push(input);
       state = {
         ...state,
-        entries: input.removeSource ? state.entries.filter((e) => e.entry.id !== input.sourceId) : state.entries,
+        entries: input.removeSource ? state.entries.filter((e) => e.id !== input.sourceId) : state.entries,
       };
       return state;
     }),
     remove: vi.fn(async (id) => {
-      state = { ...state, entries: state.entries.filter((e) => e.entry.id !== id) };
+      state = { ...state, entries: state.entries.filter((e) => e.id !== id) };
       return state;
     }),
     resetProvider: vi.fn(async (provider) => {
@@ -152,7 +143,7 @@ function createBackend() {
     }),
   };
 
-  return { backend, setModeCalls, setAutoCalls, createCalls, promoteCalls, resetCalls };
+  return { backend, setAutoCalls, createCalls, promoteCalls, resetCalls };
 }
 
 function makeForm(scope: "global" | "project"): SettingsForm {
@@ -179,7 +170,7 @@ afterEach(() => {
 });
 
 describe("MemoryPage (Rules & Memory)", () => {
-  it("splits Rules & Instructions and Auto-Memory into header tabs with Master-Detail search", async () => {
+  it("splits Rules & Instructions and Auto-Memory into header tabs with Master-Detail search and no fake entry modes", async () => {
     const { backend } = createBackend();
     render(<MemoryPage backend={backend} />);
 
@@ -189,6 +180,8 @@ describe("MemoryPage (Rules & Memory)", () => {
     expect(screen.getByRole("region", { name: "GitHub Copilot (User)" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Claude Code (Auto Memory)" })).toBeNull();
     expect(screen.getByRole("heading", { name: "AGENTS.md" })).toBeInTheDocument();
+    expect(screen.getByText("All coding agents")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Mode for/ })).toBeNull();
 
     // Search filters rules by path glob
     fireEvent.change(screen.getByPlaceholderText("Search rules & instructions..."), { target: { value: "tsx" } });
@@ -202,7 +195,7 @@ describe("MemoryPage (Rules & Memory)", () => {
     expect(screen.getByRole("heading", { name: "feedback_tests.md" })).toBeInTheDocument();
   });
 
-  it("updates auto-memory policy, provider reset, and entry modes using active Settings scope", async () => {
+  it("exposes per-provider auto-memory controls tailored to each driver and provider reset", async () => {
     useProject.setState({
       project: { name: "openidea", root: "/repo", trusted: true, workspace: false } as unknown as ProjectInfo,
     });
@@ -214,16 +207,32 @@ describe("MemoryPage (Rules & Memory)", () => {
     );
 
     await screen.findByRole("heading", { name: "AGENTS.md" });
-    pick("Mode for AGENTS.md", "Off");
+    fireEvent.click(screen.getByRole("tab", { name: /Auto-Memory/ }));
+
+    // Claude offers Default / On / Off (no Read Only)
+    fireEvent.click(screen.getByRole("button", { name: "Auto-memory mode for Claude Code" }));
+    const claudeListbox = screen.getByRole("listbox", { name: "Auto-memory mode for Claude Code" });
+    expect(within(claudeListbox).queryByText("Read Only")).toBeNull();
+    fireEvent.click(within(claudeListbox).getByText("Off"));
+    await waitFor(() => expect(spy.setAutoCalls).toEqual([{ scope: "workspace", provider: "claude", mode: "off" }]));
+
+    // Codex offers Read & Write / Read Only / Off / Default
+    pick("Auto-memory mode for Codex", "Read & Write");
     await waitFor(() =>
-      expect(spy.setModeCalls).toEqual([{ id: "workspace::AGENTS.md", scope: "workspace", mode: "off" }]),
+      expect(spy.setAutoCalls).toEqual([
+        { scope: "workspace", provider: "claude", mode: "off" },
+        { scope: "workspace", provider: "codex", mode: "readWrite" },
+      ]),
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: /Auto-Memory/ }));
-    pick("Auto-memory mode", "Read Only");
-    await waitFor(() => expect(spy.setAutoCalls).toEqual([{ scope: "workspace", provider: null, mode: "readOnly" }]));
+    // Hermes displays Native config badge and toggles On / Off
+    expect(screen.getByText("Native config")).toBeInTheDocument();
+    pick("Auto-memory mode for Hermes Agent", "Off");
+    await waitFor(() => expect(spy.setAutoCalls[2]).toEqual({ scope: "workspace", provider: "hermes", mode: "off" }));
 
     const resetButtons = screen.getAllByRole("button", { name: "Reset" });
+    expect(resetButtons).toHaveLength(3);
+    expect(resetButtons[2]).toBeDisabled();
     fireEvent.click(resetButtons[0]!);
     await waitFor(() => expect(spy.resetCalls).toEqual(["claude"]));
   });
@@ -275,5 +284,28 @@ describe("MemoryPage (Rules & Memory)", () => {
       removeSource: true,
     });
     await waitFor(() => expect(screen.queryByRole("heading", { name: "feedback_tests.md" })).toBeNull());
+  });
+
+  it("shows rollout count without '0 notes' when a provider has rollouts but no notes", async () => {
+    const rolloutOnly: AgentMemoryCatalog = {
+      ...INITIAL_CATALOG,
+      providers: [
+        {
+          ...INITIAL_CATALOG.providers[1]!,
+          noteCount: 0,
+          rolloutCount: 3,
+        },
+      ],
+    };
+    const backend: MemoryBackend = {
+      list: vi.fn(async () => rolloutOnly),
+      setAuto: vi.fn(async () => rolloutOnly),
+    };
+    render(<MemoryPage backend={backend} />);
+    await screen.findByRole("heading", { name: "AGENTS.md" });
+    fireEvent.click(screen.getByRole("tab", { name: /Auto-Memory/ }));
+
+    expect(screen.getByText("3 rollouts")).toBeInTheDocument();
+    expect(screen.queryByText("0 notes")).toBeNull();
   });
 });
