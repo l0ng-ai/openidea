@@ -90,6 +90,22 @@ pub fn settings_get_global(host: &Host) -> Settings {
     host.with_proxy_password(host.global_settings.effective())
 }
 
+/// One settings layer alone (the project layer already restricted to what a project may set):
+/// what that layer's file holds, not the merged stack. The Permissions page shows a project's
+/// own blocked commands from it, without the user's and built-in ones mixed in.
+#[command(trust = always)]
+pub async fn settings_get_layer(host: &Arc<Host>, window: &str, scope: SettingsScope) -> Settings {
+    let h = host.clone();
+    let window = window.to_string();
+    host.blocking(move || {
+        let settings =
+            h.project(&window).map(|p| p.settings.layer(scope)).unwrap_or_else(|_| h.global_settings.layer(scope));
+        Ok(h.with_proxy_password(settings))
+    })
+    .await
+    .unwrap_or_else(|_| Default::default())
+}
+
 /// Read the same host-wide value for the close dialog and the idle timer: another project's
 /// daemon may have edited the file since this host loaded its settings.
 #[command(trust = always)]
@@ -640,6 +656,7 @@ ide_command::domain!(
     remote_idle_timeout_minutes,
     settings_get,
     settings_get_global,
+    settings_get_layer,
     settings_removed_theme,
     settings_set,
 );

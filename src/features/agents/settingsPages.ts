@@ -30,6 +30,7 @@ export function activateSettingsPages(): () => void {
       title: "Permissions",
       group: AGENTS_GROUP,
       order: 460,
+      projectScope: true,
       keywords: [
         "agent",
         "policy",
