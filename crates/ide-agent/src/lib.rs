@@ -4259,6 +4259,10 @@ impl Task {
                 move || worktree::turn_changes(&cwd, &start, &dir, &changed)
             })
             .await
+            .map_err(|e| {
+                tracing::warn!("summarizing what turn of agent task {} changed: {e}", self.id);
+                e
+            })
             .ok()
             .and_then(|changes| {
                 (!changes.is_empty()).then(|| AgentTurnSummary {

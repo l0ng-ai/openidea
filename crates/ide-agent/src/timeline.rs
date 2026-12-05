@@ -502,6 +502,16 @@ mod tests {
             AgentEntry::Notice { title, description, severity }
                 if title.is_empty() && description.is_empty() && severity == "info"
         ));
+        // A non-string field is not one: the entry keeps the defaults.
+        assert_eq!(
+            t.apply(&json!({"sessionUpdate": "notice", "title": 5, "description": {"nested": true}})).changed,
+            vec![1]
+        );
+        assert!(matches!(
+            &t.entries[1],
+            AgentEntry::Notice { title, description, severity }
+                if title.is_empty() && description.is_empty() && severity == "info"
+        ));
         let saved = serde_json::to_string(&t.entries).unwrap();
         assert_eq!(Timeline::from_entries(serde_json::from_str(&saved).unwrap()).entries, t.entries);
     }

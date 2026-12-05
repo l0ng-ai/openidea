@@ -8,4 +8,3 @@
 {"dir": "in", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "notice-session-1", "update": {"sessionUpdate": "notice", "title": "Memory activity", "description": "Stored 1 memory from this turn", "severity": "info"}}}}
 {"dir": "in", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "notice-session-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It is in lexer.rs"}, "messageId": "m1"}}}}
 {"dir": "in", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "notice-session-1", "update": {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "usage": {"inputTokens": 8, "outputTokens": 20, "totalTokens": 28}}}}}
-
