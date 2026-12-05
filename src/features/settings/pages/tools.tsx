@@ -1068,6 +1068,56 @@ export const TOOLS_PAGES: PageSpec[] = [
         ],
       },
       {
+        title: "Status Bar",
+        options: [
+          {
+            kind: "toggle",
+            key: "agents.statusBar.show",
+            label: "Show agents in the status bar",
+          },
+          {
+            kind: "toggle",
+            key: "agents.statusBar.onlyWhenActive",
+            label: "Only while agents are active",
+            hint: "Hide the item when no task needs attention or is running.",
+          },
+          {
+            kind: "select",
+            key: "agents.statusBar.scope",
+            label: "Count tasks from",
+            options: [
+              { value: "current", label: "This project" },
+              { value: "all", label: "All projects" },
+            ],
+          },
+        ],
+      },
+      {
+        title: "Placement",
+        options: [
+          {
+            kind: "select",
+            key: "agents.placement.topMenu",
+            label: "Agents menu in the top bar",
+            options: [
+              { value: "left-before-project", label: "Before the project selector" },
+              { value: "current", label: "Right side (current)" },
+            ],
+            hint: "Applies until you drag it somewhere else; a saved toolbar layout always wins.",
+          },
+          {
+            kind: "select",
+            key: "agents.placement.panel",
+            label: "Agents panel side",
+            options: [
+              { value: "left", label: "Left" },
+              { value: "current", label: "Right (current)" },
+            ],
+            hint: "Applies to projects where you have not moved the panel yourself.",
+          },
+        ],
+      },
+      {
         title: "Font",
         options: [
           {

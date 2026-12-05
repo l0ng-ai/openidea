@@ -6,6 +6,7 @@
 import { createElement } from "react";
 import { registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
+import { resolveAgentSettings } from "./agentSettings";
 import { tx } from "@/platform/i18n";
 import { clearContext, setContext } from "@/platform/context";
 import { onWorkflowSettingsChange, workflowSettings } from "@/platform/workflowSettings";
@@ -152,25 +153,57 @@ export function activate(): () => void {
       else if (s.settings?.agents?.newTaskApprovals !== prev.settings?.agents?.newTaskApprovals && s.project?.root)
         void refreshProviders();
     }),
-    registerToolWindow({
-      id: TOOL_WINDOW,
-      title: "Agents",
-      icon: "toolwindow-agents",
-      anchor: "right",
-      order: 0.5,
-      component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView), { prefetch: true }),
-      headerMenu: useAgentsHeaderMenu,
-      plainTitle: true,
-      headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
-      useBadge: () => {
-        const n = useAgents(
-          (s) =>
-            [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
-              .length,
-        );
-        return n || null;
-      },
-    }),
+    // Placement settings only change the registered defaults: a saved toolbar layout or a
+    // persisted panel placement always wins, so re-registering moves nothing the user set.
+    (() => {
+      const settings = () => resolveAgentSettings(useProject.getState().settings?.agents);
+      const retitle = () =>
+        registerTitleItem({
+          id: "agents.newTask",
+          title: "New Agent Task",
+          align: settings().placement.topMenu === "left-before-project" ? "left" : "right",
+          priority: 10,
+          component: NewTaskTitleItem,
+        });
+      const retool = () =>
+        registerToolWindow({
+          id: TOOL_WINDOW,
+          title: "Agents",
+          icon: "toolwindow-agents",
+          anchor: settings().placement.panel === "left" ? "left" : "right",
+          order: 0.5,
+          component: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsView), { prefetch: true }),
+          headerMenu: useAgentsHeaderMenu,
+          plainTitle: true,
+          headerActions: lazyComponent(() => import("./AgentsView").then((m) => m.AgentsHeaderActions)),
+          useBadge: () => {
+            const n = useAgents(
+              (s) =>
+                [...s.tasks.values()].filter((t) => t.status === "needsInput" || isInterrupted(t) || s.unread.has(t.id))
+                  .length,
+            );
+            return n || null;
+          },
+        });
+      let stopTitle = retitle();
+      let stopTool = retool();
+      const stopTrack = useProject.subscribe((s, prev) => {
+        if (s.settings?.agents?.placement?.topMenu !== prev.settings?.agents?.placement?.topMenu) {
+          stopTitle();
+          stopTitle = retitle();
+        }
+        if (s.settings?.agents?.placement?.panel !== prev.settings?.agents?.placement?.panel) {
+          stopTool();
+          stopTool = retool();
+        }
+      });
+      // Re-registration replaces the stops; cleanup must stop the live contributions, not the first.
+      return () => {
+        stopTrack();
+        stopTool();
+        stopTitle();
+      };
+    })(),
     registerOverlay({
       id: "agents.importSessions",
       component: lazyWhen(
@@ -284,13 +317,6 @@ export function activate(): () => void {
       label: "Generate Commit Message with Agent",
       icon: "toolwindow-agents",
       when: "projectOpen && vcsAvailable && commitAgentButton",
-    }),
-    registerTitleItem({
-      id: "agents.newTask",
-      title: "New Agent Task",
-      align: "right",
-      priority: 10,
-      component: NewTaskTitleItem,
     }),
     registerStatusItem({
       id: "agents.status",

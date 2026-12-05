@@ -4349,6 +4349,21 @@ export type AgentPermissionOption = {
 	kind: string,
 };
 
+/**  Where agents UI is placed (`[agents.placement]`). */
+export type AgentPlacementSettings = AgentPlacementSettings_Serialize | AgentPlacementSettings_Deserialize;
+
+/**  Where agents UI is placed (`[agents.placement]`). */
+export type AgentPlacementSettings_Deserialize = {
+	topMenu?: AgentsTopMenuPlacement,
+	panel?: AgentsPanelSide,
+};
+
+/**  Where agents UI is placed (`[agents.placement]`). */
+export type AgentPlacementSettings_Serialize = {
+	topMenu: AgentsTopMenuPlacement,
+	panel: AgentsPanelSide,
+};
+
 export type AgentPlanItem = {
 	content: string,
 	/**  `pending`, `in_progress` or `completed`. */
@@ -5010,6 +5025,10 @@ export type AgentSettings_Deserialize = {
 	plugins?: AgentPluginSettings_Deserialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations?: AgentAutomationSettings_Deserialize,
+	/**  Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts. */
+	statusBar?: AgentStatusBarSettings_Deserialize,
+	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
+	placement?: AgentPlacementSettings_Deserialize,
 };
 
 /**  Settings › Agents: what the conversation shows and how messages are sent. */
@@ -5096,6 +5115,10 @@ export type AgentSettings_Serialize = {
 	plugins: AgentPluginSettings_Serialize,
 	/**  Scheduled agent automations and headless scheduler host policies (`[agents.automations]`). */
 	automations: AgentAutomationSettings_Serialize,
+	/**  Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts. */
+	statusBar: AgentStatusBarSettings_Serialize,
+	/**  Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock. */
+	placement: AgentPlacementSettings_Serialize,
 };
 
 /**  One discovered skill: a folder with a `SKILL.md`. */
@@ -5265,6 +5288,34 @@ export type AgentStatus =
 "ready" | "failed" | 
 /**  The account's usage limit was reached; the conversation can go on once it resets. */
 "limited" | "archived";
+
+/**  Which tasks the agents status bar item counts. */
+export type AgentStatusBarScope = 
+/**  Only the current project's tasks. */
+"current" | 
+/**  Tasks across all open projects. */
+"all";
+
+/**  Status bar item behaviour (`[agents.statusBar]`). */
+export type AgentStatusBarSettings = AgentStatusBarSettings_Serialize | AgentStatusBarSettings_Deserialize;
+
+/**  Status bar item behaviour (`[agents.statusBar]`). */
+export type AgentStatusBarSettings_Deserialize = {
+	/**  Show the agents item in the status bar. */
+	show?: boolean,
+	/**  Show it only while some agent task needs attention or is running. */
+	onlyWhenActive?: boolean,
+	scope?: AgentStatusBarScope,
+};
+
+/**  Status bar item behaviour (`[agents.statusBar]`). */
+export type AgentStatusBarSettings_Serialize = {
+	/**  Show the agents item in the status bar. */
+	show: boolean,
+	/**  Show it only while some agent task needs attention or is running. */
+	onlyWhenActive: boolean,
+	scope: AgentStatusBarScope,
+};
 
 /**  What a subagent is doing, as its parent reports it. */
 export type AgentSubagentStatus = "running" | 
@@ -5475,6 +5526,20 @@ export type AgentUsage = {
 	/**  What the session has cost so far (ACP `usage_update.cost`), when the agent reports it. */
 	cost?: AgentCost | null,
 };
+
+/**  Where the agents panel is docked. */
+export type AgentsPanelSide = 
+/**  Docked on the left. */
+"left" | 
+/**  Docked on the right, as before. */
+"current";
+
+/**  Where the agents menu sits in the top bar. */
+export type AgentsTopMenuPlacement = 
+/**  Left side, before the project selector. */
+"left-before-project" | 
+/**  Today's right-side new task button. */
+"current";
 
 export type AmendTarget = {
 	commit: string,

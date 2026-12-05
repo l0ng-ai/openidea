@@ -12833,5 +12833,17 @@
   "Agent notice: information": "提示",
   "{n} file changed": "已更改 {n} 个文件",
   "{n} files changed": "已更改 {n} 个文件",
-  "Open the changes of the last turn": "打开上一轮的更改"
+  "Open the changes of the last turn": "打开上一轮的更改",
+  "Show agents in the status bar": "在状态栏中显示 Agent",
+  "Agents menu in the top bar": "顶栏中的 Agent 菜单",
+  "Placement": "位置",
+  "Only while agents are active": "仅当 Agent 活动时显示",
+  "Hide the item when no task needs attention or is running.": "没有任务需要关注或正在运行时隐藏该项。",
+  "Count tasks from": "统计任务范围",
+  "Before the project selector": "项目选择器之前",
+  "Right side (current)": "右侧（当前）",
+  "Applies until you drag it somewhere else; a saved toolbar layout always wins.": "在你手动拖动之前生效；已保存的工具栏布局始终优先。",
+  "Agents panel side": "Agent 面板位置",
+  "Right (current)": "右侧（当前）",
+  "Applies to projects where you have not moved the panel yourself.": "仅对未手动移动过面板的项目生效。"
 }

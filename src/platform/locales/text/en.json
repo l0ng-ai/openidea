@@ -5953,5 +5953,19 @@
   "Agent notice: information": "Information",
   "{n} file changed": "{n} file changed",
   "{n} files changed": "{n} files changed",
-  "Open the changes of the last turn": "Open the changes of the last turn"
+  "Open the changes of the last turn": "Open the changes of the last turn",
+  "Show agents in the status bar": "Show agents in the status bar",
+  "Placement": "Placement",
+  "Only while agents are active": "Only while agents are active",
+  "Hide the item when no task needs attention or is running.": "Hide the item when no task needs attention or is running.",
+  "Count tasks from": "Count tasks from",
+  "This project": "This project",
+  "Agent tasks": "Agent tasks",
+  "Agents menu in the top bar": "Agents menu in the top bar",
+  "Before the project selector": "Before the project selector",
+  "Right side (current)": "Right side (current)",
+  "Applies until you drag it somewhere else; a saved toolbar layout always wins.": "Applies until you drag it somewhere else; a saved toolbar layout always wins.",
+  "Agents panel side": "Agents panel side",
+  "Right (current)": "Right (current)",
+  "Applies to projects where you have not moved the panel yourself.": "Applies to projects where you have not moved the panel yourself."
 }

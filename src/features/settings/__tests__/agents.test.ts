@@ -47,6 +47,8 @@ describe("agent chat settings", () => {
         autoCleanWorktrees: true,
         maxDirtyWorktrees: 5,
       },
+      statusBar: { show: true, onlyWhenActive: false, scope: "current" },
+      placement: { topMenu: "left-before-project", panel: "left" },
     });
     const stored = validateSettings({
       agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
@@ -64,6 +66,24 @@ describe("agent chat settings", () => {
     }).agents;
     expect(fonts).toMatchObject({ chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16 });
     expect(fonts.codeFontSize).toBe(72);
+  });
+
+  it("defaults the status bar and placement settings, keeping only valid choices", () => {
+    expect(validateSettings({}).agents.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
+    expect(validateSettings({}).agents.placement).toEqual({ topMenu: "left-before-project", panel: "left" });
+    const stored = validateSettings({
+      agents: {
+        statusBar: { show: false, onlyWhenActive: true, scope: "all" },
+        placement: { topMenu: "current", panel: "current" },
+      },
+    }).agents;
+    expect(stored.statusBar).toEqual({ show: false, onlyWhenActive: true, scope: "all" });
+    expect(stored.placement).toEqual({ topMenu: "current", panel: "current" });
+    const bad = validateSettings({
+      agents: { statusBar: { show: "yes", scope: "world" }, placement: { topMenu: "middle", panel: "bottom" } },
+    }).agents;
+    expect(bad.statusBar).toEqual({ show: true, onlyWhenActive: false, scope: "current" });
+    expect(bad.placement).toEqual({ topMenu: "left-before-project", panel: "left" });
   });
 
   it("keeps valid chat choices and per-agent defaults", () => {

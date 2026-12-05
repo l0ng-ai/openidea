@@ -184,6 +184,84 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = AgentAutomationSettings)]
     pub automations: AgentAutomationSettings,
+    /// Status bar item behaviour (`[agents.statusBar]`): visibility and which tasks it counts.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentStatusBarSettings)]
+    pub status_bar: AgentStatusBarSettings,
+    /// Where agents UI is placed (`[agents.placement]`): the top bar menu and the panel dock.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentPlacementSettings)]
+    pub placement: AgentPlacementSettings,
+}
+
+/// Which tasks the agents status bar item counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentStatusBarScope {
+    /// Only the current project's tasks.
+    #[default]
+    Current,
+    /// Tasks across all open projects.
+    All,
+}
+
+/// Status bar item behaviour (`[agents.statusBar]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentStatusBarSettings {
+    /// Show the agents item in the status bar.
+    pub show: bool,
+    /// Show it only while some agent task needs attention or is running.
+    pub only_when_active: bool,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentStatusBarScope)]
+    pub scope: AgentStatusBarScope,
+}
+
+impl Default for AgentStatusBarSettings {
+    fn default() -> Self {
+        Self { show: true, only_when_active: false, scope: AgentStatusBarScope::Current }
+    }
+}
+
+/// Where the agents menu sits in the top bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentsTopMenuPlacement {
+    /// Left side, before the project selector.
+    #[default]
+    LeftBeforeProject,
+    /// Today's right-side new task button.
+    Current,
+}
+
+/// Where the agents panel is docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentsPanelSide {
+    /// Docked on the left.
+    #[default]
+    Left,
+    /// Docked on the right, as before.
+    Current,
+}
+
+/// Where agents UI is placed (`[agents.placement]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentPlacementSettings {
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentsTopMenuPlacement)]
+    pub top_menu: AgentsTopMenuPlacement,
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = AgentsPanelSide)]
+    pub panel: AgentsPanelSide,
+}
+
+impl Default for AgentPlacementSettings {
+    fn default() -> Self {
+        Self { top_menu: AgentsTopMenuPlacement::LeftBeforeProject, panel: AgentsPanelSide::Left }
+    }
 }
 
 impl Default for AgentSettings {
@@ -219,6 +297,8 @@ impl Default for AgentSettings {
             memory: AgentMemorySettings::default(),
             plugins: AgentPluginSettings::default(),
             automations: AgentAutomationSettings::default(),
+            status_bar: AgentStatusBarSettings::default(),
+            placement: AgentPlacementSettings::default(),
         }
     }
 }

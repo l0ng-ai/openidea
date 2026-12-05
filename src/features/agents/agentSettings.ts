@@ -49,6 +49,15 @@ export const AGENT_SETTINGS_DEFAULTS: ResolvedAgentSettings = {
     autoCleanWorktrees: true,
     maxDirtyWorktrees: 5,
   },
+  statusBar: {
+    show: true,
+    onlyWhenActive: false,
+    scope: "current",
+  },
+  placement: {
+    topMenu: "left-before-project",
+    panel: "left",
+  },
 };
 
 export function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -59,6 +68,14 @@ export function resolveAgentSettings(s: AgentSettings | null | undefined): Resol
     automations: {
       ...AGENT_SETTINGS_DEFAULTS.automations,
       ...Object.fromEntries(Object.entries(s?.automations ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    statusBar: {
+      ...AGENT_SETTINGS_DEFAULTS.statusBar,
+      ...Object.fromEntries(Object.entries(s?.statusBar ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    placement: {
+      ...AGENT_SETTINGS_DEFAULTS.placement,
+      ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }
