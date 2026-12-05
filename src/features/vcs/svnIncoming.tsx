@@ -12,6 +12,7 @@ import { tx, useI18n } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
 import {
   IconButton,
+  List,
   Select,
   showContextMenu,
   Spinner,
@@ -19,8 +20,8 @@ import {
   SplitHandle,
   SplitPanel,
   T,
+  rowSelectionMode,
   Tree,
-  type TreeHandle,
 } from "@/ui";
 import { openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { formatTime } from "./model";
@@ -39,10 +40,9 @@ const weekStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate
  * IntelliJ's date group of a revision: Today, a weekday of this week, Last Week, a month of this
  * year, or "Month yyyy" before that; names in the UI's language.
  */
-export function dateGroup(timeMs: number, now = Date.now()): string {
+export function dateGroup(timeMs: number, now = Date.now(), locale = useI18n.getState().locale): string {
   const date = new Date(timeMs);
   const today = new Date(now);
-  const locale = useI18n.getState().locale;
   if (date.toDateString() === today.toDateString()) return tx("Today");
   const week = weekStart(today);
   if (weekStart(date) === week) return date.toLocaleDateString(locale, { weekday: "long" });
@@ -63,11 +63,16 @@ export interface IncomingNode {
 const revisionKey = (r: SvnIncomingRevision) => `rev:${r.root}:${r.revision}`;
 
 /** The revision tree: groups (by date or by user) in the order their newest revision comes. */
-export function incomingTree(revisions: readonly SvnIncomingRevision[], by: IncomingGroupBy, now = Date.now()) {
+export function incomingTree(
+  revisions: readonly SvnIncomingRevision[],
+  by: IncomingGroupBy,
+  now = Date.now(),
+  locale = useI18n.getState().locale,
+) {
   const groups = new Map<string, IncomingNode>();
   const sorted = [...revisions].sort((a, b) => (b.timeMs ?? 0) - (a.timeMs ?? 0) || b.revision - a.revision);
   for (const r of sorted) {
-    const label = by === "date" ? dateGroup(r.timeMs ?? 0, now) : r.author || tx("<no author>");
+    const label = by === "date" ? dateGroup(r.timeMs ?? 0, now, locale) : r.author || tx("<no author>");
     let group = groups.get(label);
     if (!group) {
       group = { key: `group:${label}`, label, children: [] };
@@ -84,30 +89,31 @@ export const oneLine = (message: string) => message.trim().replace(/\r?\n/g, " /
 // ---------------------------------------------------------------------------
 // A file's diff: the change its revision made
 
-/** The diff of `path` as revision `r` changed it: before (r - 1) and at r. */
-export function incomingDiff(r: SvnIncomingRevision, path: SvnIncomingPath): DiffData | null {
-  if (!path.local) return null;
+/**
+ * The diff of `path` as revision `r` changed it: before (r - 1) and at r, both read from the
+ * repository (the working copy has neither a file added after its BASE nor one outside it).
+ */
+export function incomingDiff(r: SvnIncomingRevision, path: SvnIncomingPath): DiffData {
   const before = String(r.revision - 1);
   const at = String(r.revision);
+  const svn = { repo: r.root, path: path.path };
   const absent = (label: string) => ({ type: "text" as const, text: "", label, absent: true });
   return {
-    path: path.local,
-    left: path.action === "A" ? absent(tx`r${before}`) : { type: "rev", rev: before, label: `r${before}` },
-    right: path.action === "D" ? absent(tx`r${at}`) : { type: "rev", rev: at, label: `r${at}` },
+    path: path.local ?? path.path,
+    left:
+      path.action === "A" || r.revision <= 1
+        ? absent(`r${before}`)
+        : { type: "rev", rev: before, label: `r${before}`, svn },
+    right: path.action === "D" ? absent(`r${at}`) : { type: "rev", rev: at, label: `r${at}`, svn },
   };
 }
 
-/** Show Diff of `path` with the other files of the revisions shown as its chain. */
-function showIncomingDiff(rows: readonly ChangeRow[], at: ChangeRow) {
-  const diffs = rows.flatMap((row) => {
-    const d = incomingDiff(row.revision, row.path);
-    return d ? [{ row, d }] : [];
-  });
-  const index = diffs.findIndex((x) => x.row === at);
-  if (index < 0) return;
+/** Show Diff of `rows[index]` with the other files of the revisions shown as its chain. */
+function showIncomingDiff(rows: readonly ChangeRow[], index: number) {
+  if (!rows[index]) return;
   void openVcsDiff(
     withChain(
-      diffs.map((x) => x.d),
+      rows.map((row) => incomingDiff(row.revision, row.path)),
       index,
     ),
     { preview: true },
@@ -130,51 +136,106 @@ const ACTION_CLASS: Record<string, string | undefined> = {
 // ---------------------------------------------------------------------------
 // The view
 
+/**
+ * What the tab had when it was last shown: its revisions (for the same working copies and
+ * refresh) and its options, so coming back to the tab neither reads the server again nor forgets
+ * the grouping.
+ */
+const remembered: {
+  key: string;
+  data: SvnIncomingRevisions | null;
+  groupBy: IncomingGroupBy;
+  filterBy: "none" | "user";
+  users: ReadonlySet<string>;
+  details: boolean;
+} = { key: "", data: null, groupBy: "date", filterBy: "none", users: new Set(), details: false };
+
+/** Forgets the tab's revisions and options (a project closes). */
+export function forgetIncoming() {
+  Object.assign(remembered, {
+    key: "",
+    data: null,
+    groupBy: "date",
+    filterBy: "none",
+    users: new Set(),
+    details: false,
+  });
+}
+
 export function SvnIncomingPanel() {
+  const locale = useI18n((s) => s.locale);
   const roots = useVcs((s) => s.roots);
   const kinds = useVcs((s) => s.kinds);
   const incomingVersion = useSvnPanelRefresh((s) => s.incomingVersion);
   const svnRoots = useMemo(() => roots.filter((r) => kinds[r] === "subversion"), [roots, kinds]);
+  const rootsKey = svnRoots.join("\0");
   const [tick, setTick] = useState(0);
-  const [state, setState] = useState<{ key: string; data: SvnIncomingRevisions | null; error: string | null }>({
-    key: "",
-    data: null,
-    error: null,
-  });
-  const fetchKey = svnRoots.length ? `${svnRoots.join("\0")}::${tick}::${incomingVersion}` : "";
+  const fetchKey = svnRoots.length ? `${rootsKey}::${tick}::${incomingVersion}` : "";
+  const [state, setState] = useState<{ key: string; data: SvnIncomingRevisions | null; error: string | null }>(() =>
+    remembered.key === fetchKey
+      ? { key: fetchKey, data: remembered.data, error: null }
+      : { key: "", data: null, error: null },
+  );
+  const byUser = useRef(false);
+  // The revisions remembered for this key need no read.
+  const cached = useRef(state.key);
   const loading = !!fetchKey && state.key !== fetchKey;
-  const data = state.data;
+  // Another project's revisions never show while this one's load.
+  const data = state.key.startsWith(`${rootsKey}::`) ? state.data : null;
 
   useEffect(() => {
-    if (!fetchKey) return;
+    if (!fetchKey || cached.current === fetchKey) return;
     let alive = true;
-    void call(commands.svnIncomingRevisions(nextRequestId()))
-      .then((res) => alive && setState({ key: fetchKey, data: res, error: null }))
-      .catch((e) => alive && setState({ key: fetchKey, data: null, error: errorMessage(e) }));
+    const request = nextRequestId();
+    // Opening the tab, or an update, reads without asking for a login; Refresh may ask.
+    const quiet = !byUser.current;
+    byUser.current = false;
+    void call(commands.svnIncomingRevisions(request, quiet))
+      .then((res) => {
+        if (!alive) return;
+        Object.assign(remembered, { key: fetchKey, data: res });
+        setState({ key: fetchKey, data: res, error: null });
+      })
+      .catch((e) => alive && setState({ key: fetchKey, data: null, error: errorMessage(e) }))
+      .finally(() => {
+        alive = false;
+      });
     return () => {
+      if (alive) void commands.cancelRequest(request).catch(() => undefined);
       alive = false;
     };
   }, [fetchKey]);
-  const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const refresh = useCallback(() => {
+    byUser.current = true;
+    setTick((t) => t + 1);
+  }, []);
 
-  const [groupBy, setGroupBy] = useState<IncomingGroupBy>("date");
-  const [filterBy, setFilterBy] = useState<"none" | "user">("none");
-  const [users, setUsers] = useState<ReadonlySet<string>>(() => new Set());
-  const [details, setDetails] = useState(false);
+  const [groupBy, setGroupByState] = useState<IncomingGroupBy>(remembered.groupBy);
+  const [filterBy, setFilterByState] = useState<"none" | "user">(remembered.filterBy);
+  const [users, setUsersState] = useState<ReadonlySet<string>>(remembered.users);
+  const [details, setDetailsState] = useState(remembered.details);
+  const setGroupBy = (v: IncomingGroupBy) => setGroupByState((remembered.groupBy = v));
+  const setFilterBy = (v: "none" | "user") => setFilterByState((remembered.filterBy = v));
+  const setUsers = (v: ReadonlySet<string>) => setUsersState((remembered.users = v));
+  const toggleDetails = () => setDetailsState((remembered.details = !remembered.details));
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
-  const tree = useRef<TreeHandle>(null);
+  const [userLead, setUserLead] = useState(0);
 
   const revisions = useMemo(() => data?.revisions ?? [], [data]);
   const authors = useMemo(() => [...new Set(revisions.map((r) => r.author))].sort(), [revisions]);
+  // A user whose revisions are all gone no longer filters (the list can no longer unselect them).
+  const activeUsers = useMemo(() => new Set(authors.filter((a) => users.has(a))), [authors, users]);
   const shown = useMemo(
-    () => (filterBy === "user" && users.size ? revisions.filter((r) => users.has(r.author)) : revisions),
-    [revisions, filterBy, users],
+    () => (filterBy === "user" && activeUsers.size ? revisions.filter((r) => activeUsers.has(r.author)) : revisions),
+    [revisions, filterBy, activeUsers],
   );
-  const nodes = useMemo(() => incomingTree(shown, groupBy), [shown, groupBy]);
+  const nodes = useMemo(() => incomingTree(shown, groupBy, undefined, locale), [shown, groupBy, locale]);
   const groupKeys = useMemo(() => nodes.map((n) => n.key), [nodes]);
   // IntelliJ's tree shows every group open.
-  const open = expanded ?? new Set(groupKeys);
+  const open = useMemo(() => expanded ?? new Set(groupKeys), [expanded, groupKeys]);
+  const chosenOf = (keys: ReadonlySet<string>) =>
+    shown.filter((r) => keys.has(revisionKey(r))).sort((a, b) => b.revision - a.revision);
   const chosen = useMemo(
     () => shown.filter((r) => selected.has(revisionKey(r))).sort((a, b) => b.revision - a.revision),
     [shown, selected],
@@ -186,19 +247,24 @@ export function SvnIncomingPanel() {
       ),
     [chosen],
   );
-  const [changeKey, setChangeKey] = useState<string | null>(null);
+  // The first file of the revisions chosen is the current one, as IntelliJ's changes pane selects it.
+  const [changeAt, setChangeAt] = useState<{ of: readonly ChangeRow[]; index: number }>({ of: [], index: 0 });
+  const changeIndex = changeAt.of === changes ? changeAt.index : 0;
+  const setChangeIndex = (index: number) => setChangeAt({ of: changes, index });
 
-  const copyRevisions = () => {
-    if (chosen.length) void writeClipboardText(chosen.map((r) => String(r.revision)).join(", "));
+  const copyRevisions = (revs: readonly SvnIncomingRevision[]) => {
+    if (revs.length) void writeClipboardText(revs.map((r) => String(r.revision)).join(", "));
   };
   const updateProject = () => void executeAction("vcs.update");
-  const menu = (e: { clientX: number; clientY: number }) =>
+  const menu = (e: { clientX: number; clientY: number }, keys: ReadonlySet<string>) => {
+    const revs = chosenOf(keys);
     showContextMenu({ x: e.clientX, y: e.clientY }, [
       { label: "Refresh", icon: "refresh", run: refresh },
-      { label: "Show Details", checked: details, run: () => setDetails((d) => !d) },
-      { label: "Update Project", run: updateProject },
-      { label: "Copy Revision Number", icon: "copy", disabled: !chosen.length, run: copyRevisions },
+      { label: "Show Details", checked: details, run: toggleDetails },
+      { label: "Update Project", icon: "git-pull", run: updateProject },
+      { label: "Copy Revision Number", icon: "copy", disabled: !revs.length, run: () => copyRevisions(revs) },
     ]);
+  };
 
   if (!svnRoots.length) {
     return (
@@ -210,7 +276,10 @@ export function SvnIncomingPanel() {
 
   const errors =
     state.key === fetchKey
-      ? [...(state.error ? [state.error] : []), ...(data?.errors ?? []).map((e) => `${repoName(e.root)}: ${e.message}`)]
+      ? [
+          ...(state.error ? [{ key: "", message: state.error }] : []),
+          ...(data?.errors ?? []).map((e) => ({ key: e.root, message: `${repoName(e.root)}: ${e.message}` })),
+        ]
       : [];
 
   return (
@@ -224,7 +293,7 @@ export function SvnIncomingPanel() {
               title="Show Details"
               size="small"
               pressed={details}
-              onClick={() => setDetails((d) => !d)}
+              onClick={toggleDetails}
             />
             <IconButton icon="git-pull" title="Update Project" size="small" onClick={updateProject} />
             <span className={styles.toolbarSeparator} aria-hidden />
@@ -266,37 +335,34 @@ export function SvnIncomingPanel() {
               title="Copy Revision Number"
               size="small"
               disabled={!chosen.length}
-              onClick={copyRevisions}
+              onClick={() => copyRevisions(chosen)}
             />
           </div>
-          {errors.map((message) => (
-            <div key={message} className={commonStyles.error} role="alert">
-              {message}
+          {errors.map((e) => (
+            <div key={e.key} className={commonStyles.error} role="alert">
+              {e.message}
             </div>
           ))}
           <div className={styles.revisionsArea}>
             {filterBy === "user" && (
-              <div className={styles.userFilter} role="listbox" aria-label={tx("User")} aria-multiselectable>
-                {authors.map((author) => (
-                  <div
-                    key={author}
-                    role="option"
-                    aria-selected={users.has(author)}
-                    className={styles.userRow}
-                    data-selected={users.has(author) || undefined}
-                    onClick={() =>
-                      setUsers((s) => {
-                        const next = new Set(s);
-                        if (next.has(author)) next.delete(author);
-                        else next.add(author);
-                        return next;
-                      })
-                    }
-                  >
-                    {author || tx("<no author>")}
-                  </div>
-                ))}
-              </div>
+              <List<string>
+                className={styles.userFilter}
+                aria-label={tx("User")}
+                items={authors}
+                getKey={(author) => `user:${author}`}
+                activeIndex={userLead}
+                isSelected={(author) => activeUsers.has(author)}
+                onSelect={(index, e) => {
+                  setUserLead(index);
+                  const author = authors[index];
+                  if (author === undefined) return;
+                  const next = rowSelectionMode(e) === "toggle" ? new Set(activeUsers) : new Set<string>();
+                  if (next.has(author)) next.delete(author);
+                  else next.add(author);
+                  setUsers(next);
+                }}
+                renderItem={(author) => <span className={styles.userRow}>{author || tx("<no author>")}</span>}
+              />
             )}
             {loading && !data ? (
               <div className={styles.empty}>
@@ -308,7 +374,6 @@ export function SvnIncomingPanel() {
               </div>
             ) : (
               <Tree<IncomingNode>
-                handleRef={tree}
                 className={styles.revisionTree}
                 aria-label={tx("Incoming revisions")}
                 roots={nodes}
@@ -325,7 +390,10 @@ export function SvnIncomingPanel() {
                 renderNode={(n) =>
                   n.revision ? <RevisionRow r={n.revision} /> : <span className={styles.groupRow}>{n.label}</span>
                 }
-                onContextMenu={(_n, _s, e) => menu(e)}
+                onContextMenu={(_node, sel, e) => {
+                  setSelected(sel);
+                  menu(e, sel);
+                }}
               />
             )}
           </div>
@@ -339,7 +407,9 @@ export function SvnIncomingPanel() {
               {chosen.map((r) => (
                 <div key={revisionKey(r)}>
                   <div className={styles.detailsTitle}>
-                    {tx`Revision ${r.revision}`} · {r.author} · {formatTime(r.timeMs)} · {repoName(r.root)}
+                    {[tx`Revision ${r.revision}`, r.author, formatTime(r.timeMs), repoName(r.root)]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </div>
                   <pre className={styles.detailsMessage}>{r.message.trim() || tx("<no comment>")}</pre>
                 </div>
@@ -348,32 +418,36 @@ export function SvnIncomingPanel() {
           )}
           <div
             className={styles.changeList}
-            role="listbox"
-            aria-label={tx("Changed files")}
-            tabIndex={0}
             onKeyDown={(e) => {
-              const at = changes.find((c) => c.key === changeKey);
-              if (at && (e.key === "Enter" || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d"))) {
+              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
                 e.preventDefault();
-                showIncomingDiff(changes, at);
+                showIncomingDiff(changes, changeIndex);
               }
             }}
+            onDoubleClick={() => showIncomingDiff(changes, changeIndex)}
           >
-            {changes.map((c) => (
-              <div
-                key={c.key}
-                role="option"
-                aria-selected={changeKey === c.key}
-                className={styles.changeRow}
-                data-selected={changeKey === c.key || undefined}
-                title={c.path.path}
-                onClick={() => setChangeKey(c.key)}
-                onDoubleClick={() => showIncomingDiff(changes, c)}
-              >
-                <span className={ACTION_CLASS[c.path.action] ?? styles.modified}>{c.path.action}</span>
-                <span className={styles.changePath}>{c.path.path}</span>
-              </div>
-            ))}
+            <List<ChangeRow>
+              aria-label={tx("Changed files")}
+              items={changes}
+              getKey={(c) => c.key}
+              activeIndex={changeIndex}
+              onActiveChange={setChangeIndex}
+              onActivate={(_c, index, e) => {
+                if (e.type === "keydown") showIncomingDiff(changes, index);
+              }}
+              onContextMenu={(_c, index, e) => {
+                setChangeIndex(index);
+                showContextMenu({ x: e.clientX, y: e.clientY }, [
+                  { label: "Show Diff", icon: "diff", run: () => showIncomingDiff(changes, index) },
+                ]);
+              }}
+              renderItem={(c) => (
+                <span className={styles.changeRow} title={c.path.path}>
+                  <span className={ACTION_CLASS[c.path.action] ?? styles.modified}>{c.path.action}</span>
+                  <span className={styles.changePath}>{c.path.path}</span>
+                </span>
+              )}
+            />
           </div>
         </div>
       </SplitPanel>
@@ -387,8 +461,11 @@ function RevisionRow({ r }: { r: SvnIncomingRevision }) {
     <span className={styles.revisionRow}>
       <span className={styles.revisionNumber}>#{r.revision}</span>
       <span className={message ? styles.revisionMessage : styles.noComment}>{message || tx("<no comment>")}</span>
-      <span className={styles.revisionAuthor}>{r.author}</span>
-      <span className={styles.revisionDate}>, {formatTime(r.timeMs)}</span>
+      {r.author && <span className={styles.revisionAuthor}>{r.author}</span>}
+      <span className={styles.revisionDate}>
+        {r.author ? ", " : ""}
+        {formatTime(r.timeMs)}
+      </span>
     </span>
   );
 }

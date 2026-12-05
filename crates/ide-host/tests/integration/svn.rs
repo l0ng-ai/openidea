@@ -1419,6 +1419,29 @@ async fn incoming_wc_info_branch_layout_compare_switch_and_restricted_mode() {
         )
         .await
         .unwrap_err(),
+        // The Subversion tool window's commands (review of #8212, M11).
+        svn::svn_incoming_revisions(&untrusted_host, "restricted", ide_core::RequestId::next(), true)
+            .await
+            .unwrap_err(),
+        svn::svn_revisions_between(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            untrusted_wc.clone(),
+            1,
+            2,
+        )
+        .await
+        .unwrap_err(),
+        svn::svn_upgrade(
+            &untrusted_host,
+            "restricted",
+            ide_core::RequestId::next(),
+            untrusted_wc.clone(),
+            "1.8".into(),
+        )
+        .await
+        .unwrap_err(),
     ] {
         assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable, "{err:?}");
     }
@@ -1690,7 +1713,7 @@ async fn incoming_revisions_of_two_working_copies() {
     host.trust.decide(&project_root, true, false).unwrap();
     let project = host.open_project("main", &project_root).unwrap();
     until("both working copies", || project.backends().len() == 2).await;
-    let incoming = || svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next());
+    let incoming = || svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next(), false);
     let found = incoming().await.unwrap();
     assert!(found.errors.is_empty(), "{:?}", found.errors);
     for name in ["boot", "antd"] {
@@ -1711,4 +1734,62 @@ async fn incoming_revisions_of_two_working_copies() {
     let roots: Vec<_> = after.revisions.iter().map(|r| (r.root.clone(), r.revision)).collect();
     let antd = project_root.join("antd").display().to_string();
     assert_eq!(roots, [(antd.clone(), 4), (antd, 3)]);
+}
+
+/// Review of #8212, H5: Incoming reads under the project's requests, so taking the project's
+/// trust back stops an svn still waiting on the server.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_mode_stops_an_incoming_read() {
+    let Some(fx) = fixture() else { return };
+    let root = fx.checkout("wc");
+    let real = which("svn").unwrap();
+    let started = fx.base.join("started");
+    // `svn status -u` (Incoming's server read) hangs; everything else is the real svn.
+    let svn = script(
+        &fx.base,
+        "slow-svn",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *status*-u*) touch '{}'; exec sleep 60;; esac\nexec '{}' \"$@\"\n",
+            started.display(),
+            real.display()
+        ),
+    );
+    std::fs::create_dir(root.join(".openidea")).unwrap();
+    std::fs::write(
+        root.join(".openidea/settings.toml"),
+        format!("[vcs.svn]\nexecutable = {:?}\n", svn.to_string_lossy()),
+    )
+    .unwrap();
+    let (host, _project) = open(&fx.base, &root).await;
+    let host = Arc::new(host);
+    let read = tokio::spawn({
+        let host = host.clone();
+        async move { svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next(), true).await }
+    });
+    until("svn status -u", || started.exists()).await;
+    let at = std::time::Instant::now();
+    host.set_project_trust(&root, false, false).await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(20), read).await.expect("the read stopped").unwrap();
+    assert!(at.elapsed() < Duration::from_secs(20));
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Review of #8212, H1: a project inside a larger checkout cannot change the checkout's format.
+#[tokio::test]
+async fn a_project_inside_a_checkout_cannot_change_its_format() {
+    let Some(fx) = fixture() else { return };
+    let outer = fx.checkout("outer");
+    std::fs::create_dir(outer.join("sub")).unwrap();
+    std::fs::write(outer.join("sub/x.txt"), "x\n").unwrap();
+    fx.svn(&outer, &["add", "-q", "sub"]);
+    fx.svn(&outer, &["commit", "-q", "-m", "add a folder"]);
+    let sub = outer.join("sub");
+    let (host, _project) = open(&fx.base, &sub).await;
+    let infos = svn::svn_working_copy_info(&host, "main", Some(sub.clone())).await.unwrap();
+    let newest = infos[0].formats.last().cloned().expect("the formats this svn writes");
+    let before = fx.svn(&outer, &["info", "--show-item", "wc-format"]);
+    let err = svn::svn_upgrade(&host, "main", ide_core::RequestId::next(), sub, newest).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput, "{err:?}");
+    assert_eq!(fx.svn(&outer, &["info", "--show-item", "wc-format"]), before);
 }

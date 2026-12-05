@@ -5,13 +5,13 @@
  * toolbar at the left groups by folder or by changelist, expands, collapses, shows the diff
  * (the file before and after the update) and closes the tab.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 import type { SvnIncomingRevision } from "@/bindings";
 import { executeAction } from "@/platform/actions";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { call, commands, nextRequestId } from "@/platform/ipc";
-import { fileIconName, IconButton, showContextMenu, T, Tree, type TreeHandle } from "@/ui";
+import { fileIconName, IconButton, showContextMenu, T, Tree } from "@/ui";
 import { editorService, notifications } from "@/workbench/contributions";
 import { openVcsDiff, withChain, type DiffData } from "./diffInput";
 import { selectGitTab } from "./logStore";
@@ -35,21 +35,28 @@ export type UpdateGroupId =
   | "notInRepository"
   | "replaced";
 
-/** The group of a file svn printed with `action` (its status columns, `restored`, `skipped`). */
-export function updateGroupOf(action: string): UpdateGroupId | null {
-  if (action === "restored") return "restored";
-  if (action === "skipped") return "skipped";
+/**
+ * The groups of a file svn printed with `action` (its status columns, `restored`, `skipped`), as
+ * svn4idea's `UpdateEventHandler` files it: each conflict its own group (a file with conflicting
+ * text and properties is in both), then Created, Deleted, Merged before Updated (`GU` merged the
+ * text and took new properties), and `R` under Not in repository. `E` is in none.
+ */
+export function updateGroupsOf(action: string): UpdateGroupId[] {
+  if (action === "restored") return ["restored"];
+  if (action === "skipped") return ["skipped"];
   const [text = " ", props = " ", , tree = " "] = action;
-  if (tree === "C") return "treeConflicts";
-  if (text === "C" || (text === "A" && props === "C")) return "conflicts";
-  if (text === "A") return "created";
-  if (text === "D") return "deleted";
-  if (props === "C") return "propertyConflicts";
-  if (text === "U" || props === "U") return "updated";
-  if (text === "G" || props === "G") return "merged";
-  // IntelliJ files svn's `R` of an update under Not in repository, and shows no `E`.
-  if (text === "R") return "notInRepository";
-  return null;
+  if (text === "A" && props === "C") return ["conflicts"];
+  const conflicts: UpdateGroupId[] = [];
+  if (tree === "C") conflicts.push("treeConflicts");
+  if (text === "C") conflicts.push("conflicts");
+  if (props === "C") conflicts.push("propertyConflicts");
+  if (conflicts.length) return conflicts;
+  if (text === "A") return ["created"];
+  if (text === "D") return ["deleted"];
+  if (text === "G" || props === "G") return ["merged"];
+  if (text === "U" || props === "U") return ["updated"];
+  if (text === "R") return ["notInRepository"];
+  return [];
 }
 
 /**
@@ -85,6 +92,8 @@ export interface UpdatedFile {
   action: string;
   /** The working copy it belongs to. */
   root: string;
+  /** Its path in the repository (`/trunk/a.txt`): its diff reads there. */
+  repoPath?: string | null;
 }
 
 const rootLabel = (count: string) => tx`Update Project (${count})`;
@@ -99,6 +108,8 @@ export interface UpdateNode {
   key: string;
   label: string;
   file?: UpdatedFile;
+  /** A file's group (a replaced file was both deleted and created). */
+  group?: UpdateGroupId;
   /** A folder (Group by Packages): its path. */
   folder?: string;
   revision?: SvnIncomingRevision;
@@ -106,15 +117,22 @@ export interface UpdateNode {
 }
 
 const byPath = (a: UpdatedFile, b: UpdatedFile) => a.path.toLowerCase().localeCompare(b.path.toLowerCase());
-const dirOf = (path: string) => path.slice(0, Math.max(0, path.replace(/\\/g, "/").lastIndexOf("/")));
+const dirOf = (path: string) => path.slice(0, Math.max(0, path.replace(/\\/g, "/").lastIndexOf("/"))) || "/";
 const nameOf = (path: string) => path.replace(/\\/g, "/").split("/").pop() ?? path;
 
-function fileNodes(files: readonly UpdatedFile[], byFolder: boolean, scope: string): UpdateNode[] {
-  const sorted = [...files].sort(byPath);
+function fileNodes(
+  files: readonly UpdatedFile[],
+  byFolder: boolean,
+  scope: string,
+  group?: UpdateGroupId,
+): UpdateNode[] {
+  // A path svn printed twice is one row.
+  const sorted = [...new Map(files.map((f) => [f.path, f])).values()].sort(byPath);
   const leaf = (f: UpdatedFile): UpdateNode => ({
     key: `${scope}:file:${f.path}`,
     label: byFolder ? nameOf(f.path) : f.path,
     file: f,
+    group,
   });
   if (!byFolder) return sorted.map(leaf);
   const folders = new Map<string, UpdateNode>();
@@ -137,60 +155,80 @@ function fileNodes(files: readonly UpdatedFile[], byFolder: boolean, scope: stri
 export function updateTree(files: readonly UpdatedFile[], byFolder = false): UpdateNode {
   const groups = new Map<UpdateGroupId, UpdatedFile[]>();
   for (const f of files) {
-    const id = updateGroupOf(f.action);
-    if (id) groups.set(id, [...(groups.get(id) ?? []), f]);
+    for (const id of updateGroupsOf(f.action)) {
+      const own = groups.get(id);
+      if (own) own.push(f);
+      else groups.set(id, [f]);
+    }
   }
   const deleted = new Set((groups.get("deleted") ?? []).map((f) => f.path));
-  const created = groups.get("created") ?? [];
-  const replaced = created.filter((f) => deleted.has(f.path));
-  if (replaced.length) {
+  const replaced = new Set((groups.get("created") ?? []).filter((f) => deleted.has(f.path)).map((f) => f.path));
+  if (replaced.size) {
+    const created = groups.get("created") ?? [];
+    groups.set(
+      "replaced",
+      created.filter((f) => replaced.has(f.path)),
+    );
     groups.set(
       "created",
-      created.filter((f) => !deleted.has(f.path)),
+      created.filter((f) => !replaced.has(f.path)),
     );
     groups.set(
       "deleted",
-      (groups.get("deleted") ?? []).filter((f) => !replaced.some((r) => r.path === f.path)),
+      (groups.get("deleted") ?? []).filter((f) => !replaced.has(f.path)),
     );
-    groups.set("replaced", replaced);
   }
   const group = (id: UpdateGroupId): UpdateNode | null => {
     const own = groups.get(id) ?? [];
     return own.length
-      ? { key: `group:${id}`, label: GROUP_LABELS[id](itemCount(own.length)), children: fileNodes(own, byFolder, id) }
+      ? {
+          key: `group:${id}`,
+          label: GROUP_LABELS[id](itemCount(new Set(own.map((f) => f.path)).size)),
+          children: fileNodes(own, byFolder, id, id),
+        }
       : null;
   };
   const fromServer = FROM_SERVER.map(group).filter((g): g is UpdateNode => !!g);
-  const serverCount = FROM_SERVER.reduce((n, id) => n + (groups.get(id)?.length ?? 0), 0);
+  const serverCount = new Set(FROM_SERVER.flatMap((id) => (groups.get(id) ?? []).map((f) => f.path))).size;
   const children = [
     ...(fromServer.length
       ? [{ key: "group:fromServer", label: fromServerLabel(itemCount(serverCount)), children: fromServer }]
       : []),
     ...TOP_GROUPS.map(group).filter((g): g is UpdateNode => !!g),
   ];
-  const total = [...groups.values()].reduce((n, g) => n + g.length, 0);
-  return { key: "root", label: rootLabel(itemCount(total)), children };
+  return { key: "root", label: rootLabel(itemCount(shownCount(files))), children };
 }
 
-/** Group by Changelist: each revision of the update with the files it changed, newest first. */
-export function changelistTree(files: readonly UpdatedFile[], revisions: readonly SvnIncomingRevision[]): UpdateNode {
-  const byLocal = new Map(files.map((f) => [f.path, f]));
+/** How many files and folders Update Info lists for `files`: each once, `E` left out. */
+export function shownCount(files: readonly { path: string; action: string }[]): number {
+  return new Set(files.filter((f) => updateGroupsOf(f.action).length).map((f) => f.path)).size;
+}
+
+/** The same path, whichever separators a platform's svn printed (`C:\\wc\\a.txt`, `C:/wc/a.txt`). */
+const samePath = (path: string) => path.replace(/\\/g, "/");
+
+/**
+ * Group by Changelist: each revision of the update with the files it changed, newest first, by
+ * folder too when Group by Packages is on.
+ */
+export function changelistTree(
+  files: readonly UpdatedFile[],
+  revisions: readonly SvnIncomingRevision[],
+  byFolder = false,
+): UpdateNode {
+  const byLocal = new Map(files.map((f) => [samePath(f.path), f]));
   const children = revisions
     .map((r): UpdateNode => {
       const own = r.paths.flatMap((p) => {
-        const f = p.local ? byLocal.get(p.local) : undefined;
+        const f = p.local ? byLocal.get(samePath(p.local)) : undefined;
         return f ? [f] : [];
       });
       const message = r.message.trim().split(/\r?\n/)[0] ?? "";
-      return {
-        key: `rev:${r.root}:${r.revision}`,
-        label: `#${r.revision} ${message}`,
-        revision: r,
-        children: fileNodes(own, false, `rev${r.revision}`),
-      };
+      const scope = `rev:${r.root}:${r.revision}`;
+      return { key: scope, label: `#${r.revision} ${message}`, revision: r, children: fileNodes(own, byFolder, scope) };
     })
     .filter((n) => n.children!.length);
-  return { key: "root", label: rootLabel(itemCount(files.length)), children };
+  return { key: "root", label: rootLabel(itemCount(shownCount(files))), children };
 }
 
 // ---------------------------------------------------------------------------
@@ -212,7 +250,7 @@ let updateSeq = 0;
 export function addSvnUpdate(
   reports: readonly {
     root: string;
-    files: { path: string; action: string }[];
+    files: { path: string; action: string; repoPath?: string | null }[];
     from: string | null;
     to: string | null;
   }[],
@@ -226,6 +264,11 @@ export function addSvnUpdate(
   return id;
 }
 
+/** Forgets every Update Info tab: they belong to the project that was open. */
+export function clearSvnUpdates() {
+  useSvnUpdates.setState({ updates: [] });
+}
+
 export function closeSvnUpdate(id: string) {
   useSvnUpdates.setState((s) => ({ updates: s.updates.filter((u) => u.id !== id) }));
 }
@@ -235,24 +278,34 @@ export const isSvnUpdateTab = (id: string) => id.startsWith("svnUpdate:");
 // ---------------------------------------------------------------------------
 // The tab's view
 
-/** The diff of `file` between before and after the update, as IntelliJ's labels name them. */
-export function updatedFileDiff(file: UpdatedFile, range: { from: string | null; to: string | null }): DiffData | null {
-  const group = updateGroupOf(file.action);
-  if (!range.from || !range.to || group === "skipped" || group === "restored") return null;
+/**
+ * The diff of `file` between before and after the update, as IntelliJ's labels name them. Both
+ * sides are read from the repository at its path there, which still has a deleted or replaced
+ * file's old content. An external's file has no "before" revision (svn does not print it).
+ */
+export function updatedFileDiff(
+  file: UpdatedFile,
+  group: UpdateGroupId | undefined,
+  range: { from: string | null; to: string | null },
+): DiffData | null {
+  if (!range.from || !range.to || !group || group === "skipped" || group === "restored") return null;
   const absent = (label: string) => ({ type: "text" as const, text: "", label, absent: true });
+  const svn = file.repoPath ? { svn: { repo: file.root, path: file.repoPath } } : {};
+  const side = (rev: string, label: string) => ({ type: "rev" as const, rev, label, ...svn });
   return {
     path: file.path,
-    left:
-      group === "created" ? absent(tx("Before update")) : { type: "rev", rev: range.from, label: tx("Before update") },
-    right: group === "deleted" ? absent(tx("After update")) : { type: "rev", rev: range.to, label: tx("After update") },
+    left: group === "created" ? absent(tx("Before update")) : side(range.from, tx("Before update")),
+    right: group === "deleted" ? absent(tx("After update")) : side(range.to, tx("After update")),
   };
 }
 
-function filesOf(node: UpdateNode): UpdatedFile[] {
-  return node.file ? [node.file] : (node.children ?? []).flatMap(filesOf);
+/** The file rows under `node`, each with the group it is in. */
+function leavesOf(node: UpdateNode): UpdateNode[] {
+  return node.file ? [node] : (node.children ?? []).flatMap(leavesOf);
 }
 
 export function SvnUpdateInfo({ id }: { id: string }) {
+  useI18n((s) => s.locale);
   const update = useSvnUpdates((s) => s.updates.find((u) => u.id === id));
   const [byFolder, setByFolder] = useState(false);
   const [byChangelist, setByChangelist] = useState(false);
@@ -260,37 +313,45 @@ export function SvnUpdateInfo({ id }: { id: string }) {
   const [revisionsError, setRevisionsError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string> | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
-  const tree = useRef<TreeHandle>(null);
 
   // Group by Changelist reads the revisions of the update once ("Loading changelists…").
   useEffect(() => {
     if (!byChangelist || revisions || !update) return;
     let alive = true;
     const ranges = Object.entries(update.ranges).filter(([, r]) => r.from && r.to && Number(r.from) < Number(r.to));
+    const requests = ranges.map(() => nextRequestId());
     void Promise.all(
-      ranges.map(([root, r]) =>
-        call(commands.svnRevisionsBetween(nextRequestId(), root, Number(r.from) + 1, Number(r.to))),
+      ranges.map(([root, r], i) =>
+        call(commands.svnRevisionsBetween(requests[i]!, root, Number(r.from) + 1, Number(r.to))),
       ),
     )
       .then((lists) => alive && setRevisions(lists.flat().sort((a, b) => b.revision - a.revision)))
-      .catch((e) => alive && setRevisionsError(errorMessage(e)));
+      .catch((e) => alive && setRevisionsError(errorMessage(e)))
+      .finally(() => {
+        alive = false;
+      });
     return () => {
+      if (alive) for (const request of requests) void commands.cancelRequest(request).catch(() => undefined);
       alive = false;
     };
   }, [byChangelist, revisions, update]);
 
   const root = useMemo(() => {
     if (!update) return null;
-    return byChangelist && revisions ? changelistTree(update.files, revisions) : updateTree(update.files, byFolder);
+    return byChangelist && revisions
+      ? changelistTree(update.files, revisions, byFolder)
+      : updateTree(update.files, byFolder);
   }, [update, byChangelist, revisions, byFolder]);
-  const allKeys = useMemo(() => {
-    const keys: string[] = [];
+  const { allKeys, nodeByKey, leaves } = useMemo(() => {
+    const allKeys: string[] = [];
+    const nodeByKey = new Map<string, UpdateNode>();
     const walk = (n: UpdateNode) => {
-      if (n.children) keys.push(n.key);
+      nodeByKey.set(n.key, n);
+      if (n.children) allKeys.push(n.key);
       n.children?.forEach(walk);
     };
     if (root) walk(root);
-    return keys;
+    return { allKeys, nodeByKey, leaves: root ? leavesOf(root) : [] };
   }, [root]);
   // The root open, and a single group under it, as IntelliJ's `expandRootChildren`.
   const initial = useMemo(
@@ -300,27 +361,21 @@ export function SvnUpdateInfo({ id }: { id: string }) {
   const open = expanded ?? initial;
   if (!update || !root) return null;
 
-  const files = filesOf(root);
-  const nodeByKey = new Map<string, UpdateNode>();
-  const index = (n: UpdateNode) => {
-    nodeByKey.set(n.key, n);
-    n.children?.forEach(index);
-  };
-  index(root);
-  const selectedFiles = [...selected].flatMap((k) => {
-    const n = nodeByKey.get(k);
-    return n ? filesOf(n) : [];
-  });
-
-  const showDiff = (at?: UpdatedFile) => {
-    const target = at ?? selectedFiles[0];
-    if (!target) return;
-    const diffs = files.flatMap((f) => {
-      const range = update.ranges[f.root];
-      const d = range ? updatedFileDiff(f, range) : null;
-      return d ? [{ f, d }] : [];
+  const selectedLeaves = (keys: ReadonlySet<string>) =>
+    [...keys].flatMap((k) => {
+      const n = nodeByKey.get(k);
+      return n ? leavesOf(n) : [];
     });
-    const i = diffs.findIndex((x) => x.f === target);
+
+  /** Show Diff of a file row, the other rows of the tree as its chain. */
+  const showDiff = (at: UpdateNode | undefined) => {
+    if (!at) return;
+    const diffs = leaves.flatMap((leaf) => {
+      const range = update.ranges[leaf.file!.root];
+      const d = range ? updatedFileDiff(leaf.file!, leaf.group ?? updateGroupsOf(leaf.file!.action)[0], range) : null;
+      return d ? [{ key: leaf.key, d }] : [];
+    });
+    const i = diffs.findIndex((x) => x.key === at.key);
     if (i < 0) return;
     void openVcsDiff(
       withChain(
@@ -331,28 +386,25 @@ export function SvnUpdateInfo({ id }: { id: string }) {
     );
   };
   const jumpToSource = async (file: UpdatedFile) => {
-    const exists = await call(commands.fsProbe(file.path)).then(
-      () => true,
-      () => false,
-    );
-    if (exists) void editorService().openFile(file.path, { focus: true });
+    const kind = await call(commands.fsEntryKind(file.path)).catch(() => null);
+    if (kind === "dir") return;
+    if (kind) void editorService().openFile(file.path, { focus: true });
     else notifications().notify({ group: "vcs", level: "warning", title: tx`${file.path} no longer exists` });
   };
-  const menu = (e: { clientX: number; clientY: number }) => {
-    const file = selectedFiles[0];
+  const menu = (e: { clientX: number; clientY: number }, keys: ReadonlySet<string>) => {
+    const rows = selectedLeaves(keys);
+    const first = rows[0];
+    // Delete takes the files still there: not a deleted file, each path once.
+    const existing = [...new Set(rows.filter((r) => r.group !== "deleted").map((r) => r.file!.path))];
     showContextMenu({ x: e.clientX, y: e.clientY }, [
-      { label: "Jump to Source", icon: "edit", disabled: !file, run: () => file && void jumpToSource(file) },
+      { label: "Jump to Source", icon: "edit", disabled: !first, run: () => first && void jumpToSource(first.file!) },
       {
         label: "Delete",
         icon: "trash",
-        disabled: !selectedFiles.length,
-        run: () =>
-          void executeAction(
-            "project.delete",
-            selectedFiles.map((f) => f.path),
-          ),
+        disabled: !existing.length,
+        run: () => void executeAction("project.deletePaths", existing),
       },
-      { label: "Show Diff", icon: "diff", disabled: !file, run: () => showDiff() },
+      { label: "Show Diff", icon: "diff", disabled: !first, run: () => showDiff(first) },
     ]);
   };
 
@@ -360,11 +412,10 @@ export function SvnUpdateInfo({ id }: { id: string }) {
     <div className={styles.withSideToolbar}>
       <div className={styles.sideToolbar} role="toolbar" aria-orientation="vertical" aria-label={tx("Update Info")}>
         <IconButton
-          icon="folder"
+          icon="package"
           title="Group by Packages"
           size="small"
           pressed={byFolder}
-          disabled={byChangelist}
           onClick={() => setByFolder((v) => !v)}
         />
         <IconButton
@@ -381,8 +432,8 @@ export function SvnUpdateInfo({ id }: { id: string }) {
           icon="diff"
           title="Show Diff"
           size="small"
-          disabled={!selectedFiles.length}
-          onClick={() => showDiff()}
+          disabled={!selectedLeaves(selected).length}
+          onClick={() => showDiff(selectedLeaves(selected)[0])}
         />
         <IconButton
           icon="close"
@@ -394,9 +445,16 @@ export function SvnUpdateInfo({ id }: { id: string }) {
           }}
         />
       </div>
-      <div className={styles.column}>
+      <div
+        className={styles.column}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
+            e.preventDefault();
+            showDiff(selectedLeaves(selected)[0]);
+          }
+        }}
+      >
         <Tree<UpdateNode>
-          handleRef={tree}
           className={styles.revisionTree}
           aria-label={tx("Update Info")}
           roots={[root]}
@@ -420,7 +478,10 @@ export function SvnUpdateInfo({ id }: { id: string }) {
           multiSelect
           speedSearch
           onActivate={(n) => n.file && void jumpToSource(n.file)}
-          onContextMenu={(_n, _s, e) => menu(e)}
+          onContextMenu={(_node, sel, e) => {
+            setSelected(sel);
+            menu(e, sel);
+          }}
         />
         {byChangelist && !revisions && !revisionsError && (
           <div className={styles.treeStatus}>

@@ -1,7 +1,5 @@
 /**
- * Subversion Panels & Dialogs:
- * - Incoming Changes tab (`SvnIncomingPanel`)
- * - Working Copies Information tab (`SvnWorkingCopiesPanel`)
+ * Subversion dialogs, and the tool window's tabs re-exported (`svnIncoming.tsx`, `svnWorkingCopies.tsx`):
  * - Configure Branches dialog (`SvnConfigureBranchesDialog`)
  * - Compare with Branch dialog (`SvnCompareWithBranchDialog`)
  * - Switch to URL dialog (`SvnSwitchUrlDialog`)

@@ -148,9 +148,10 @@ pub async fn svn_upgrade(
     version: String,
 ) -> IdeResult<()> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
+    project.require_trust()?;
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
-        with_working_copy(&project, Some(&repo), |wc| wc.upgrade(&version, &cancel))?;
+        with_working_copy(&project, Some(&repo), |wc| wc.upgrade(&repo, &version, &cancel))?;
         project.vcs_changed();
         Ok(())
     })
@@ -895,7 +896,7 @@ pub async fn svn_revisions_between(
 ) -> IdeResult<Vec<SvnIncomingRevision>> {
     let project = host.project(window)?;
     project.require_trust()?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         with_working_copy(&project, Some(&repo), |wc| {
             let root = wc.root().display().to_string();
@@ -908,23 +909,42 @@ pub async fn svn_revisions_between(
     result
 }
 
-/// Incoming: for each Subversion working copy, the revisions committed to its URL after its
-/// BASE revision, from BASE+1 to HEAD, as IntelliJ's Incoming tab lists them.
+/// Incoming: for each Subversion working copy, the revisions the server has that it does not, as
+/// IntelliJ's Incoming tab lists them. The working copies are read side by side, so one whose
+/// server does not answer does not hold up the others. `quiet` (the tab reading by itself, not a
+/// Refresh) asks for no login: a working copy that needs one shows the error instead.
 #[command(trust = trusted)]
 pub async fn svn_incoming_revisions(
     host: &Host,
     window: &str,
     request: ide_core::RequestId,
+    quiet: bool,
 ) -> IdeResult<SvnIncomingRevisions> {
     let project = host.project(window)?;
     project.require_trust()?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
+        let backends = project.backends();
+        let read = |wc: &WorkingCopy| {
+            if quiet { ide_svn::quietly(|| wc.incoming_revisions(&cancel)) } else { wc.incoming_revisions(&cancel) }
+        };
+        let results: Vec<(String, IdeResult<Vec<ide_svn::IncomingRevision>>)> = std::thread::scope(|scope| {
+            let running: Vec<_> = backends
+                .iter()
+                .filter_map(|backend| as_svn(backend.as_ref()))
+                .map(|wc| (wc.root().display().to_string(), scope.spawn(|| read(wc))))
+                .collect();
+            running
+                .into_iter()
+                .map(|(root, handle)| {
+                    let result = handle.join().unwrap_or_else(|_| Err(ide_core::IdeError::internal("svn read failed")));
+                    (root, result)
+                })
+                .collect()
+        });
         let mut out = SvnIncomingRevisions::default();
-        for backend in project.backends() {
-            let Some(wc) = as_svn(backend.as_ref()) else { continue };
-            let root = wc.root().display().to_string();
-            match wc.incoming_revisions(&cancel) {
+        for (root, result) in results {
+            match result {
                 Ok(found) => out.revisions.extend(found.into_iter().map(|r| incoming_revision(&root, r))),
                 Err(e) if cancel.is_cancelled() => return Err(e),
                 Err(e) => out.errors.push(SvnWorkingCopyError { root, message: e.message }),
@@ -949,7 +969,12 @@ pub async fn svn_working_copy_info(
     project.require_trust()?;
     blocking(move || {
         if let Some(path) = repo.as_deref() {
-            return with_working_copy(&project, Some(path), |wc| Ok(vec![wc.working_copy_info_for(path)?.into()]));
+            return with_working_copy(&project, Some(path), |wc| {
+                Ok(vec![SvnWorkingCopyInfo {
+                    formats: wc.supported_formats(),
+                    ..wc.working_copy_info_for(path)?.into()
+                }])
+            });
         }
         let mut infos: Vec<SvnWorkingCopyInfo> = Vec::new();
         for backend in project.backends() {
@@ -1245,7 +1270,7 @@ pub async fn svn_update_options(
     on_output: crate::ops::Channel<String>,
 ) -> IdeResult<SvnUpdateResult> {
     let project = host.project(window)?;
-    let cancel = host.begin_request(request);
+    let cancel = host.begin_project_request(window, request);
     let result = blocking(move || {
         let report = |line: String| {
             let _ = on_output.send(line);

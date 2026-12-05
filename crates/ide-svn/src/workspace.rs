@@ -662,7 +662,7 @@ fn property_text(out: &[u8]) -> IdeResult<Vec<u8>> {
     Ok(text.into_bytes())
 }
 
-fn repository(info: &xml::Info) -> Repository {
+pub(crate) fn repository(info: &xml::Info) -> Repository {
     let path = info.relative_url.strip_prefix('^').unwrap_or(&info.relative_url);
     Repository {
         url: info.url.clone(),

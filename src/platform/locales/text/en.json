@@ -5901,5 +5901,6 @@
   "Subversion console": "Subversion console",
   "Version control console": "Version control console",
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
-  "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here."
+  "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
+  "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy."
 }
