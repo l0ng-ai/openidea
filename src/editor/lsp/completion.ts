@@ -1405,9 +1405,10 @@ export function completionExtension() {
             } finally {
               replaceMode = false;
             }
-            // Refused only by CodeMirror's interactionDelay: close the lookup so Tab does what it
+            // An auto-popup refused only by CodeMirror's interactionDelay: close it so Tab does what it
             // does without one (expand a template, move to a field) instead of inserting a tab.
-            if (selectedCompletion(view.state)) closeCompletion(view);
+            // A lookup the user opened or navigated keeps Tab.
+            if (selectedCompletion(view.state) && !focusedLookups.has(view)) closeCompletion(view);
             return false;
           },
         },

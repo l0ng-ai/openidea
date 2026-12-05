@@ -94,9 +94,11 @@ describe("Tab expansion", () => {
     // CodeMirror refuses to accept a completion for 75 ms after the lookup opens; a quick Tab
     // used to fall through to a literal tab character instead of expanding.
     const v = await editor("typescript", "function f() {\n  fori", undefined, [completionExtension(), tabKeymap]);
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
     startCompletion(v);
     await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
     expect(tab(v)).toBe(true);
+    now.mockRestore();
     expect(completionStatus(v.state)).toBeNull();
     expect(v.state.doc.toString()).toContain("for (let i = 0; i < ");
     const field = v.state.selection.main.from;
