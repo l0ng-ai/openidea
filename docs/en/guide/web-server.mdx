@@ -68,9 +68,11 @@ OpenIDEA web mode uses relative asset URLs and relative WebSocket resolution (`a
 Web mode is **authenticated by default**:
 
 - `openidea-server --web` binds to `127.0.0.1` by default and generates a random access token unless `--token <secret>` or `--no-auth` is passed.
-- On startup, the server prints a one-click URL containing `?token=...` (which sets a path-scoped `HttpOnly; SameSite=Lax` cookie — plus `Secure` behind HTTPS proxies — and redirects to strip the token from the URL) and serves a sign-in form for unauthenticated visitors.
+- Unauthenticated visitors get a **sign-in page**. Sign in with the username and password from Settings › Tools › Web Server (default `user` / `user`); they live in the global `settings.toml` under `[web_server]` and the server reads them on startup. A successful sign-in sets a path-scoped `HttpOnly; SameSite=Lax` session cookie with a 30-day sliding window — plus `Secure` behind HTTPS proxies — so a browser in use stays signed in.
+- The startup URL with `?token=...` still works: it sets the same session cookie and redirects to strip the token from the URL. A fixed token can be configured in Settings (Settings › Tools › Web Server › Access token) or pinned with `--token <secret>`.
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
-- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands.
+- Failed sign-ins are throttled (5 failures per minute lock the endpoint briefly).
+- When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands. The password is stored in plaintext in `settings.toml`; change it if the machine is shared.
 
 ## Session Lifecycle & Browser Tabs
 
