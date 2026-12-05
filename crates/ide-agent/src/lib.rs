@@ -1041,8 +1041,8 @@ struct Task {
     connecting: tokio::sync::Mutex<()>,
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
-    /// Unanswered permission requests: where to send the chosen option id.
-    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
+    /// Unanswered permission requests and forms, by the `id` of their `AgentEntry::Permission`.
+    permissions: Mutex<HashMap<u32, PendingRequest>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
@@ -1095,6 +1095,16 @@ struct Task {
     save_scheduled: AtomicBool,
     /// Held while the file is written, so saves land in order and none follows a delete.
     file: Mutex<SavedFile>,
+}
+
+/// A request of the agent that waits for the user.
+struct PendingRequest {
+    /// The session it was asked for: the task's own (`None`) or a subagent's.
+    session: Session,
+    /// Its JSON-RPC id, which the agent names to withdraw it.
+    rpc_id: Option<Value>,
+    /// Where to send the chosen option id; `None` cancels the request.
+    reply: std::sync::mpsc::Sender<Option<String>>,
 }
 
 /// What the task's file on disk holds.
@@ -2712,7 +2722,7 @@ impl AgentManager {
         }
     }
 
-    /// Stops the current turn (`session/cancel`); pending permission requests are cancelled.
+    /// Stops the current turn (`session/cancel`); its pending requests are cancelled.
     /// Queued messages stay queued. With `subagent`, stops only that subagent's work.
     pub fn cancel(&self, id: &str, subagent: Option<String>) -> IdeResult<()> {
         let task = self.task(id)?;
@@ -2722,6 +2732,7 @@ impl AgentManager {
                 if let Some(live) = task.live.lock().clone() {
                     let _ = live.peer.notify("session/cancel", json!({ "sessionId": sub }));
                 }
+                task.cancel_requests_of(&Some(sub));
             }
         }
         Ok(())
@@ -3059,8 +3070,8 @@ impl AgentManager {
         let task = self.task(id)?;
         let pending = task.permissions.lock().remove(&permission);
         match pending {
-            Some(reply) => {
-                let _ = reply.send(option);
+            Some(request) => {
+                let _ = request.reply.send(option);
                 Ok(())
             }
             None => Err(IdeError::not_found("the request was already answered")),
@@ -4936,7 +4947,7 @@ impl Task {
                 } else if let Some(&delay) = CURSOR_RETRY_DELAYS.get(capacity_retries) {
                     capacity_retries += 1;
                     if self.wait_for_cursor_retry(capacity_retries, delay, epoch).await {
-                        let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                        let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                         self.mark_dirty(changed);
                         recovery = Some(InterruptionReason::CursorCapacity);
                         prompt = continuation_prompt_for(InterruptionReason::CursorCapacity);
@@ -4969,6 +4980,7 @@ impl Task {
                     // Kill any broken child session before waiting for network to return.
                     if let Some(live) = self.live.lock().take() {
                         live.peer.kill();
+                        self.cancel_permissions();
                     }
                     match self.wait_for_network(&failure.message, now_ms(), epoch).await {
                         NetworkWaitOutcome::ShutDown => return,
@@ -4981,7 +4993,7 @@ impl Task {
                         }
                         NetworkWaitOutcome::Recovered { forced } => {
                             if forced || self.record_auto_resume_attempt(now_ms()) {
-                                let changed = self.state.lock().history.conversation.end_turn(Some(now_ms()));
+                                let changed = self.end_turn(&mut self.state.lock(), Some(now_ms()));
                                 self.mark_dirty(changed);
                                 network_resumes_this_turn += 1;
                                 prompt = continuation_prompt_for(InterruptionReason::NetworkTimeout);
@@ -5001,7 +5013,7 @@ impl Task {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                let changed = s.history.conversation.end_turn(Some(now_ms()));
+                let changed = self.end_turn(&mut s, Some(now_ms()));
                 let archived = s.task.status == AgentStatus::Archived;
                 let go_on = !archived
                     && match &result {
@@ -5020,13 +5032,21 @@ impl Task {
                 self.persist_for_epoch(epoch);
                 return;
             }
-            if let Ok(stop) = &result
-                && stop == "refusal"
-            {
+            let stopped_early = match &result {
+                Ok(stop) if stop == "refusal" => Some("The agent declined to continue."),
+                Ok(stop) if stop == "max_tokens" => {
+                    Some("The reply was cut off: the agent reached its output token limit.")
+                }
+                Ok(stop) if stop == "max_turn_requests" => {
+                    Some("The turn stopped: the agent reached its limit of model requests per turn.")
+                }
+                _ => None,
+            };
+            if let Some(message) = stopped_early {
                 if self.shared.shut_down_since(epoch) {
                     return;
                 }
-                self.push_entry(AgentEntry::Error { message: "The agent declined to continue.".into() });
+                self.push_entry(AgentEntry::Error { message: message.into() });
             }
             match (next, result) {
                 (Some(queued), _) => {
@@ -5261,6 +5281,7 @@ impl Task {
         if let Some(live) = live {
             tracing::debug!("agent task {}: recycling idle resumable session", self.id);
             live.peer.kill();
+            self.cancel_permissions();
             self.clear_shown_background();
         }
     }
@@ -6015,7 +6036,7 @@ impl Task {
                 if let Some(shown) = shown {
                     if loaded.is_ok() {
                         self.adopting_replay.store(false, Ordering::Release);
-                        let changed = self.state.lock().history.conversation.end_turn(None);
+                        let changed = self.end_turn(&mut self.state.lock(), None);
                         self.mark_dirty(changed);
                     } else {
                         // A failed load may still have replayed part of it.
@@ -6632,14 +6653,22 @@ impl Task {
         self.set_retry(None);
         let applied = self.state.lock().history.conversation.apply(session, update, now_ms());
         self.mark_dirty(applied);
+        // A subagent that stopped working no longer waits for what it asked.
+        if kind == "subagent_update"
+            && update.pointer("/state/state").and_then(Value::as_str) == Some("idle")
+            && let Some(child) = update.get("sessionId").and_then(Value::as_str)
+        {
+            self.cancel_requests_of(&Some(child.to_owned()));
+        }
         // A subagent can start or finish after the turn that started it: nothing else saves it then.
         if matches!(kind, "subagent_update" | "user_question") {
             self.persist_soon_for_epoch(epoch);
         }
     }
 
-    /// Blocks the calling (blocking-pool) thread until the user answers.
-    fn ask_permission(self: &Arc<Self>, params: &Value, epoch: u64) -> Value {
+    /// Blocks the calling (blocking-pool) thread until the user answers. `rpc_id` is the
+    /// request's JSON-RPC id.
+    fn ask_permission(self: &Arc<Self>, params: &Value, rpc_id: Option<Value>, epoch: u64) -> Value {
         if self.shared.shut_down_since(epoch) {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
@@ -6732,7 +6761,8 @@ impl Task {
                     form: None,
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6811,7 +6841,13 @@ impl Task {
 
     /// An agent's form (`elicitation/create`): asked in the conversation like a permission
     /// request, and answered with its values, declined or cancelled. Blocks like `ask_permission`.
-    fn elicit(self: &Arc<Self>, params: &Value, raw: Option<&[u8]>, epoch: u64) -> Result<Value, String> {
+    fn elicit(
+        self: &Arc<Self>,
+        params: &Value,
+        raw: Option<&[u8]>,
+        rpc_id: Option<Value>,
+        epoch: u64,
+    ) -> Result<Value, String> {
         let mut form = elicitation::form_of(params)?;
         if let Some(raw) = raw {
             elicitation::in_schema_order(&mut form, raw);
@@ -6840,7 +6876,8 @@ impl Task {
                     form: if questions.is_some() { None } else { Some(form.clone()) },
                     chosen: None,
                 });
-                self.permissions.lock().insert(id, tx);
+                let session = s.history.conversation.owner(params.get("sessionId").and_then(Value::as_str));
+                self.permissions.lock().insert(id, PendingRequest { session, rpc_id, reply: tx });
                 s.change_status(AgentStatus::NeedsInput, None);
                 entry
             };
@@ -6879,7 +6916,9 @@ impl Task {
             }
             let resumed = s.task.status == AgentStatus::NeedsInput && self.permissions.lock().is_empty();
             if resumed {
-                s.change_status(AgentStatus::Running, None);
+                // A subagent can still ask after the turn that started it ended.
+                let status = if s.busy { AgentStatus::Running } else { AgentStatus::Ready };
+                s.change_status(status, None);
             }
             resumed
         };
@@ -6904,17 +6943,43 @@ impl Task {
             if let AgentEntry::Permission { id, options, questions, chosen: None, .. } = entry
                 && questions.is_empty()
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
-                && let Some(reply) = pending.remove(id)
+                && let Some(request) = pending.remove(id)
             {
-                let _ = reply.send(Some(option.id.clone()));
+                let _ = request.reply.send(Some(option.id.clone()));
             }
         }
     }
 
     fn cancel_permissions(&self) {
-        for (_, reply) in self.permissions.lock().drain() {
-            let _ = reply.send(None);
+        for (_, request) in self.permissions.lock().drain() {
+            let _ = request.reply.send(None);
         }
+    }
+
+    /// Answers the open requests of session `session` as cancelled: its work was stopped or ended.
+    fn cancel_requests_of(&self, session: &Session) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| &r.session == session) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Answers the open request the agent sent with JSON-RPC id `rpc_id` as cancelled: the agent withdrew it.
+    fn withdraw(&self, rpc_id: &Value) {
+        for (_, request) in self.permissions.lock().extract_if(|_, r| r.rpc_id.as_ref() == Some(rpc_id)) {
+            let _ = request.reply.send(None);
+        }
+    }
+
+    /// Settles what the task's ended turn left open (see [`Conversation::end_turn`]). Its own
+    /// requests are answered as cancelled; a subagent's stay open while the subagent works.
+    fn end_turn(&self, s: &mut TaskState, done: Option<f64>) -> Vec<(Session, usize)> {
+        let mut pending = self.permissions.lock();
+        for (_, request) in pending.extract_if(|_, r| r.session.is_none()) {
+            let _ = request.reply.send(None);
+        }
+        let open: HashSet<u32> = pending.keys().copied().collect();
+        drop(pending);
+        s.history.conversation.end_turn(done, &open)
     }
 
     fn cancel_explicit(&self) {
@@ -6930,7 +6995,8 @@ impl Task {
             self.cancel_pending.store(true, Ordering::Release);
         }
         self.network_poke.notify_waiters();
-        self.cancel_permissions();
+        // A subagent that works on keeps its requests until it stops.
+        self.cancel_requests_of(&None);
         if let Some(live) = self.live.lock().clone() {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
@@ -6990,6 +7056,19 @@ impl Handler for Client {
             }
             return;
         }
+        // The agent took a request back: ACP's `$/cancel_request`, or `$/cancelRequest` as a
+        // `Peer` sends it (the native drivers' side of their connection).
+        let withdrawn = match method {
+            "$/cancel_request" => params.get("requestId"),
+            "$/cancelRequest" => params.get("id"),
+            _ => None,
+        };
+        if let Some(rpc_id) = withdrawn {
+            if let Some(task) = self.task.upgrade() {
+                task.withdraw(rpc_id);
+            }
+            return;
+        }
         if method == "session/update"
             && let (Some(task), Some(update)) = (self.task.upgrade(), params.get("update"))
         {
@@ -7011,19 +7090,34 @@ impl Handler for Client {
     fn on_request(&self, method: &str, params: Value) -> Result<Value, (i64, String)> {
         let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned()))?;
         match method {
-            "session/request_permission" => Ok(task.ask_permission(&params, self.epoch)),
-            "elicitation/create" => task.elicit(&params, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e)),
+            "session/request_permission" => Ok(task.ask_permission(&params, None, self.epoch)),
+            "elicitation/create" => {
+                task.elicit(&params, None, None, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e))
+            }
             _ => Err((codes::METHOD_NOT_FOUND, format!("unsupported method {method}"))),
         }
     }
 
     fn on_request_raw(&self, method: &str, params: Value, raw: &[u8]) -> Result<Value, (i64, String, Option<Value>)> {
-        if method != "elicitation/create" {
+        if !matches!(method, "session/request_permission" | "elicitation/create") {
             return self.on_request_with_data(method, params);
         }
         let task = self.task.upgrade().ok_or((codes::INTERNAL_ERROR, "task closed".to_owned(), None))?;
-        task.elicit(&params, Some(raw), self.epoch).map_err(|e| (codes::INVALID_PARAMS, e, None))
+        let rpc_id = request_id(raw);
+        if method == "session/request_permission" {
+            return Ok(task.ask_permission(&params, rpc_id, self.epoch));
+        }
+        task.elicit(&params, Some(raw), rpc_id, self.epoch).map_err(|e| (codes::INVALID_PARAMS, e, None))
     }
+}
+
+/// The JSON-RPC id of request `raw`, as the agent sent it.
+fn request_id(raw: &[u8]) -> Option<Value> {
+    #[derive(Deserialize)]
+    struct Request {
+        id: Value,
+    }
+    serde_json::from_slice::<Request>(raw).ok().map(|request| request.id)
 }
 
 /// The prompt trimmed, or `None` when there is nothing to send.

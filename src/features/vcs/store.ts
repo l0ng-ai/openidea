@@ -16,6 +16,7 @@ import { setContext } from "@/platform/context";
 import { setOtherVcsRoots } from "@/platform/gitEnabled";
 import { useProject } from "@/platform/project";
 import { setFileDecorations } from "@/workbench/contributions";
+import { renamedFromPath } from "./changes";
 import { effectiveKind, repoLabel, rootOf, setIndexless, statusDecorations, stripSlash } from "./model";
 
 export interface RepoHead {
@@ -583,13 +584,7 @@ export function pairsRenames(
 ): boolean {
   if (fresh.some((f) => f.renamedFrom)) return true;
   const inBatch = coveredBy(changed);
-  const renamedFrom = (f: FileStatus) => {
-    const path = stripSlash(f.path);
-    return f.renamedFrom && path.endsWith(f.relPath)
-      ? path.slice(0, path.length - f.relPath.length) + f.renamedFrom
-      : "";
-  };
-  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFrom(f))))) return true;
+  if (base.some((f) => f.renamedFrom && (inBatch(f.path) || inBatch(renamedFromPath(f) ?? "")))) return true;
   // An addition and a deletion on either side of the batch may now pair up into a rename.
   const outside = base.filter((f) => !inBatch(f.path));
   const has = (list: readonly FileStatus[], kind: "added" | "deleted") =>

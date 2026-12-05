@@ -92,6 +92,19 @@ describe("commit plan and rollback with renames", () => {
     expect(renamedFromPath(fs("a.ts"))).toBeNull();
   });
 
+  it("resolves the source of a rename whose path is spelled like the disk", () => {
+    // macOS file APIs write "é" decomposed where Git stores it composed; a case-only rename differs the same way.
+    const [disk, git] = ["Résumé".normalize("NFD"), "Résumé".normalize("NFC")];
+    const decomposed = fs(`${git}/new.ts`, {
+      path: `/p/${disk}/new.ts`,
+      staged: "renamed",
+      renamedFrom: `${git}/old.ts`,
+    });
+    expect(renamedFromPath(decomposed)).toBe(`/p/${git}/old.ts`);
+    const recased = fs("src/new.ts", { path: "/p/Src/new.ts", staged: "renamed", renamedFrom: "src/old.ts" });
+    expect(renamedFromPath(recased)).toBe("/p/src/old.ts");
+  });
+
   it("leaves both sides of an excluded rename out so the deletion is not committed alone", () => {
     const plan = planCommit([renamed], new Map([[renamed.path, "none"]]));
     expect(plan.exclude).toEqual(["/p/src/new.ts", "/p/src/old.ts"]);

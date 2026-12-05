@@ -299,7 +299,13 @@ pub(crate) fn amend(
         ("GIT_INDEX_FILE", chosen.path().as_os_str()),
     ];
     crate::write::fill_commit_index(repo, &env, options, encoding)?;
-    let message = if message.trim().is_empty() { commit.message() } else { message.as_bytes() };
+    let encoded;
+    let message = if message.trim().is_empty() {
+        commit.message()
+    } else {
+        encoded = crate::write::commit_message_bytes(repo, message)?;
+        &encoded
+    };
     run_env(repo.root(), commit_args, Some(message), &env)?;
     let selected = fs::read_to_string(scratch.path().join("HEAD"))?;
     let selected = selected.trim();
