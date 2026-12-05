@@ -36,6 +36,7 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
   defaults: {},
   mcpServers: {},
   mcpRegistryUrl: "",
+  defaultAgent: "",
   skills: {},
   memory: {
     providers: {},
