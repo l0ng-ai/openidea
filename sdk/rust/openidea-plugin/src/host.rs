@@ -713,6 +713,14 @@ mod imp {
         wit::events::unsubscribe(k.name())
     }
 
+    pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+        wit::events::schedule(id, after_ms).map_err(error)
+    }
+
+    pub fn cancel_schedule(id: &str) {
+        wit::events::cancel_schedule(id)
+    }
+
     pub fn begin_task(title: &str, cancellable: bool) -> TaskRes {
         wit::tasks::begin(title, cancellable)
     }
@@ -2494,6 +2502,24 @@ pub fn unsubscribe(kind: EventKind) {
 /// behind a URL need the plugin's own refresh. Needs `events`.
 pub fn watch_paths(paths: &[&str]) -> Result<(), Error> {
     imp::watch_paths(paths)
+}
+
+/// Wakes this plugin once, `after_ms` milliseconds from now (API 1.21): an
+/// [`crate::Event::Timer`] with `id` arrives in the window of the call that set it.
+/// Setting an `id` again replaces it, so backoff is the plugin's own: set the next
+/// delay when the timer fires. An idle plugin is activated for it.
+///
+/// `after_ms` is 250 to 86,400,000 (a day); `id` is 1-128 bytes without control
+/// characters; at most 16 timers are pending per plugin (`Invalid` past that). Timers
+/// end when they fire, on [`cancel_schedule`], when the window closes, or when the
+/// plugin stops; idle reclaim keeps them. Needs no capability.
+pub fn schedule(id: &str, after_ms: u32) -> Result<(), Error> {
+    imp::schedule(id, after_ms)
+}
+
+/// Cancels the pending [`schedule`] timer `id` (API 1.21); an unknown id does nothing.
+pub fn cancel_schedule(id: &str) {
+    imp::cancel_schedule(id)
 }
 
 /// Files outside the open projects, for a program the plugin integrates with

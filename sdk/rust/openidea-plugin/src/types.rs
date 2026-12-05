@@ -616,6 +616,8 @@ pub enum Event {
     VcsChanged(String),
     /// The `on-schedule` period elapsed.
     Scheduled,
+    /// A timer set with [`crate::host::schedule`] fired (API 1.21): its id.
+    Timer(String),
     /// A project was closed (or its window closed): the project root path.
     ProjectClosed(String),
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
@@ -902,6 +904,11 @@ impl Event {
             && let Ok(batch) = serde_json::from_str(&data)
         {
             return Self::WatchedFilesChanged(batch);
+        }
+        if kind == "timer"
+            && let Ok(id) = serde_json::from_str(&data)
+        {
+            return Self::Timer(id);
         }
         Self::Other { kind, data }
     }
