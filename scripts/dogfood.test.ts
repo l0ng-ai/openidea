@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_DOGFOOD_APP_NAME,
   DOGFOOD_SERVER_TARGETS,
+  deferRestartArgs,
   dogfoodBuildEnv,
   dogfoodCliArgs,
   dogfoodPaths,
@@ -42,6 +43,29 @@ describe("dogfood local, servers and all", () => {
     expect(() => parseDogfoodArgs(["local", "my-remote"])).toThrow(/Unexpected option/);
     expect(() => parseDogfoodArgs(["servers", "--build-only"])).toThrow(/Unexpected option/);
     expect(() => parseDogfoodArgs(["all", "--restart"])).toThrow(/Unexpected option/);
+    // A remote name keeps building the server natively on that SSH host.
+    expect(parseDogfoodArgs(["all", "--", "my-remote", "--build-only", "--restart", "--ssh-opt", "Port=2222"])).toEqual(
+      {
+        action: "all",
+        buildOnly: true,
+        remoteArgs: ["my-remote", "--restart", "--ssh-opt", "Port=2222"],
+        remote: {
+          remoteName: "my-remote",
+          clean: false,
+          installRust: false,
+          restart: "always",
+          sshOpts: ["Port=2222"],
+        },
+      },
+    );
+    expect(deferRestartArgs(["my-remote", "--restart", "--ssh-opt", "Port=2222"])).toEqual([
+      "my-remote",
+      "--ssh-opt",
+      "Port=2222",
+      "--no-restart",
+    ]);
+    expect(() => parseDogfoodArgs(["all", "my-remote", "--clean"])).toThrow(/dogfood:remote <remote_name> --clean/);
+    expect(() => parseDogfoodArgs(["all", "my-remote", "x86_64"])).toThrow(/Unexpected extra argument/);
     expect(() => parseDogfoodArgs(["servers", "x86_64", "aarch64"])).toThrow(/Choose one/);
   });
 

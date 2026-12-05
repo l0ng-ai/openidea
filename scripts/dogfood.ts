@@ -16,7 +16,16 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { blake3Hex16, readWorkspaceMetadata, resolveAppDirs, stageLocalDogfoodServer } from "./dogfood-remote.ts";
+import {
+  blake3Hex16,
+  finishDogfoodRemoteRestart,
+  parseDogfoodRemoteArgs,
+  readWorkspaceMetadata,
+  resolveAppDirs,
+  resolveDogfoodRemoteTarget,
+  stageLocalDogfoodServer,
+  type DogfoodRemoteArgs,
+} from "./dogfood-remote.ts";
 
 export const DEFAULT_DOGFOOD_APP_NAME = "openidea_dogfood";
 
@@ -39,11 +48,39 @@ export type DogfoodCommand =
       action: "all";
       buildOnly: boolean;
       architectures: DogfoodServerArch[];
+    }
+  | {
+      /** `all <remote_name>`: the server is built natively on that SSH host, as `dogfood:remote` does. */
+      action: "all";
+      buildOnly: boolean;
+      remoteArgs: string[];
+      remote: DogfoodRemoteArgs;
     };
 
 export interface DogfoodPaths {
   bundlePath: string;
   installPath: string;
+}
+
+function isServerSelection(arg: string): arg is DogfoodServerSelection {
+  return arg === "x86_64" || arg === "aarch64" || arg === "all";
+}
+
+function parseRemoteArgs(rest: string[]): { remoteArgs: string[]; remote: DogfoodRemoteArgs } {
+  if (rest.includes("--clean")) {
+    throw new Error("Unexpected option '--clean' for 'all'; use 'dogfood:remote <remote_name> --clean' instead");
+  }
+  try {
+    return { remoteArgs: rest, remote: parseDogfoodRemoteArgs(rest) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      message.startsWith("Usage:")
+        ? "Usage: dogfood:all [all | x86_64 | aarch64 | <remote_name> [--install-rust] [--restart | --no-restart] [--ssh-opt key=value]] [--build-only]"
+        : message,
+      { cause: error },
+    );
+  }
 }
 
 export function parseDogfoodArgs(args: readonly string[]): DogfoodCommand {
@@ -55,11 +92,18 @@ export function parseDogfoodArgs(args: readonly string[]): DogfoodCommand {
   let buildOnly = false;
   let serverSelection: DogfoodServerSelection = "all";
   let selectedServerArchitecture = false;
-  for (const arg of filtered.slice(1)) {
-    if (arg === "--build-only") {
-      if (action === "servers") throw new Error("Unexpected option '--build-only' for 'servers'");
-      buildOnly = true;
-    } else if (arg === "x86_64" || arg === "aarch64" || arg === "all") {
+  const rest = filtered.slice(1).filter((arg) => arg !== "--build-only");
+  if (rest.length < filtered.length - 1) {
+    if (action === "servers") throw new Error("Unexpected option '--build-only' for 'servers'");
+    buildOnly = true;
+  }
+  // `all <remote_name> …` keeps building the server on that SSH host.
+  const first = rest[0];
+  if (action === "all" && first !== undefined && !first.startsWith("-") && !isServerSelection(first)) {
+    return { action: "all", buildOnly, ...parseRemoteArgs(rest) };
+  }
+  for (const arg of rest) {
+    if (isServerSelection(arg)) {
       if (action === "local") throw new Error(`Unexpected option '${arg}' for 'local'`);
       if (selectedServerArchitecture) {
         throw new Error(`Choose one server architecture: x86_64, aarch64, or all`);
@@ -253,6 +297,7 @@ export function buildDogfoodServer(root: string, arch: DogfoodServerArch): strin
   const target = DOGFOOD_SERVER_TARGETS[arch];
   const targetDir = dogfoodServerTargetDir(root, arch);
   const { version } = readWorkspaceMetadata(root);
+  ensureCrossTarget(root, target);
   console.log(`Building openidea-server v${version} for linux-${arch} (${target})...`);
   runChecked(
     "cargo",
@@ -275,6 +320,20 @@ export function buildDogfoodServer(root: string, arch: DogfoodServerArch): strin
   const staged = stageLocalDogfoodServer(resolveAppDirs().localDataDir, version, "linux", arch, binary, buildId);
   console.log(`Staged openidea-server v${version} for linux-${arch} (${buildId}) at ${staged}`);
   return staged;
+}
+
+/** Adds the musl target on first use instead of in every contributor's setup. Needs cargo-zigbuild and Zig. */
+function ensureCrossTarget(root: string, target: string) {
+  const zigbuild = spawnSync("cargo", ["zigbuild", "--version"], { cwd: root, encoding: "utf8" });
+  if (zigbuild.status !== 0) {
+    throw new Error(
+      "cargo-zigbuild and Zig are needed to cross-build openidea-server: `mise run dogfood:servers` installs them, or install both yourself.",
+    );
+  }
+  const installed = spawnSync("rustup", ["target", "list", "--installed"], { cwd: root, encoding: "utf8" });
+  if (installed.status === 0 && installed.stdout.split("\n").some((line) => line.trim() === target)) return;
+  console.log(`Adding the Rust target ${target}...`);
+  runChecked("rustup", ["target", "add", target], { cwd: root });
 }
 
 export function buildDogfoodServers(root: string, architectures: readonly DogfoodServerArch[]): string[] {
@@ -499,9 +558,25 @@ export async function runParallelTasks(
   if (firstError) throw firstError;
 }
 
+export function deferRestartArgs(remoteArgs: readonly string[]): string[] {
+  return [...remoteArgs.filter((arg) => arg !== "--restart" && arg !== "--no-restart"), "--no-restart"];
+}
+
 async function runDogfoodAll(root: string, command: Extract<DogfoodCommand, { action: "all" }>) {
   const localArgs = [join(root, "scripts", "dogfood.ts"), "local"];
   if (command.buildOnly) localArgs.push("--build-only");
+
+  if ("remote" in command) {
+    // Validate the SSH remote exists in settings.toml before starting the local Cargo build.
+    resolveDogfoodRemoteTarget(root, command.remote);
+    const remoteScriptArgs = [join(root, "scripts", "dogfood-remote.ts"), ...deferRestartArgs(command.remoteArgs)];
+    await runParallelTasks([
+      { label: "local", command: process.execPath, args: localArgs, cwd: root, env: process.env },
+      { label: "remote", command: process.execPath, args: remoteScriptArgs, cwd: root, env: process.env },
+    ]);
+    await finishDogfoodRemoteRestart(root, command.remote);
+    return;
+  }
 
   const serverArgs = [join(root, "scripts", "dogfood.ts"), "servers"];
   if (command.architectures.length === 1) {
