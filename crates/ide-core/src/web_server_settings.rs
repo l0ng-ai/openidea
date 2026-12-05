@@ -35,7 +35,7 @@ impl WebServerSettings {
     pub const DEFAULT_USERNAME: &'static str = "user";
     pub const DEFAULT_PASSWORD: &'static str = "user";
     /// The `--web` server's built-in listen port (when nothing configured one).
-    pub const DEFAULT_PORT: u16 = 8080;
+    pub const DEFAULT_PORT: u16 = 8787;
     /// The `--web` server's built-in bind address (loopback only by default).
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
 

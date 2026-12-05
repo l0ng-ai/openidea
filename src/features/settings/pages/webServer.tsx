@@ -55,7 +55,7 @@ function PortRow() {
       <Input
         id={id}
         inputMode="numeric"
-        placeholder="8080"
+        placeholder="8787"
         invalid={invalid}
         value={draft ?? (port == null ? "" : String(port))}
         onChange={(e) => {
