@@ -183,8 +183,11 @@ export function lspColorPreview(ctx: EditorDocContext): Extension {
               if (!this.skipped)
                 view.dispatch({ effects: setColors.of(serverOnlyColors(view.state, ctx.language, list)) });
             } catch {
-              // No server colors this document, or it went away.
-              if (gen === this.generation) this.clear();
+              // No server colors this document, or it went away. Hidden: ask again once shown.
+              if (gen !== this.generation) return;
+              // Kept until a request succeeds, so each showing asks again.
+              if (!view.dom.isConnected) this.skipped = true;
+              this.clear();
             }
           }
           destroy() {

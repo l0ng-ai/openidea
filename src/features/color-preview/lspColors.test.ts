@@ -20,6 +20,7 @@ const { mapColors } = await import("./providerSwatch");
 const { colorPreviewGutter } = await import("./gutter");
 const { pluginColorPreview } = await import("./pluginColors");
 const { useProject } = await import("@/platform/project");
+const { viewShown } = await import("@/editor/api");
 const views: EditorView[] = [];
 afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
@@ -223,6 +224,49 @@ it("asks nothing while color gutter icons are off and drops stale answers", asyn
   expect(swatches(view)).toHaveLength(0);
   await vi.advanceTimersByTimeAsync(300);
   expect(swatches(view)).toHaveLength(1);
+});
+
+it("asks again when a tab shown again had its request fail while hidden", async () => {
+  vi.useFakeTimers();
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [tailwind] });
+  const view = open(CSS, "css");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(swatches(view).map((s) => s.title)).toEqual(["rgba(239, 68, 68, 1)"]);
+  // A recently used tab keeps its view, detached, while hidden; its file changes on disk meanwhile.
+  view.dom.remove();
+  ipc.lspDocumentColors.mockResolvedValue({ status: "error", error: { kind: "timedOut", message: "timed out" } });
+  const red = view.state.doc.line(2).from + 15;
+  view.dispatch({ changes: { from: red, to: red + 3, insert: "blue" } });
+  await vi.advanceTimersByTimeAsync(300);
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [color(1, 12, 23, [0, 0, 1])] });
+  document.body.append(view.dom);
+  view.dispatch({ effects: viewShown.of(null) });
+  await vi.advanceTimersByTimeAsync(300);
+  expect(swatches(view).map((s) => s.title)).toEqual(["rgba(0, 0, 255, 1)"]);
+});
+
+it("keeps asking on show until a request made on showing succeeds", async () => {
+  vi.useFakeTimers();
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: [tailwind] });
+  const view = open(CSS, "css");
+  await vi.advanceTimersByTimeAsync(300);
+  view.dom.remove();
+  const blue = [color(1, 12, 23, [0, 0, 1])];
+  ipc.lspDocumentColors.mockResolvedValue({ status: "ok", data: blue });
+  const red = view.state.doc.line(2).from + 15;
+  view.dispatch({ changes: { from: red, to: red + 3, insert: "blue" } });
+  await vi.advanceTimersByTimeAsync(300);
+  const show = async () => {
+    document.body.append(view.dom);
+    view.dispatch({ effects: viewShown.of(null) });
+    await vi.advanceTimersByTimeAsync(300);
+  };
+  ipc.lspDocumentColors.mockResolvedValueOnce({ status: "error", error: { kind: "timedOut", message: "timed out" } });
+  await show();
+  expect(swatches(view)).toHaveLength(0);
+  view.dom.remove();
+  await show();
+  expect(swatches(view).map((s) => s.title)).toEqual(["rgba(0, 0, 255, 1)"]);
 });
 
 it("keeps swatches while typing elsewhere so the gutter doesn't collapse until the server answers", async () => {
