@@ -30,6 +30,8 @@ pub struct AppState {
     pub mobile: Arc<crate::mobile::Mobile>,
     /// Built-in loopback HTTP `/api/file/<path>:<line>` server.
     pub built_in_server: crate::built_in_server::BuiltInServer,
+    /// The embedded web IDE server (`Settings › Tools › Web Server`).
+    pub web_server: crate::web_server::DesktopWebServer,
     /// Broadcasts to every window.
     pub sink: SharedSink,
 }
@@ -149,6 +151,7 @@ impl AppState {
             iroh: Arc::new(crate::remote_iroh::RemoteIroh::new(&config_dir, &data_dir)),
             mobile,
             built_in_server: crate::built_in_server::BuiltInServer::default(),
+            web_server: crate::web_server::DesktopWebServer::default(),
             host,
             startup: Startup {
                 process_to_main,
