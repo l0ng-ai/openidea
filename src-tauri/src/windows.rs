@@ -92,6 +92,9 @@ pub struct Launch {
     /// Get from VCS windows: the repository URL to fill in.
     #[serde(default)]
     pub clone_url: Option<String>,
+    /// The agent task whose conversation the window should show (`agents.openTaskInWorktreeWindow`).
+    #[serde(default)]
+    pub task: Option<String>,
 }
 
 /// What a lightweight editor window shows: a file, with optional caret / selection (0-based), or
@@ -1450,6 +1453,7 @@ pub fn open_project_window(
     new_window: bool,
     files: Vec<PathBuf>,
     tab_anchor: Option<&str>,
+    task: Option<String>,
 ) -> IdeResult<OpenOutcome> {
     // Before touching the share: a stat on `\\wsl.localhost` is what makes it slow.
     if let Some(remote) = wsl_launch(path) {
@@ -1475,7 +1479,18 @@ pub fn open_project_window(
     if !new_window {
         return Ok(OpenOutcome::Current);
     }
-    let window = create_window_with(app, Some(root), files, false, tab_anchor)?;
+    let window = create_window_for(
+        app,
+        None,
+        Launch {
+            project: Some(root.into()),
+            files: files.into_iter().map(Into::into).collect(),
+            task,
+            ..Default::default()
+        },
+        false,
+        tab_anchor,
+    )?;
     Ok(OpenOutcome::Opened { label: window.label().to_owned() })
 }
 

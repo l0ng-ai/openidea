@@ -56,7 +56,14 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     const openPaths = new Set(openProjects.map(location));
     const asRecent = (p: OpenProject): RecentProject => {
       const path = location(p);
-      return recent.find((r) => r.path === path) ?? { path, name: p.name, openedAtMs: null, branch: null };
+      return (
+        recent.find((r) => r.path === path) ?? {
+          path,
+          name: p.name,
+          openedAtMs: null,
+          branch: null,
+        }
+      );
     };
     const open = filterRecent(openProjects.map(asRecent), query, home).map((m) => ({
       kind: "project" as const,
@@ -68,7 +75,12 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
       query,
       home,
     ).map((m) => ({ kind: "project" as const, open: false, m }));
-    const acts = query ? [] : ACTIONS.filter((a) => actions.has(a.id)).map((a) => ({ kind: "action" as const, ...a }));
+    const acts = query
+      ? []
+      : ACTIONS.filter((a) => actions.has(a.id)).map((a) => ({
+          kind: "action" as const,
+          ...a,
+        }));
     return [...acts, ...open, ...rest];
   }, [actions, recent, home, openProjects, query]);
   const current = Math.min(active, entries.length - 1);
@@ -83,8 +95,9 @@ export function ProjectPopup({ anchor, onClose }: ProjectPopupProps) {
     onClose();
     if (e.kind === "action") void executeAction(e.id);
     // An open project goes to its window.
-    else if (e.open && !parseRemoteLocation(e.m.project.path))
-      void call(commands.windowOpenProject(e.m.project.path, false, [], false)).catch(() => undefined);
+    else if (e.open && !parseRemoteLocation(e.m.project.path)) {
+      void call(commands.windowOpenProject(e.m.project.path, false, [], false, null)).catch(() => undefined);
+    }
     // Opening a remote location focuses the window already connected to it.
     else void openRecent(e.m.project, override);
   };

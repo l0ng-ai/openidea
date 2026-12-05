@@ -2932,11 +2932,35 @@ mod tests {
     }
 }
 
+/// Every task of every open project, newest first, for the global task switcher. Read-only:
+/// task summaries only, no sink, so it is trusted like `agent_subscribe`. Windows on the same
+/// agent-owned worktree share one manager, so tasks are deduplicated by id. `window` only
+/// scopes the caller's identity; every open project is listed.
+#[command(trust = always)]
+pub fn agent_all_tasks(host: &Host, window: &str) -> IdeResult<Vec<AgentTask>> {
+    let _ = window;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut tasks: Vec<AgentTask> = Vec::new();
+    for project in host.projects() {
+        if project.light {
+            continue;
+        }
+        for task in project.agents.list_tasks() {
+            if seen.insert(task.id.clone()) {
+                tasks.push(task);
+            }
+        }
+    }
+    tasks.sort_by(|a, b| b.updated_ms.total_cmp(&a.updated_ms));
+    Ok(tasks)
+}
+
 ide_command::domain!(
     agent:
     agent_accept_changes,
     agent_answer_question,
     agent_archive,
+    agent_all_tasks,
     agent_base_text,
     agent_cancel,
     agent_context_usage,

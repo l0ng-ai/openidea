@@ -12816,5 +12816,14 @@
   "Subversion commands run by the IDE appear here.": "IDE 运行的 Subversion 命令会显示在这里。",
   "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
-  "Other files ({count})": "其他文件 ({count})"
+  "Other files ({count})": "其他文件 ({count})",
+  "Task Switcher": "任务切换器",
+  "Open Worktree in New Window": "在新窗口中打开工作树",
+  "No tasks yet": "暂无任务",
+  "Type to filter tasks": "输入以筛选任务",
+  "Open in This Window": "在当前窗口打开",
+  "Another project": "其他项目",
+  "Open in another window": "在另一个窗口中打开",
+  "Could not open the worktree window": "无法打开工作树窗口",
+  "Open this task in its project window": "在项目窗口中打开此任务"
 }

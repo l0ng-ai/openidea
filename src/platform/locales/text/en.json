@@ -5926,5 +5926,16 @@
   "Subversion commands run by the IDE appear here.": "Subversion commands run by the IDE appear here.",
   "Version control commands run by the IDE appear here.": "Version control commands run by the IDE appear here.",
   "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.",
-  "Other files ({count})": "Other files ({count})"
+  "Other files ({count})": "Other files ({count})",
+  "Task Switcher": "Task Switcher",
+  "Open Worktree in New Window": "Open Worktree in New Window",
+  "No tasks yet": "No tasks yet",
+  "Type to filter tasks": "Type to filter tasks",
+  "Open in This Window": "Open in This Window",
+  "Unread": "Unread",
+  "Another project": "Another project",
+  "Open in another window": "Open in another window",
+  "Could not open the worktree window": "Could not open the worktree window",
+  "Navigate": "Navigate",
+  "Open this task in its project window": "Open this task in its project window"
 }

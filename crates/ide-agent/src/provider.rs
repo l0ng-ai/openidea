@@ -94,6 +94,7 @@ const BUILTIN: &[(&str, &str, Driver, &[&str], &str)] = &[
     ("omp", "OMP", Driver::Acp, &["omp", "acp"], "Run `omp` in a terminal and sign in."),
     ("hermes", "Hermes Agent", Driver::Acp, &["hermes", "acp"], "Run `hermes model` in a terminal."),
     ("antigravity-acp", "Google Antigravity", Driver::Acp, &["agy", "acp"], "Run `agy acp --login` in a terminal."),
+    ("jcode", "Jcode", Driver::Acp, &["jcode", "acp"], "Run `jcode` in a terminal and sign in."),
 ];
 
 fn builtins() -> Vec<ProviderSpec> {

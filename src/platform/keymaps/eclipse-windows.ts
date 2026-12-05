@@ -35,6 +35,7 @@ export const eclipseWindows: Record<string, string[]> = {
   "diff.jumpToSource": ["F12", "Shift+Ctrl+E"],
   "find.popup.openResult": ["F12", "Shift+Ctrl+E"],
   "agents.archiveTasks": [],
+  "agents.taskSwitcher": ["Alt+Shift+T"],
   "editor.codeBlockEnd": ["Ctrl+]"],
   "code.deleteLine": ["Ctrl+D"],
   "code.deleteToLineEnd": ["Shift+Ctrl+Delete"],

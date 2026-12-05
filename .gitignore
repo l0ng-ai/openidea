@@ -44,3 +44,7 @@ CLAUDE.local.md
 
 # Local reference screenshots
 pycharm-screenshots/
+
+# Session scratch: research digests and the locally signed server binary
+.orchestration-reports/
+.scratch-bin/

@@ -527,6 +527,7 @@ export const intellijWindows: Record<string, string[]> = {
   "agents.sendToAgent": [],
   // Agents task list (when it has focus)
   "agents.archiveTasks": ["Ctrl+Shift+E"],
+  "agents.taskSwitcher": ["Alt+Shift+T"],
   "agents.deleteTasks": ["Delete"],
   // Database tool window (when the tree has focus; `db.openConsole` anywhere).
   "db.openConsole": ["Ctrl+Shift+Q"],

@@ -287,6 +287,39 @@ pub(crate) fn create_for_task(
     Ok(Created { path, cwd: canon_cwd, branch, base, base_commit })
 }
 
+/// An agent-owned linked worktree: the task that created it and the roots involved.
+#[derive(Clone, Debug)]
+pub struct OwnedWorktree {
+    pub task_id: String,
+    pub worktree_root: PathBuf,
+    pub repo_root: PathBuf,
+    pub branch: Option<String>,
+}
+
+/// Reads the ownership marker in `path`'s repository, if any: `Some` only when the repository
+/// at `path` is a linked worktree created by an agent task. A missing or invalid marker is not
+/// an error. Free to execute like every other worktree helper: the host reaches it only for
+/// trusted roots.
+pub fn ownership_of(path: &Path) -> IdeResult<Option<OwnedWorktree>> {
+    let Some(repo) = discover(path)? else { return Ok(None) };
+    let [git_dir, common_dir] = repo.metadata_dirs()?;
+    if dunce::canonicalize(&git_dir).ok() == dunce::canonicalize(&common_dir).ok() {
+        return Ok(None);
+    }
+    let Ok(bytes) = std::fs::read(git_dir.join(OWNERSHIP_MARKER)) else { return Ok(None) };
+    let Ok(marker) = serde_json::from_slice::<WorktreeOwnership>(&bytes) else { return Ok(None) };
+    if marker.owner != OWNERSHIP_TAG {
+        return Ok(None);
+    }
+    let branch = repo.head().ok().and_then(|(b, _)| b);
+    Ok(Some(OwnedWorktree {
+        task_id: marker.task_id,
+        worktree_root: marker.worktree_root,
+        repo_root: marker.repo_root,
+        branch,
+    }))
+}
+
 /// Validates and opens an existing managed worktree under `worktrees_dir` so a new task can
 /// reuse it. Rejects paths outside `worktrees_dir`, non-directories, non-linked repositories,
 /// or worktrees belonging to a different Git repository than `project_root`. Preserves any
@@ -1592,6 +1625,45 @@ mod tests {
         });
         assert!(gone.is_ok(), "deleted meanwhile: done");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn ownership_of_reads_the_marker_and_ignores_foreign_or_broken_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        assert!(ownership_of(&repo).unwrap().is_none(), "plain repository: no marker");
+        let bare = tmp.path().join("plain");
+        std::fs::create_dir(&bare).unwrap();
+        assert!(ownership_of(&bare).unwrap().is_none(), "outside a repository");
+
+        let worktrees = tmp.path().join("wt");
+        let created = create_for_task(&repo, &worktrees, "task-1", "Fix Lexer", None).unwrap();
+        let owned = ownership_of(&created.cwd).unwrap().expect("marker written by create_for_task");
+        assert_eq!(owned.task_id, "task-1");
+        assert_eq!(owned.repo_root, dunce::canonicalize(&repo).unwrap());
+        assert_eq!(owned.worktree_root, dunce::canonicalize(&created.path).unwrap());
+        assert!(owned.branch.as_deref().is_some_and(|b| b.starts_with("agent/")));
+
+        let [git_dir, common_dir] = Repo::discover(&created.cwd).unwrap().unwrap().metadata_dirs().unwrap();
+        std::fs::write(git_dir.join("openidea-worktree.json"), "{broken").unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "invalid marker is not an error");
+
+        std::fs::write(
+            git_dir.join("openidea-worktree.json"),
+            serde_json::json!({"owner": "someone-else", "taskId": "x", "worktreeRoot": created.path, "repoRoot": repo})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(ownership_of(&created.cwd).unwrap().is_none(), "foreign owner is ignored");
+        std::fs::write(git_dir.join("openidea-worktree.json"), "{}").unwrap();
+        assert!(ownership_of(&repo).unwrap().is_none(), "main repo dir shares common dir");
+        let _ = common_dir;
     }
 
     #[cfg(windows)]

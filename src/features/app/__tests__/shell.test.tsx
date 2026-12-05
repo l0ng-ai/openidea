@@ -3,7 +3,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Action } from "@/platform/actions";
 import { keymapReference, KeymapReferenceOverlay, showKeymapReference } from "../KeymapReference";
-import { windowTitle } from "../title";
+import { windowTitle, worktreeBranch } from "../title";
 import { aboutRows } from "../AboutDialog";
 import { ask, MessagesHost as PromptOverlay } from "@/workbench/messages";
 import { usePlatform } from "@/platform/platformInfo";
@@ -17,6 +17,17 @@ describe("window title", () => {
   it("names the host of a remote project", () => {
     expect(windowTitle("rproj", "/home/me/rproj/a.ts", false, "me@server")).toBe("rproj [me@server] – a.ts");
     expect(windowTitle("rproj", null, false, "me@server")).toBe("rproj [me@server]");
+  });
+  it("names the branch of a worktree window", () => {
+    expect(windowTitle("openidea", "/w/fix-lexer/src/a.rs", false, null, "fix-lexer")).toBe(
+      "openidea (fix-lexer) – a.rs",
+    );
+    expect(windowTitle("openidea", null, false, null, "fix-lexer")).toBe("openidea (fix-lexer)");
+  });
+  it("derives the branch from an agent worktree root, not a plain project", () => {
+    expect(worktreeBranch("/repo/openidea.worktrees/fix-lexer", "openidea")).toBe("fix-lexer");
+    expect(worktreeBranch("/repo/openidea")).toBeNull();
+    expect(worktreeBranch(null)).toBeNull();
   });
 });
 
@@ -113,7 +124,11 @@ describe("prompt", () => {
     render(<PromptOverlay />);
     let result: Promise<{ button: string }> | undefined;
     act(() => {
-      result = ask({ title: "Q", body: "B", buttons: [{ id: "ok", label: "OK" }] });
+      result = ask({
+        title: "Q",
+        body: "B",
+        buttons: [{ id: "ok", label: "OK" }],
+      });
     });
     await screen.findByRole("dialog");
     await userEvent.setup().keyboard("{Escape}");
