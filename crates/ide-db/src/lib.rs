@@ -2450,15 +2450,46 @@ impl DbManager {
         }
         let pool = self.pool(id).await?;
         let driver = pool.driver();
+        let binary = binary_columns(&pool, driver, schema, table, edits).await?;
         let statements = edits
             .iter()
             .map(|e| {
-                let sql = sql::edit_statement(driver, schema, table, e).map_err(IdeError::invalid)?;
+                let sql = sql::edit_statement(driver, schema, table, e, &binary).map_err(IdeError::invalid)?;
                 Ok((sql, !matches!(e, DbRowEdit::Insert { .. })))
             })
             .collect::<IdeResult<Vec<_>>>()?;
         pool.transaction(&statements).await
     }
+}
+
+/// The columns of `table` whose bytes the grid shows as `0x…` hex, looked up only when an edit
+/// carries such a value.
+async fn binary_columns(
+    pool: &Pool,
+    driver: DbDriver,
+    schema: &str,
+    table: &str,
+    edits: &[DbRowEdit],
+) -> IdeResult<Vec<String>> {
+    let hex =
+        |c: &CellValue| c.value.as_deref().is_some_and(|v| v.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x")));
+    let carries_hex = edits.iter().any(|edit| match edit {
+        DbRowEdit::Update { key, values } => key.iter().chain(values).any(hex),
+        DbRowEdit::Insert { values: cells } | DbRowEdit::Delete { key: cells } => cells.iter().any(hex),
+    });
+    // The dialects `sql::binary_column` knows binary types of.
+    if !carries_hex || !matches!(driver, DbDriver::Sqlite | DbDriver::Mysql | DbDriver::SqlServer) {
+        return Ok(Vec::new());
+    }
+    let rows = pool.rows(&sql::columns(driver, schema, table), MAX_META_ROWS).await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let mut it = r.into_iter();
+            let name = it.next().flatten()?;
+            it.next().flatten().is_some_and(|t| sql::binary_column(driver, &t)).then_some(name)
+        })
+        .collect())
 }
 
 #[cfg(test)]
