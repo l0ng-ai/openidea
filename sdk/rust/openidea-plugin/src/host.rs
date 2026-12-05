@@ -286,6 +286,10 @@ mod imp {
         wit::views::reveal(view).map_err(error)
     }
 
+    pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+        wit::views::set_badge(view, badge).map_err(error)
+    }
+
     pub fn locale() -> String {
         wit::ui::locale()
     }
@@ -2341,6 +2345,14 @@ pub fn confirm(title: &str, body: &str) -> Result<bool, Error> {
 /// current command or event came from.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
+}
+
+/// Sets (`Some`) or clears (`None`) the stripe badge of this plugin's view
+/// `view` in the invoking window (API 1.21). Badge text is at most 4
+/// characters (longer values fail with [`Error::Invalid`]); numeric strings
+/// above 99 display as `"99+"`, and `None`, `""` or `"0"` clears the badge.
+pub fn set_view_badge(view: &str, badge: Option<&str>) -> Result<(), Error> {
+    imp::set_view_badge(view, badge)
 }
 
 /// The IDE's UI language as a BCP 47 tag (`en`, `fr`, `zh-CN`, …), for the

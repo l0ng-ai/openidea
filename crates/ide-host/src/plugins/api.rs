@@ -786,6 +786,8 @@ pub(super) struct Shared {
     status: Mutex<BTreeMap<(String, String), StatusItem>>,
     setting_snapshots: Mutex<SettingSnapshots>,
     window_status: Mutex<BTreeMap<(String, String, String), StatusItem>>,
+    /// (window, plugin, view) → normalized stripe badge text (API 1.21).
+    view_badges: Mutex<BTreeMap<(String, String, String), String>>,
     /// (scope, plugin, key) → JSON value.
     contexts: Mutex<BTreeMap<ContextKey, String>>,
     pub(super) closed_clients: Mutex<BTreeSet<String>>,
@@ -895,6 +897,7 @@ impl Shared {
             console_rules: Mutex::default(),
             console_links: Mutex::default(),
             window_status: Mutex::default(),
+            view_badges: Mutex::default(),
             setting_snapshots: Mutex::default(),
             contexts: Mutex::default(),
             closed_clients: Mutex::default(),
@@ -1009,6 +1012,19 @@ impl Shared {
         items
     }
 
+    pub fn view_badges_snapshot(&self, client: &str) -> Vec<super::PluginViewBadge> {
+        self.view_badges
+            .lock()
+            .iter()
+            .filter(|((w, ..), _)| w == client)
+            .map(|((_, plugin_id, view), badge)| super::PluginViewBadge {
+                plugin_id: plugin_id.clone(),
+                view: view.clone(),
+                badge: badge.clone(),
+            })
+            .collect()
+    }
+
     pub fn context_keys(&self, client: Option<&str>) -> Vec<PluginContextKey> {
         let contexts = self.contexts.lock();
         let mut keys: BTreeMap<(&str, &str), &str> = BTreeMap::new();
@@ -1035,6 +1051,7 @@ impl Shared {
         self.contexts.lock().retain(|(scope, ..), _| scope.as_deref() != Some(client));
         self.loopbacks.read().forget_window(client);
         self.window_status.lock().retain(|(window, ..), _| window != client);
+        self.view_badges.lock().retain(|(window, ..), _| window != client);
         self.operations.lock().retain(|_, op| op.client != client);
         self.content_tabs.lock().retain(|(_, window, _), _| window != client);
         self.content_requests.lock().retain(|(_, window, _), _| window != client);
@@ -1141,6 +1158,18 @@ impl Shared {
         for (window, _, id) in removed {
             self.sink
                 .emit(Some(&window), PluginEvent::WindowStatusItemChanged { plugin_id: plugin.into(), id, item: None });
+        }
+        let removed: Vec<_> = {
+            let mut badges = self.view_badges.lock();
+            let keys: Vec<_> = badges.keys().filter(|(_, p, _)| p == plugin).cloned().collect();
+            for key in &keys {
+                badges.remove(key);
+            }
+            keys
+        };
+        for (window, _, view) in removed {
+            self.sink
+                .emit(Some(&window), PluginEvent::ViewBadgeChanged { plugin_id: plugin.into(), view, badge: None });
         }
         if self.decorations.lock().remove(plugin).is_some() {
             self.sink.emit(None, PluginEvent::DecorationsChanged { plugin_id: plugin.into(), sets: Vec::new() });
@@ -2788,6 +2817,44 @@ impl HostApi for PluginApi {
         self.shared
             .sink
             .emit(Some(client), PluginEvent::RevealView { plugin_id: self.id().to_owned(), view: view.to_owned() });
+        Ok(())
+    }
+
+    fn set_view_badge(&self, client: Option<&str>, view: &str, badge: Option<String>) -> Result<(), HostError> {
+        let client = from_window(client, "set a view badge")?;
+        let declared = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        if !declared {
+            return Err(HostError::NotFound(format!("the plugin declares no view {view:?}")));
+        }
+        let badge = ide_plugin::normalize_view_badge(badge.as_deref()).map_err(HostError::Invalid)?;
+        let closed = self.shared.closed_clients.lock();
+        let blocked = self.shared.prompts_blocked.lock();
+        if closed.contains(client) || blocked.contains(self.id()) {
+            return Err(HostError::Cancelled);
+        }
+        let key = (client.to_owned(), self.id().to_owned(), view.to_owned());
+        let changed = {
+            let mut badges = self.shared.view_badges.lock();
+            match &badge {
+                Some(value) => {
+                    if badges.get(&key) == Some(value) {
+                        false
+                    } else {
+                        badges.insert(key, value.clone());
+                        true
+                    }
+                }
+                None => badges.remove(&key).is_some(),
+            }
+        };
+        drop(blocked);
+        drop(closed);
+        if changed {
+            self.shared.sink.emit(
+                Some(client),
+                PluginEvent::ViewBadgeChanged { plugin_id: self.id().to_owned(), view: view.to_owned(), badge },
+            );
+        }
         Ok(())
     }
 

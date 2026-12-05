@@ -3,7 +3,7 @@
 use super::devices::{Device, DeviceProvider};
 use super::{
     ClipboardAnswer, CommandAnswer, CommitAnswer, DecorationSet, EventKind, PluginContextKey, PluginEditor, PluginHost,
-    PluginInfo, PluginStatusItem, WorkbenchEvent,
+    PluginInfo, PluginStatusItem, PluginViewBadge, WorkbenchEvent,
 };
 use crate::Host;
 use crate::ops::blocking;
@@ -168,6 +168,12 @@ pub async fn plugin_event_kinds(plugins: &Arc<PluginHost>) -> Vec<EventKind> {
 #[command(trust = trusted)]
 pub fn plugin_status_items(plugins: &Arc<PluginHost>, window: &str) -> Vec<PluginStatusItem> {
     plugins.status_snapshot(window)
+}
+
+/// Active stripe badges of plugin views in this window (later changes arrive as `viewBadgeChanged`, API 1.21).
+#[command(trust = trusted)]
+pub fn plugin_view_badges(plugins: &Arc<PluginHost>, window: &str) -> Vec<PluginViewBadge> {
+    plugins.view_badges_snapshot(window)
 }
 
 /// Plugin context keys in effect for this window (later changes arrive as `contextChanged`).
@@ -548,4 +554,5 @@ ide_command::domain!(
     plugin_syntax_decorations,
     plugin_terminal_session_close,
     plugin_terminal_session_spawn,
+    plugin_view_badges,
 );
