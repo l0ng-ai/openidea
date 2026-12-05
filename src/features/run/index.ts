@@ -47,6 +47,7 @@ import {
 import { runWithExecutor } from "./executors";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
 import { debugPluginJava, debugWithAgent, jdwpLaunch } from "./javaDebug";
+import { debugDotnetTest } from "./dotnetDebug";
 import { debugXcodeApp } from "./xcodeDebug";
 import { attachesToChild, debugAttachingToChild } from "./pluginAttach";
 import { RunDialogsOverlay } from "./dialogs";
@@ -54,6 +55,7 @@ import { registerExternalTools } from "./externalTools";
 import { openImport } from "./importConfigs";
 import { registerComposerInstall } from "./composerInstall";
 import { registerNpmInstall } from "./npmInstall";
+import { registerInstallDependencies } from "./installDependencies";
 import { registerXcodeFiles } from "./xcodeFiles";
 import { registerPubspecCommands } from "./pubspec";
 import { registerGoActions } from "./goActions";
@@ -273,6 +275,12 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
   // An Xcode scheme: the app is launched suspended on the simulator and lldb-dap attaches to it.
   if (config.kind === "xcode" && getAction("debug.attach")) {
     await debugXcodeApp(config, show);
+    return;
+  }
+  // .NET tests: vstest pauses testhost (`VSTEST_HOST_DEBUG=1`) and MTP pauses with `--debug`;
+  // netcoredbg attaches to each test host pid while the test tree stays in the Run tab.
+  if (config.kind === "dotnet-test" && getAction("debug.attach")) {
+    await debugDotnetTest(config, show);
     return;
   }
   // Remote JVM Debug, Go Remote…: the debugger attaches, nothing is launched here.
@@ -612,6 +620,7 @@ export function activate(): () => void {
     registerRunTabActions(),
     registerComposerInstall(),
     registerNpmInstall(),
+    registerInstallDependencies(),
     syncClangdDatabase(),
     registerXcodeFiles(),
     registerPubspecCommands(),

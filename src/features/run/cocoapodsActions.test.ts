@@ -21,6 +21,8 @@ describe("CocoaPods actions", () => {
     expect(podMenu({ paths: ["/p/Podfile"] }).map((m) => m.action)).toEqual(["cocoapods.install", "cocoapods.update"]);
     expect(podMenu({ paths: ["/p/Podfile", "/q/Podfile"] })).toEqual([]);
     expect(podMenu({ paths: ["/p/App/AppDelegate.swift"] })).toEqual([]);
+    // The project view's shared install item runs Pod Install.
+    expect(podMenu({ paths: ["/p/Podfile"] }, "projectView").map((m) => m.action)).toEqual(["cocoapods.update"]);
   });
   it("falls back to the project root's Podfile when another file is active", async () => {
     const has = (paths: string[]) => async (p: string) => paths.includes(p);

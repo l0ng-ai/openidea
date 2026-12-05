@@ -577,16 +577,48 @@ export function buildRepositoryBranchTree(
       label,
       kind: "group",
       ref: null,
-      children: trees.map((r) => ({
-        key: `${key}:${r.root}`,
-        label: r.name,
-        kind: "repository",
-        ref: null,
-        repo: r.root,
-        children: scope(r.nodes.find((n) => n.key === key)?.children ?? [], r.root),
-      })),
+      children: byDirectory(
+        trees.map((r) => ({
+          path: r.name.split("/"),
+          node: {
+            key: `${key}:${r.root}`,
+            label: r.name,
+            kind: "repository",
+            ref: null,
+            repo: r.root,
+            children: scope(r.nodes.find((n) => n.key === key)?.children ?? [], r.root),
+          },
+        })),
+        `${key}:dir:`,
+      ),
     })),
   ];
+}
+
+/**
+ * Repositories under the directories their names share. A directory holding one repository
+ * or one directory joins its name to the child's, so repositories without shared directories
+ * keep their full name on one row.
+ */
+function byDirectory(entries: readonly { path: string[]; node: BranchTreeNode }[], key: string): BranchTreeNode[] {
+  const rows = new Map<string, { path: string[]; node: BranchTreeNode }[]>();
+  entries.forEach((e, i) => {
+    const row = e.path.length > 1 ? `d:${e.path[0]}` : `r:${i}`;
+    rows.set(row, [...(rows.get(row) ?? []), e]);
+  });
+  return [...rows].map(([row, inside]): BranchTreeNode => {
+    const dir = inside[0]!.path[0]!;
+    if (row.startsWith("r:")) return { ...inside[0]!.node, label: dir };
+    const dirKey = `${key}${dir}`;
+    const children = byDirectory(
+      inside.map((e) => ({ ...e, path: e.path.slice(1) })),
+      `${dirKey}/`,
+    );
+    const only = children.length === 1 ? children[0]! : null;
+    return only
+      ? { ...only, label: `${dir}/${only.label}` }
+      : { key: dirKey, label: dir, kind: "folder", ref: null, children };
+  });
 }
 
 /**

@@ -855,6 +855,8 @@ describe("Incoming", () => {
     expect(mocks.svnIncomingRevisions).toHaveBeenLastCalledWith(7300, true);
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(mocks.svnIncomingRevisions).toHaveBeenLastCalledWith(7300, false));
+    // Refresh is disabled until that read has been shown.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
 
     mocks.requestId = 7400;
     mocks.svnIncomingRevisions.mockReturnValue(new Promise(() => {}));

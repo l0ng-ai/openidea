@@ -31,5 +31,7 @@ describe("Go module commands", () => {
     expect(goModuleMenu({ paths: ["/p/go.work"] }).map((m) => m.action)).toEqual(["go.work.sync", "go.work.use"]);
     expect(goModuleMenu({ paths: ["/p/go.work", "/p/go.mod"] })).toEqual([]);
     expect(goModuleMenu({ paths: ["/p/main.go"] })).toEqual([]);
+    // The project view's shared install item downloads the modules.
+    expect(goModuleMenu({ paths: ["/p/go.mod"] }, "projectView").map((m) => m.action)).toEqual(["go.mod.tidy"]);
   });
 });
