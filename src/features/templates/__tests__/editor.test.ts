@@ -11,8 +11,10 @@ import {
   CompletionContext,
   autocompletion,
   completionStatus,
+  currentCompletions,
   hasNextSnippetField,
   snippet,
+  startCompletion,
 } from "@codemirror/autocomplete";
 import {
   EXCLUSIVE_COMPLETION_KEY,
@@ -25,6 +27,8 @@ import {
   templateEditorExtension,
 } from "../editor";
 import { closeChooser, useChooser } from "../popup/store";
+import { completionExtension } from "@/editor/lsp/completion";
+import { tabKeymap } from "@/editor/core/cm/smartKeys";
 import { liveTemplates, removeTemplate, saveTemplate } from "../live/store";
 
 const MODES: Record<string, string> = {
@@ -84,6 +88,20 @@ describe("Tab expansion", () => {
     await tick();
     expect(v.state.doc.toString()).toBe("function f() {\n  console.log();");
     expect(v.state.selection.main.head).toBe("function f() {\n  console.log(".length);
+  });
+
+  it("expands an abbreviation when Tab comes right after the lookup opens", async () => {
+    // CodeMirror refuses to accept a completion for 75 ms after the lookup opens; a quick Tab
+    // used to fall through to a literal tab character instead of expanding.
+    const v = await editor("typescript", "function f() {\n  fori", undefined, [completionExtension(), tabKeymap]);
+    startCompletion(v);
+    await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+    expect(tab(v)).toBe(true);
+    expect(completionStatus(v.state)).toBeNull();
+    expect(v.state.doc.toString()).toContain("for (let i = 0; i < ");
+    const field = v.state.selection.main.from;
+    expect(tab(v)).toBe(true);
+    expect(v.state.selection.main.from).toBeGreaterThan(field);
   });
 
   it("expands a PHP template in a class body", async () => {
