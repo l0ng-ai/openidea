@@ -5,8 +5,8 @@
 
 use crate::types::{
     CodeAction, CommitDraft, CommitProblem, CompletionItem, ConsoleLinkRule, FileOperation, InlineSuggestion,
-    LineMarker, Location, PluginHover, PluginInlayHint, PrepareRenameResult, ProviderDocument, SemanticToken,
-    SymbolInfo,
+    LineMarker, Location, PluginCompletionItemRef, PluginHover, PluginInlayHint, PluginResolvableCompletionList,
+    PrepareRenameResult, ProviderDocument, SemanticToken, SymbolInfo,
 };
 use crate::types::{
     EventKind, HostError, HttpRequest, HttpResponse, HttpStreamHead, Invocation, Limits, NotificationLevel,
@@ -18,6 +18,7 @@ use crate::types::{
     ViewEvent, ViewField, ViewListItem, ViewTable, ViewTreeItem, Viewport,
 };
 use crate::wit_host::completion_list_bindings::exports::openidea::plugin::completion_list_provider as wit_cl;
+use crate::wit_host::completion_resolve_bindings::exports::openidea::plugin::completion_resolve_provider as wit_cr;
 use crate::wit_host::hover_actions_bindings::exports::openidea::plugin::hover_actions as wit_hia;
 use crate::wit_host::injections_bindings::exports::openidea::plugin::injections as wit_inj;
 use crate::wit_host::language_features_bindings::exports::openidea::plugin::language_features as wit_lf;
@@ -146,6 +147,26 @@ pub trait HostApi: Send + Sync {
         _timeout: Duration,
     ) -> Result<crate::PluginDatabaseQueryResult, HostError> {
         Err(HostError::Invalid("Database query execution is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native Query Console for `source_id` in the invoking window (API 1.21).
+    fn database_open_console(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _source_id: &str,
+        _sql: Option<&str>,
+        _schema: Option<&str>,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database console opening is unavailable on this host".into()))
+    }
+    /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
+    fn database_open_table_data(
+        &self,
+        _root: &Path,
+        _client: &str,
+        _table: &crate::PluginDatabaseTableRef,
+    ) -> Result<(), HostError> {
+        Err(HostError::Invalid("Database table grid opening is unavailable on this host".into()))
     }
     /// Creates/replaces this plugin's non-secret project connection settings.
     fn database_upsert(&self, root: &Path, source: crate::PluginDataSource) -> Result<(), HostError>;
@@ -1131,6 +1152,7 @@ struct Exports {
     search: Option<wit_search::Guest>,
     hover_actions: Option<wit_hia::Guest>,
     completion_list: Option<wit_cl::Guest>,
+    completion_resolve: Option<wit_cr::Guest>,
     rename: Option<wit_rename::Guest>,
     run_configurations: Option<wit_configs::Guest>,
     launch_configurations: Option<wit_launch::Guest>,
@@ -1303,6 +1325,7 @@ impl Runtime {
         let search_indices = wit_search::GuestIndices::new(&pre).ok();
         let hover_actions_indices = wit_hia::GuestIndices::new(&pre).ok();
         let completion_list_indices = wit_cl::GuestIndices::new(&pre).ok();
+        let completion_resolve_indices = wit_cr::GuestIndices::new(&pre).ok();
         let rename_indices = wit_rename::GuestIndices::new(&pre).ok();
         let configs_indices = wit_configs::GuestIndices::new(&pre).ok();
         let launch_indices = wit_launch::GuestIndices::new(&pre).ok();
@@ -1385,6 +1408,8 @@ impl Runtime {
             hover_actions_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let completion_list =
             completion_list_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
+        let completion_resolve =
+            completion_resolve_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let rename = rename_indices.map(|i| i.load(&mut store, &instance)).transpose().map_err(api_hint)?;
         let endpoints = match endpoint_indices {
             Some(indices) => Some(indices.load(&mut store, &instance).map_err(api_hint)?),
@@ -1414,6 +1439,7 @@ impl Runtime {
                 search,
                 hover_actions,
                 completion_list,
+                completion_resolve,
                 rename,
                 run_configurations,
                 launch_configurations,
@@ -1845,6 +1871,126 @@ impl Runtime {
         let d = doc_to_wit(doc);
         let items = self.provider_call(timeout, |p, s| p.call_completion(s, &d, pos_to_wit(at), trigger))?;
         Ok((items.into_iter().take(MAX_PROVIDER_ITEMS).map(|i| item!(i)).collect(), false))
+    }
+
+    /// Completion items carrying opaque `resolve` tokens (`completion-resolve-provider`, API 1.21),
+    /// falling back to `provide_completion_list` with `data: None`.
+    pub fn provide_completion_resolve_list(
+        &mut self,
+        doc: &ProviderDocument,
+        at: ide_core::Pos,
+        trigger: Option<&str>,
+        timeout: Duration,
+    ) -> Result<PluginResolvableCompletionList, CallError> {
+        if self.exports.completion_resolve.is_some() {
+            let d = wit_cr::Document {
+                path: to_ipc(&doc.path),
+                language: doc.language.clone(),
+                version: doc.version,
+                text: doc.text.clone(),
+            };
+            let list = self.call(Invocation::default(), timeout, |exports, store| {
+                exports.completion_resolve.as_ref().expect("checked").call_completion(
+                    store,
+                    &d,
+                    pos_to_wit(at),
+                    trigger,
+                )
+            })?;
+            let items = list
+                .items
+                .into_iter()
+                .take(MAX_PROVIDER_ITEMS)
+                .map(|r| PluginCompletionItemRef {
+                    item: CompletionItem {
+                        label: clip(r.item.label, MAX_TITLE),
+                        detail: r.item.detail.map(|d| clip(d, MAX_TITLE)),
+                        kind: r.item.kind.map(|k| clip(k, 32)),
+                        insert_text: clip(r.item.insert_text, 64 << 10),
+                        snippet: r.item.snippet,
+                        replace: r.item.replace.map(range_from_wit),
+                        sort_text: r.item.sort_text.map(|t| clip(t, 64)),
+                        filter_text: r.item.filter_text.map(|t| clip(t, MAX_TITLE)),
+                        documentation: r.item.documentation.map(|d| clip(d, 16 << 10)),
+                        additional_edits: r
+                            .item
+                            .additional_edits
+                            .into_iter()
+                            .take(MAX_ADDITIONAL_EDITS)
+                            .map(edit_from_wit)
+                            .collect(),
+                    },
+                    data: r.data.map(|d| clip(d, 64 << 10)),
+                })
+                .collect();
+            return Ok(PluginResolvableCompletionList { items, incomplete: list.incomplete });
+        }
+        let (items, incomplete) = self.provide_completion_list(doc, at, trigger, timeout)?;
+        Ok(PluginResolvableCompletionList {
+            items: items.into_iter().map(|item| PluginCompletionItemRef { item, data: None }).collect(),
+            incomplete,
+        })
+    }
+
+    /// Resolves details/edits of a completion item previously listed with `data` (API 1.21).
+    pub fn resolve_completion_item(
+        &mut self,
+        doc: &ProviderDocument,
+        item_ref: &PluginCompletionItemRef,
+        invocation: Invocation,
+        timeout: Duration,
+    ) -> Result<CompletionItem, CallError> {
+        if self.exports.completion_resolve.is_none() {
+            return Err(CallError::missing_export("completion-resolve-provider"));
+        }
+        let d = wit_cr::Document {
+            path: to_ipc(&doc.path),
+            language: doc.language.clone(),
+            version: doc.version,
+            text: doc.text.clone(),
+        };
+        let req = wit_cr::CompletionItemRef {
+            item: wit_cr::CompletionItem {
+                label: item_ref.item.label.clone(),
+                detail: item_ref.item.detail.clone(),
+                kind: item_ref.item.kind.clone(),
+                insert_text: item_ref.item.insert_text.clone(),
+                snippet: item_ref.item.snippet,
+                replace: item_ref.item.replace.map(range_to_wit),
+                sort_text: item_ref.item.sort_text.clone(),
+                filter_text: item_ref.item.filter_text.clone(),
+                documentation: item_ref.item.documentation.clone(),
+                additional_edits: item_ref
+                    .item
+                    .additional_edits
+                    .iter()
+                    .map(|e| wit_types::TextEdit { range: range_to_wit(e.range), text: e.new_text.clone() })
+                    .collect(),
+            },
+            data: item_ref.data.clone(),
+        };
+        let resolved = self.call(invocation, timeout, |exports, store| {
+            exports.completion_resolve.as_ref().expect("checked").call_resolve(store, &d, &req)
+        })?;
+        resolved
+            .map(|i| CompletionItem {
+                label: clip(i.label, MAX_TITLE),
+                detail: i.detail.map(|d| clip(d, MAX_TITLE)),
+                kind: i.kind.map(|k| clip(k, 32)),
+                insert_text: clip(i.insert_text, 64 << 10),
+                snippet: i.snippet,
+                replace: i.replace.map(range_from_wit),
+                sort_text: i.sort_text.map(|t| clip(t, 64)),
+                filter_text: i.filter_text.map(|t| clip(t, MAX_TITLE)),
+                documentation: i.documentation.map(|d| clip(d, 16 << 10)),
+                additional_edits: i
+                    .additional_edits
+                    .into_iter()
+                    .take(MAX_ADDITIONAL_EDITS)
+                    .map(edit_from_wit)
+                    .collect(),
+            })
+            .map_err(|e| CallError::Guest(e.into()))
     }
 
     pub fn provide_inline_completion(

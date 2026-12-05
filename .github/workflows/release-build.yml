@@ -47,6 +47,7 @@ jobs:
     environment: release
     env:
       OPENIDEA_OFFICIAL_PLUGIN_KEYS: ${{ needs.plugin-keys.outputs.keys }}
+      OPENIDEA_BUILD: ${{ github.sha }}
     strategy:
       fail-fast: false
       matrix:

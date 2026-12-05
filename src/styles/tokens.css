@@ -99,6 +99,7 @@ html[data-os="windows"] {
 
   /* charts (IDEA's first series colour) */
   --chart-series: #e07a7c;
+  --chart-series-secondary: #d59637;
 
   /* status */
   --danger: #f57e84;
@@ -635,6 +636,7 @@ html[data-os="windows"] {
 
   /* charts */
   --chart-series: #d9686a;
+  --chart-series-secondary: #b55e12;
 
   /* status */
   --danger: #c54e58;
@@ -949,6 +951,7 @@ html[data-os="windows"] {
   --link-hover: #d0dffe;
 
   --chart-series: #ff9b9f;
+  --chart-series-secondary: #f2c55c;
 
   --danger: #ff9b9f;
   --warning: #f2c55c;
@@ -1322,6 +1325,7 @@ html[data-os="windows"] {
   --wave-error: var(--palette-red);
   --syn-invalid: var(--palette-red);
   --chart-series: var(--palette-red);
+  --chart-series-secondary: var(--palette-yellow);
   --warning: var(--palette-yellow);
   --wave-warning: var(--palette-yellow);
   --fg-bulb: var(--palette-yellow);

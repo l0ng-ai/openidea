@@ -93,7 +93,7 @@ pub async fn lsp_completion(
             .await
             .unwrap_or_default();
         let mut items = kept;
-        items.extend(answer.items.into_iter().map(|(_, item)| plugin_completion(item)));
+        items.extend(answer.items.into_iter().map(|(plugin, item, data)| plugin_completion(plugin, item, data)));
         let mut session = project.completion_session.lock();
         if let Some(s) = session.as_mut().filter(|s| s.incomplete == only) {
             s.incomplete = answer.incomplete.clone();
@@ -121,9 +121,10 @@ pub async fn lsp_completion(
     let mut list = result.unwrap_or(CompletionList { is_incomplete: false, items: Vec::new() });
     let server_complete = !list.is_incomplete;
     let mut fresh = Vec::new();
-    for (id, item) in answer.items {
-        let item = plugin_completion(item);
-        if answer.incomplete.contains(&id) { fresh.push(item) } else { list.items.push(item) }
+    for (id, item, data) in answer.items {
+        let incomplete_plugin = answer.incomplete.contains(&id);
+        let item = plugin_completion(id, item, data);
+        if incomplete_plugin { fresh.push(item) } else { list.items.push(item) }
     }
     if !answer.incomplete.is_empty() {
         // Only a complete server list can be kept; else typing on asks everyone, as before.
@@ -262,6 +263,12 @@ struct PluginActionRef {
     file: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PluginCompletionRef {
+    plugin: String,
+    data: String,
+}
+
 /// A plugin's `completion-item.kind` (wit/providers.wit lists them).
 fn plugin_completion_kind(kind: &str) -> Option<CompletionKind> {
     Some(match kind {
@@ -294,7 +301,37 @@ fn plugin_completion_kind(kind: &str) -> Option<CompletionKind> {
     })
 }
 
-fn plugin_completion(item: ide_plugin::CompletionItem) -> CompletionItem {
+fn completion_kind_to_plugin(kind: CompletionKind) -> &'static str {
+    match kind {
+        CompletionKind::Text => "text",
+        CompletionKind::Method => "method",
+        CompletionKind::Function => "function",
+        CompletionKind::Constructor => "constructor",
+        CompletionKind::Field => "field",
+        CompletionKind::Variable => "variable",
+        CompletionKind::Class => "class",
+        CompletionKind::Interface => "interface",
+        CompletionKind::Module => "module",
+        CompletionKind::Property => "property",
+        CompletionKind::Unit => "unit",
+        CompletionKind::Value => "value",
+        CompletionKind::Enum => "enum",
+        CompletionKind::Keyword => "keyword",
+        CompletionKind::Snippet => "snippet",
+        CompletionKind::Color => "color",
+        CompletionKind::File => "file",
+        CompletionKind::Reference => "reference",
+        CompletionKind::Folder => "folder",
+        CompletionKind::EnumMember => "enum-member",
+        CompletionKind::Constant => "constant",
+        CompletionKind::Struct => "struct",
+        CompletionKind::Event => "event",
+        CompletionKind::Operator => "operator",
+        CompletionKind::TypeParameter => "type-parameter",
+    }
+}
+
+fn plugin_completion(plugin: String, item: ide_plugin::CompletionItem, data: Option<String>) -> CompletionItem {
     let kind = item.kind.as_deref().and_then(plugin_completion_kind);
     CompletionItem {
         label: item.label,
@@ -314,7 +351,7 @@ fn plugin_completion(item: ide_plugin::CompletionItem) -> CompletionItem {
         additional_edits: item.additional_edits,
         commit_characters: Vec::new(),
         command: None,
-        data: None,
+        data: data.and_then(|d| serde_json::to_value(PluginCompletionRef { plugin, data: d }).ok()),
         server: PLUGIN_SERVER,
     }
 }
@@ -376,6 +413,51 @@ pub async fn lsp_resolve_completion(
     doc: DocId,
     item: CompletionItem,
 ) -> IdeResult<CompletionItem> {
+    if item.server == PLUGIN_SERVER {
+        let Some(r) = item.data.clone().and_then(|d| serde_json::from_value::<PluginCompletionRef>(d).ok()) else {
+            return Ok(item);
+        };
+        let Some((plugins, d)) = plugin_providers(host, window, doc, ProviderKind::Completion) else {
+            return Ok(item);
+        };
+        let item_ref = ide_plugin::PluginCompletionItemRef {
+            item: ide_plugin::CompletionItem {
+                label: item.label.clone(),
+                detail: item.detail.clone(),
+                kind: item.kind.map(completion_kind_to_plugin).map(str::to_owned),
+                insert_text: item.insert_text.clone(),
+                snippet: item.is_snippet,
+                replace: item.replace_range,
+                sort_text: item.sort_text.clone(),
+                filter_text: item.filter_text.clone(),
+                documentation: item.documentation.as_ref().map(|m| m.value.clone()),
+                additional_edits: item.additional_edits.clone(),
+            },
+            data: Some(r.data),
+        };
+        let plugin = r.plugin.clone();
+        let invocation = ide_plugin::Invocation {
+            client: Some(window.to_owned()),
+            workspace_root: host.project(window).ok().map(|p| p.root.clone()),
+            ..Default::default()
+        };
+        let resolved = blocking(move || plugins.resolve_completion_item(&plugin, &d, item_ref, invocation)).await?;
+        // Like LSP `completionItem/resolve`: only the details are filled in; what the item inserts
+        // stays as listed, since the user may already be choosing it.
+        let resolved = plugin_completion(r.plugin, resolved, None);
+        return Ok(CompletionItem {
+            detail: resolved.detail.or(item.detail),
+            documentation: resolved.documentation.or(item.documentation),
+            additional_edits: if resolved.additional_edits.is_empty() {
+                item.additional_edits
+            } else {
+                resolved.additional_edits
+            },
+            // Resolved: nothing left to ask the plugin for.
+            data: None,
+            ..item
+        });
+    }
     host.project(window)?.lsp.resolve_completion(doc, item).await
 }
 
@@ -979,6 +1061,17 @@ pub async fn lsp_library_sources(
 pub async fn lsp_resolve_class_file(host: &Host, window: &str, path: std::path::PathBuf) -> IdeResult<String> {
     let archive = ide_vfs::split_archive_path(&path);
     host.project(window)?.lsp.java_class_file(&path, archive, read_internal_class_name(&path)).await
+}
+
+/// The archive entry behind a library file in java-analyzer's cache, for selecting it under
+/// External Libraries. `None` for other files and servers without the request.
+#[command(trust = trusted)]
+pub async fn lsp_library_source_origin(
+    host: &Host,
+    window: &str,
+    path: std::path::PathBuf,
+) -> IdeResult<Option<LibrarySourceOrigin>> {
+    host.project(window)?.lsp.java_source_origin(&path).await
 }
 
 async fn read_internal_class_name(path: &Path) -> IdeResult<String> {
@@ -3602,6 +3695,7 @@ ide_command::domain!(
     lsp_java_move,
     lsp_java_move_destinations,
     lsp_java_source_types,
+    lsp_library_source_origin,
     lsp_library_sources,
     lsp_message_request_answer,
     lsp_prepare_rename,

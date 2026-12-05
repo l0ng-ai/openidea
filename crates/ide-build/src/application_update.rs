@@ -29,7 +29,7 @@ pub fn plan(root: &Path, model: &BuildModel, module: &Path, cache: &Path) -> Ide
         let repo = crate::maven::local_repository_for(&p.options);
         args.extend([
             "process-resources".into(),
-            crate::maven::plugin_goal("help:evaluate", repo.as_deref()),
+            crate::maven::plugin_goal("help:evaluate", repo.as_deref(), crate::maven::maven_version(&p.command)),
             "-Dexpression=project.build.outputDirectory".into(),
             format!("-Doutput={}", manifest.display()),
         ]);

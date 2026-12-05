@@ -49,7 +49,13 @@ import { ipcPath } from "@/platform/paths";
 import { shortcutLabel } from "@/platform/keymap";
 import { BarButton } from "@/ui/BarButton";
 import { Icon, Menu, type MenuItem } from "@/ui";
-import { notifications, maybeCommitService, maybeEditorService, registerStatusItem } from "@/workbench/contributions";
+import {
+  notifications,
+  maybeCommitService,
+  maybeDatabaseService,
+  maybeEditorService,
+  registerStatusItem,
+} from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
@@ -702,6 +708,13 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "consoleRulesChanged":
       setPluginConsoleRules(e.pluginId, e.rules);
+      return true;
+    case "openDatabaseConsole":
+      if (e.sql) void maybeDatabaseService()?.openConsoleWith(e.sourceId, e.sql, e.schema ?? undefined);
+      else void maybeDatabaseService()?.openConsole(e.sourceId, e.schema ?? undefined);
+      return true;
+    case "openDatabaseTable":
+      maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
       return true;
     case "consoleLinksChanged":
       setPluginConsoleLinks(e.pluginId, e.rules);

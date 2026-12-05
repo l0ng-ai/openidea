@@ -472,6 +472,20 @@ matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
   plugin's declared commands. With the `run.output` capability, plugins
   subscribed to `run-output` receive the program's output in trusted projects.
   See _Console links and run output_.
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused;
+  the label and what the item inserts stay as listed, as with LSP
+  `completionItem/resolve`.
+- **Database menus and opening.** Plugins can add items to the context menus
+  of data sources (`database.source.context`), schemas and databases
+  (`database.schema.context`) and columns (`database.column.context`), next to
+  `database.table.context`; each item receives the selected nodes.
+  `Project::database_open_console(source_id, sql, schema)` (`database.schema`)
+  opens the IDE's Query Console with `sql` filled in, not run, and
+  `Project::database_open_table_data(&table)` (`database.query`) opens a
+  table's data grid; both only from a command the user invoked.
 
 ### API 1.19
 

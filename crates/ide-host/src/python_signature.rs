@@ -173,6 +173,8 @@ pub async fn signature_info(
             })
             .collect(),
         exceptions: Vec::new(),
+        is_constructor: false,
+        delegate_supported: false,
     })
 }
 
