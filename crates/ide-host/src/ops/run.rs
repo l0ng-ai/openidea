@@ -32,10 +32,15 @@ pub async fn run_save_configs(
 pub fn configs(host: &Host, window: &str) -> IdeResult<Vec<RunConfig>> {
     host.require_trust(window)?;
     let project = host.project(window)?;
-    if let Some(plugins) = host.plugin_host() {
-        plugins.refresh_run_configurations(&project.root);
-    }
-    project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+    project.run_configs_flight.run(
+        |epoch| epoch,
+        || {
+            if let Some(plugins) = host.plugin_host() {
+                plugins.refresh_run_configurations(&project.root);
+            }
+            project_configs(&project.root, &project.settings.effective(), &host.config_dir)
+        },
+    )
 }
 
 pub(super) fn project_configs(
@@ -212,7 +217,9 @@ pub fn save_configs(
             _ => ide_sdk::apply::without_derived(c, &project.root, &settings),
         })
         .collect();
-    ide_run::save_user_configs_with_removals(&project.root, &configs, removed_detected_ids)
+    let result = ide_run::save_user_configs_with_removals(&project.root, &configs, removed_detected_ids);
+    project.run_configs_flight.invalidate();
+    result
 }
 
 /// The project `config` runs in (a workspace member, by its working directory) and its
