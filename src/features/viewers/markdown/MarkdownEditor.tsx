@@ -1508,6 +1508,8 @@ function MarkdownPreview({
         return;
       }
       if (!root || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // In Split mode the source editor keeps its own caret: a click in the preview is reading, not navigating.
+      if (sync) return;
       const clickedLine = previewLineAtClick(root, blocks.current, el, e.clientY, renderedSource.lines);
       if (clickedLine !== null) recordPreviewLine(clickedLine, "select.pointer", true);
       return;

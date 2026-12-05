@@ -325,32 +325,17 @@ describe("Markdown navigation history with mouse click and Option+Command+Left/R
     expect(ctrl.activeSlot?.caret().line).toBe(4);
   });
 
-  it("in Split mode, clicking in the preview syncs source editor caret & scroll without shifting preview scroll, and Back/Forward work", async () => {
+  it("in Split mode, a plain click in the preview leaves the source caret and scroll alone", async () => {
     const { slot, preview } = await mountMarkdownTab("/p/README.md", "split");
     expect(preview).not.toBeNull();
-    preview!.focus();
-
+    const before = slot.caret().line;
     const scrollSpy = vi.spyOn(EditorView, "scrollIntoView");
     preview!.scrollTop = 180;
 
-    fireEvent.click(within(preview!).getByRole("heading", { name: "Middle" }), { button: 0 });
-    expect(slot.caret().line).toBe(middleLine);
-    expect(scrollSpy).toHaveBeenCalled();
-    expect(preview!.scrollTop).toBe(180);
-
     fireEvent.click(within(preview!).getByRole("heading", { name: "Deep" }), { button: 0 });
-    expect(slot.caret().line).toBe(deepLine);
+    expect(slot.caret().line).toBe(before);
+    expect(scrollSpy).not.toHaveBeenCalled();
     expect(preview!.scrollTop).toBe(180);
-
-    await act(async () => {
-      pressOptionCmd("ArrowLeft", preview!);
-    });
-    await waitFor(() => expect(slot.caret().line).toBe(middleLine));
-
-    await act(async () => {
-      pressOptionCmd("ArrowRight", preview!);
-    });
-    await waitFor(() => expect(slot.caret().line).toBe(deepLine));
   });
 
   it("in Editor Only mode, mouse-clicking positions records history and supports Option+Command+Left/Right", async () => {
