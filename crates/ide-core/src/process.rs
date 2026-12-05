@@ -20,8 +20,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// For a `tokio::process::Command`, pass `cmd.as_std_mut()`.
 ///
 /// - Windows: release builds use the GUI subsystem, so without `CREATE_NO_WINDOW` every
-///   console child flashes a `cmd` window. A `PATH` too long for cmd.exe is compacted, since
-///   batch files and much of what children start in turn run through it.
+///   console child flashes a `cmd` window. Batch files also need a PATH small enough for cmd.
 /// - Linux AppImage, reloaded and project variables: see [`host_env`].
 ///
 /// Explicit variables take precedence over the host environment. Call after setting
@@ -38,8 +37,8 @@ pub fn prepare(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-/// cmd.exe drops an inherited variable longer than this outright. Batch files (`.cmd`, `.bat`)
-/// always run through it, and so does much of what other children start (npm, shims).
+/// cmd.exe drops an inherited variable longer than this outright, and batch files (`.cmd`,
+/// `.bat`) always run through it.
 #[cfg_attr(not(windows), allow(dead_code))]
 const CMD_ENV_LIMIT: usize = 8191;
 
@@ -47,6 +46,11 @@ const CMD_ENV_LIMIT: usize = 8191;
 fn compact_batch_path(cmd: &mut Command) {
     use std::path::{Component, Prefix};
 
+    // Rust runs these files through cmd.exe.
+    let extension = Path::new(cmd.get_program()).extension();
+    if !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
+        return;
+    }
     let path = match cmd.get_envs().find(|(key, _)| key.eq_ignore_ascii_case("PATH")) {
         Some((_, path)) => path.map(OsStr::to_owned),
         None => std::env::var_os("PATH"),
