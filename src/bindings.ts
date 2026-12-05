@@ -1653,8 +1653,14 @@ export const commands = {
 	/**  Theme plugins installed in the JetBrains IDEs of this user, the ones in use first. */
 	pluginInstalledIntellijThemes: () => typedError<InstalledIntellijTheme[], IdeError>(__TAURI_INVOKE("plugin_installed_intellij_themes")),
 	pluginLanguageVisuals: (doc: DocId) => typedError<PluginLanguageVisuals, IdeError>(__TAURI_INVOKE("plugin_language_visuals", { doc })),
+	/**
+	 *  The languages whose plugin line markers a save of `path` can change: those a plugin declares for
+	 *  `line-markers` along with the file's language (`"*"` for every language). Does not load plugin
+	 *  code. By path, not document: closing a tab saves it and then closes its document.
+	 */
+	pluginLineMarkerLanguages: (path: string) => typedError<string[], IdeError>(__TAURI_INVOKE("plugin_line_marker_languages", { path })),
 	/**  Gutter markers of plugin `line-markers` providers for an open document. */
-	pluginLineMarkers: (doc: DocId) => typedError<LineMarkerInfo[], IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
+	pluginLineMarkers: (doc: DocId) => typedError<LineMarkers, IdeError>(__TAURI_INVOKE("plugin_line_markers", { doc })),
 	/**  Links a development plugin folder (`openidea-plugin link` does the same from a terminal). */
 	pluginLink: (path: string) => typedError<PluginInfo, IdeError>(__TAURI_INVOKE("plugin_link", { path })),
 	/**
@@ -2460,7 +2466,7 @@ export const commands = {
 	 *  Tools › Start SSH Session: a shell on configuration `id` in a terminal tab, through the
 	 *  built-in client with the configuration's saved credentials.
 	 */
-	sshOpenTerminal: (id: string, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cols, rows, onOutput })),
+	sshOpenTerminal: (id: string, cwd: string | null, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cwd, cols, rows, onOutput })),
 	/**  Whether a password is saved under `key` (an FTP deployment server's). */
 	sshPasswordSaved: (key: string) => __TAURI_INVOKE<boolean>("ssh_password_saved", { key }),
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */
@@ -12791,6 +12797,16 @@ export type LineMarkerInfo = {
 	tooltip: string,
 	/**  Opened on click. */
 	target: Location | null,
+};
+
+/**  The answer of the `line-markers` providers for a document. */
+export type LineMarkers = {
+	markers: LineMarkerInfo[],
+	/**
+	 *  Plugins whose call ran past the edit-path budget and was dropped: they gave no answer,
+	 *  so the editor keeps the markers it shows from them.
+	 */
+	late: string[],
 };
 
 export type LineMatch = {

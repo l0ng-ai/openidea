@@ -63,6 +63,7 @@ for (const kind of ["run", "debug", "services-run", "services-debug", "stacktrac
       const host = page.locator("#console-alignment-host");
       const log = host.getByRole("log");
       await expect(log).toBeVisible();
+      await expect(log).toHaveCSS("overscroll-behavior-y", "none");
       await log.focus();
       await page.keyboard.press("Meta+f");
       const search = host.getByRole("search", { name: "Find in console" });

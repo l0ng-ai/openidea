@@ -91,6 +91,7 @@ async fn ssh_session_opens_a_shell_with_the_saved_password() {
         &host,
         "main",
         "box",
+        None,
         100,
         30,
         Arc::new(move |s| {
@@ -116,7 +117,7 @@ async fn ssh_session_opens_a_shell_with_the_saved_password() {
     assert!(!host.terminals.contains(info.id));
 
     // Closing the tab hangs up a running shell.
-    let info = ide_host::ops::term::spawn_ssh(&host, "main", "box", 80, 24, Arc::new(|_| {})).await.unwrap();
+    let info = ide_host::ops::term::spawn_ssh(&host, "main", "box", None, 80, 24, Arc::new(|_| {})).await.unwrap();
     host.terminals.kill(info.id).unwrap();
     let code = loop {
         match events.recv_timeout(Duration::from_secs(10)).expect("exit event") {
@@ -125,6 +126,30 @@ async fn ssh_session_opens_a_shell_with_the_saved_password() {
         }
     };
     assert_eq!(code, None);
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ssh_session_in_a_directory_starts_the_login_shell_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, _events) = host_with_ssh_box(tmp.path(), Arc::new(|cmd| (format!("ran: {cmd}\n"), 0))).await;
+    let (tx, output) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    ide_host::ops::term::spawn_ssh(
+        &host,
+        "main",
+        "box",
+        Some("~/my app's"),
+        80,
+        24,
+        Arc::new(move |s| {
+            let _ = tx.lock().unwrap().send(s);
+        }),
+    )
+    .await
+    .unwrap();
+    let out = read_until(&output, "\n");
+    assert!(out.contains(r#"ran: cd -- ~/'my app'\''s'; exec "${SHELL:-/bin/sh}" -l"#), "{out:?}");
     host.shutdown().await;
 }
 
