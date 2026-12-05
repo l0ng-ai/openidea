@@ -240,10 +240,12 @@ pub enum EventKind {
     /// Paths outside the project watched with `events.watch-paths` changed (API 1.18).
     WatchedFilesChanged,
     Scheduled,
+    /// A timer the plugin set with `events.schedule` fired (API 1.21); delivered without subscribing.
+    Timer,
 }
 
 impl EventKind {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::DocumentChanged,
         Self::WebsocketReady,
         Self::FileClosed,
@@ -266,6 +268,7 @@ impl EventKind {
         Self::ProjectClosed,
         Self::WatchedFilesChanged,
         Self::Scheduled,
+        Self::Timer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -292,6 +295,7 @@ impl EventKind {
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::Scheduled => "scheduled",
+            Self::Timer => "timer",
         }
     }
 
@@ -306,6 +310,7 @@ impl EventKind {
             Self::ActionPerformed | Self::InputModeChanged => Some(ide_extension::Capability::InputEvents),
             Self::RunOutput => Some(ide_extension::Capability::RunOutput),
             Self::Scheduled
+            | Self::Timer
             | Self::RunStarted
             | Self::RunExited
             | Self::TerminalExited
@@ -485,6 +490,8 @@ pub enum WorkbenchEvent {
     /// `project` is the project the watch belongs to, `generation` is unset.
     WatchedFilesChanged(FilesChanged),
     Scheduled,
+    /// A timer this plugin set with `events.schedule` fired (API 1.21): its id.
+    Timer(String),
 }
 
 impl WorkbenchEvent {
@@ -512,6 +519,7 @@ impl WorkbenchEvent {
             Self::ProjectClosed(_) => EventKind::ProjectClosed,
             Self::WatchedFilesChanged(_) => EventKind::WatchedFilesChanged,
             Self::Scheduled => EventKind::Scheduled,
+            Self::Timer(_) => EventKind::Timer,
         }
     }
 }
@@ -1215,12 +1223,27 @@ pub struct Decoration {
     /// The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`.
     #[serde(default)]
     pub colors: Option<DecorationColors>,
+    /// Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+    /// declared commands as if from Find Action, then closes the card.
+    #[serde(default)]
+    pub actions: Vec<CardAction>,
 }
 /// Colors of a styled editor decoration (API 1.17).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct DecorationColors {
     pub foreground: Option<String>,
     pub background: Option<String>,
+}
+/// A hover-card action button (API 1.21): runs one of the plugin's declared commands
+/// as if the user ran it from Find Action, then closes the card. No new capability.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CardAction {
+    pub icon: Option<String>,
+    pub label: String,
+    pub tooltip: Option<String>,
+    pub command: String,
+    pub argument: Option<String>,
 }
 /// A tree decoration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

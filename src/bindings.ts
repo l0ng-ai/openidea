@@ -3143,6 +3143,10 @@ export const commands = {
 	 * 
 	 *  macOS WebKit can deliver a tap's `mousedown` after the button is already up. AppKit would then run
 	 *  its drag loop with no release left to end it, and the window follows the pointer until the next click.
+	 * 
+	 *  On Windows, `start_dragging` posts `WM_NCLBUTTONDOWN`/`HTCAPTION`. If the button is already up
+	 *  (a short click that only activated a background window, after an async invoke), Win32's move loop
+	 *  follows the pointer until the next click (#7142).
 	 */
 	windowStartDrag: () => typedError<boolean, IdeError>(__TAURI_INVOKE("window_start_drag")),
 	/**  What this window was opened for (taken once). */
@@ -6359,6 +6363,18 @@ export type CapabilityInfo = {
 };
 
 /**
+ *  A hover-card action button (API 1.21): runs one of the plugin's declared commands
+ *  as if the user ran it from Find Action, then closes the card. No new capability.
+ */
+export type CardAction = {
+	icon: string | null,
+	label: string,
+	tooltip: string | null,
+	command: string,
+	argument: string | null,
+};
+
+/**
  *  The caret moved in the focused editor. Positions are 0-based; `col` counts
  *  UTF-16 code units, as everywhere in the plugin API.
  */
@@ -8368,6 +8384,11 @@ export type Decoration = {
 	markdownHover: string | null,
 	/**  The item's own colors (API 1.17 `set-styled`), validated `#rrggbb` / `#rrggbbaa`. */
 	colors?: DecorationColors | null,
+	/**
+	 *  Hover-card actions (API 1.21 `set-actionable`); each runs one of the plugin's
+	 *  declared commands as if from Find Action, then closes the card.
+	 */
+	actions?: CardAction[],
 };
 
 /**  Colors of a styled editor decoration (API 1.17). */
@@ -14427,6 +14448,11 @@ export type PluginEvent_Deserialize =
 ({ type: "openDatabaseConsole"; pluginId: string; sourceId: string; sql: string | null; schema: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Open the IDE's native table data grid in the invoking window (API 1.21). */
 ({ type: "openDatabaseTable"; pluginId: string; sourceId: string; catalog: string | null; schema: string; table: string }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; sql?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  Open a plugin-started task in the invoking window's Agents window (API 1.21):
+ *  created unsent, with `prompt` in its message field for the user to review and send.
+ */
+({ type: "openAgentTask"; taskId: string; prompt: string }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; pluginId?: never; program?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's clickable console link rules (API 1.21). */
 ({ type: "consoleLinksChanged"; pluginId: string; rules: ConsoleLinkRule[] }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it. */
@@ -14550,6 +14576,11 @@ export type PluginEvent_Serialize =
 ({ type: "openDatabaseConsole"; pluginId: string; sourceId: string; sql: string | null; schema: string | null }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Open the IDE's native table data grid in the invoking window (API 1.21). */
 ({ type: "openDatabaseTable"; pluginId: string; sourceId: string; catalog: string | null; schema: string; table: string }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; selection?: never; sets?: never; sql?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
+/**
+ *  Open a plugin-started task in the invoking window's Agents window (API 1.21):
+ *  created unsent, with `prompt` in its message field for the user to review and send.
+ */
+({ type: "openAgentTask"; taskId: string; prompt: string }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; pluginId?: never; program?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; rules?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Complete replacement of one plugin's clickable console link rules (API 1.21). */
 ({ type: "consoleLinksChanged"; pluginId: string; rules: ConsoleLinkRule[] }) & { actions?: never; arg?: never; args?: never; asText?: never; badge?: never; body?: never; cancellable?: never; capabilities?: never; catalog?: never; chain?: never; channel?: never; column?: never; connection?: never; cwd?: never; diff?: never; directory?: never; done?: never; fileName?: never; focus?: never; id?: never; item?: never; key?: never; level?: never; line?: never; log?: never; message?: never; newWindow?: never; page?: never; path?: never; permissions?: never; program?: never; prompt?: never; promptId?: never; ranges?: never; reply?: never; request?: never; requestId?: never; reveal?: never; root?: never; schema?: never; selection?: never; sets?: never; sourceId?: never; sql?: never; table?: never; taskId?: never; text?: never; theme?: never; title?: never; total?: never; updates?: never; url?: never; value?: never; view?: never; viewId?: never } | 
 /**  Open a file in the invoking window; `as_text` in the text editor even when a custom editor claims it. */

@@ -118,13 +118,6 @@ jobs:
     runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.SELFHOSTED_RUNNERS == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "openidea-selfhosted"]') || matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
-        with: { version: 11 }
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: 22
-          cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
-          package-manager-cache: ${{ runner.environment != 'self-hosted' }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with: { components: "clippy, rustfmt" }
       # Self-hosted runners keep persistent local Cargo caches; GitHub-hosted runners use Actions cache
@@ -169,11 +162,14 @@ jobs:
         shell: bash
         run: svn --version --quiet && svnadmin --version --quiet && svnserve --version --quiet && sqlite3 --version
       # tauri-build checks that frontendDist exists.
-      - run: pnpm install --frozen-lockfile && mkdir -p dist
+      - run: mkdir -p dist
         shell: bash
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # On PRs, run clippy on Linux only; macOS/Windows still compile and test all targets
+      # via nextest, and run clippy on main/merge_group so platform-only lints are still caught.
+      - if: runner.os == 'Linux' || github.event_name != 'pull_request'
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # Test fixtures write LF files; keep Git from converting them on checkout.
       - run: git config --global core.autocrlf false
       - name: Restore Maven artifacts for Java build tests
@@ -257,7 +253,7 @@ jobs:
           docker pull busybox:latest
           # --workspace, not -p ide-host: -p would rebuild instead of reusing the test build above.
           cargo nextest run --workspace --run-ignored only \
-            -E 'package(=ide-host) & binary(=remote_daemon) & test(=compose_service_survives_disconnect_and_is_removed_on_stop)'
+            -E 'package(=ide-host) & binary(=integration) & test(=remote_daemon::compose_service_survives_disconnect_and_is_removed_on_stop)'
       # nextest skips doctests; ide-command's are its compile-fail tests.
       - if: runner.os == 'Linux'
         run: cargo test --doc -p ide-command
@@ -296,7 +292,9 @@ jobs:
         with: { targets: x86_64-unknown-linux-musl }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: runner.environment != 'self-hosted'
-        with: { key: server-musl }
+        with:
+          key: server-musl
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Persistent Cargo target dir
         if: runner.environment == 'self-hosted'
         shell: bash
