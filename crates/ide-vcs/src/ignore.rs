@@ -46,7 +46,8 @@ pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeRe
         let repo = Repo::discover(start)?.ok_or_else(|| IdeError::invalid("Selection is not in a Git repository"))?;
         let rel =
             path.strip_prefix(repo.root()).map_err(|_| IdeError::invalid("Selection is outside its repository"))?;
-        let literal = pattern(rel, directory)?;
+        let rel = repo.git_spelling(rel);
+        let literal = pattern(&rel, directory)?;
         if rel.components().any(|c| c.as_os_str() == ".git") {
             return Err(IdeError::invalid("Git administration files cannot be ignored"));
         }
@@ -96,14 +97,18 @@ pub fn add_to_ignore(paths: &[PathBuf], destination: IgnoreDestination) -> IdeRe
                     .take_while(|p| p.starts_with(repo.root()))
                     .find(|p| p.join(".gitignore").symlink_metadata().is_ok())
                     .unwrap_or(repo.root());
-                (base.join(".gitignore"), pattern(path.strip_prefix(base).unwrap(), directory)?, base)
+                (
+                    base.join(".gitignore"),
+                    pattern(&repo.git_spelling(path.strip_prefix(base).unwrap()), directory)?,
+                    base,
+                )
             }
         };
         no_symlinks(file.parent().unwrap())?;
         validate_file(&file)?;
         edits.entry(file).or_default().push(IgnoreRule {
             pattern: rule,
-            relative: path.strip_prefix(base).unwrap().to_path_buf(),
+            relative: repo.git_spelling(path.strip_prefix(base).unwrap()).into_owned(),
             directory,
         });
     }
