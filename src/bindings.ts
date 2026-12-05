@@ -11060,7 +11060,10 @@ export type HttpResponse = {
 	contentType: string | null,
 	/**  Followed redirects, first hop first; empty when not redirected. */
 	redirects?: RedirectHop[],
-	/**  Body as text (lossy UTF-8); `None` for binary bodies. */
+	/**
+	 *  Body as text, in the encoding the response declares (UTF-8 when it declares none); `None`
+	 *  for binary bodies.
+	 */
 	body: string | null,
 	/**  Size in bytes as received (after decompression). */
 	size: number | null,

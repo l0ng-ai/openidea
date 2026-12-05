@@ -4556,6 +4556,7 @@ name = "ide-http"
 version = "0.1.57"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "http",
  "hyper-util",
  "ide-core",
