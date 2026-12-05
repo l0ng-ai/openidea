@@ -10499,7 +10499,7 @@ export type GlobalJson = {
 	path: IpcPath,
 	/**  In the project folder itself, which is the file pinning writes. */
 	inProject: boolean,
-	/**  Why it doesn't parse; `dotnet` then ignores it without a word. */
+	/**  Why it doesn't parse; depending on the SDK, `dotnet` then ignores it or fails to start. */
 	error: string | null,
 	/**  `sdk.version`. */
 	version: string | null,

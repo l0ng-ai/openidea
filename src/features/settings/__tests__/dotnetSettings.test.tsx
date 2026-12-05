@@ -95,10 +95,18 @@ describe(".NET settings page", () => {
     page({ globalJson: file({ error: "expected value at line 1 column 3" }) });
     await waitFor(() =>
       expect(alerts()).toEqual([
-        "global.json is not valid JSON, so dotnet ignores it: expected value at line 1 column 3",
+        "global.json is not valid JSON, so dotnet ignores it or fails to start: expected value at line 1 column 3",
       ]),
     );
     expect(combo()).toBeDisabled();
+    // Newer SDKs fail to start on it: the parse error is the only reason given.
+    cleanup();
+    page({ effective: null, globalJson: file({ error: "trailing comma" }) });
+    await waitFor(() =>
+      expect(alerts()).toEqual([
+        "global.json is not valid JSON, so dotnet ignores it or fails to start: trailing comma",
+      ]),
+    );
   });
 
   it("says so when a parent folder's global.json applies", async () => {

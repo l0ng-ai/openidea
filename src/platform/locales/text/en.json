@@ -5505,7 +5505,7 @@
   "dotnet was not found on PATH.": "dotnet was not found on PATH.",
   "dotnet lists no SDK. Install the .NET SDK.": "dotnet lists no SDK. Install the .NET SDK.",
   "No installed SDK satisfies global.json.": "No installed SDK satisfies global.json.",
-  "global.json is not valid JSON, so dotnet ignores it: {error}": "global.json is not valid JSON, so dotnet ignores it: {error}",
+  "global.json is not valid JSON, so dotnet ignores it or fails to start: {error}": "global.json is not valid JSON, so dotnet ignores it or fails to start: {error}",
   "global.json asks for {pinned}, which is not installed.": "global.json asks for {pinned}, which is not installed.",
   "dotnet rolls forward to {effective}.": "dotnet rolls forward to {effective}.",
   "global.json file": "global.json file",

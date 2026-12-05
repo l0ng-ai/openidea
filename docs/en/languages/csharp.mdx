@@ -45,7 +45,7 @@ A `roslyn-language-server`, `csharp-ls`, `fsautocomplete` or `netcoredbg` alread
 
 ### SDK and global.json
 
-**Settings › Languages & Frameworks › .NET** shows the SDK `dotnet` uses in the project folder (`dotnet --version`, so `global.json` and its `rollForward` apply), the installed SDKs, and the `global.json` it reads, also one in a parent folder. Choosing an **SDK version** writes `sdk.version` to the project folder's `global.json`, creating the file if needed and keeping everything else. The page says when the pinned version is not installed, and when `global.json` is not valid JSON, which `dotnet` ignores without a message.
+**Settings › Languages & Frameworks › .NET** shows the SDK `dotnet` uses in the project folder (`dotnet --version`, so `global.json` and its `rollForward` apply), the installed SDKs, and the `global.json` it reads, also one in a parent folder. Choosing an **SDK version** writes `sdk.version` to the project folder's `global.json`, creating the file if needed and keeping everything else. The page says when the pinned version is not installed, and when `global.json` is not valid JSON, which depending on the SDK `dotnet` ignores without a message or refuses to start with.
 
 ## Razor
 

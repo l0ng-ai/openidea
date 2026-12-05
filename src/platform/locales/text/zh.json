@@ -12401,7 +12401,7 @@
   "dotnet was not found on PATH.": "在 PATH 中找不到 dotnet。",
   "dotnet lists no SDK. Install the .NET SDK.": "dotnet 没有列出任何 SDK，请安装 .NET SDK。",
   "No installed SDK satisfies global.json.": "没有已安装的 SDK 能满足 global.json。",
-  "global.json is not valid JSON, so dotnet ignores it: {error}": "global.json 不是有效的 JSON，dotnet 会忽略它：{error}",
+  "global.json is not valid JSON, so dotnet ignores it or fails to start: {error}": "global.json 不是有效的 JSON，dotnet 会忽略它或无法启动：{error}",
   "global.json asks for {pinned}, which is not installed.": "global.json 要求 {pinned}，但它未安装。",
   "dotnet rolls forward to {effective}.": "dotnet 按 rollForward 改用 {effective}。",
   "global.json file": "global.json 文件",

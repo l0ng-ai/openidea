@@ -20,7 +20,7 @@ pub struct GlobalJson {
     pub path: ide_core::IpcPath,
     /// In the project folder itself, which is the file pinning writes.
     pub in_project: bool,
-    /// Why it doesn't parse; `dotnet` then ignores it without a word.
+    /// Why it doesn't parse; depending on the SDK, `dotnet` then ignores it or fails to start.
     pub error: Option<String>,
     /// `sdk.version`.
     pub version: Option<String>,
@@ -258,11 +258,9 @@ mod tests {
             assert_eq!(read().effective.is_some(), resolves, "{roll_forward}");
         }
 
-        // `dotnet` ignores a file with a trailing comma, which is what the status says.
+        // A trailing comma: 10.0.401 ignores the file, 10.0.404 fails to start. The status says why.
         write(&project, "{\"sdk\": {\"version\": \"1.0.100\"},}");
-        let ignored = read();
-        assert!(ignored.global_json.unwrap().error.is_some());
-        assert!(ignored.effective.is_some());
+        assert!(read().global_json.unwrap().error.is_some());
 
         // A second SDK root (`sdk.paths`, .NET 10 and newer).
         let local = project.join(".dotnet/sdk/99.0.100");

@@ -86,10 +86,12 @@ export function DotnetPage() {
   const problems: string[] = [];
   if (status && !status.found) problems.push(tx("dotnet was not found on PATH."));
   else if (status) {
-    if (file?.error) problems.push(tx`global.json is not valid JSON, so dotnet ignores it: ${file.error}`);
+    if (file?.error)
+      problems.push(tx`global.json is not valid JSON, so dotnet ignores it or fails to start: ${file.error}`);
     if (missing) problems.push(tx`global.json asks for ${pinned}, which is not installed.`);
     if (missing && effective) problems.push(tx`dotnet rolls forward to ${effective}.`);
-    if (!effective)
+    // An unreadable global.json is the reason already given.
+    if (!effective && !file?.error)
       problems.push(
         sdks.length ? tx("No installed SDK satisfies global.json.") : tx("dotnet lists no SDK. Install the .NET SDK."),
       );
