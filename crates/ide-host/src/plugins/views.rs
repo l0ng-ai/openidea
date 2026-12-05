@@ -25,7 +25,12 @@ pub fn view_invocation(
         Some(doc) => {
             let project = project.as_ref().ok_or_else(|| IdeError::not_found("no project is open in this window"))?;
             let info = project.documents.snapshot(doc)?;
-            Some(EditorContext { path: info.path.0, language: info.language.0, selections: Vec::new() })
+            Some(EditorContext {
+                path: info.path.0,
+                language: info.language.0,
+                selections: Vec::new(),
+                visible_lines: None,
+            })
         }
     };
     Ok(Invocation {
@@ -56,8 +61,9 @@ pub async fn plugin_view_render(
 }
 
 /// A user action in a plugin view or custom editor (`doc`, `editor`: as for rendering).
+/// Clone-source pages live in projectless Get from VCS windows; Restricted Mode still runs no plugin code.
 #[allow(clippy::too_many_arguments)]
-#[command(trust = trusted)]
+#[command(trust = outside_restricted)]
 pub async fn plugin_view_event(
     host: &crate::Host,
     plugins: &Arc<PluginHost>,
@@ -129,7 +135,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let host = Host::new(HostConfig::for_test(tmp.path()));
         let range = ide_core::Range::new(ide_core::Pos::new(1, 0), ide_core::Pos::new(1, 4));
-        let active = PluginEditor { path: "/p/a.rs".into(), language: "rust".into(), selections: vec![range] };
+        let active = PluginEditor {
+            path: "/p/a.rs".into(),
+            language: "rust".into(),
+            selections: vec![range],
+            visible_lines: None,
+        };
         let inv = view_invocation(&host, "main", None, Some(active)).unwrap();
         let editor = inv.editor.expect("the active editor");
         assert_eq!((editor.path.to_string_lossy().as_ref(), editor.selections.as_slice()), ("/p/a.rs", &[range][..]));

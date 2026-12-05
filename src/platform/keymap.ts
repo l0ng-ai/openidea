@@ -23,6 +23,10 @@ import { eclipseMacos } from "./keymaps/eclipse-macos";
 import { eclipseWindows } from "./keymaps/eclipse-windows";
 import { netbeansMacos } from "./keymaps/netbeans-macos";
 import { netbeansWindows } from "./keymaps/netbeans-windows";
+import { visualStudioMacos } from "./keymaps/visualstudio-macos";
+import { visualStudioWindows } from "./keymaps/visualstudio-windows";
+import { resharperMacos } from "./keymaps/resharper-macos";
+import { resharperWindows } from "./keymaps/resharper-windows";
 import { usePlatform } from "./platformInfo";
 import { tx } from "./i18n";
 import { isImeKey } from "./ime";
@@ -47,6 +51,10 @@ export const PRESETS: Record<string, Keymap> = {
   "eclipse-windows": eclipseWindows,
   "netbeans-macos": netbeansMacos,
   "netbeans-windows": netbeansWindows,
+  "visualstudio-macos": visualStudioMacos,
+  "visualstudio-windows": visualStudioWindows,
+  "resharper-macos": resharperMacos,
+  "resharper-windows": resharperWindows,
 };
 
 /** Display names of the presets, in menu order. */
@@ -59,6 +67,10 @@ export const PRESET_TITLES: Record<string, string> = {
   "eclipse-windows": "Eclipse",
   "netbeans-macos": "NetBeans (macOS)",
   "netbeans-windows": "NetBeans",
+  "visualstudio-macos": "Visual Studio (macOS)",
+  "visualstudio-windows": "Visual Studio",
+  "resharper-macos": "ReSharper (macOS)",
+  "resharper-windows": "ReSharper",
 };
 
 /** ⌘ held on macOS, Ctrl elsewhere: the modifier of ⌘/Ctrl-click and copy/paste. */
@@ -608,6 +620,77 @@ export function createDoubleModifierRecognizer(now: () => number = () => perform
   };
 }
 
+/**
+ * Caret actions whose keys also move through lists, trees and popups and the caret of text
+ * fields, as IDEA's list, table and tree actions use the shortcuts of EditorUp, EditorDown and
+ * the rest: a user who moves the caret with ⌘J / ⌘K gets the same keys everywhere.
+ */
+const NAVIGATION_KEYS: Readonly<Record<string, { key: string; shift: boolean }>> = {
+  "editor.up": { key: "ArrowUp", shift: false },
+  "editor.down": { key: "ArrowDown", shift: false },
+  "editor.left": { key: "ArrowLeft", shift: false },
+  "editor.right": { key: "ArrowRight", shift: false },
+  "editor.lineStart": { key: "Home", shift: false },
+  "editor.lineEnd": { key: "End", shift: false },
+  "editor.upWithSelection": { key: "ArrowUp", shift: true },
+  "editor.downWithSelection": { key: "ArrowDown", shift: true },
+  "editor.leftWithSelection": { key: "ArrowLeft", shift: true },
+  "editor.rightWithSelection": { key: "ArrowRight", shift: true },
+  "editor.lineStartWithSelection": { key: "Home", shift: true },
+  "editor.lineEndWithSelection": { key: "End", shift: true },
+};
+/** The navigation keys the dispatcher sends in place of a caret action's own key. */
+const translatedKeys = new WeakSet<Event>();
+
+/**
+ * Presses `key` on `target` for a caret action that has nothing to move there: a list, tree
+ * or popup handles it as its own arrow / Home / End key; a text field it leaves alone moves
+ * its caret. False when the key would do nothing.
+ */
+function pressNavigationKey(target: HTMLElement, { key, shift }: { key: string; shift: boolean }): boolean {
+  const ev = new KeyboardEvent("keydown", {
+    key,
+    code: key,
+    shiftKey: shift,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  translatedKeys.add(ev);
+  target.dispatchEvent(ev);
+  if (ev.defaultPrevented) return true;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return false;
+  return moveFieldCaret(target, key, shift);
+}
+
+/** A text field's caret moved as its own key would: by a character, or to the start / end of its text. */
+function moveFieldCaret(field: HTMLInputElement | HTMLTextAreaElement, key: string, shift: boolean): boolean {
+  let start: number | null, end: number | null;
+  try {
+    ({ selectionStart: start, selectionEnd: end } = field);
+  } catch {
+    return false;
+  }
+  if (start === null || end === null) return false;
+  const backward = field.selectionDirection === "backward";
+  const anchor = backward ? end : start;
+  const head = backward ? start : end;
+  const length = field.value.length;
+  const multiline = field instanceof HTMLTextAreaElement;
+  const lineStart = multiline ? field.value.lastIndexOf("\n", head - 1) + 1 : 0;
+  const lineEnd = multiline ? (field.value.indexOf("\n", head) + 1 || length + 1) - 1 : length;
+  let to: number;
+  if (key === "ArrowLeft") to = !shift && start !== end ? start : Math.max(0, head - 1);
+  else if (key === "ArrowRight") to = !shift && start !== end ? end : Math.min(length, head + 1);
+  else if (key === "Home") to = lineStart;
+  else if (key === "End") to = lineEnd;
+  else if (multiline) return false;
+  else to = key === "ArrowUp" ? 0 : length;
+  if (shift) field.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? "backward" : "forward");
+  else field.setSelectionRange(to, to);
+  return true;
+}
+
 function isPlainTextField(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
@@ -881,6 +964,7 @@ export function installKeyboardDispatcher(
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (translatedKeys.has(e)) return;
     if (suspended > 0) {
       reset();
       doubleModifier.reset();
@@ -949,6 +1033,24 @@ export function installKeyboardDispatcher(
     }
     for (const id of [...overridePreferred, ...overrideFallback, ...presetPreferred, ...presetFallback]) {
       const action = getAction(id);
+      // A caret action pressed where there is no text editor to move in: the key moves the
+      // focused list, tree, popup or text field instead, ahead of other actions on the key.
+      const navigation = NAVIGATION_KEYS[id];
+      if (
+        navigation &&
+        !restricted &&
+        (!limit || limit(id)) &&
+        !(action && actionEnabledForKey(action, e)) &&
+        seq !== (navigation.shift ? `Shift+${navigation.key}` : navigation.key)
+      ) {
+        const target = e.composedPath()[0] ?? e.target;
+        if (target instanceof HTMLElement && pressNavigationKey(target, navigation)) {
+          e.preventDefault();
+          e.stopPropagation();
+          reset();
+          return;
+        }
+      }
       if (
         action &&
         (!limit || limit(id)) &&

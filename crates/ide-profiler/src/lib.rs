@@ -8,6 +8,7 @@
 //! |---|---|---|
 //! | Node.js (scripts, npm scripts) | `node --cpu-prof` (via `NODE_OPTIONS`) | `.cpuprofile` JSON |
 //! | Python | cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
+//! | Python allocations (macOS/Linux) | memray (`python_profile.py`), then `memray transform csv` | CSV |
 //! | JVM applications | async-profiler agent (`JAVA_TOOL_OPTIONS`) | collapsed stacks |
 //! | native / `cargo run` (Linux) | `perf record -g`, then `perf script` | perf script text |
 //!
@@ -143,6 +144,10 @@ pub enum ProfileSpec {
     /// What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
     /// Relative source files resolve against `root`.
     PythonRun { profiler: String, dir: IpcPath, root: IpcPath },
+    /// The `memray.bin` capture `python_profile.py` wrote in `dir`, read with
+    /// `<python> -m memray transform csv`: what was allocated at the memory peak.
+    /// Relative source files resolve against `root`, where the command runs.
+    Memray { python: Vec<String>, dir: IpcPath, root: IpcPath, env: BTreeMap<String, String> },
     /// Collapsed-stack files with extension `ext` in `dir`; relative frame files resolve
     /// against `base`. `jvm_root`: map JVM class frames to sources below it. For the
     /// allocation modes the last frame of a JVM stack is the allocated type.
@@ -252,6 +257,46 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
                 return Err(nothing_recorded(&format!("{profiler} recorded no calls")));
             }
             Ok(profile)
+        }
+        ProfileSpec::Memray { python, dir, root, env } => {
+            let dir: &Path = dir.as_ref();
+            let data = dir.join("memray.bin");
+            if !data.is_file() {
+                return Err(nothing_recorded("memray wrote no data"));
+            }
+            let (program, interpreter_args) =
+                python.split_first().ok_or_else(|| IdeError::invalid("No Python interpreter."))?;
+            let csv = dir.join("memray.csv");
+            let out = ide_core::process::prepare(&mut Command::new(program))
+                .args(interpreter_args)
+                // `-m memray` would put the project folder first on `sys.path`.
+                .args(["-E", "-c"])
+                .arg(format!(
+                    "{}import runpy; runpy.run_module('memray', run_name='__main__', alter_sys=True)",
+                    plan::WITHOUT_CWD
+                ))
+                .args(["transform", "csv", "-f", "-o"])
+                .args([&csv, &data])
+                .current_dir(root)
+                .envs(env)
+                .output()
+                .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
+            if !out.status.success() {
+                return Err(IdeError::internal(format!(
+                    "memray transform failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&csv)?).into_owned();
+            formats::add_memray_csv(&mut b, &text, root.as_ref(), &dir.join("python_profile.py"))
+                .map_err(|e| IdeError::invalid(format!("Cannot read the memray report: {e}")))?;
+            // Both can be large and are read once; a program that allocated nothing is an empty snapshot.
+            for file in [&data, &csv] {
+                if let Err(e) = std::fs::remove_file(file) {
+                    tracing::debug!("{}: {e}", file.display());
+                }
+            }
+            Ok(b.finish("memray", "bytes", ProfileMode::Allocations))
         }
         ProfileSpec::Folded { profiler, dir, ext, base, jvm_root, mode } => {
             for f in files_with_ext(dir, ext) {

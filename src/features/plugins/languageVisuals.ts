@@ -27,6 +27,7 @@ import {
   type EditorDocContext,
 } from "@/editor/api";
 import { pluginVisuals } from "@/editor/lsp/pluginVisuals";
+import { CoalescedRefresh } from "@/editor/coalescedRefresh";
 import { findLanguageDescription, languageInfo, loadSupport } from "@/editor/core/cm/languages";
 import { call, commands, type GutterAction, type Injection } from "@/platform/ipc";
 import { gutterIconMarkup } from "@/ui/icons";
@@ -149,31 +150,24 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
     ViewPlugin.define(
       (view) =>
         new (class {
-          timer: ReturnType<typeof setTimeout> | undefined;
-          generation = 0;
           skipped = false;
           off: () => void;
           hover: HoverActionLayer;
+          refresh = new CoalescedRefresh((ticket) => void this.run(ticket), 300);
           constructor() {
             this.hover = hoverActionLayer(view, ctx);
-            const a = onNavigationProvidersChanged(() => this.schedule());
-            const b = onMarkerIconsChanged(() => this.schedule());
+            const a = onNavigationProvidersChanged(() => this.refresh.schedule());
+            const b = onMarkerIconsChanged(() => this.refresh.schedule());
             this.off = () => {
               a();
               b();
             };
-            this.schedule();
-          }
-          schedule() {
-            this.generation++;
-            clearTimeout(this.timer);
-            this.timer = setTimeout(() => void this.run(), 300);
+            this.refresh.schedule();
           }
           update(u: ViewUpdate) {
-            if (u.docChanged || (this.skipped && shownAgain(u))) this.schedule();
+            if (u.docChanged || (this.skipped && shownAgain(u))) this.refresh.schedule();
           }
-          async run() {
-            const generation = this.generation;
+          async run(ticket: number) {
             const text = view.state.doc;
             try {
               const result = await pluginVisuals(view, ctx);
@@ -192,9 +186,10 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
                     marker: new ActionMarker(plugin, { ...a, icon: await resolveMarkerIcon(plugin, a.icon) }, ctx),
                   })),
               );
-              if (generation !== this.generation || view.state.doc !== text) return;
+              if (!this.refresh.current(ticket) || view.state.doc !== text) return;
               this.skipped = !view.dom.isConnected;
               if (this.skipped) return;
+              this.refresh.show(ticket);
               view.dispatch({ effects: [setHighlight.of(deco), setActions.of(placed)] });
               this.hover.set(hover as PlacedHoverAction[]);
             } catch (error) {
@@ -202,8 +197,7 @@ export function pluginLanguageVisuals(ctx: EditorDocContext): Extension {
             }
           }
           destroy() {
-            this.generation++;
-            clearTimeout(this.timer);
+            this.refresh.close();
             this.off();
             this.hover.destroy();
           }

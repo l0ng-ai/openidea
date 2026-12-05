@@ -84,6 +84,7 @@ import {
 import styles from "./SearchEverywhere.module.css";
 import { isImeKey } from "@/platform/ime";
 import { nativePath } from "@/platform/paths";
+import { isVirtualUri, virtualContainer } from "@/platform/virtualDocs";
 
 type SeScope = "allPlaces" | ProjectFileSet;
 
@@ -889,6 +890,8 @@ function describe(row: SeRow | undefined): string {
     case "file":
       return row.rel;
     case "symbol":
+      // A library class: its archive and package, not the server's document URI.
+      return isVirtualUri(row.path) ? virtualContainer(row.path) : `${row.rel}:${row.line + 1}`;
     case "text":
       return `${row.rel}:${row.line + 1}`;
   }

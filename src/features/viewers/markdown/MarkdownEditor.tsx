@@ -28,6 +28,7 @@ import { executeAction } from "@/platform/actions";
 import {
   useMarkdownPreviewFontSize,
   useMarkdownPreviewLayout,
+  useMarkdownSoftLineBreaks,
   useMdxExecutionPolicy,
 } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
@@ -98,6 +99,7 @@ import { setContext } from "@/platform/context";
 import { iconNode } from "@/ui/iconNode";
 import { create } from "zustand";
 import { isMarkdownPath, isMdxPath } from "../fileKinds";
+import { PreviewFind } from "./PreviewFind";
 import { attachPanZoom } from "../panZoom";
 import { createPreviewImageLoader, imageUrl } from "../previewImages";
 import { mediaBlobUrl, resolveDocsRootAssetPath, resolveDocsRootDocLink } from "../previewMedia";
@@ -394,8 +396,14 @@ function loadSvgRenderer() {
   ));
 }
 
-const previewMarkupCache = new WeakMap<Text, MarkdownMarkup>();
-const parkedPreviews = new WeakMap<EditorView, { source: Text; root: HTMLElement; markup: MarkdownMarkup }>();
+const previewMarkupCache = {
+  standard: new WeakMap<Text, MarkdownMarkup>(),
+  break: new WeakMap<Text, MarkdownMarkup>(),
+};
+const parkedPreviews = new WeakMap<
+  EditorView,
+  { source: Text; root: HTMLElement; markup: MarkdownMarkup; breaks: boolean }
+>();
 const previewGraphics = new WeakMap<HTMLElement, Map<string, HTMLElement[]>>();
 const highlightedCode = new WeakSet<HTMLElement>();
 const MATH_ATTRIBUTE = ' data-math="';
@@ -404,13 +412,19 @@ function hasMathMarkup(html: string): boolean {
   return html.includes(MATH_ATTRIBUTE) || (/<table[\s>]/i.test(html) && /[$\\]/.test(html));
 }
 
-function previewMarkup(source: Text, render: (text: string) => MarkdownMarkup, view: EditorView | null | undefined) {
+function previewMarkup(
+  source: Text,
+  render: (text: string) => MarkdownMarkup,
+  view: EditorView | null | undefined,
+  breaks: boolean,
+) {
   const parked = view && parkedPreviews.get(view);
-  if (parked?.source === source) return parked.markup;
-  let markup = previewMarkupCache.get(source);
+  if (parked?.source === source && parked.breaks === breaks) return parked.markup;
+  const cache = breaks ? previewMarkupCache.break : previewMarkupCache.standard;
+  let markup = cache.get(source);
   if (markup === undefined) {
     markup = render(source.toString());
-    previewMarkupCache.set(source, markup);
+    cache.set(source, markup);
   }
   return markup;
 }
@@ -719,31 +733,43 @@ function MarkdownPreview({
   const find = useLiveMarkdown((s) => s[path]?.find ?? null);
   const editorSelection = useLiveMarkdown((s) => s[path]?.editorSelection ?? "");
   const highlightSelection = useEditorPrefs().codeEditing.highlightSelection;
+  const breaks = useMarkdownSoftLineBreaks() === "break";
   const nextSource = text ?? Text.empty;
-  const [render] = useState(createMarkdownMarkupRenderer);
+  const render = useMemo(() => createMarkdownMarkupRenderer({ breaks }), [breaks]);
   const slot = editorController().slotFor(tabId);
   const [rendered, setRendered] = useState(() => ({
     source: nextSource,
-    markup: previewMarkup(nextSource, render, slot?.live),
+    breaks,
+    markup: previewMarkup(nextSource, render, slot?.live, breaks),
   }));
-  const { source: renderedSource, markup } = rendered;
+  const { source: renderedSource, breaks: renderedBreaks, markup } = rendered;
   const worker = useRef<ReturnType<typeof createPreviewWorker> | null>(null);
   useEffect(
     () => () => {
       worker.current?.dispose();
       worker.current = null;
     },
-    [path, shown],
+    [path, shown, breaks],
   );
   useEffect(() => {
-    if (!shown || (!worker.current && nextSource === renderedSource)) return;
-    const parser = (worker.current ??= createPreviewWorker(render, setRendered, rendered));
+    const modeChanged = renderedBreaks !== breaks;
+    if (!shown || (!worker.current && nextSource === renderedSource && !modeChanged)) return;
+    const parser = (worker.current ??= createPreviewWorker(
+      render,
+      (preview) => {
+        (breaks ? previewMarkupCache.break : previewMarkupCache.standard).set(preview.source, preview.markup);
+        setRendered({ ...preview, breaks });
+      },
+      rendered,
+      breaks,
+    ));
     parser.queue(
       nextSource,
-      edit?.after === nextSource ? edit : null,
+      !modeChanged && edit?.after === nextSource ? edit : null,
       (source, block) => sync && sourceEditingBlock(slot?.live, source, block.line, block.endLine),
+      modeChanged,
     );
-  }, [nextSource, edit, rendered, renderedSource, render, shown, slot, sync]);
+  }, [nextSource, edit, rendered, renderedSource, renderedBreaks, render, breaks, shown, slot, sync]);
 
   const sourceOffsets = useMemo(() => {
     if (!sync) return undefined;
@@ -787,7 +813,7 @@ function MarkdownPreview({
     const view = slot?.live;
     const parked = view && parkedPreviews.get(view);
     if (view) parkedPreviews.delete(view);
-    const cached = parked?.markup === markup ? parked.root : null;
+    const cached = parked?.markup === markup && parked.breaks === renderedBreaks ? parked.root : null;
     if (cached !== root) {
       if (cached) {
         root.replaceChildren(...cached.children);
@@ -816,9 +842,9 @@ function MarkdownPreview({
     blocks.current = blocksOf(root, renderedSource);
     invalidatePreviewIndex(root);
     return () => {
-      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root });
+      if (view) parkedPreviews.set(view, { source: renderedSource, markup, root, breaks: renderedBreaks });
     };
-  }, [markup, renderedSource, slot, renderSvg, hasMath]);
+  }, [markup, renderedSource, renderedBreaks, slot, renderSvg, hasMath]);
 
   const editingMarkdown = edit !== null;
   // Reuse cached diagrams before paint and keep their SVGs visible during source edits
@@ -1486,28 +1512,31 @@ function MarkdownPreview({
   };
 
   return (
-    <div className={styles.previewPane}>
-      <div
-        ref={ref}
-        className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
-        style={
-          {
-            "--markdown-preview-font-size": `${fontSize}px`,
-            "--markdown-font-zoom": `${fontZoom}px`,
-            "--markdown-zoom-scale": String(zoomScale),
-          } as CSSProperties
-        }
-        tabIndex={-1}
-        role="document"
-        aria-label={tx("Markdown preview")}
-        onFocus={() => setContext("markdownPreviewFocus", true)}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
-        }}
-        onClick={onClick}
-        onScroll={onScroll}
-      />
-      <Scrollbar target={ref} contentHeight={contentHeight} />
+    <div className={styles.previewStack}>
+      <PreviewFind root={ref} shown={shown} previewOnly={!sync} />
+      <div className={styles.previewPane}>
+        <div
+          ref={ref}
+          className={clsx(styles.preview, hideNativeScrollbar, selectableText)}
+          style={
+            {
+              "--markdown-preview-font-size": `${fontSize}px`,
+              "--markdown-font-zoom": `${fontZoom}px`,
+              "--markdown-zoom-scale": String(zoomScale),
+            } as CSSProperties
+          }
+          tabIndex={-1}
+          role="document"
+          aria-label={tx("Markdown preview")}
+          onFocus={() => setContext("markdownPreviewFocus", true)}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setContext("markdownPreviewFocus", false);
+          }}
+          onClick={onClick}
+          onScroll={onScroll}
+        />
+        <Scrollbar target={ref} contentHeight={contentHeight} />
+      </div>
     </div>
   );
 }

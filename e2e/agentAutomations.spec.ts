@@ -1760,3 +1760,141 @@ test("configures effort level and context window in Edit Automation dialog and p
   await row.getByRole("button", { name: "Edit Automation" }).click();
   await expect(dialog.getByRole("button", { name: /^Model settings:/ })).toContainText("Extra High · 1M");
 });
+
+test("scrolls overflowing Schedules and Run History lists without clipping while keeping header, tabs, and footer pinned", async ({
+  workbench: page,
+}) => {
+  await page.setViewportSize({ width: 1120, height: 680 });
+  await installAutomationDesktopHarness(page);
+
+  const ids = await page.evaluate(async () => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { openAutomations, refreshAutomations } = await import(/* @vite-ignore */ autoMod);
+    const createdIds: string[] = [];
+    const now = Date.now();
+
+    for (let i = 1; i <= 10; i++) {
+      const saved = (await window.__ipc.handlers.agent_automation_save!({
+        input: {
+          name: `Daily Workflow ${i} (Self-Scheduling)`,
+          enabled: true,
+          prompt: {
+            text: `Run recurring workflow #${i} and inspect CI, repository status, and pending follow-ups.`,
+            files: [],
+            images: [],
+          },
+          workspace: { kind: "project", root: "/dev/acme-api", isolation: "local", autoCleanWorktree: false },
+          continuity: "sameTask",
+          provider: "claude",
+          config: [],
+          permissions: "allowAll",
+          trigger: { kind: "daily", hour: (8 + i) % 24, minute: 0, timeZone: "UTC" },
+          allowAgentSchedule: i % 2 === 1,
+        },
+      })) as AgentAutomation_Serialize;
+      createdIds.push(saved.id);
+      if (i <= 3) {
+        window.__ipc.handlers.__test_set_override!({
+          id: saved.id,
+          nextRunOverrideMs: now + i * 1_800_000,
+          nextPromptOverride: `Follow up on workflow #${i} after cooldown completes.`,
+        });
+      }
+    }
+
+    // Trigger runs across automations so Run History also overflows the viewport.
+    for (let i = 0; i < 10; i++) {
+      await window.__ipc.handlers.agent_automation_run_now!({ id: createdIds[i % createdIds.length]! });
+      await window.__ipc.handlers.agent_automation_run_now!({ id: createdIds[i % createdIds.length]! });
+    }
+
+    await refreshAutomations();
+    await openAutomations({ tab: "schedules" });
+    return createdIds;
+  });
+
+  const editor = page.getByTestId("automations-editor");
+  const scrollBody = page.getByTestId("automations-scroll-body");
+  await expect(editor).toBeVisible();
+  await expect(editor.locator('[data-testid^="automation-row-"]')).toHaveCount(10);
+
+  // 1. Scroll container must overflow vertically, and the framed list must NOT clip its rows.
+  const schedulesMetrics = await scrollBody.evaluate((el) => {
+    const firstRow = el.querySelector<HTMLElement>('[data-testid^="automation-row-"]');
+    const listFrame = firstRow?.parentElement;
+    return {
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+      listClientHeight: listFrame?.clientHeight ?? 0,
+      listScrollHeight: listFrame?.scrollHeight ?? 0,
+    };
+  });
+  expect(schedulesMetrics.scrollHeight).toBeGreaterThan(schedulesMetrics.clientHeight + 100);
+  expect(schedulesMetrics.listScrollHeight).toBeLessThanOrEqual(schedulesMetrics.listClientHeight + 1);
+
+  // 2. Scroll to the bottom -> last row is fully reachable & clickable while header, tabs, and footer stay pinned.
+  const rows = editor.locator('[data-testid^="automation-row-"]');
+  const lastRow = rows.last();
+  const lastRowId = (await lastRow.getAttribute("data-testid"))!.replace("automation-row-", "");
+  await scrollBody.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+
+  const afterScroll = await scrollBody.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    rect: el.getBoundingClientRect(),
+  }));
+  expect(afterScroll.scrollTop).toBeGreaterThan(100);
+
+  const lastRowBox = await lastRow.boundingBox();
+  expect(lastRowBox).not.toBeNull();
+  expect(lastRowBox!.y).toBeGreaterThanOrEqual(afterScroll.rect.y - 1);
+  expect(lastRowBox!.y + lastRowBox!.height).toBeLessThanOrEqual(afterScroll.rect.y + afterScroll.rect.height + 1);
+
+  // Pinned chrome remains visible inside the editor while scrolled to the bottom.
+  const editorBox = (await editor.boundingBox())!;
+  const newBtnBox = (await editor.getByRole("button", { name: "New Automation" }).boundingBox())!;
+  const footerBox = (await editor.getByRole("checkbox", { name: /Keep automations running/ }).boundingBox())!;
+  expect(newBtnBox.y).toBeGreaterThanOrEqual(editorBox.y);
+  expect(newBtnBox.y + newBtnBox.height).toBeLessThanOrEqual(afterScroll.rect.y + 1);
+  expect(footerBox.y).toBeGreaterThanOrEqual(afterScroll.rect.y + afterScroll.rect.height - 1);
+  expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(editorBox.y + editorBox.height + 1);
+
+  // Bottom row action button is genuinely interactive.
+  await lastRow.getByRole("button", { name: "Edit Automation" }).click();
+  await expect(page.getByRole("dialog", { name: "Edit Automation" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Edit Automation" })).toHaveCount(0);
+
+  // 3. Switch to Run History -> scroll resets to top and Run History also scrolls cleanly to its last run.
+  await editor.getByRole("tab", { name: /Run History/ }).click();
+  await expect(editor.locator('[data-testid^="automation-run-"]')).toHaveCount(20);
+  await expect.poll(() => scrollBody.evaluate((el) => el.scrollTop)).toBe(0);
+
+  const runsMetrics = await scrollBody.evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+  }));
+  expect(runsMetrics.scrollHeight).toBeGreaterThan(runsMetrics.clientHeight + 100);
+
+  await scrollBody.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const lastRunBox = (await editor.locator('[data-testid^="automation-run-"]').last().boundingBox())!;
+  const runsRect = await scrollBody.evaluate((el) => el.getBoundingClientRect());
+  expect(lastRunBox.y + lastRunBox.height).toBeLessThanOrEqual(runsRect.y + runsRect.height + 1);
+
+  // 4. Deep-linking back to the bottom-most schedule scrolls that focused row into view automatically.
+  expect(ids).toContain(lastRowId);
+  await page.evaluate(async (targetId) => {
+    const autoMod = "/src/features/agents/automationsModel.ts";
+    const { openAutomations } = await import(/* @vite-ignore */ autoMod);
+    openAutomations({ tab: "schedules", automationId: targetId });
+  }, lastRowId);
+
+  await expect.poll(() => scrollBody.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+  const focusedBox = (await editor.getByTestId(`automation-row-${lastRowId}`).boundingBox())!;
+  const schedulesRect = await scrollBody.evaluate((el) => el.getBoundingClientRect());
+  expect(focusedBox.y).toBeGreaterThanOrEqual(schedulesRect.y - 1);
+  expect(focusedBox.y + focusedBox.height).toBeLessThanOrEqual(schedulesRect.y + schedulesRect.height + 1);
+});

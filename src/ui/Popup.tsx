@@ -51,6 +51,8 @@ export interface PopupProps {
   anchor: PopupAnchor;
   placement?: Placement;
   offset?: number;
+  /** Fit the initial placement, then keep the current position unless the popup no longer fits. */
+  fitToScreen?: boolean;
   children: ReactNode;
   className?: string;
   style?: CSSProperties;
@@ -83,6 +85,8 @@ export interface PopupProps {
   minHeight?: number;
   /** Size to open at, such as one remembered from `onResized`. While a size applies the popup has `data-resized`. */
   initialSize?: { w: number; h: number } | null;
+  /** Called before the first size change of a manual resize gesture. */
+  onResizeStart?: () => void;
   /** The size a resize ended at. */
   onResized?: (size: { w: number; h: number }) => void;
 }
@@ -145,6 +149,7 @@ function PopupInner({
   anchor,
   placement = "bottom-start",
   offset = 4,
+  fitToScreen = false,
   children,
   className,
   style,
@@ -162,6 +167,7 @@ function PopupInner({
   minWidth = 200,
   minHeight = 120,
   initialSize,
+  onResizeStart,
   onResized,
   ...aria
 }: PopupProps) {
@@ -171,23 +177,38 @@ function PopupInner({
   const reference = toReference(position ?? anchor);
   const hasInlineMaxHeight = style?.maxHeight != null && style.maxHeight !== "";
   const atPoint = !!anchor && typeof anchor === "object" && "x" in anchor && !("getBoundingClientRect" in anchor);
-  const middleware = useMemo(
-    () => [
+  const fittedPosition = useRef<{ anchor: PopupAnchor; x: number; y: number } | null>(null);
+  const middleware = useMemo(() => {
+    const preservePosition: Middleware = {
+      name: "preservePosition",
+      options: anchor,
+      fn: () =>
+        fittedPosition.current?.anchor === anchor ? { x: fittedPosition.current.x, y: fittedPosition.current.y } : {},
+    };
+    const rememberPosition: Middleware = {
+      name: "rememberPosition",
+      fn({ x, y }) {
+        fittedPosition.current = { anchor, x, y };
+        return {};
+      },
+    };
+    return [
       offsetMw(moved ? 0 : offset),
       hasInlineMaxHeight ? null : measureNaturalHeight,
-      moved ? null : flip({ padding: 6 }),
+      moved || fitToScreen ? null : flip({ padding: 6 }),
+      fitToScreen && !moved ? preservePosition : null,
       // At a point (a context menu) nothing is covered by moving up: fit the screen before scrolling.
-      shift({ padding: 6, crossAxis: atPoint || moved }),
+      shift({ padding: 6, crossAxis: atPoint || moved || fitToScreen }),
       sizeMw({
         padding: 6,
         apply({ rects, elements, availableHeight, availableWidth, middlewareData }) {
           const floatingStyle = elements.floating.style;
-          const maxHeight = Math.max(120, availableHeight);
+          const maxHeight = Math.max(fitToScreen ? 0 : 120, availableHeight);
           if (!hasInlineMaxHeight && (rects.floating.height > maxHeight || floatingStyle.maxHeight)) {
             floatingStyle.maxHeight = `${maxHeight}px`;
             // A popup as wide as its content: a scrollbar that only appears on overflow takes its
             // width from the content (menu labels get cut). Always shown, it widens the popup instead.
-            if (rects.floating.height > maxHeight) floatingStyle.overflowY = "scroll";
+            if (rects.floating.height > maxHeight && !(fitToScreen && resizable)) floatingStyle.overflowY = "scroll";
             const scrollTop = middlewareData.measureNaturalHeight?.scrollTop;
             if (scrollTop) elements.floating.scrollTop = scrollTop;
           }
@@ -197,9 +218,9 @@ function PopupInner({
           if (matchWidth) floatingStyle.minWidth = `${Math.min(rects.reference.width, width)}px`;
         },
       }),
-    ],
-    [hasInlineMaxHeight, offset, matchWidth, maxWidthOverAnchor, atPoint, moved],
-  );
+      fitToScreen && !moved ? rememberPosition : null,
+    ];
+  }, [anchor, hasInlineMaxHeight, offset, matchWidth, maxWidthOverAnchor, atPoint, moved, fitToScreen, resizable]);
   const { refs, floatingStyles, isPositioned } = useFloating({
     placement: moved ? "bottom-start" : placement,
     strategy: "fixed",
@@ -220,7 +241,14 @@ function PopupInner({
   const ancestry = useMemo(() => [...outer, layerId], [outer]);
   const [size, setSize] = useState(() => (resizable && initialSize) || null);
   const cancelDrag = useRef<(() => void) | null>(null);
-  useEffect(() => () => cancelDrag.current?.(), []);
+  const cancelResize = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      cancelDrag.current?.();
+      cancelResize.current?.();
+    },
+    [],
+  );
 
   useEffect(() => {
     const layer = openLayer(() => elRef.current, closeOnDeactivate ? () => onCloseRef.current("outside") : undefined);
@@ -314,6 +342,7 @@ function PopupInner({
     const el = elRef.current;
     if (e.button !== 0 || !el) return;
     e.preventDefault();
+    cancelResize.current?.();
     const releaseCursor = lockDragCursor(EDGE_CURSOR[edge]);
     const start = { x: e.clientX, y: e.clientY };
     const rect = el.getBoundingClientRect();
@@ -322,20 +351,30 @@ function PopupInner({
       if (!(ev.buttons & 1)) return up();
       const w = edge === "bottom" ? rect.width : rect.width + ev.clientX - start.x;
       const h = edge === "right" ? rect.height : rect.height + ev.clientY - start.y;
+      if (!last) onResizeStart?.();
       last = {
         w: Math.min(Math.max(w, minWidth), window.innerWidth - rect.left - 6),
         h: Math.min(Math.max(h, minHeight), window.innerHeight - rect.top - 6),
       };
       setSize(last);
     };
-    const up = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
       releaseCursor();
+      cancelResize.current = null;
+    };
+    const up = () => {
+      cleanup();
       if (last) onResized?.(last);
     };
+    cancelResize.current = cleanup;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
   };
 
   return createPortal(

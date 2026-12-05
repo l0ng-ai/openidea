@@ -22,10 +22,10 @@ import {
   selectLineStart,
 } from "@codemirror/commands";
 import { foldEffect, syntaxTree, toggleFold } from "@codemirror/language";
-import { acceptCompletion, completionStatus } from "@codemirror/autocomplete";
+import { acceptCompletion, completionStatus, moveCompletionSelection } from "@codemirror/autocomplete";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { getContext } from "@/platform/context";
-import { focusedCellEditor } from "@/editor/api";
+import { focusedCellEditor, focusedDiffPane } from "@/editor/api";
 import { focusedSoftWrapSurface } from "@/workbench/softWrap";
 import { resetSurfaceFontZoom, stepFocusedSurfaceFontZoom, stepSurfaceFontZoomIn } from "@/workbench/contributions";
 import { editorController, useGotoLine, useTabs } from "./controller";
@@ -204,16 +204,6 @@ const canCycleTabs = () => {
 function activeSlot(): EditorSlot | null {
   const slot = editorController().activeSlot;
   return slot && !slot.disposed ? slot : null;
-}
-
-/**
- * The text pane that has focus in a diff or merge editor (`editable`: only a side that can be
- * edited). Text actions that need nothing but the view run there, as in a file editor.
- */
-function focusedDiffPane(editable: boolean): EditorView | null {
-  const el = typeof document === "undefined" ? null : document.activeElement;
-  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
-  return view && !(editable && view.state.readOnly) ? view : null;
 }
 
 /** `run` on the focused diff pane while a diff has focus, otherwise on the active editor. */
@@ -919,6 +909,7 @@ export function registerEditorActions(): () => void {
     });
   const edit = diffText(true);
   const caret = diffText(false);
+  const completionOpen = (view: EditorView) => completionStatus(view.state) === "active";
   const lineStart = (view: EditorView, select: boolean) => {
     if (!editorPrefs().smartKeys.smartHome) return (select ? selectLineStart : cursorLineStart)(view);
     return (select ? selectLineBoundaryBackward : cursorLineBoundaryBackward)(view);
@@ -1266,14 +1257,33 @@ export function registerEditorActions(): () => void {
     edit("code.startNewLine", "Start New Line", (v) => startNewLine(v)),
     edit("code.startNewLineBefore", "Start New Line Before Current", (v) => startNewLineBefore(v)),
     edit("code.splitLine", "Split Line", (v) => splitLine(v)),
-    caret("editor.up", "Move Caret Up", (v) => (isStickySelection(v.state) ? selectLineUp : cursorLineUp)(v), {
-      category: "Editor Actions",
-      keywords: ["up", "cursorUp"],
-    }),
-    caret("editor.down", "Move Caret Down", (v) => (isStickySelection(v.state) ? selectLineDown : cursorLineDown)(v), {
-      category: "Editor Actions",
-      keywords: ["down", "cursorDown"],
-    }),
+    // With the completion popup open, Up / Down move its selection, as the arrow keys do there.
+    caret(
+      "editor.up",
+      "Move Caret Up",
+      (v) =>
+        (completionOpen(v) ? moveCompletionSelection(false) : isStickySelection(v.state) ? selectLineUp : cursorLineUp)(
+          v,
+        ),
+      {
+        category: "Editor Actions",
+        keywords: ["up", "cursorUp"],
+      },
+    ),
+    caret(
+      "editor.down",
+      "Move Caret Down",
+      (v) =>
+        (completionOpen(v)
+          ? moveCompletionSelection(true)
+          : isStickySelection(v.state)
+            ? selectLineDown
+            : cursorLineDown)(v),
+      {
+        category: "Editor Actions",
+        keywords: ["down", "cursorDown"],
+      },
+    ),
     caret("editor.left", "Move Caret Left", (v) => (isStickySelection(v.state) ? selectCharLeft : cursorCharLeft)(v), {
       category: "Editor Actions",
       keywords: ["left", "cursorLeft"],

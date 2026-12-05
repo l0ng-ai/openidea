@@ -30,7 +30,7 @@ import {
   type Text,
   type Transaction,
 } from "@codemirror/state";
-import { GutterMarker, ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { LanguageDescription } from "@codemirror/language";
 import type { HunkKind } from "@/bindings";
 import type { CodeAction, LineEnding } from "@/platform/ipc";
@@ -277,6 +277,16 @@ let focusedCell: EditorView | null = null;
 /** The focused cell editor standing in for the active editor's view, if any. */
 export function focusedCellEditor(): EditorView | null {
   return focusedCell;
+}
+
+/**
+ * The text pane that has focus in a diff or merge editor (`editable`: only a side that can be
+ * edited). Text actions that need nothing but the view run there, as in a file editor.
+ */
+export function focusedDiffPane(editable: boolean): EditorView | null {
+  const el = typeof document === "undefined" ? null : document.activeElement;
+  const view = el instanceof HTMLElement ? EditorView.findFromDOM(el) : null;
+  return view && !(editable && view.state.readOnly) ? view : null;
 }
 
 /** Published by the custom editor owning the cell editors (a notebook); `null` once none has focus. */

@@ -45,6 +45,7 @@
 
     // Charts
     "--chart-series": "#e07a7c",
+    "--chart-series-secondary": "#d59637",
 
     // Status
     "--danger": "#f57e84",
@@ -72,6 +73,7 @@
     "--diff-deleted-stripe": "#5f676f",
     "--diff-conflict-stripe": "#8f5247",
     "--diff-separator-wave": "var(--fg-subtle)",
+    "--bg-log-current-branch": "color-mix(in srgb, var(--accent) 8%, var(--bg-app))",
 
     // Shadows and window controls
     "--shadow-popup": "0 6px 20px rgba(0, 0, 0, 0.45)",

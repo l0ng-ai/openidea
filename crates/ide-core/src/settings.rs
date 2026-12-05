@@ -865,19 +865,25 @@ pub enum ToolchainKind {
     /// mingw32-make and gdb from there.
     #[serde(rename = "mingw")]
     MinGw,
+    /// A Visual Studio installation: configure, build and run get the environment its
+    /// `vcvarsall.bat` sets up (Windows only).
+    #[serde(rename = "visualStudio")]
+    VisualStudio,
 }
 
 /// Build, Execution, Deployment › Toolchains (IDE-wide, as in CLion). Empty fields are
-/// detected: from the MinGW directory, else from `PATH`.
+/// detected from the toolchain installation when it has them, else from `PATH`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Toolchain {
     pub name: String,
     pub kind: ToolchainKind,
-    /// The MinGW directory (the one holding `bin`).
+    /// The MinGW directory (the one holding `bin`), or the Visual Studio installation directory.
     pub path: String,
+    /// `vcvarsall.bat`'s architecture argument (`x64`, `x86`, `x64_arm64` …); empty is the host's.
+    pub arch: String,
     pub cmake: String,
-    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make or ninja.
+    /// `CMAKE_MAKE_PROGRAM`: make, mingw32-make, nmake or ninja.
     pub build_tool: String,
     pub c_compiler: String,
     pub cxx_compiler: String,
@@ -1087,6 +1093,8 @@ pub struct GeneralSettings {
     pub close_tabs_with_window: bool,
     /// Where Open… puts a project while one is open: `ask` | `new` | `same` | `attach`.
     pub open_project_in: String,
+    /// What closing a remote development window does with its backend: `ask` | `keep` | `stop`.
+    pub close_remote_window: String,
     /// Initial folder of the Open / Clone dialogs; empty = the OS default.
     pub default_project_directory: String,
     /// Save all files after `idle_seconds` without input.
@@ -1100,6 +1108,8 @@ pub struct GeneralSettings {
     pub project_name: String,
     /// Where updates come from: `auto` (the CNB mirror for the Chinese UI, else GitHub) | `github` | `cnb`.
     pub update_source: String,
+    /// `stable` | `nightly`; defaults to the running build's channel.
+    pub update_channel: String,
     pub auto_check_updates: bool,
     /// System Settings › Updates: open the What's New page after the app starts a new version.
     pub show_whats_new_after_update: bool,
@@ -1115,6 +1125,7 @@ impl Default for GeneralSettings {
             close_without_welcome: false,
             close_tabs_with_window: false,
             open_project_in: "ask".into(),
+            close_remote_window: "ask".into(),
             default_project_directory: String::new(),
             save_on_idle: false,
             idle_seconds: 15,
@@ -1122,6 +1133,7 @@ impl Default for GeneralSettings {
             power_save_mode: false,
             project_name: String::new(),
             update_source: "auto".into(),
+            update_channel: crate::updates::UpdateChannel::of_version(env!("CARGO_PKG_VERSION")).as_str().into(),
             auto_check_updates: true,
             show_whats_new_after_update: true,
             last_run_version: String::new(),
@@ -1466,6 +1478,9 @@ pub struct EditorSettings {
     /// Color Scheme › Language Defaults › Semantic highlighting: local variables and
     /// parameters get a colour derived from their name (IDEA's rainbow identifiers).
     pub semantic_highlighting: bool,
+    /// Color Scheme › Language Defaults › Dim inactive preprocessor code: grey out the
+    /// `#if`/`#ifdef` branches clangd reports as inactive (C and C++).
+    pub dim_inactive_code: bool,
     /// Docstring markup format whose tags and keywords the Python editor highlights
     /// (`plain`, `rest`, `epytext`, `google`, `numpy`).
     pub docstring_format: String,
@@ -1531,6 +1546,7 @@ impl Default for EditorSettings {
             color_overrides: BTreeMap::new(),
             custom_schemes: BTreeMap::new(),
             semantic_highlighting: false,
+            dim_inactive_code: true,
             docstring_format: "rest".into(),
             rainbow_brackets: false,
             rainbow_bracket_kinds: RainbowBracketKinds::default(),
@@ -1730,6 +1746,8 @@ pub struct MarkdownSettings {
     pub preview_layout: MarkdownPreviewLayout,
     /// Preview (and notebook Markdown cell) font size in px; unset follows the editor font size.
     pub preview_font_size: Option<u32>,
+    /// How single newlines inside a paragraph are rendered in the Markdown preview.
+    pub soft_line_breaks: MarkdownSoftLineBreaks,
     /// Whether `.mdx` previews ask before running JSX components/imports, run automatically in
     /// trusted projects, or stay in static safe mode.
     pub mdx_execution: MdxExecutionPolicy,
@@ -1745,11 +1763,22 @@ impl Default for MarkdownSettings {
         Self {
             preview_layout: MarkdownPreviewLayout::default(),
             preview_font_size: None,
+            soft_line_breaks: MarkdownSoftLineBreaks::default(),
             mdx_execution: MdxExecutionPolicy::default(),
             run_commands: true,
             command_directory: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkdownSoftLineBreaks {
+    /// Standard Markdown: a single newline collapses into a space.
+    #[default]
+    Standard,
+    /// Render each single newline inside a paragraph as a line break (`<br>`).
+    Break,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2577,12 +2606,16 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"languages":{"markdown":{"previewFontSize":16}}}"#).unwrap();
         assert_eq!(old.languages.markdown.preview_layout, MarkdownPreviewLayout::SideBySide);
         assert_eq!(old.languages.markdown.preview_font_size, Some(16));
+        assert_eq!(old.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Standard);
 
         let stacked: Settings =
-            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked"}}}"#).unwrap();
+            serde_json::from_str(r#"{"languages":{"markdown":{"previewLayout":"stacked","softLineBreaks":"break"}}}"#)
+                .unwrap();
         assert_eq!(stacked.languages.markdown.preview_layout, MarkdownPreviewLayout::Stacked);
+        assert_eq!(stacked.languages.markdown.soft_line_breaks, MarkdownSoftLineBreaks::Break);
         let saved = serde_json::to_value(&stacked).unwrap();
         assert_eq!(saved["languages"]["markdown"]["previewLayout"], "stacked");
+        assert_eq!(saved["languages"]["markdown"]["softLineBreaks"], "break");
         assert_eq!(serde_json::from_value::<Settings>(saved).unwrap().languages.markdown, stacked.languages.markdown);
     }
 
@@ -2697,6 +2730,20 @@ mod tests {
             let restored: Settings = serde_json::from_value(json).unwrap();
             assert_eq!(restored.editor.docstring_format, format);
         }
+    }
+
+    #[test]
+    fn dim_inactive_code_defaults_on_and_round_trips() {
+        let mut settings = Settings::default();
+        assert!(settings.editor.dim_inactive_code);
+        settings.editor.dim_inactive_code = false;
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["editor"]["dimInactiveCode"], false);
+        let restored: Settings = serde_json::from_value(json).unwrap();
+        assert!(!restored.editor.dim_inactive_code);
+        // Settings written before the option existed keep clangd's inactive-code grey.
+        let old: Settings = serde_json::from_str(r#"{"editor":{"semanticHighlighting":true}}"#).unwrap();
+        assert!(old.editor.dim_inactive_code);
     }
 
     #[test]

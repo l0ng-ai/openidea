@@ -75,6 +75,8 @@ export interface DefinitionTarget {
 export interface ReformatOptions {
   selectionOnly: boolean;
   optimizeImports: boolean;
+  /** Rearrange entries: class members in arrangement order (whole file only). */
+  rearrange: boolean;
 }
 
 export type LspPopup =
@@ -134,6 +136,8 @@ export type LspPopup =
       hasSelection: boolean;
       /** Whether the server offers Optimize Imports for the file. */
       canOptimizeImports: boolean;
+      /** Whether Rearrange Code supports the file's language. */
+      canRearrange: boolean;
       initial: ReformatOptions;
       onRun: (options: ReformatOptions) => void;
     }

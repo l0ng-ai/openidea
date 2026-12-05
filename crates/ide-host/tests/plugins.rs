@@ -65,7 +65,7 @@ impl TestWorkspace {
             .iter()
             .map(|&(a, b, c, d)| ide_core::Range::new(ide_core::Pos::new(a, b), ide_core::Pos::new(c, d)))
             .collect();
-        EditorContext { path, language: "text".into(), selections }
+        EditorContext { path, language: "text".into(), selections, visible_lines: None }
     }
 
     fn text(&self, rel: &str) -> String {
@@ -2839,6 +2839,25 @@ fn official_string_tools() {
     f.run_in(&editor, "openidea.string-tools", "upper-case").unwrap();
     assert_eq!(f.workspace.text("src/notes.txt"), "ONE two three\nfour FIVE\n");
     assert_eq!(f.workspace.document(&editor.path).unwrap().0, before + 1, "both selections in one change");
+}
+
+/// Android Devices: a device provider without code, offered once
+/// `process:sh` is granted, for Gradle install and connected test tasks.
+#[cfg(unix)]
+#[test]
+fn official_android_devices() {
+    let f = fixture(Limits::default());
+    let info = f.install(&official("android-devices"));
+    assert!(info.error.is_none(), "{:?}", info.error);
+    let providers = f.host.device_providers();
+    assert_eq!(providers.len(), 1, "{providers:?}");
+    let android = &providers[0];
+    assert_eq!((android.plugin_id.as_str(), android.id.as_str()), ("openidea.android-devices", "android"));
+    assert_eq!(android.env.get("ANDROID_SERIAL").map(String::as_str), Some("${device.id}"));
+    let applies = regex_lite::Regex::new(&android.applies_to).unwrap();
+    assert!(applies.is_match("./gradlew :app:installDebug"));
+    assert!(applies.is_match("./gradlew connectedDebugAndroidTest"));
+    assert!(!applies.is_match("./gradlew build"));
 }
 
 /// Key Promoter: action events are batched; an idle plugin is
@@ -7374,6 +7393,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
             path: path.clone(),
             language: "text".into(),
             selections: vec![ide_core::Range::default()],
+            visible_lines: Some((10, 52)),
         }),
     );
     f.host.flush_events_at(Instant::now() + Duration::from_secs(2));
@@ -7399,6 +7419,7 @@ fn api14_settings_and_input_events_use_other_and_capture_the_editor() {
     assert_eq!(events[4]["editor"][0], path.as_str());
     assert_eq!(events[2]["editor"][0], path);
     assert_eq!(events[2]["editor"][1][0], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(events[2]["editor"][2], serde_json::json!([10, 52]));
 }
 
 #[cfg(unix)]
@@ -8457,4 +8478,78 @@ title = "Prepare"
 
     f.host.set_enabled("jobs", false).unwrap();
     assert!(f.host.web_page("jobs", "jobs").is_err());
+}
+
+/// A clone source is a page the Clone Repository dialog lists: its key carries
+/// the point's name, its page is served like a view's, and it needs a `web`
+/// entry plus API 1.21.
+#[test]
+fn clone_sources_are_web_pages_under_a_namespaced_key() {
+    let f = fixture(Limits::default());
+    let tmp = tempfile::tempdir().unwrap();
+    let pkg = tmp.path().join("gitee-demo");
+    std::fs::create_dir_all(pkg.join("clone")).unwrap();
+    std::fs::write(pkg.join("clone/index.html"), "<!doctype html><html><body>repos</body></html>").unwrap();
+    std::fs::write(
+        pkg.join("plugin.toml"),
+        r#"id = "gitee-demo"
+name = "Gitee Demo"
+version = "1.0.0"
+engines.openidea = "^1.21"
+
+[[contributes.cloneSources]]
+id = "gitee"
+label = "Gitee"
+icon = "branch"
+web = "clone/index.html"
+"#,
+    )
+    .unwrap();
+    let info = f.install(&pkg);
+    assert_eq!(info.status, PluginStatus::Static, "{:?}", info.error);
+
+    let item = f.host.ui_items("cloneSources").into_iter().find(|i| i.plugin_id == "gitee-demo").expect("the source");
+    assert_eq!(item.key, "cloneSources/gitee");
+    assert_eq!((item.decl["label"].as_str(), item.decl["icon"].as_str()), (Some("Gitee"), Some("branch")));
+    // A source is not a tool window.
+    assert!(f.host.ui_items("views").iter().all(|i| i.plugin_id != "gitee-demo"));
+
+    let page = f.host.web_page("gitee-demo", "cloneSources/gitee").unwrap();
+    let (rev, entry) = page.path.strip_prefix("gitee-demo/").unwrap().split_once('/').unwrap();
+    assert_eq!(entry, "clone/index.html");
+    assert!(f.host.web_file("gitee-demo", &format!("{rev}/clone/index.html")).is_ok());
+    assert!(f.host.web_page("gitee-demo", "cloneSources/nope").is_err());
+
+    // Refused: no page, a bad id, and an engine older than the point.
+    for (name, body, message) in [
+        ("no-page", "id = \"gitee\"\nlabel = \"Gitee\"\nweb = \"clone/missing.html\"", "no such file"),
+        ("bad-id", "id = \"Gitee\"\nlabel = \"Gitee\"\nweb = \"clone/index.html\"", "invalid clone source id"),
+        ("no-web", "id = \"gitee\"\nlabel = \"Gitee\"", "missing field `web`"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(pkg.join("clone")).unwrap();
+        std::fs::write(pkg.join("clone/index.html"), "<p>repos</p>").unwrap();
+        std::fs::write(
+            pkg.join("plugin.toml"),
+            format!(
+                "id = \"gitee-{name}\"\nname = \"Gitee\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.cloneSources]]\n{body}\n"
+            ),
+        )
+        .unwrap();
+        let err = f.host.install_from_dir(&pkg, &Consent::all()).unwrap_err();
+        assert!(err.message.contains(message), "{name}: {}", err.message);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(old.join("clone")).unwrap();
+    std::fs::write(old.join("clone/index.html"), "<p>repos</p>").unwrap();
+    std::fs::write(
+        old.join("plugin.toml"),
+        "id = \"gitee-old\"\nname = \"Gitee\"\nversion = \"1.0.0\"\nengines.openidea = \"^1.20\"\n\n[[contributes.cloneSources]]\nid = \"gitee\"\nlabel = \"Gitee\"\nweb = \"clone/index.html\"\n",
+    )
+    .unwrap();
+    let err = f.host.install_from_dir(&old, &Consent::all()).unwrap_err();
+    assert!(err.message.contains("new in plugin API 1.21"), "{}", err.message);
 }

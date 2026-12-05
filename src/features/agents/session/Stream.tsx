@@ -29,19 +29,10 @@ import {
 import { useAgentSettings } from "../agentSettings";
 import { clampSelectionToRow } from "./clampSelection";
 import { ImageStrip } from "../ImageStrip";
-import {
-  entriesKey,
-  isBusy,
-  providerIcon,
-  replyTimes,
-  replyTurns,
-  subagentWorking,
-  turnNumbers,
-  type SubagentEntry,
-} from "../model";
+import { entriesKey, isBusy, replyTimes, replyTurns, subagentWorking, turnNumbers, type SubagentEntry } from "../model";
 import { selectionIn } from "../selection";
 import styles from "../Session.module.css";
-import { useAgents } from "../store";
+import { agentIcon, useAgents } from "../store";
 import { thoughtDurations } from "../timeline";
 import { conversationRows, isProcessEntry, rowEntries, type ConversationRow, type EntryRow } from "./conversationRows";
 import { FindBar } from "./FindBar";
@@ -49,7 +40,7 @@ import { KeepFoldHeader, OpenFolds } from "./Folds";
 import { Entry } from "./messages";
 import { ProcessRun } from "./ProcessRows";
 import { type QuestionAnswer } from "./QuestionForm";
-import { providerName, useRowTask } from "./shared";
+import { useRowTask } from "./shared";
 import { WorkingRow } from "./WorkingRow";
 
 /**
@@ -346,9 +337,9 @@ export function Stream({
   // reopening a long conversation paints at once. A kept offset needs them all.
   const [shown, setShown] = useState(() => (positions.get(key)?.stick === false ? Infinity : ENTRY_BATCH));
   const start = finding || !entries ? 0 : historyStart(entries, shown);
-  const latest = useRef({ entries, start, visible });
+  const latest = useRef({ entries, start, visible, finding });
   useLayoutEffect(() => {
-    latest.current = { entries, start, visible };
+    latest.current = { entries, start, visible, finding };
   });
   const dragging = useRef(false);
   // When the user last scrolled the conversation (wheel, touch, keys, the scrollbar, Find):
@@ -544,8 +535,8 @@ export function Stream({
     shownRow.current = null;
     holdShownRow();
   }, [holdShownRow]);
-  /** Content that grew outside a render (a diagram drawn, a row laid out late): keep following. */
-  const followEnd = useCallback(() => {
+  /** A diagram that drew after the last streamed chunk grows the conversation: keep following. */
+  const onDiagramDrawn = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     if (position.current.stick && !dragging.current && slack.current === 0) {
@@ -615,15 +606,31 @@ export function Stream({
   useLayoutEffect(() => {
     holdShownRow();
   });
+  /**
+   * A row that grew after its render (a code block highlighted, a diagram or image laid out)
+   * while the view follows the end: back to the end. Only when nothing moved the offset since it
+   * was last at the end (Find, a key, the scrollbar decide for themselves through `onScroll`).
+   */
+  const followGrowth = useCallback(() => {
+    const el = ref.current;
+    const { visible: isVisible, finding: isFinding } = latest.current;
+    if (!el || !isVisible || isFinding || !position.current.stick) return;
+    if (dragging.current || scrollingUp.current || slack.current !== 0) return;
+    if (el.scrollTop !== position.current.top) return;
+    if (el.scrollHeight - el.clientHeight - el.scrollTop < 1) return;
+    scrollStreamTo(el, el.scrollHeight);
+    position.current = { top: el.scrollTop, stick: true };
+    positions.set(key, position.current);
+    updateJumpVisibility(el);
+  }, [key, positions, updateJumpVisibility]);
   useEffect(() => {
     // A row also changes height on its own (a reasoning folding when its turn moves on, text
-    // revealed at a pace, an image loading, a just-sent message laid out after its render):
-    // before it paints. Following the end, the end stays in view.
+    // revealed at a pace, an image loading): before it paints.
     const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const resize = new ResizeObserver(() => {
       holdShownRow();
-      if (position.current.stick) followEnd();
+      followGrowth();
     });
     const watch = () => {
       for (const row of el.querySelectorAll(`:scope > .${styles.conversationRow}`)) resize.observe(row);
@@ -635,7 +642,7 @@ export function Stream({
       rows.disconnect();
       resize.disconnect();
     };
-  }, [followEnd, holdShownRow]);
+  }, [followGrowth, holdShownRow]);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -768,10 +775,10 @@ export function Stream({
         working={row.index === lastIndex && busy}
         drafts={drafts}
         onOpenSubagent={onOpenSubagent}
-        onDiagramDrawn={followEnd}
+        onDiagramDrawn={onDiagramDrawn}
       />
     ),
-    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, followEnd],
+    [rowTask, turns, replies, times, thinking, lastIndex, busy, drafts, onOpenSubagent, onDiagramDrawn],
   );
   const renderConversationRow = useCallback(
     (row: ConversationRow): ReactNode =>
@@ -782,14 +789,15 @@ export function Stream({
           lastIndex={lastIndex}
           busy={busy}
           thinking={thinking}
-          onDiagramDrawn={followEnd}
+          onDiagramDrawn={onDiagramDrawn}
         />
       ) : (
         renderRow(row)
       ),
-    [rowTask, lastIndex, busy, thinking, followEnd, renderRow],
+    [rowTask, lastIndex, busy, thinking, onDiagramDrawn, renderRow],
   );
-  const agentName = providerName(task.provider);
+  const icon = useAgents((s) => agentIcon(task.provider, s.providers));
+  const agentName = useAgents((s) => s.providers.find((p) => p.id === task.provider)?.name ?? task.provider);
   // Switching tabs changes visibility without changing the conversation rows.
   const renderedRows = useMemo(
     () =>
@@ -808,7 +816,7 @@ export function Stream({
             {authorHeaders.has(row.index) && (
               <div className={styles.agentAuthor}>
                 <div className={styles.role}>
-                  <Icon name={providerIcon(task.provider)} size={13} />
+                  <Icon name={icon} size={13} />
                   <span>{agentName}</span>
                 </div>
               </div>
@@ -822,7 +830,7 @@ export function Stream({
           </div>
         );
       }),
-    [rows, authorHeaders, task.provider, agentName, renderConversationRow],
+    [rows, authorHeaders, icon, agentName, renderConversationRow],
   );
   return (
     <OpenFolds.Provider value={openFolds}>

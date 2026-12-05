@@ -34,6 +34,8 @@ export interface LogOptions {
   highlightCurrentBranch: boolean;
   /** The Branches pane on the left of the log. */
   showBranches: boolean;
+  /** Single-clicking a branch in the Branches pane updates the log's branch filter. */
+  branchClickFilters: boolean;
   /** Changed files grouped by directory (else a flat list). */
   groupByDirectory: boolean;
   /** Selecting a changed file updates the embedded preview or an open editor preview. */
@@ -74,6 +76,7 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
   highlightMerges: true,
   highlightCurrentBranch: true,
   showBranches: true,
+  branchClickFilters: false,
   groupByDirectory: true,
   diffPreview: true,
   showLineStats: false,
@@ -101,6 +104,7 @@ const APPLICATION_LOG_OPTION_KEYS = [
   "showHash",
   "showSignature",
   "showGitHubChecks",
+  "branchClickFilters",
   "diffPreview",
   "changesFromParents",
   "diffLocation",

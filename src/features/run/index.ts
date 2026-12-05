@@ -138,6 +138,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -218,6 +219,17 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     config = await withExpandedCwd(config);
   } catch (e) {
     return notifyCwdError(config, e);
+  }
+  try {
+    config = await onDevice(config, "debug");
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx`Cannot prepare the device for '${config.name}'`,
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   const originalConfig = config;
@@ -440,10 +452,16 @@ function configFromArg(arg: unknown): RunConfig | undefined {
   if (typeof arg === "string") return useRun.getState().configs.find((c) => c.id === arg);
   if (!arg || typeof arg !== "object") return undefined;
   if ("config" in arg) {
-    const { config, temporary, saved } = arg as { config: RunConfig; temporary?: boolean; saved?: boolean };
+    const { config, temporary, saved, select } = arg as {
+      config: RunConfig;
+      temporary?: boolean;
+      saved?: boolean;
+      select?: boolean;
+    };
     // `saved`: a rerun launches the configuration as saved now, edited since it started.
     if (saved) return useRun.getState().configs.find((c) => c.id === config.id) ?? config;
-    return temporary ? adoptTemporary(config) : config;
+    // `select: false` (a tool-window goal run): the temporary configuration doesn't become selected.
+    return temporary ? adoptTemporary(config, select) : config;
   }
   return arg as RunConfig;
 }

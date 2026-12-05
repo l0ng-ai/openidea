@@ -7,7 +7,7 @@
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { openCodeLocation, activeEditor, editorsFor, whenSynced, type EditorDocContext } from "@/editor/api";
-import { docOf, lspRequest } from "@/editor/lsp/lsp";
+import { alsoInDiff, docOf, lspRequest } from "@/editor/lsp/lsp";
 import { offsetToPos, posToOffset } from "@/editor/lsp/positions";
 import { caretAnchor, openPopup } from "@/editor/lsp/popupStore";
 import { dedupeLocations, locationItems, navigateTo } from "@/editor/lsp/navigation";
@@ -308,9 +308,12 @@ export function registerNavigationActions(): () => void {
     editorAction("navigate.createTest", "Create Test…", createTest, {
       keywords: ["new test", "generate test", "pytest"],
     }),
-    editorAction("navigate.superMethod", "Super Method", superMethod, {
-      keywords: ["go to super", "overridden", "parent"],
-    }),
+    alsoInDiff(
+      editorAction("navigate.superMethod", "Super Method", superMethod, {
+        keywords: ["go to super", "overridden", "parent"],
+      }),
+      superMethod,
+    ),
     editorAction("navigate.nextMethod", "Next Method", (v) => gotoMethod(v, 1)),
     editorAction("navigate.previousMethod", "Previous Method", (v) => gotoMethod(v, -1)),
     editorAction("navigate.relatedSymbol", "Related Symbol…", gotoRelated, {

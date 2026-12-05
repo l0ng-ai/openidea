@@ -4,6 +4,11 @@
   flex-direction: column;
   background: var(--bg-island);
 }
+.root > [data-window-group] {
+  background: var(--bg-frame);
+  padding-top: var(--island-gap);
+  border-bottom: 1px solid var(--border);
+}
 .main {
   flex: 1;
   min-height: 0;

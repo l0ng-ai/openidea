@@ -43,6 +43,10 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 `PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
 
+### SDK 与 global.json
+
+**设置 › 语言和框架 › .NET** 显示 `dotnet` 在项目目录中使用的 SDK（即 `dotnet --version`，`global.json` 及其 `rollForward` 都会生效）、已安装的 SDK，以及它读取的 `global.json`（包括上级目录中的）。选择 **SDK 版本** 会把 `sdk.version` 写入项目目录的 `global.json`，文件不存在时创建，其他内容保持不变。固定的版本未安装，或 `global.json` 不是有效 JSON（视 SDK 版本，`dotnet` 会不作提示地忽略它或无法启动）时，页面会指出。
+
 ## 格式化
 
 **Reformat Code** 和保存时格式化默认使用语言服务器。项目使用 [CSharpier](https://csharpier.com) 时改用它格式化 `.cs` 文件，判断依据是：文件所在目录或上级目录（直到项目根目录）有 `.csharpierrc*` 或 `.csharpierignore`，或者 `dotnet` 工具清单（`.config/dotnet-tools.json` 或 `dotnet-tools.json`）里有 `csharpier`。
@@ -58,7 +62,7 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 **项目**工具窗口会列出找到的 .NET 解决方案和项目，无需手动重新加载。每个解决方案是一个 `Solution '<名称>'` 节点，其下是它的项目；不属于任何解决方案的项目单独成一个节点，位于项目文件夹之上。只有直接位于内容根目录的解决方案和项目文件会这样显示，子文件夹中的 .NET 代码仍留在各自的文件夹里。工作区正在扫描或扫描失败时，项目文件夹之上的 **.NET** 节点会用灰色文字显示状态。
 
-在解决方案（`.sln`、`.slnx`）或项目（`.csproj`、`.fsproj`、`.vbproj`）上右键，可以执行 **构建 .NET 项目**、**还原 .NET 项目**、**清理 .NET 项目**。同样的操作也在 **查找操作…**（`⌘⇧A` / `Ctrl+Shift+A`）中，作用对象依次为：项目视图中选中的文件、当前编辑器文件所在的项目、第一个解决方案。**重新加载 .NET 工作区** 会重新扫描文件夹，**取消 .NET 操作** 会停止正在进行的构建、还原或清理。
+在解决方案（`.sln`、`.slnx`）或项目（`.csproj`、`.fsproj`、`.vbproj`）上右键，可以执行 **构建 .NET 项目**、**还原 .NET 项目**、**清理 .NET 项目**。同样的操作也在 **查找操作…**（`⌘⇧A` / `Ctrl+Shift+A`）中，作用对象依次为：项目视图中选中的文件、当前编辑器文件所在的项目、第一个解决方案。它们在 **构建** 工具窗口中运行：状态栏显示进度，错误列在树中，完成时会有通知；**停止构建** 可以中止。**重新加载 .NET 工作区** 会重新扫描文件夹，**取消 .NET 操作** 会停止正在进行的工作区扫描或 NuGet 操作。
 
 项目信息由 MSBuild 求值得到，因此目标框架、输出路径和包都是 MSBuild 实际计算的结果，包括导入的属性。构建使用 `Debug` 配置。
 
@@ -80,7 +84,18 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 **.NET 项目** 运行配置类型包含项目、**目标框架**、**启动配置** 和 **程序实参** 等字段，运行前会先构建项目。
 
-也可以在项目视图中右键项目文件（`.csproj`、`.fsproj` 或 `.vbproj`），选择 **运行 '<名称>'** 或 **调试 '<名称>'**。这会创建一个临时的 `dotnet run --project <路径> --no-launch-profile` 配置，可以像其他配置一样编辑或保存。解决方案只提供构建、还原和清理。
+在 .NET 项目运行配置中勾选 **使用 dotnet watch 运行**，会以 `dotnet watch --non-interactive run` 启动。保存的改动通过热重载生效；热重载无法应用的改动，以及不支持热重载的项目，会直接重启应用而不询问。这种运行使用终端（与 **在输出控制台中模拟终端** 相同），`dotnet watch` 需要终端才能随应用一起停止。输出一直在同一个运行标签页中，应用退出或构建失败后仍继续监视，**停止** 会同时结束 `dotnet watch` 和应用。启动配置的应用方式与不勾选时相同。调试时不使用 `dotnet watch`。
+
+## 发布
+
+在项目视图中右键项目文件，选择 **发布 .NET 项目…**，或从“查找操作”运行。它执行 `dotnet publish`，输出和编译错误显示在 **构建** 窗口中，可在那里停止和重新运行。
+
+- 项目在 `Properties/PublishProfiles/*.pubxml`（Visual Basic 为 `My Project/PublishProfiles`）中有文件夹发布配置文件时，选择其中一个；它以 `-p:PublishProfile=<名称>` 传入，并带上该配置文件上次使用的配置和目标框架。
+- 不使用发布配置文件时，可选择配置、多目标项目的目标框架、目标运行时、是否包含 .NET 运行时（独立部署）以及输出文件夹（相对于项目文件夹）。
+
+只支持发布到文件夹。发布到 Azure、IIS（MSDeploy）、FTP 或容器的配置文件不会列出。
+
+也可以在项目视图中右键项目文件（`.csproj`、`.fsproj` 或 `.vbproj`），选择 **运行 '\<名称\>'** 或 **调试 '\<名称\>'**。这会创建一个临时的 `dotnet run --project <路径> --no-launch-profile` 配置，可以像其他配置一样编辑或保存。解决方案只提供构建、还原和清理。
 
 `Properties/launchSettings.json` 和 `global.json` 通过 JSON 语言服务器按 [SchemaStore](https://www.schemastore.org) 的 schema 补全键名并校验。
 

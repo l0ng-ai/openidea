@@ -53,6 +53,8 @@ export interface ChangeNode {
   module?: string;
   /** Detail text: the relative directory (flat mode), the old name or a repository's branch. */
   detail?: string;
+  /** A file's path relative to its root, shown when its row is cut off. */
+  relPath?: string;
   /** Icon before the detail: a repository's branch, or its HEAD commit when detached. */
   detailIcon?: "branch" | "commit";
   /** Change list id (change list groups and their descendants). */
@@ -145,6 +147,7 @@ function fileNode(fs: FileStatus, root: string, group: GroupId, flat: boolean, s
     files: [fs],
     kind,
     path,
+    relPath: rel,
     detail: !fs.renamedFrom
       ? flat
         ? dir
@@ -417,7 +420,13 @@ export function buildChangeTree(
         const id = groupOf(f) === "unversioned" ? lists.active : lists.files?.[relTo(root, stripSlash(f.path))];
         byList.get(id && byList.has(id) ? id : lists.active)?.push(f);
       }
-      for (const l of lists.lists) {
+      // The active list first, the others by name, as IDEA sorts them (ChangesBrowserChangeListNode).
+      const ordered = [...lists.lists].sort(
+        (a, b) =>
+          Number(b.id === lists.active) - Number(a.id === lists.active) ||
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
+      );
+      for (const l of ordered) {
         const own = byList.get(l.id) ?? [];
         // Empty lists are shown once the user has more than the default one.
         if (!own.length && lists.lists.length < 2) continue;

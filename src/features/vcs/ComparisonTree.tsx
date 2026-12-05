@@ -34,6 +34,7 @@ export function ComparisonTree<F>({
   renderFileIcon,
   renderDetails,
   ariaLabel,
+  autoFocus,
   openOnActivate = false,
   getColor,
   onOpen,
@@ -48,6 +49,8 @@ export function ComparisonTree<F>({
   renderFileIcon?: (file: F) => ReactNode;
   renderDetails: (node: FileTreeNode<F>) => ReactNode;
   ariaLabel: string;
+  /** The comparison window's initial focus. */
+  autoFocus?: boolean;
   openOnActivate?: boolean;
   getColor?: (entry: F) => string | undefined;
   onOpen?: () => void;
@@ -113,6 +116,7 @@ export function ComparisonTree<F>({
           }
         }}
         aria-label={ariaLabel}
+        autoFocus={autoFocus}
         className={styles.comparisonTree}
         renderNode={(n) => (
           <span className={styles.fileRow} style={{ flex: 1, padding: 0 }}>

@@ -190,6 +190,6 @@ test("C# parameter info lists the overloads and marks the server's", async ({ wo
   const popup = page.locator(".cm-lsp-signature");
   await expect(popup.locator(".cm-lsp-signature-row")).toHaveCount(2);
   await expect(popup.locator(".cm-lsp-signature-active b")).toHaveText("third");
-  await expect(popup.locator(".cm-lsp-signature-disabled")).toHaveText("int Demo.Add(int first, int second)");
+  await expect(popup.locator(".cm-lsp-signature-disabled")).toHaveText("int first, int second");
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/csharp-overloads.png` });
 });

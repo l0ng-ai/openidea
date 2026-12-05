@@ -511,6 +511,53 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let api = h.root.join("target/generated-sources/openapi/src/main/java/api");
+    std::fs::create_dir_all(&api).unwrap();
+    let owners = api.join("OwnersApi.java");
+    std::fs::write(&owners, "package api; public interface OwnersApi {}").unwrap();
+    let (_, main) = h.open("Main.java", "import api.OwnersApi; class Main { OwnersApi owners; }");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let resent = || {
+        s.notified("textDocument/didChange")
+            .iter()
+            .filter(|v| v["textDocument"]["uri"] == uri_of(&main) && v["contentChanges"][0]["text"].is_string())
+            .count()
+    };
+    let changes = || -> Vec<(String, u64)> {
+        s.notified("workspace/didChangeWatchedFiles")
+            .iter()
+            .flat_map(|v| v["changes"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["uri"].as_str().unwrap_or_default().to_owned(), c["type"].as_u64().unwrap_or_default()))
+            .collect()
+    };
+    let owners_uri = uri_of(&owners);
+
+    // A Maven build or reload generated the sources while the server ran.
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes() == vec![(owners_uri.clone(), 1)]).await;
+    // The open file that refers to them is checked again.
+    eventually(|| resent() == 1).await;
+    // Nothing new: nothing sent.
+    h.mgr.notify_generated_sources(&h.root).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(changes().len(), 1);
+    // Regenerated, then cleaned.
+    let file = std::fs::File::options().write(true).open(&owners).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    drop(file);
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 2))).await;
+    std::fs::remove_file(&owners).unwrap();
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 3))).await;
+    h.mgr.shutdown_all().await;
+}
+
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2092,6 +2139,28 @@ async fn apply_edit_hook_and_server_requests() {
     assert_eq!(
         notifies, 1,
         "showMessageRequest is now a question with actions, not a notification; info and developer notices are not surfaced"
+    );
+
+    // A JetBrains preview build past its date keeps running but stops serving after a grace
+    // period: its status says the build expired (the UI offers the update), once per instance.
+    let expired = |e: &IdeEvent| matches!(e, IdeEvent::LanguageServer { status: ide_core::event::ServerStatus::Ready | ide_core::event::ServerStatus::Busy, message: Some(m), .. } if m.contains("has expired"));
+    peer.notify(
+        "window/showMessage",
+        json!({ "type": 2, "message": "Your JetBrains license has expired or is no longer valid. The language server keeps working for a short grace period; renew or activate a license to avoid interruption." }),
+    )
+    .unwrap();
+    peer.notify(
+        "window/logMessage",
+        json!({ "type": 3, "message": "#LicenseManager - License gate: Parked(reason=GraceExpired)" }),
+    )
+    .unwrap();
+    peer.notify("window/showMessage", json!({ "type": 2, "message": "after" })).unwrap();
+    eventually(|| h.events.lock().iter().any(|e| matches!(e, IdeEvent::Notify { body: Some(b), .. } if b == "after")))
+        .await;
+    assert_eq!(h.events.lock().iter().filter(|e| expired(e)).count(), 1);
+    assert!(
+        !h.events.lock().iter().any(|e| matches!(e, IdeEvent::Notify { body: Some(b), .. } if b.contains("license"))),
+        "the license notice is not shown as is"
     );
 
     // Dynamically registered capability is now usable.
@@ -10041,4 +10110,539 @@ async fn spring_bean_markers_follow_the_servers_features() {
     eventually(|| !beans.notified("textDocument/didOpen").is_empty()).await;
     assert_eq!(h.mgr.spring_bean_markers(doc, Default::default()).await.unwrap(), None);
     assert!(beans.requested("java-analyzer/springBeanMarkers").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extract_interface_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/extractInterfaceInfo": true,
+        "java-analyzer/extractInterface": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    // "/* 😀 */ " is 9 UTF-16 units (😀 = 2) and 11 UTF-8 bytes (😀 = 4).
+    let (doc, path) =
+        h.open("MainImpl.java", "package app;\n/* 😀 */ public class MainImpl {\n    public void hello() {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+
+    // Caret on `MainImpl`: UTF-16 col 22 -> UTF-8 byte col 24.
+    let caret = Pos::new(1, 22);
+    ja.respond(
+        "java-analyzer/extractInterfaceInfo",
+        json!({
+            "interfaceName": "Main",
+            "members": [{
+                "name": "hello",
+                "typeName": "void",
+                "parameters": [],
+                "handleIdentifier": "hello()",
+            }],
+            "packages": ["app"],
+        }),
+    );
+    let info = h.mgr.extract_interface_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "MainImpl");
+    assert_eq!(info.members.len(), 1);
+    assert_eq!(info.members[0].handle_identifier, "hello()");
+    assert_eq!(
+        ja.requested("java-analyzer/extractInterfaceInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 24 } })
+    );
+    assert!(jdtls.requested("java/checkExtractInterfaceStatus").is_empty());
+
+    // Null info (e.g. caret outside a class name) reports InvalidInput rather than a protocol error.
+    ja.respond("java-analyzer/extractInterfaceInfo", Value::Null);
+    let err = h.mgr.extract_interface_info(doc, Pos::new(0, 0), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::InvalidInput);
+
+    // Edit request sends handles + recovered package and converts CreateFile + TextDocumentEdit.
+    let iface_path = path.with_file_name("Main.java");
+    let iface_uri = uri_of(&iface_path);
+    ja.respond(
+        "java-analyzer/extractInterface",
+        json!({
+            "edit": {
+                "documentChanges": [
+                    { "kind": "create", "uri": iface_uri },
+                    {
+                        "textDocument": { "uri": iface_uri, "version": null },
+                        "edits": [{
+                            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } },
+                            "newText": "package app;\n\npublic interface Main {\n    void hello();\n}\n",
+                        }],
+                    },
+                    {
+                        "textDocument": { "uri": uri_of(&path), "version": null },
+                        "edits": [{
+                            "range": { "start": { "line": 1, "character": 32 }, "end": { "line": 1, "character": 32 } },
+                            "newText": " implements Main",
+                        }],
+                    },
+                ],
+            },
+            "problems": [],
+        }),
+    );
+    let pkg: Value = serde_json::from_str(&info.packages[0]).unwrap();
+    let res = h
+        .mgr
+        .extract_interface(doc, caret, vec!["hello()".into()], "Main".into(), pkg, None, Default::default())
+        .await
+        .unwrap();
+    assert!(res.problems.is_empty());
+    assert!(res.confirmation.is_none());
+    let edit = res.edit.expect("expected workspace edit");
+    assert!(matches!(&edit.files[0], FileEdit::Create { path: p, .. } if p.as_ref() == iface_path.as_path()));
+    // UTF-8 byte col 32 on line 1 (`/* 😀 */ public class MainImpl|`) converts back to UTF-16 col 30.
+    assert!(matches!(
+        &edit.files[2],
+        FileEdit::Edit { edits, .. } if edits[0].range == rng(1, 30, 1, 30) && edits[0].new_text == " implements Main"
+    ));
+    assert_eq!(
+        ja.requested("java-analyzer/extractInterface")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 24 },
+            "name": "Main",
+            "package": "app",
+            "members": ["hello()"],
+        })
+    );
+    assert!(jdtls.requested("java/getRefactorEdit").is_empty());
+
+    // Pre-cancelled token returns Cancelled without falling back to jdtls.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.extract_interface_info(doc, caret, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("java/checkExtractInterfaceStatus").is_empty());
+
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn extract_interface_falls_back_to_jdtls_without_capability() {
+    // Older java-analyzer without the experimental capability: route to jdtls instead.
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("java-analyzer", incremental_caps()), ("jdtls", incremental_caps())],
+        |_| {},
+    );
+    let (doc, path) = h.open("Shape.java", "package a;\npublic class Shape { public double area() { return 0; } }\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !jdtls.notified("textDocument/didOpen").is_empty()).await;
+
+    jdtls.respond(
+        "java/checkExtractInterfaceStatus",
+        json!({
+            "subTypeName": "Shape",
+            "members": [{ "name": "area", "typeName": "double", "parameters": [], "handleIdentifier": "h1" }],
+            "destinationResponse": { "destinations": [{ "displayName": "a", "isParentOfSelectedFile": true }] },
+        }),
+    );
+    let info = h.mgr.extract_interface_info(doc, Pos::new(1, 13), Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Shape");
+    assert_eq!(jdtls.requested("java/checkExtractInterfaceStatus").len(), 1);
+    assert!(ja.requested("java-analyzer/extractInterfaceInfo").is_empty());
+
+    jdtls.respond(
+        "java/getRefactorEdit",
+        json!({
+            "edit": { "changes": { uri_of(&path): [] } },
+        }),
+    );
+    let pkg: Value = serde_json::from_str(&info.packages[0]).unwrap();
+    let res = h
+        .mgr
+        .extract_interface(doc, Pos::new(1, 13), vec!["h1".into()], "HasArea".into(), pkg, None, Default::default())
+        .await
+        .unwrap();
+    assert!(res.edit.is_some());
+    assert_eq!(jdtls.requested("java/getRefactorEdit").len(), 1);
+    assert!(ja.requested("java-analyzer/extractInterface").is_empty());
+    h.mgr.shutdown_all().await;
+
+    // Without jdtls and without the capability, reports Unavailable.
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package a;\npublic class Shape {}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.extract_interface_info(doc, Pos::new(1, 13), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn library_source_origin_asks_running_java_analyzer_only() {
+    const METHOD: &str = "java-analyzer/sourceOrigin";
+    let h = harness_configured(
+        "java",
+        "java",
+        &[("jdtls", incremental_caps()), ("java-analyzer", json!({"experimental":{METHOD:true}}))],
+        |_| {},
+    );
+    let cached = h.root.join("cache dir/sources/src/0123456789abcdef/org/demo/Foo.java");
+    // Revealing a cached file neither starts a server nor adds a route.
+    assert_eq!(h.mgr.java_source_origin(&cached).await.unwrap(), None);
+    assert!(h.mgr.servers().is_empty());
+
+    h.open("Main.java", "class Main {}\n");
+    for name in ["jdtls", "java-analyzer"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let server = h.launcher.state("java-analyzer");
+    let m2 = h.root.join("m2");
+    let (sources, jar) = (m2.join("foo-1.0-sources.jar"), m2.join("foo-1.0.jar"));
+    server.respond(
+        METHOD,
+        json!({"archive":uri_of(&sources), "entry":"org/demo/Foo.java", "binaryArchive":uri_of(&jar), "decompiled":false}),
+    );
+    assert_eq!(
+        h.mgr.java_source_origin(&cached).await.unwrap(),
+        Some(LibrarySourceOrigin {
+            archive: sources.to_string_lossy().into_owned(),
+            entry: "org/demo/Foo.java".into(),
+            binary_archive: Some(jar.to_string_lossy().into_owned()),
+        })
+    );
+    assert_eq!(server.requested(METHOD), [json!({"uri":uri_of(&cached)})]);
+    assert!(h.launcher.state("jdtls").requested(METHOD).is_empty());
+
+    // A generated stub has no sources jar; files outside the cache have no origin.
+    server.respond(METHOD, json!({"archive":uri_of(&jar), "entry":"org/demo/Foo.class", "decompiled":true}));
+    let stub = h.mgr.java_source_origin(&cached).await.unwrap().unwrap();
+    assert_eq!((stub.entry.as_str(), stub.binary_archive), ("org/demo/Foo.class", None));
+    server.respond(METHOD, Value::Null);
+    assert_eq!(h.mgr.java_source_origin(&h.root.join("Main.java")).await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/changeSignatureInfo": true,
+        "java-analyzer/changeSignature": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    // "/* 😀 */ " is 9 UTF-16 units (😀 = 2) and 11 UTF-8 bytes (😀 = 4).
+    let (doc, path) = h
+        .open("Shape.java", "package app;\n/* 😀 */ public class Shape {\n    public void scale(String label) {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+
+    // Caret on `scale` (the line is ASCII, so the UTF-16 and UTF-8 columns agree).
+    let caret = Pos::new(2, 24);
+    ja.respond(
+        "java-analyzer/changeSignatureInfo",
+        json!({
+            "isConstructor": false,
+            "modifier": "public",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [{ "name": "label", "type": "String" }],
+            "exceptions": [],
+        }),
+    );
+    let info = h.mgr.change_signature_info(doc, caret, Default::default()).await.unwrap();
+    assert_eq!(info.method_name, "scale");
+    assert_eq!(info.parameters[0].type_name, "String");
+    assert_eq!(info.parameters[0].original_index, 0);
+    assert!(!info.delegate_supported);
+    assert_eq!(
+        ja.requested("java-analyzer/changeSignatureInfo")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 24 },
+        })
+    );
+    assert!(jdtls.requested("java/getChangeSignatureInfo").is_empty());
+
+    // The stateless Edit keeps the warning together with the edit; no confirmation token.
+    ja.respond(
+        "java-analyzer/changeSignature",
+        json!({
+            "edit": {
+                "changes": {
+                    uri_of(&path): [{
+                        "range": { "start": { "line": 2, "character": 30 }, "end": { "line": 2, "character": 30 } },
+                        "newText": ", boolean round",
+                    }],
+                },
+            },
+            "problems": [{ "severity": "warning", "message": "Calls with method references may need review" }],
+        }),
+    );
+    let signature = MethodSignature {
+        method_identifier: String::new(),
+        modifier: "public".to_owned(),
+        return_type: "void".to_owned(),
+        method_name: "scale".to_owned(),
+        parameters: vec![
+            SignatureParameter {
+                type_name: "String".to_owned(),
+                name: "label".to_owned(),
+                default_value: String::new(),
+                original_index: 0,
+            },
+            SignatureParameter {
+                type_name: "boolean".to_owned(),
+                name: "round".to_owned(),
+                default_value: "false".to_owned(),
+                original_index: -1,
+            },
+        ],
+        exceptions: Vec::new(),
+        is_constructor: false,
+        delegate_supported: false,
+    };
+    let res = h.mgr.change_signature(doc, caret, signature, true, None, Default::default()).await.unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert!(res.confirmation.is_none());
+    assert_eq!(
+        ja.requested("java-analyzer/changeSignature")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 2, "character": 24 },
+            "isConstructor": false,
+            "modifier": "public",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [
+                { "name": "label", "type": "String" },
+                { "name": "round", "type": "boolean", "defaultValue": "false" },
+            ],
+            "exceptions": [],
+        })
+    );
+    assert!(jdtls.requested("java/getRefactorEdit").is_empty());
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.change_signature_info(doc, caret, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("java/getChangeSignatureInfo").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_without_the_dialog_on_java_analyzer_names_the_in_place_flow() {
+    let h = harness_configured("java", "java", &[("java-analyzer", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package app;\nclass Shape {\n    void scale(String label) {}\n}\n");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let err = h.mgr.change_signature_info(doc, Pos::new(2, 10), Default::default()).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Unavailable);
+    assert!(err.message.starts_with("java-analyzer doesn't support the Change Signature dialog"), "{}", err.message);
+    assert!(err.message.contains("Update usages"), "{}", err.message);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn change_signature_falls_back_to_jdtls_without_both_capabilities() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["experimental"] = json!({ "java-analyzer/changeSignatureInfo": true });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, _) = h.open("Shape.java", "package app;\nclass Shape {\n    void scale(String label) {}\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    jdtls.respond(
+        "java/getChangeSignatureInfo",
+        json!({
+            "methodIdentifier": "=p/src<app{Shape.java[Shape~scale~QString;",
+            "modifier": "",
+            "returnType": "void",
+            "methodName": "scale",
+            "parameters": [{ "type": "String", "name": "label", "defaultValue": "null", "originalIndex": 0 }],
+            "exceptions": [],
+        }),
+    );
+    let info = h.mgr.change_signature_info(doc, Pos::new(2, 10), Default::default()).await.unwrap();
+    assert_eq!(info.method_name, "scale");
+    assert!(info.delegate_supported);
+    assert!(ja.requested("java-analyzer/changeSignatureInfo").is_empty());
+    assert_eq!(jdtls.requested("java/getChangeSignatureInfo").len(), 1);
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hierarchy_uses_java_analyzer_when_advertised() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["positionEncoding"] = json!("utf-8");
+    ja_caps["experimental"] = json!({
+        "java-analyzer/pullUpInfo": true,
+        "java-analyzer/pullUp": true,
+        "java-analyzer/pushDownInfo": true,
+        "java-analyzer/pushDown": true,
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", incremental_caps())], |_| {});
+    let (doc, path) = h.open(
+        "Dog.java",
+        "package app;\npublic class Dog extends Animal {\n    int tail;\n    int wag() { return tail; }\n}\n",
+    );
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    eventually(|| !ja.notified("textDocument/didOpen").is_empty()).await;
+    let caret = Pos::new(1, 13);
+
+    ja.respond(
+        "java-analyzer/pullUpInfo",
+        json!({
+            "className": "Dog",
+            "targets": [{
+                "id": "app.Animal", "name": "Animal", "qualifiedName": "app.Animal", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let info = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PullUp, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Dog");
+    assert_eq!(info.members[0].id, "method:wag()");
+    assert_eq!(
+        ja.requested("java-analyzer/pullUpInfo")[0],
+        json!({ "textDocument": { "uri": uri_of(&path) }, "position": { "line": 1, "character": 13 } })
+    );
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+
+    ja.respond(
+        "java-analyzer/pullUp",
+        json!({
+            "edit": { "changes": {
+                uri_of(&path): [{
+                    "range": { "start": { "line": 2, "character": 0 }, "end": { "line": 2, "character": 0 } },
+                    "newText": "",
+                }],
+            } },
+            "problems": [],
+        }),
+    );
+    let res = h
+        .mgr
+        .hierarchy_refactor(
+            doc,
+            caret,
+            HierarchyRefactoring::PullUp,
+            Some("app.Animal".to_owned()),
+            vec![HierarchyChoice { id: "method:wag()".to_owned(), make_abstract: false }],
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert!(res.problems.is_empty());
+    assert!(res.edit.is_some());
+    assert_eq!(
+        ja.requested("java-analyzer/pullUp")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 13 },
+            "target": "app.Animal",
+            "members": [{ "id": "method:wag()", "makeAbstract": false }],
+        })
+    );
+
+    ja.respond(
+        "java-analyzer/pushDownInfo",
+        json!({
+            "className": "Animal",
+            "targets": [{
+                "id": "app.Dog", "name": "Dog", "qualifiedName": "app.Dog", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let pushed = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PushDown, Default::default()).await.unwrap();
+    assert_eq!(pushed.class_name, "Animal");
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+
+    ja.respond(
+        "java-analyzer/pushDown",
+        json!({
+            "edit": { "changes": {} },
+            "problems": [{ "severity": "warning", "message": "Review the subclasses" }],
+        }),
+    );
+    let res = h
+        .mgr
+        .hierarchy_refactor(
+            doc,
+            caret,
+            HierarchyRefactoring::PushDown,
+            None,
+            vec![HierarchyChoice { id: "method:wag()".to_owned(), make_abstract: false }],
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.problems[0].severity, ProblemSeverity::Warning);
+    assert!(res.edit.is_some());
+    assert_eq!(
+        ja.requested("java-analyzer/pushDown")[0],
+        json!({
+            "textDocument": { "uri": uri_of(&path) },
+            "position": { "line": 1, "character": 13 },
+            "target": null,
+            "members": [{ "id": "method:wag()", "makeAbstract": false }],
+        })
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = h.mgr.hierarchy_members(doc, caret, HierarchyRefactoring::PullUp, cancel).await.unwrap_err();
+    assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    assert!(jdtls.requested("workspace/executeCommand").is_empty());
+    h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hierarchy_falls_back_to_jdtls_without_both_capabilities() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["experimental"] = json!({ "java-analyzer/pullUpInfo": true });
+    let mut jdtls_caps = incremental_caps();
+    jdtls_caps["executeCommandProvider"] = json!({
+        "commands": ["openidea.java.hierarchy.members", "openidea.java.hierarchy.refactor"],
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", jdtls_caps)], |_| {});
+    let (doc, _) =
+        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int wag() { return 1; }\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    jdtls.respond(
+        "workspace/executeCommand",
+        json!({
+            "className": "Dog",
+            "targets": [{
+                "id": "app.Animal", "name": "Animal", "qualifiedName": "app.Animal", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let info =
+        h.mgr.hierarchy_members(doc, Pos::new(1, 13), HierarchyRefactoring::PullUp, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Dog");
+    assert!(ja.requested("java-analyzer/pullUpInfo").is_empty());
+    assert_eq!(jdtls.requested("workspace/executeCommand").len(), 1);
+    h.mgr.shutdown_all().await;
 }
