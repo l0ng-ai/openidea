@@ -419,6 +419,46 @@ describe("planJetBrainsImport", () => {
     expect(plan.skipped).toEqual(["gone (JDK home not found)"]);
   });
 
+  it("imports the Gradle settings for new projects", async () => {
+    const bundle = {
+      entries: ["options/jdk.table.xml", "options/gradle.default.xml", "options/gradle.settings.xml"],
+      files: {
+        "options/jdk.table.xml":
+          '<application><component name="ProjectJdkTable"><jdk version="2"><name value="17" />' +
+          '<type value="JavaSDK" /><homePath value="/opt/jdk-17" /></jdk></component></application>',
+        "options/gradle.default.xml": component("GradleDefaultProjectSettings", {
+          delegatedBuild: "false",
+          distributionType: "LOCAL",
+          gradleHome: "/opt/gradle-8.10",
+          gradleJvm: "17",
+        }),
+        "options/gradle.settings.xml": component("GradleSystemSettings", { serviceDirectoryPath: "/data/gradle" }),
+      },
+    };
+    const plan = await planJetBrainsImport(bundle, settings, fontHeight, [], async (path) => path);
+    expect(Object.fromEntries(plan.writes)).toEqual({
+      "languages.java.addedJdks": ["/opt/jdk-17"],
+      "languages.java.gradle.distribution": "local",
+      "languages.java.gradle.home": "/opt/gradle-8.10",
+      "languages.java.gradle.runUsing": "ide",
+      "languages.java.gradle.jvm": "/opt/jdk-17",
+      "languages.java.gradle.userHome": "/data/gradle",
+    });
+    expect(plan.rows).toContainEqual({ label: "Build and run using", value: "OpenIDEA" });
+    expect(plan.rows).toContainEqual({ label: "Gradle JVM", value: "17" });
+
+    const wrapper = {
+      entries: ["options/gradle.default.xml"],
+      files: {
+        "options/gradle.default.xml": component("GradleDefaultProjectSettings", {
+          distributionType: "WRAPPED",
+          gradleJvm: "#USE_PROJECT_JDK",
+        }),
+      },
+    };
+    expect((await planJetBrainsImport(wrapper, settings, fontHeight, [], async (path) => path)).writes).toEqual([]);
+  });
+
   it("leaves the Maven home to the wrapper or bundled Maven when IDEA used them", async () => {
     const settingsXml = (options: string) => ({
       entries: ["options/project.default.xml"],
