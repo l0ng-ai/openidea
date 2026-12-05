@@ -57,6 +57,7 @@ mod plugin_semantic_tokens;
 mod plugin_server_commands;
 mod plugin_symbols;
 mod plugin_syntax_decorations;
+mod plugin_timers;
 mod plugin_view_badge;
 mod plugin_watch_paths;
 mod plugin_workbench;
