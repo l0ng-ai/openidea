@@ -98,7 +98,7 @@ describe("LightEdit window", () => {
     expect(evaluateWhen("workspaceContainer")).toBe(false);
     expect(evaluateWhen("projectAttached")).toBe(true);
     useProject.setState({ settings: { general: { openProjectIn: "attach" } } } as never);
-    expect(evaluateWhen("projectOpenAsk")).toBe(true);
+    expect(evaluateWhen("projectOpenAsk")).toBe(false);
     useProject.setState({ project: { ...project, workspace: { version: 1, name: "A", projects: ["/b"] } } });
     expect(evaluateWhen("workspaceContainer")).toBe(true);
     expect(evaluateWhen("projectAttached")).toBe(false);
