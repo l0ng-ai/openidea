@@ -35,18 +35,25 @@ const row = (task: AgentTask, extra: Partial<SwitcherTask> = {}): SwitcherTask =
 });
 
 describe("switcher rows", () => {
-  it("orders needs-input first, then running, then the rest by recency", () => {
+  it("orders needs-input first, then running, then starting, then the rest", () => {
     const rows = switcherRows(
-      [row(task("done", "ready", 100)), row(task("running", "running", 200)), row(task("waiting", "needsInput", 300))],
+      [
+        row(task("done", "ready", 100)),
+        row(task("starting", "starting", 400)),
+        row(task("running", "running", 200)),
+        row(task("waiting", "needsInput", 300)),
+      ],
       "",
     );
-    expect(rows.map((r) => r.task.id)).toEqual(["waiting", "running", "done"]);
+    expect(rows.map((r) => r.task.id)).toEqual(["waiting", "running", "starting", "done"]);
   });
 
-  it("ranks failed and interrupted tasks with the attention group", () => {
-    expect(attentionRank(task("f", "failed", 0))).toBeLessThan(attentionRank(task("ok", "ready", 0)));
-    expect(attentionRank(task("i", "ready", 0, { interrupted: { reason: "quit", atMs: null } }))).toBeLessThan(
-      attentionRank(task("ok", "ready", 0)),
+  it("ranks failed, interrupted and network-blocked tasks with the needs-input group", () => {
+    const ok = attentionRank(task("ok", "ready", 0));
+    expect(attentionRank(task("f", "failed", 0))).toBeLessThan(ok);
+    expect(attentionRank(task("i", "ready", 0, { interrupted: { reason: "quit", atMs: null } }))).toBeLessThan(ok);
+    expect(attentionRank(task("n", "running", 0, { retry: { deadlineMs: 1, kind: "network" } as never }))).toBeLessThan(
+      ok,
     );
   });
 

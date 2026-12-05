@@ -413,6 +413,17 @@
   padding: 0 0 var(--space-1);
   list-style: none;
 }
+.allProjectsGroup {
+  display: flex;
+  align-items: center;
+  padding: var(--space-0-5) var(--tree-inset, 12px);
+  color: var(--fg-subtle);
+  font-size: var(--fs-tiny);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .allProjectsRow {
   display: flex;
   align-items: center;
@@ -458,9 +469,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
+  width: auto;
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--fg-subtle);
   font-size: var(--fs-tiny);
+}
+.allProjectsStatus[data-tone="warning"] {
+  color: var(--warning);
 }
 .allProjectsBranch {
   flex: none;

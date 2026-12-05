@@ -3986,6 +3986,8 @@
   "Starting": "Starting",
   "Needs input": "Needs input",
   "Usage limit": "Usage limit",
+  "Interrupted": "Interrupted",
+  "Waiting for network": "Waiting for network",
   "Failed": "Failed",
   "Archived": "Archived",
   "The agent compressed the conversation to fit its context": "The agent compressed the conversation to fit its context",

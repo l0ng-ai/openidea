@@ -22,10 +22,11 @@ import { windowLabel } from "@/platform/auxWindow";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useWindowGroup } from "@/platform/windowGroups";
 import { useToolWindowShown } from "@/workbench/contributions";
-import { branchLabel, providerIcon, statusLabel, taskDisplayTitle } from "./model";
+import { branchLabel, providerIcon, taskDisplayTitle, taskStatusLabel } from "./model";
+import { basename } from "@/platform/project";
+import { attentionRank, compareSwitcherTasks, dedupeTasks, type SwitcherTask } from "./taskSwitcher/taskSwitcherModel";
 import { useAgents } from "./store";
 import { TaskStatusMark } from "./TaskStatusMark";
-import { compareSwitcherTasks, dedupeTasks, type SwitcherTask } from "./taskSwitcher/taskSwitcherModel";
 import { allAgentTasks } from "./taskSwitcher/switcherStore";
 import { jumpToTask } from "./taskSwitcher/jump";
 import styles from "./Agents.module.css";
@@ -207,6 +208,25 @@ export function AllProjectsSection() {
     // `mirrorVersion` re-renders on the live channel's notifications.
   }, [tasks, remote, root, windowRoots, unread, mirrorVersion]);
 
+  // This window's project first, then the others alphabetically; only projects with tasks.
+  const groups = useMemo(() => {
+    const byRoot = new Map<string, SwitcherTask[]>();
+    for (const row of rows) {
+      const rowRoot = row.task.projectRoot ?? row.task.cwd ?? "";
+      const list = byRoot.get(rowRoot);
+      if (list) list.push(row);
+      else byRoot.set(rowRoot, [row]);
+    }
+    const entries = [...byRoot.entries()].map(([projectRoot, groupRows]) => ({
+      projectRoot,
+      name: basename(projectRoot) || projectRoot,
+      rows: groupRows,
+      own: projectRoot === root,
+    }));
+    entries.sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name));
+    return entries;
+  }, [rows, root]);
+
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -253,15 +273,27 @@ export function AllProjectsSection() {
         <span className={styles.count}>{rows.length}</span>
       </div>
       <ul className={styles.allProjectsList} aria-label={tx("All projects")}>
-        {rows.map((row, index) => (
-          <li key={row.task.id}>
-            <PanelRow row={row} focused={index === focusedIndex} onFocus={() => setFocusedIndex(index)} />
-          </li>
-        ))}
+        {groups.flatMap((group) => [
+          <li key={`h:${group.projectRoot}`} className={styles.allProjectsGroup}>
+            {group.name || tx("Another project")}
+          </li>,
+          ...group.rows.map((row) => (
+            <li key={row.task.id}>
+              <PanelRow
+                row={row}
+                focused={row === rows[focusedIndex]}
+                onFocus={() => setFocusedIndex(rows.indexOf(row))}
+              />
+            </li>
+          )),
+        ])}
       </ul>
     </div>
   );
 }
+
+/** Whether a task waits for the human: the rank the status word carries a warning tone. */
+const attentionBlocked = (task: AgentTask): boolean => attentionRank(task) === 0;
 
 function PanelRow({ row, focused, onFocus }: { row: SwitcherTask; focused: boolean; onFocus: () => void }) {
   const tx = useTx();
@@ -286,9 +318,18 @@ function PanelRow({ row, focused, onFocus }: { row: SwitcherTask; focused: boole
       title={title}
     >
       <TaskStatusMark task={task.id} />
-      {!localStatus && current.status === "running" && <Spinner size={10} label={tx("Running")} />}
-      {!localStatus && current.status !== "running" && current.status !== "ready" && (
-        <span className={styles.allProjectsStatus}>{tx(statusLabel(current.status))}</span>
+      {!localStatus && current.status === "running" && !attentionBlocked(current) && (
+        <Spinner size={10} label={tx("Running")} />
+      )}
+      {!localStatus && (current.status !== "running" || attentionBlocked(current)) && current.status !== "ready" && (
+        <span className={styles.allProjectsStatus} data-tone={attentionBlocked(current) ? "warning" : undefined}>
+          {tx(taskStatusLabel(current))}
+        </span>
+      )}
+      {!localStatus && current.status === "ready" && attentionBlocked(current) && (
+        <span className={styles.allProjectsStatus} data-tone="warning">
+          {tx(taskStatusLabel(current))}
+        </span>
       )}
       <Icon name={providerIcon(task.provider)} size={16} className={styles.allProjectsIcon} />
       <span className={styles.allProjectsTitle}>{title}</span>
