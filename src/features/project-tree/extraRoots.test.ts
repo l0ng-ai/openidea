@@ -428,6 +428,14 @@ describe("library files in java-analyzer's cache", () => {
     expect(useProjectTree.getState().revealRequest?.path).toBe("/m2/foo-1.0.jar!/org/demo/Foo.class");
     expect(asked).not.toHaveBeenCalled();
   });
+
+  it("does not ask for virtual or untitled .java URIs", () => {
+    const asked = answer(async () => null);
+    expect(revealPath("jar:///elsewhere/unlisted.jar!/org/demo/Foo.java")).toBe(false);
+    expect(revealPath("git-revision:deadbeef/src/Main.java")).toBe(false);
+    expect(revealPath("untitled:Scratch.java")).toBe(false);
+    expect(asked).not.toHaveBeenCalled();
+  });
 });
 
 describe("withExtraRoots file leaves", () => {

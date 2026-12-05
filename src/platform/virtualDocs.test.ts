@@ -171,6 +171,9 @@ describe("sourceOriginEntryPaths", () => {
 
   it("names a stub's class inside a class directory library as a file", () => {
     expect(sourceOriginEntryPaths(origin("/p/lib/classes", "org/x/Y.class"))).toEqual(["/p/lib/classes/org/x/Y.class"]);
+    expect(sourceOriginEntryPaths(origin("C:\\p\\lib\\classes\\", "/org/x/Y.class"))).toEqual([
+      "C:/p/lib/classes/org/x/Y.class",
+    ]);
   });
 
   it("uses the UI's form of Windows paths", () => {

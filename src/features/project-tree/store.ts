@@ -9,7 +9,7 @@ import { call } from "@/platform/ipc";
 import { commands, type FileEntry, type OutlineItem } from "@/bindings";
 import { withDocument } from "@/editor/lsp/files";
 import { IpcError } from "@/platform/ipc";
-import { libraryEntryPaths, sourceOriginEntryPaths } from "@/platform/virtualDocs";
+import { isVirtualUri, libraryEntryPaths, sourceOriginEntryPaths } from "@/platform/virtualDocs";
 import { isIgnoredName } from "@/platform/ignoredNames";
 import { tx, txPart } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
@@ -1157,7 +1157,7 @@ export function revealPath(requested: string, focus = false, explain = false, ex
   const resolved = resolveRevealTarget(requested);
   if (!resolved) {
     // java-analyzer opens library classes as files in its cache; it tells which archive entry they came from.
-    if (requested.endsWith(".java"))
+    if (!isVirtualUri(requested) && requested.endsWith(".java"))
       void call(commands.lspLibrarySourceOrigin(requested))
         .then((origin) => {
           const target = origin && seq === originSeq ? resolveRevealTarget(requested, origin) : null;

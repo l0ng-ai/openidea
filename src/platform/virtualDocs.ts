@@ -161,12 +161,13 @@ const jarCandidates = (jar: string, stem: string, archives: readonly string[]) =
  * entry in `src.zip` is used.
  */
 export function sourceOriginEntryPaths(origin: { archive: string; entry: string; binaryArchive: string | null }) {
-  const archive = ipcPath(origin.archive);
+  const archive = ipcPath(origin.archive).replace(/\/+$/, "");
+  const entry = origin.entry.replace(/^\/+/, "");
   // A stub of a class directory library names the directory, which the tree lists as a folder.
-  const exact = /\.(jar|zip)$/i.test(archive) ? `${archive}!/${origin.entry}` : `${archive}/${origin.entry}`;
+  const exact = /\.(jar|zip)$/i.test(archive) ? `${archive}!/${entry}` : `${archive}/${entry}`;
   const binary = origin.binaryArchive && ipcPath(origin.binaryArchive);
   if (!binary || !/\.jar$/i.test(binary)) return [exact];
-  return [`${binary}!/${origin.entry.replace(/\.[^./]*$/, "")}.class`, exact];
+  return [`${binary}!/${entry.replace(/\.[^./]*$/, "")}.class`, exact];
 }
 
 /**
