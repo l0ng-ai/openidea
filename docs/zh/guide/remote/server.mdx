@@ -47,18 +47,18 @@ description: "运行在远程主机上的 IDE 后端：桌面端如何安装和�
 
 ## 主机上的文件
 
-| 路径                                                   | 内容                                                                 |
-| ------------------------------------------------------ | -------------------------------------------------------------------- |
-| `~/.openidea/server/<version>/<build>/openidea-server` | 已安装的服务端，每个版本、每个构建一个文件夹。                       |
-| `~/.openidea/config/`                                  | 主机端的设置，包括 `languages/` 中的自定义语言定义。                 |
-| `~/.openidea/data/`                                    | OpenIDEA 在主机上安装的工具（语言服务器、调试器、JDK）、缓存和索引。 |
-| `~/.openidea/logs/server-<key>.log`                    | 各项目的后端日志（如设置了 `OPENIDEA_SERVER_HOME`，则在其下）。      |
+| 路径                                                   | 内容                                                            |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| `~/.openidea/server/<version>/<build>/openidea-server` | 已安装的服务端，每个版本、每个构建一个文件夹。                  |
+| `~/.openidea/config/`                                  | 主机端的设置，包括 `languages/` 中的自定义语言定义。            |
+| `~/.openidea/data/`                                    | OpenIDEA 在主机上安装的工具（调试器、JDK）、缓存和索引。        |
+| `~/.openidea/logs/server-<key>.log`                    | 各项目的后端日志（如设置了 `OPENIDEA_SERVER_HOME`，则在其下）。 |
 
 若要手动停止自己的所有后端，请在远程主机、WSL 发行版或开发容器中打开 shell，运行 `ps -u "$(id -un)" -o pid=,args=`。
 确认属于 `openidea-server --daemon` 的 PID，再对每个 PID 运行 `kill -TERM <pid>`。请先保存工作：
 即使窗口仍然连接，此操作也会关闭这些后端，不会停止无关进程。
 
-想释放空间，可以删除 `~/.openidea/server/` 下的旧版本文件夹。删除 `~/.openidea/data/` 后，OpenIDEA 会在需要时重新安装工具。
+想释放空间，可以删除 `~/.openidea/server/` 下的旧版本文件夹。删除 `~/.openidea/data/` 后，OpenIDEA 会在需要时重新安装它管理的工具（调试器、JDK）。
 
 ## 环境
 

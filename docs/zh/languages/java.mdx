@@ -35,18 +35,18 @@ OpenIDEA 默认使用 `java-analyzer` 提供 Java 代码智能。Kotlin 使用 J
 
 ### 安装服务器
 
-打开 Java 或 Kotlin 文件时，如果对应的服务器缺失，会弹出通知并提供 **安装** 按钮。也可以在 **设置 › 语言和框架 › 语言服务器** 里安装、重新安装或卸载每个工具。所有工具都装进 IDE 自己的工具目录，不需要管理员权限：
+打开 Java 或 Kotlin 文件时，如果对应的服务器缺失，会弹出通知并说明如何自行安装。OpenIDEA 不下载语言服务器：它使用你装好的服务器、你指定的可执行文件，或 `PATH` 上的那个。IDE 负责安装的工具（调试器和 Lombok agent）装进它自己的工具目录，不需要管理员权限：
 
-| 工具                                | 来源                                                       |
-| ----------------------------------- | ---------------------------------------------------------- |
-| Eclipse JDT Language Server         | download.eclipse.org 上的最新 milestone                    |
-| Java 调试器（Microsoft java-debug） | Open VSX 上的 `vscjava.vscode-java-debug` 扩展             |
-| Lombok（jdtls agent）               | 随应用内置                                                 |
-| Kotlin LSP（JetBrains）             | `Kotlin/kotlin-lsp` 的 GitHub release                      |
-| Kotlin Language Server（fwcd）      | `fwcd/kotlin-language-server` 的 GitHub release，需要 Java |
-| Kotlin Debug Adapter                | `fwcd/kotlin-debug-adapter` 的 GitHub release，需要 Java   |
-| java-analyzer                       | `l0ng-ai/java-analyzer` 的 GitHub release                  |
-| kmp-lsp                             | `Hessesian/kmp-lsp` 的 GitHub release                      |
+| 工具                                | 来源                                                                                         |
+| ----------------------------------- | -------------------------------------------------------------------------------------------- |
+| Eclipse JDT Language Server         | 自行安装：download.eclipse.org 上的最新 milestone，或 Homebrew / Scoop                       |
+| Java 调试器（Microsoft java-debug） | Open VSX 上的 `vscjava.vscode-java-debug` 扩展，由 IDE 安装                                  |
+| Lombok（jdtls agent）               | 随应用内置                                                                                   |
+| Kotlin LSP（JetBrains）             | 自行安装：`brew install JetBrains/utils/kotlin-lsp` 或 `Kotlin/kotlin-lsp` 的 GitHub release |
+| Kotlin Language Server（fwcd）      | 自行安装：`fwcd/kotlin-language-server` 的 GitHub release，需要 Java                         |
+| Kotlin Debug Adapter                | `fwcd/kotlin-debug-adapter` 的 GitHub release，由 IDE 安装，需要 Java                        |
+| java-analyzer                       | 自行安装：`l0ng-ai/java-analyzer` 的 GitHub release                                          |
+| kmp-lsp                             | 自行安装：`Hessesian/kmp-lsp` 的 GitHub release                                              |
 
 `PATH` 上已有的 `jdtls`（Homebrew、Scoop 或 release 压缩包）也能直接用。OpenIDEA 直接在 JVM 上启动它，不经过它自带的 Python 启动脚本，所以不需要装 Python。没装 java-debug 就开始调试时，IDE 会提示安装，并带着这个 bundle 重启 jdtls。
 

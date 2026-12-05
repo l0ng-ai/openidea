@@ -28,20 +28,18 @@ C# 在装了 Roslyn 语言服务器时用它，否则用 csharp-ls。Roslyn 是 
 
 ## 环境配置
 
-需要安装 [.NET SDK](https://dotnet.microsoft.com/download)，并确保 `dotnet` 在 `PATH` 上。IDE 的构建、测试和包管理命令都通过它执行，语言服务器也用它安装。
+需要安装 [.NET SDK](https://dotnet.microsoft.com/download)，并确保 `dotnet` 在 `PATH` 上。IDE 的构建、测试和包管理命令都通过它执行。
 
-没有安装语言服务器时，打开 C# 或 F# 文件会弹出“Roslyn (C#) 未安装”（或 FsAutoComplete）的通知，点 **安装** 即可。SDK 低于 .NET 10 时，安装会说明这一点并建议改装 csharp-ls。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装。
+没有安装语言服务器时，打开 C# 或 F# 文件会弹出“Roslyn (C#) 未安装”（或 FsAutoComplete）的通知，并显示安装命令。OpenIDEA 不下载语言服务器：请自行用 `dotnet tool install --global` 安装，或在 **设置 › 语言和框架 › 语言服务器** 中指定你自己的可执行文件。
 
-| 工具           | 安装方式                                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------------------------- |
-| Roslyn (C#)    | `dotnet tool install --prerelease --tool-path` 安装到 IDE 自己的工具目录；nuget.org 上只有它的预发布版本       |
-| csharp-ls      | `dotnet tool install --tool-path` 安装到 IDE 自己的工具目录（不是全局工具）                                    |
-| FsAutoComplete | `dotnet tool install --tool-path` 安装到 IDE 自己的工具目录                                                    |
-| netcoredbg     | 从 `Samsung/netcoredbg` 的 GitHub Release 下载。提供 macOS arm64、Linux x64 与 arm64、Windows x64 的预编译包。 |
+| 工具           | 安装方式                                                                                                              |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Roslyn (C#)    | `dotnet tool install --global roslyn-language-server --prerelease`；nuget.org 上只有它的预发布版本                    |
+| csharp-ls      | `dotnet tool install --global csharp-ls`                                                                              |
+| FsAutoComplete | `dotnet tool install --global fsautocomplete`                                                                         |
+| netcoredbg     | 由 IDE 从 `Samsung/netcoredbg` 的 GitHub Release 安装。提供 macOS arm64、Linux x64 与 arm64、Windows x64 的预编译包。 |
 
-安装 csharp-ls 或 FsAutoComplete 之前，IDE 会把 `dotnet --list-sdks` 中最新的 SDK 与该工具在 nuget.org 上最新版本的目标 .NET 版本进行比较。如果 SDK 较旧，会安装能在它上面运行的最新版本，或者提示需要安装哪个 SDK。
-
-`PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用。
+`PATH` 上已有的 `roslyn-language-server`、`csharp-ls`、`fsautocomplete` 或 `netcoredbg`（例如通过 `dotnet tool install --global csharp-ls` 安装的全局工具）会直接使用；netcoredbg（调试器）也可以由 IDE 安装。
 
 ### SDK 与 global.json
 

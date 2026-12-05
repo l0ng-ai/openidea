@@ -29,7 +29,7 @@ command = "phpantom_lsp"
 args = []
 root-markers = ["composer.json", ".phpantom.toml", "index.php"]
 replaces = ["laravel-lsp"]
-install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"
+install-hint = "Download PHPantom (https://github.com/PHPantom-dev/phpantom_lsp) and put phpantom_lsp on PATH"
 language-id = "php"
 
 [[language-servers]]
@@ -38,7 +38,7 @@ fallback = true
 command = "phpactor"
 args = ["language-server"]
 root-markers = ["composer.json", ".phpactor.json"]
-install-hint = "Install Phpactor in Settings › Languages & Frameworks › Language Servers (it runs on PHP)"
+install-hint = "Install Phpactor and put phpactor on PATH; it runs on PHP (https://phpactor.readthedocs.io)"
 language-id = "php"
 
 # Completion, hover, signature help, navigation and problems inside the view.
@@ -50,7 +50,7 @@ command = "phoxite-lsp"
 args = []
 root-markers = ["composer.json", "artisan", "index.php"]
 replaces = ["laravel-lsp"]
-install-hint = "Install Phoxite in Settings › Languages & Frameworks › Language Servers"
+install-hint = "Download Phoxite (https://github.com/samehelhawary/phoxite) and put phoxite-lsp on PATH"
 
 [[language-servers]]
 name = "devsense-php-ls"

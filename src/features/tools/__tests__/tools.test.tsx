@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import {
@@ -25,14 +25,25 @@ import { filterLanguages, groupByLanguage, LanguageServersPage } from "../Langua
 import { installMissingServerPrompts, installServerWarningPrompts, missingKey, promptInstall } from "../missing";
 import { resetTestForm, stagedFor, TestSettingsForm } from "./settingsForm";
 
+// userEvent replaces `navigator.clipboard` on setup; route writes to `clipboard` directly.
+const clipboardRef = vi.hoisted(() => ({ current: null as string | null }));
+vi.mock("@/platform/clipboard", async (orig) => ({
+  ...(await orig<typeof import("@/platform/clipboard")>()),
+  writeClipboardText: async (text: string) => {
+    clipboardRef.current = text;
+  },
+}));
+
 type Note = Parameters<NotificationService["notify"]>[0];
 const focusConsume = vi.fn();
 const FOCUS_CONTEXT = { focus: "pyrefly", consume: focusConsume } as const;
 let notes: Note[];
 let backend: MemoryToolsBackend;
+const clipboard = clipboardRef;
 
 beforeEach(() => {
   notes = [];
+  clipboardRef.current = null;
   focusConsume.mockClear();
   provideNotificationService({ notify: (n) => void notes.push(n) });
   backend = new MemoryToolsBackend(sampleTools(), 1);
@@ -107,10 +118,10 @@ describe("tools across windows (#7742)", () => {
   it("tells the other windows when a tool is installed or uninstalled", async () => {
     await refreshTools();
     const set = vi.spyOn(Storage.prototype, "setItem");
-    await installTool("gopls");
+    await installTool("delve");
     expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
     set.mockClear();
-    await uninstallTool("gopls");
+    await uninstallTool("delve");
     expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
     set.mockRestore();
   });
@@ -121,21 +132,21 @@ describe("tools store", () => {
     await refreshTools();
     const seen: Array<number | null> = [];
     const unsub = useTools.subscribe((s) => {
-      const j = s.jobs["gopls"];
+      const j = s.jobs["delve"];
       if (j) seen.push(j.fraction);
     });
-    const info = await installTool("gopls");
+    const info = await installTool("delve");
     unsub();
     expect(info?.status).toBe("installed");
     expect(seen).toContain(0.5);
-    expect(useTools.getState().jobs["gopls"]).toBeUndefined();
-    expect(useTools.getState().logs["gopls"]?.lines.at(-1)).toContain("installed");
-    expect(backend.restarted).toEqual(["gopls"]);
+    expect(useTools.getState().jobs["delve"]).toBeUndefined();
+    expect(useTools.getState().logs["delve"]?.lines.at(-1)).toContain("installed");
+    expect(backend.restarted).toEqual(["delve"]);
     expect(notes.at(-1)).toMatchObject({
       level: "info",
-      title: "gopls installed",
+      title: "Delve (Go debugger) installed",
     });
-    expect(useTasks.getState().tasks.find((t) => t.id === "tools:gopls")?.done ?? true).toBe(true);
+    expect(useTasks.getState().tasks.find((t) => t.id === "tools:delve")?.done ?? true).toBe(true);
   });
 
   it("deduplicates concurrent installs of one tool", async () => {
@@ -148,31 +159,31 @@ describe("tools store", () => {
 
   it("reports failures with a details action", async () => {
     await refreshTools();
-    backend.failNext = "gopls";
-    expect(await installTool("gopls")).toBeNull();
+    backend.failNext = "delve";
+    expect(await installTool("delve")).toBeNull();
     expect(notes.at(-1)).toMatchObject({
       level: "error",
-      title: "Failed to install gopls",
+      title: "Failed to install Delve (Go debugger)",
     });
     expect(notes.at(-1)?.actions?.[0]?.label).toBe("Show details");
-    expect(useTools.getState().logs["gopls"]?.error).toContain("failed");
+    expect(useTools.getState().logs["delve"]?.error).toContain("failed");
   });
 
   it("cancels quietly", async () => {
     backend.stepMs = 20;
     await refreshTools();
-    const p = installTool("gopls");
-    cancelInstall("gopls");
+    const p = installTool("delve");
+    cancelInstall("delve");
     expect(await p).toBeNull();
     expect(notes.filter((n) => n.level === "error")).toHaveLength(0);
-    expect(useTools.getState().tools.find((t) => t.name === "gopls")?.status).toBe("missing");
+    expect(useTools.getState().tools.find((t) => t.name === "delve")?.status).toBe("missing");
   });
 
   it("installs one at a time; one cancelled while it waits never starts", async () => {
     backend.stepMs = 10;
     await refreshTools();
     const install = vi.spyOn(backend, "install");
-    const first = installTool("gopls");
+    const first = installTool("delve");
     const queued = installTool("vtsls");
     expect(useTasks.getState().tasks.find((t) => t.id === "tools:vtsls")).toMatchObject({ queued: true });
     cancelInstall("vtsls");
@@ -180,7 +191,7 @@ describe("tools store", () => {
     expect(await queued).toBeNull();
     expect(useTools.getState().logs["vtsls"]?.error).toBe("Cancelled");
     expect((await first)?.status).toBe("installed");
-    expect(install.mock.calls.map((c) => c[0])).toEqual(["gopls"]);
+    expect(install.mock.calls.map((c) => c[0])).toEqual(["delve"]);
     expect(notes.filter((n) => n.level === "error")).toHaveLength(0);
   });
 
@@ -339,7 +350,7 @@ describe("missing language server prompt", () => {
     );
   });
 
-  it("offers Install for installable servers, once, replacing the generic notice", async () => {
+  it("offers the setup for non-installable servers, Install for the rest, once, replacing the generic notice", async () => {
     const off = installMissingServerPrompts();
     const ev = {
       type: "languageServer",
@@ -354,14 +365,18 @@ describe("missing language server prompt", () => {
     const n = notes[0]!;
     expect(n.title).toBe("gopls is not installed");
     expect(n.key).toBe(missingKey("gopls"));
+    expect(n.body).toBe("Code insight for Go needs gopls, which the IDE does not install.");
+    expect(n.actions!.map((a) => a.label)).toEqual(["Copy Setup Command", "Language Servers…"]);
+    // The hint is on the clipboard.
     n.actions![0]!.run();
-    await waitFor(() => expect(backend.restarted).toEqual(["gopls"]));
-    await waitFor(() =>
-      expect(notes.at(-1)).toMatchObject({
-        title: "gopls installed",
-        key: missingKey("gopls"),
-      }),
-    );
+    await waitFor(() => expect(clipboard.current).toBe("go install golang.org/x/tools/gopls@latest"));
+    // An installable debugger keeps its one-click install.
+    await promptInstall("delve");
+    expect(notes.at(-1)).toMatchObject({
+      title: "Delve (Go debugger) is not installed",
+      body: "Code insight for Go needs dlv. Install it via go install?",
+    });
+    expect(notes.at(-1)!.actions!.map((a) => a.label)).toEqual(["Install", "Language Servers…"]);
     off();
   });
 
@@ -497,10 +512,10 @@ describe("missing language server prompt", () => {
     off();
   });
 
-  it("offers a fallback when the servers before it can't be installed", async () => {
+  it("prompts for the first server even when it can't be installed, keeping its fallbacks quiet", async () => {
     setToolsBackend(
       new MemoryToolsBackend(
-        sampleTools().map((t) => (t.name === "basedpyright" ? { ...t, canInstall: false } : t)),
+        sampleTools().map((t) => (t.name === "basedpyright" || t.name === "pyright" ? { ...t, canInstall: false } : t)),
         1,
       ),
     );
@@ -518,7 +533,8 @@ describe("missing language server prompt", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(notes.map((n) => n.key)).toEqual([missingKey("pyright")]);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
+    expect(notes[0]!.body).toBe("Code insight for Python needs basedpyright, which the IDE does not install.");
     off();
   });
 
@@ -542,15 +558,8 @@ describe("missing language server prompt", () => {
     off();
   });
 
-  it("stays silent for tools without an installer", async () => {
+  it("stays quiet about a server another one already serves", async () => {
     const off = installMissingServerPrompts();
-    emitLocalIdeEvent({
-      type: "languageServer",
-      server: 2,
-      name: "solargraph",
-      status: "missing",
-      message: null,
-    });
     emitLocalIdeEvent({
       type: "languageServer",
       server: 3,
@@ -583,24 +592,25 @@ describe("LanguageServersPage", () => {
     return screen.getByLabelText(`${name} tools`);
   };
 
-  it("shows a language's tools and installs from the details", async () => {
+  it("shows a language's tools and a missing server's setup", async () => {
     const user = userEvent.setup();
     renderPage();
     const go = await open(user, "Go");
     expect(within(go).getByText("Not set up")).toBeInTheDocument();
     expect(within(go).getByRole("list", { name: "Language Servers" })).toContainElement(toolItem("gopls"));
     expect(within(go).getByRole("list", { name: "Debuggers" })).toContainElement(toolItem("delve"));
-    // The first tool is selected.
+    // The first tool is selected; a missing server says how to set it up.
     expect(toolItem("gopls")).toHaveAttribute("aria-current", "true");
     expect(toolItem("gopls")).toHaveTextContent("Missing");
     const details = screen.getByLabelText("gopls details");
-    await user.click(within(details).getByRole("button", { name: "Install gopls" }));
-    await waitFor(() => expect(toolItem("gopls")).toHaveTextContent("1.0.0 · Installed"));
-    expect(toolItem("gopls")).toHaveAttribute("aria-current", "true");
-    expect(language("Go")).toHaveTextContent("1 missing");
-    // The install log can be shown afterwards.
-    await user.click(screen.getByRole("button", { name: "Show install log" }));
-    expect(screen.getByLabelText("gopls install log")).toHaveTextContent("Installing gopls");
+    expect(details).toHaveTextContent("This tool is not installed by the IDE. Install it yourself:");
+    expect(details).toHaveTextContent("go install golang.org/x/tools/gopls@latest");
+    // The button copies the setup command.
+    fireEvent.click(within(details).getByRole("button", { name: "Copy setup command" }));
+    await waitFor(() => expect(clipboard.current).toBe("go install golang.org/x/tools/gopls@latest"));
+    expect(within(details).queryByRole("button", { name: "Install gopls" })).toBeNull();
+    // gopls can't be installed; the hint is the state, not a count.
+    expect(language("Go")).toHaveTextContent("Not set up");
   });
 
   it("cancels an install from its progress row when the display name differs from the tool name", async () => {
@@ -639,10 +649,12 @@ describe("LanguageServersPage", () => {
   it("installs what a language is missing in one go", async () => {
     const user = userEvent.setup();
     renderPage();
-    const go = await open(user, "Go");
-    await user.click(within(go).getByRole("button", { name: "Install Missing (2)" }));
-    await waitFor(() => expect(within(screen.getByLabelText("Go tools")).getByText("Ready")).toBeInTheDocument());
-    expect(language("Go")).not.toHaveTextContent("missing");
+    const rust = await open(user, "Rust");
+    // Only the debugger can be installed; the server's setup stays manual.
+    await user.click(within(rust).getByRole("button", { name: "Install Missing (1)" }));
+    await waitFor(() =>
+      expect(within(screen.getByLabelText("Rust tools")).getByText("Partly set up")).toBeInTheDocument(),
+    );
   });
 
   it("lists interchangeable servers in their radio group, in preference order", async () => {
@@ -688,7 +700,7 @@ describe("LanguageServersPage", () => {
     const user = userEvent.setup();
     renderPage();
     await open(user, "Ruby");
-    expect(screen.getByText("gem install solargraph")).toBeInTheDocument();
+    expect(screen.getAllByText("gem install solargraph").length).toBeGreaterThan(0);
     await open(user, "Zig");
     expect(screen.getByText("curl is required to download tools")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Install Missing/ })).toBeNull();
@@ -696,9 +708,11 @@ describe("LanguageServersPage", () => {
 
   it("offers an IDE copy only for a tool found on PATH", async () => {
     backend.tools.push({
-      ...sampleTools().find((t) => t.name === "gopls")!,
+      ...sampleTools().find((t) => t.name === "delve")!,
       name: "golangci-lint-langserver",
       displayName: "golangci-lint-langserver",
+      kind: "languageServer",
+      command: "golangci-lint-langserver",
       status: "custom",
       path: "/opt/bin/golangci-lint-langserver",
     });
@@ -790,12 +804,12 @@ describe("tools.install action", () => {
       activate(),
     ];
     try {
-      await executeAction("tools.install", "gopls");
-      expect(useTools.getState().tools.find((t) => t.name === "gopls")?.status).toBe("installed");
+      await executeAction("tools.install", "delve");
+      expect(useTools.getState().tools.find((t) => t.name === "delve")?.status).toBe("installed");
       expect(opened).toEqual([]);
-      await executeAction("tools.install", "solargraph");
-      // Opened on that tool, where its manual install hint is.
-      expect(opened).toEqual(["languages.servers#solargraph"]);
+      await executeAction("tools.install", "gopls");
+      // Opened on that tool, where its manual setup is.
+      expect(opened).toEqual(["languages.servers#gopls"]);
     } finally {
       disposers.reverse().forEach((d) => d());
     }

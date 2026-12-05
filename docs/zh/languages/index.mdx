@@ -36,7 +36,7 @@ OpenIDEA 用一个小的定义文件 `languages/<id>.toml` 描述每种语言：
 
 ## 安装语言服务器和调试器
 
-OpenIDEA 不内置语言服务器。打开一个文件而它的服务器缺失时，会弹出通知提示该服务器未安装，并提供 **安装** 按钮；安装完成后会重新启动这种语言的代码洞察。也可以在一个页面里统一管理所有工具：
+OpenIDEA 不内置也不下载语言服务器。它在你机器上寻找它们：先看设置中指定的可执行文件，再看自己的工具文件夹（存放它安装的调试器），最后看 `PATH`。打开一个文件而它的服务器缺失时，会弹出通知并显示如何自行安装（可复制的命令或链接）；你装好服务器后，这种语言的代码洞察会重新启动。所有工具在一个页面里统一管理：
 
 <Steps>
   <Step title="打开语言服务器页面">
@@ -44,31 +44,32 @@ OpenIDEA 不内置语言服务器。打开一个文件而它的服务器缺失�
     `Ctrl+Shift+A`）中运行 **语言服务器…**。
   </Step>
   <Step title="找到工具">
-    按工具或语言过滤。每一项都会显示它是由 IDE 安装的、在 `PATH` 上找到的、指定了自定义可执行文件，还是缺失。
+    按工具或语言过滤。每一项都会显示它在 IDE 自己的工具文件夹里、在 `PATH` 上、指定了自定义可执行文件，还是缺失。
   </Step>
-  <Step title="安装，或指向自己的版本">
-    点击 **安装**（或 **重新安装**）让 IDE 安装；也可以把 **可执行文件** 设为你自己安装的程序。
+  <Step title="自行安装，或指向自己的版本">
+    IDE 能安装的调试器和格式化器，点 **安装**（或
+    **重新安装**）即可。语言服务器需自行安装（页面会显示安装方法），也可以把 **可执行文件** 设为你自己安装的程序。
   </Step>
 </Steps>
 
-IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自己的工具文件夹里（见 [数据目录与日志](/zh/reference/data-directories)），按工具选用合适的安装方式：
+IDE 安装工具从不需要 `sudo`。它安装的调试器和格式化器装在本地数据目录下 IDE 自己的工具文件夹里（见 [数据目录与日志](/zh/reference/data-directories)），按工具选用合适的安装方式：
 
-| 方式                   | 适用于                                                                                                                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| npm                    | 基于 Node 的服务器，如 vtsls、Pyright、Intelephense，以及 Vue、Svelte、Astro、MDX、Angular、CSS、Sass、HTML、JSON、YAML、Bash、Dockerfile 的服务器。需要 Node.js。                    |
-| pip 安装到私有虚拟环境 | basedpyright、ty、pyrefly、Ruff（有 `uv` 时用 `uv`）。                                                                                                                                |
-| pip 安装到私有目录     | debugpy。                                                                                                                                                                             |
-| `go install`           | gopls、Delve、sqls。需要 Go。                                                                                                                                                         |
-| `rustup component add` | rust-analyzer（不可用时改为从 Open VSX 下载）。                                                                                                                                       |
-| `gem install`          | Solargraph 装到独立的 gem 目录；Ruby LSP 装到项目使用的 Ruby 中。                                                                                                                     |
-| `dotnet tool install`  | Roslyn（C#）、csharp-ls、FsAutoComplete。需要 .NET SDK。                                                                                                                              |
-| 下载发布包             | clangd、CodeLLDB、vscode-js-debug、JDT LS、java-debug、Kotlin LSP、Lua、Marksman、Taplo、ZLS、terraform-ls 等，来源包括 GitHub、Open VSX、Maven Central、Eclipse 下载站和 HashiCorp。 |
-| 内置                   | JDT LS 使用的 Lombok agent 随应用一起提供。                                                                                                                                           |
+| 方式                  | 适用于                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pip 安装到私有目录    | debugpy。                                                                                                                                                                       |
+| `go install`          | Delve。需要 Go。                                                                                                                                                                |
+| 下载发布包            | CodeLLDB、vscode-js-debug、java-debug、kotlin-debug-adapter、netcoredbg、Bash Debug、PHP Debug 等调试器，来源包括 GitHub、Open VSX、Maven Central、Eclipse 下载站和 HashiCorp。 |
+| npm                   | Prettier、oxfmt、Biome、dprint。需要 Node.js。                                                                                                                                  |
+| `dotnet tool install` | CSharpier。需要 .NET SDK。                                                                                                                                                      |
+| 内置                  | JDT LS 使用的 Lombok agent 随应用一起提供。                                                                                                                                     |
 
-查找服务器时，IDE 先看设置中指定的可执行文件，再看自己的工具文件夹，最后看 `PATH`。IDE 无法安装的服务器（例如随 Swift 工具链提供的 sourcekit-lsp，或 Godot 编辑器自带的服务器）会显示安装提示。
+语言服务器不由 IDE 下载。请自行安装你的语言所用的服务器，各语言页面写了安装方法（例如 `rustup component add rust-analyzer`、`npm i -g @astrojs/language-server`、`gem install solargraph`）。放在 `PATH` 上或用 **可执行文件** 指定的服务器会直接使用。
+
+查找服务器时，IDE 先看设置中指定的可执行文件，再看自己的工具文件夹，最后看 `PATH`。缺失的语言服务器一律显示自行安装的说明，而不是安装按钮。
 
 <Tip>
-  下载 GitHub release 时，如果有 `GITHUB_TOKEN`、`GH_TOKEN` 或 `gh` 登录信息，IDE 会使用它们，避免匿名 API 的频率限制。
+  下载 GitHub release（IDE 安装的调试器）时，如果有 `GITHUB_TOKEN`、`GH_TOKEN` 或 `gh` 登录信息，IDE
+  会使用它们，避免匿名 API 的频率限制。
 </Tip>
 
 ### 配置服务器
@@ -84,7 +85,7 @@ IDE 安装工具从不需要 `sudo`。工具装在本地数据目录下 IDE 自�
 
 ## 支持矩阵
 
-下表列出全部内置语言定义。**加粗** 的服务器和调试器可以在 IDE 中一键安装，其余需要自行安装（IDE 中的安装提示会说明方法）。"高亮"和"Tree-sitter"两列分别表示是否有即时高亮，以及是否有用于大纲和折叠的内置语法。
+下表列出全部内置语言定义。**加粗** 的调试器可以在 IDE 中一键安装；语言服务器需自行安装（IDE 中的安装说明会说明方法）。"高亮"和"Tree-sitter"两列分别表示是否有即时高亮，以及是否有用于大纲和折叠的内置语法。
 
 | 语言                | ID                 | 文件                                                        | 高亮 | Tree-sitter | 语言服务器                                                                                        | 调试器                                |
 | ------------------- | ------------------ | ----------------------------------------------------------- | ---- | ----------- | ------------------------------------------------------------------------------------------------- | ------------------------------------- |

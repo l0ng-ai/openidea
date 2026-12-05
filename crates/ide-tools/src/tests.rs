@@ -148,11 +148,13 @@ fn everything_missing_on_an_empty_system() {
     let ra = find(&list, "rust-analyzer");
     assert_eq!(ra.status, ToolStatus::Missing);
     assert_eq!(ra.languages, vec!["Rust".to_string()]);
-    assert!(!ra.can_install, "curl is not on the fake PATH");
-    assert!(ra.unavailable_reason.as_deref().unwrap().contains("curl"));
+    // Language servers are discovery-only: no install offer, no missing-prerequisite reason.
+    assert!(!ra.can_install);
+    assert_eq!(ra.unavailable_reason, None);
+    assert!(!ra.can_uninstall);
     let vtsls = find(&list, "vtsls");
     assert!(vtsls.languages.iter().any(|l| l == "TypeScript"));
-    assert!(vtsls.unavailable_reason.as_deref().unwrap().contains("npm"));
+    assert_eq!(vtsls.unavailable_reason, None);
     let ty = find(&list, "ty");
     assert_eq!(ty.status, ToolStatus::Missing);
     assert_eq!(ty.command, "ty");
@@ -177,8 +179,6 @@ fn everything_missing_on_an_empty_system() {
     assert_eq!(hls.install_method, None);
     assert!(!hls.can_install);
     assert_eq!(hls.status, ToolStatus::Missing);
-    // Gem tools need Ruby.
-    assert!(find(&list, "solargraph").unavailable_reason.as_deref().unwrap().contains("Ruby"));
     // Shared npm package: each server is its own row.
     assert_eq!(find(&list, "vscode-css-language-server").install_method.as_deref(), Some("npm"));
     let sass = find(&list, "some-sass-language-server");
@@ -210,7 +210,9 @@ fn interchangeable_servers_list_their_alternatives() {
         assert_eq!(find(&list, name).alternatives, php);
     }
     let phpantom = find(&list, "phpantom");
-    assert!(phpantom.can_install, "{:?}", phpantom.unavailable_reason);
+    // Language servers are discovery-only: no install offer even with curl on the PATH.
+    assert!(!phpantom.can_install);
+    assert_eq!(phpantom.unavailable_reason, None);
     assert!(find(&list, "laravel-lsp").alternatives.is_empty());
     // A regular server after a fallback starts no group with it.
     assert!(find(&list, "angular-language-server").alternatives.is_empty());
@@ -227,7 +229,8 @@ fn python_servers_name_uv_when_it_makes_the_virtualenv() {
     for name in ["basedpyright", "ty", "ruff"] {
         let tool = find(&list, name);
         assert_eq!(tool.install_method.as_deref(), Some("uv (virtualenv)"), "{name}");
-        assert!(tool.can_install, "{name}: uv alone is enough");
+        assert!(!tool.can_install, "{name}: language servers are discovery-only");
+        assert_eq!(tool.unavailable_reason, None, "{name}");
     }
     // debugpy's private copy is always made by `python -m pip`.
     assert_eq!(find(&list, "debugpy").install_method.as_deref(), Some("pip (private copy)"));
@@ -247,9 +250,10 @@ fn detects_tools_on_path_with_versions() {
     assert_eq!(gopls.path.as_deref(), Some(env.sys.join("gopls").as_path()));
     assert!(!gopls.can_uninstall);
     assert_eq!(find(&list, "solargraph").status, ToolStatus::OnPath);
-    // curl present → release tools are installable (on platforms with a build).
+    // Language servers are never installable, even with curl on the PATH.
     let marksman = find(&list, "marksman");
-    assert!(marksman.can_install, "{:?}", marksman.unavailable_reason);
+    assert!(!marksman.can_install);
+    assert_eq!(marksman.unavailable_reason, None);
 }
 
 #[cfg(unix)]
@@ -261,7 +265,7 @@ fn rustup_proxy_without_component_is_missing() {
     let tools = env.tools();
     let info = tools.info("rust-analyzer", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Missing);
-    assert!(info.can_install);
+    assert!(!info.can_install);
     env.script(&env.sys, "rust-analyzer", "echo 'rust-analyzer 1.85.0 (4d91de4e 2025-02-17)'");
     let info = tools.info("rust-analyzer", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
@@ -283,14 +287,15 @@ fn managed_tools_win_over_path_and_report_manifest_versions() {
     let m = find(&list, "marksman");
     assert_eq!(m.status, ToolStatus::Installed);
     assert_eq!(m.version.as_deref(), Some("2024-12-18"));
-    assert!(m.can_uninstall);
+    // Language servers are discovery-only: a managed copy is no longer managed.
+    assert!(!m.can_uninstall);
     let v = find(&list, "vtsls");
     assert_eq!(v.status, ToolStatus::Installed);
     assert_eq!(v.version.as_deref(), Some("0.2.9"));
 
-    let info = env.tools().uninstall("marksman", &langs()).unwrap();
-    assert_eq!(info.status, ToolStatus::OnPath);
-    assert!(!env.root.join("marksman").exists());
+    let err = env.tools().uninstall("marksman", &langs()).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert!(err.message.contains("marksman is not installed by the IDE"), "{}", err.message);
 }
 
 #[test]
@@ -315,6 +320,36 @@ fn unknown_or_manual_tools_cannot_be_installed() {
     assert_eq!(err.kind, ErrorKind::Unavailable);
     assert!(err.message.contains("cannot be installed automatically"));
     assert_eq!(tools.info("nope", &langs()).unwrap_err().kind, ErrorKind::NotFound);
+}
+
+/// Language servers are discovery-only: `install` refuses them with the manual hint,
+/// other kinds keep their install flow.
+#[test]
+fn language_servers_are_refused_and_other_kinds_stay_installable() {
+    let env = Env::new();
+    let tools = env.tools();
+    let err = tools.install("rust-analyzer", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unavailable);
+    assert!(
+        err.message.contains("rust-analyzer is not installed by the IDE")
+            && err.message.contains("rustup component add rust-analyzer"),
+        "{}",
+        err.message
+    );
+    // A registry language server without a usage hint falls back to its homepage.
+    let err = tools.install("rlsp-yaml", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert!(
+        err.message.contains(
+            "rlsp-yaml is not installed by the IDE. cargo install rlsp-yaml (https://github.com/chdalski/rlsp)"
+        ),
+        "{}",
+        err.message
+    );
+    // A non-language-server tool keeps its install flow: csharpier needs the .NET SDK here.
+    let csharpier = tools.info("csharpier", &langs()).unwrap();
+    assert_eq!(csharpier.kind, ToolKind::Formatter);
+    assert!(!csharpier.can_install, "no dotnet on the fake PATH");
+    assert!(csharpier.unavailable_reason.as_deref().unwrap().contains(".NET SDK"));
 }
 
 #[test]
@@ -408,16 +443,17 @@ fn release_install_end_to_end_without_network() {
     let env = Env::new();
     let fixtures = env.root.parent().unwrap().join("fixtures");
     fs::create_dir_all(&fixtures).unwrap();
-    let archive = fixtures.join("lls.tar.gz");
+    // js-debug: a Debugger-kind release tool, so the install machinery stays covered.
+    let archive = fixtures.join("js-debug.tar.gz");
     {
         let gz = flate2::write::GzEncoder::new(fs::File::create(&archive).unwrap(), flate2::Compression::fast());
         let mut b = tar::Builder::new(gz);
-        let body = b"#!/bin/sh\necho 3.13.5\n";
+        let body = b"#!/bin/sh\necho 1.97.0\n";
         let mut h = tar::Header::new_gnu();
         h.set_size(body.len() as u64);
         h.set_mode(0o755);
         h.set_cksum();
-        b.append_data(&mut h, "bin/lua-language-server", &body[..]).unwrap();
+        b.append_data(&mut h, "dapDebugServer.js", &body[..]).unwrap();
         b.into_inner().unwrap().finish().unwrap();
     }
     let digest = sources::sha256_file(&archive).unwrap();
@@ -425,13 +461,15 @@ fn release_install_end_to_end_without_network() {
         .iter()
         .map(|s| {
             format!(
-                r#"{{"name":"lua-language-server-3.13.5-{s}","browser_download_url":"https://example.invalid/{s}","size":{},"digest":"sha256:{digest}"}}"#,
+                r#"{{"name":"js-debug-dap-1.97.0-{s}","browser_download_url":"https://example.invalid/{s}","size":{},"digest":"sha256:{digest}"}}"#,
                 fs::metadata(&archive).unwrap().len()
             )
         })
         .collect();
     let json = fixtures.join("release.json");
-    fs::write(&json, format!(r#"{{"tag_name":"3.13.5","assets":[{}]}}"#, assets.join(","))).unwrap();
+    fs::write(&json, format!(r#"{{"tag_name":"1.97.0","assets":[{}]}}"#, assets.join(","))).unwrap();
+    // The wrapper runs the `.js` entry point through `node`.
+    env.script(&env.sys, "node", r#"echo "node $@""#);
     env.script(
         &env.sys,
         "curl",
@@ -448,14 +486,17 @@ esac"#,
     );
     let events = Mutex::new(Vec::new());
     let emit = |e: InstallEvent| events.lock().push(e);
-    let info = env.tools().install("lua-language-server", &langs(), &CancellationToken::new(), &emit).unwrap();
+    let info = env.tools().install("js-debug", &langs(), &CancellationToken::new(), &emit).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
-    assert_eq!(info.version.as_deref(), Some("3.13.5"));
-    let exe = env.root.join("lua-language-server/bin/lua-language-server");
-    assert_eq!(info.path.as_deref(), Some(exe.as_path()));
-    let out = Command::new(&exe).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3.13.5");
-    assert!(!env.root.join(".staging-lua-language-server").exists());
+    assert_eq!(info.version.as_deref(), Some("1.97.0"));
+    // A `.js` entry point: the bin wrapper runs it through `node`.
+    let target = env.root.join("js-debug/dapDebugServer.js");
+    let wrapper = env.root.join("js-debug/bin/js-debug-adapter");
+    assert!(info.path.as_deref().is_some_and(|p| p.starts_with(env.root.join("js-debug"))), "{:?}", info.path);
+    assert!(target.is_file());
+    let out = Command::new(&wrapper).env("PATH", &env.sys).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("node {}", target.display()));
+    assert!(!env.root.join(".staging-js-debug").exists());
     let lines: Vec<String> = events
         .into_inner()
         .into_iter()
@@ -468,12 +509,13 @@ esac"#,
 
     // A corrupted download is rejected and leaves the previous install alone.
     fs::write(&archive, b"garbage").unwrap();
-    let err = env.tools().install("lua-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let err = env.tools().install("js-debug", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
     assert!(err.message.contains("checksum mismatch"), "{}", err.message);
-    assert!(exe.exists());
+    assert!(target.is_file());
 }
 
-/// A PHP archive release (phpactor) keeps its `.phar` name and is launched through `php`.
+/// A PHP archive release keeps its `.phar` name and is launched through `php`.
+/// phpactor is a language server now, so the machinery runs directly on its spec.
 #[cfg(unix)]
 #[test]
 fn phar_release_installs_with_a_php_launcher() {
@@ -508,7 +550,11 @@ esac"#,
     );
     env.script(&env.sys, "php", r#"echo "php $*""#);
 
-    let info = env.tools().install("phpactor", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let spec = registry::find("phpactor").unwrap();
+    let (source, assets, locate) = spec.release_method().expect("phpactor is a release tool");
+    let tools = env.tools();
+    tools.install_release(spec, source, assets, locate, &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("phpactor", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     let launcher = env.root.join("phpactor/bin/phpactor");
     assert_eq!(info.path.as_deref(), Some(launcher.as_path()));
@@ -518,10 +564,16 @@ esac"#,
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("php {} language-server", archive.display()));
 }
 
-/// npm installs go to `<tools>/node_modules` with `--prefix`.
+/// npm installs go to `<tools>/node_modules` with `--prefix`. prettier is a Formatter-kind
+/// npm tool: the machinery stays covered while language servers are discovery-only.
+/// npm installs share process-wide install slots by tool name, so npm-backed tests take turns.
+#[cfg(unix)]
+static NPM_INSTALL_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[cfg(unix)]
 #[test]
 fn npm_install_uses_tools_prefix() {
+    let _serial = NPM_INSTALL_LOCK.lock();
     let env = Env::new();
     let sdk = env._tmp.path().join("selected-sdk/bin");
     fs::create_dir_all(&sdk).unwrap();
@@ -533,10 +585,10 @@ fn npm_install_uses_tools_prefix() {
             r#"node --version >/dev/null || exit 98
 echo "$@" > '{log}'
 prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
-/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/bash-language-server"
-printf '#!/bin/sh\necho 5.4.0\n' > "$prefix/node_modules/.bin/bash-language-server"
-/bin/chmod +x "$prefix/node_modules/.bin/bash-language-server"
-echo '{{"version":"5.4.0"}}' > "$prefix/node_modules/bash-language-server/package.json"
+/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/prettier"
+printf '#!/bin/sh\necho 3.4.2\n' > "$prefix/node_modules/.bin/prettier"
+/bin/chmod +x "$prefix/node_modules/.bin/prettier"
+echo '{{"version":"3.4.2"}}' > "$prefix/node_modules/prettier/package.json"
 echo "added 1 package""#,
             log = log.display()
         ),
@@ -548,11 +600,11 @@ echo "added 1 package""#,
         BTreeMap::from([("node".into(), sdk.join("node")), ("ruby".into(), env.sys.join("ruby"))]),
         BTreeMap::new(),
     );
-    let info = tools.install("bash-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.install("prettier", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
-    assert_eq!(info.version.as_deref(), Some("5.4.0"));
+    assert_eq!(info.version.as_deref(), Some("3.4.2"));
     let args = fs::read_to_string(&log).unwrap();
-    assert!(args.contains("install") && args.contains("bash-language-server@latest"), "{args}");
+    assert!(args.contains("install") && args.contains("prettier@latest"), "{args}");
     assert!(args.contains(&env.root.display().to_string()), "{args}");
     assert!(env.root.join("package.json").exists());
 }
@@ -560,6 +612,7 @@ echo "added 1 package""#,
 #[cfg(unix)]
 #[test]
 fn npm_install_retries_against_public_registry_on_mirror_miss_and_preserves_primary_error_when_unreachable() {
+    let _serial = NPM_INSTALL_LOCK.lock();
     let env = Env::new();
     let log = env.root.parent().unwrap().join("npm-fallback.txt");
     env.script(&env.sys, "node", "exit 0");
@@ -569,30 +622,29 @@ fn npm_install_retries_against_public_registry_on_mirror_miss_and_preserves_prim
         &format!(
             r#"echo "$@" >> '{log}'
 case " $* " in
-  *" --registry=https://registry.npmjs.org/ --@vtsls:registry=https://registry.npmjs.org/ "*)
+  *" --registry=https://registry.npmjs.org/ "*)
     prefix=""; while [ $# -gt 0 ]; do [ "$1" = "--prefix" ] && prefix="$2"; shift; done
-    /bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@vtsls/language-server"
-    printf '#!/bin/sh\necho 0.2.9\n' > "$prefix/node_modules/.bin/vtsls"
-    /bin/chmod +x "$prefix/node_modules/.bin/vtsls"
-    echo '{{"version":"0.2.9"}}' > "$prefix/node_modules/@vtsls/language-server/package.json"
+    /bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/prettier"
+    printf '#!/bin/sh\necho 3.4.2\n' > "$prefix/node_modules/.bin/prettier"
+    /bin/chmod +x "$prefix/node_modules/.bin/prettier"
+    echo '{{"version":"3.4.2"}}' > "$prefix/node_modules/prettier/package.json"
     exit 0
     ;;
   *)
     echo "npm error code ETARGET" >&2
-    echo "npm error notarget No matching version found for @vtsls/language-server@latest." >&2
+    echo "npm error notarget No matching version found for prettier@latest." >&2
     exit 1
     ;;
 esac"#,
             log = log.display()
         ),
     );
-    let info = env.tools().install("vtsls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = env.tools().install("prettier", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     let calls: Vec<String> = fs::read_to_string(&log).unwrap().lines().map(str::to_owned).collect();
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert!(!calls[0].contains("--registry="), "{calls:?}");
     assert!(calls[1].contains("--registry=https://registry.npmjs.org/"), "{calls:?}");
-    assert!(calls[1].contains("--@vtsls:registry=https://registry.npmjs.org/"), "{calls:?}");
 
     // When public npmjs.org is blocked (e.g. corporate firewall), surface the primary mirror error.
     env.script(
@@ -605,13 +657,13 @@ esac"#,
     ;;
   *)
     echo "npm error code ETARGET" >&2
-    echo "npm error notarget No matching version found for pyright@latest." >&2
+    echo "npm error notarget No matching version found for dprint@latest." >&2
     exit 1
     ;;
 esac"#,
     );
-    let err = env.tools().install("pyright", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
-    assert!(err.message.contains("No matching version found for pyright@latest"), "{}", err.message);
+    let err = env.tools().install("dprint", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    assert!(err.message.contains("No matching version found for dprint@latest"), "{}", err.message);
     assert!(!err.message.contains("ECONNRESET"), "{}", err.message);
 }
 
@@ -620,6 +672,7 @@ esac"#,
 #[cfg(unix)]
 #[test]
 fn configured_registries_only_never_reach_public_registries() {
+    let _serial = NPM_INSTALL_LOCK.lock();
     let env = Env::new();
     let log = env.root.parent().unwrap().join("npm-only.txt");
     env.script(&env.sys, "node", "exit 0");
@@ -629,72 +682,27 @@ fn configured_registries_only_never_reach_public_registries() {
         &format!(
             r#"echo "$@" >> '{log}'
 echo "npm error code E403" >&2
-echo "npm error 403 Forbidden - GET https://nexus.example/yaml-language-server - quarantined" >&2
+echo "npm error 403 Forbidden - GET https://nexus.example/dprint - quarantined" >&2
 exit 1"#,
             log = log.display()
         ),
     );
     let only = ToolDownloadSettings { configured_registries_only: true, ..Default::default() };
     let tools = env.tools().with_downloads(only);
-    let err = tools.install("yaml-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let err = tools.install("dprint", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
     assert!(err.message.contains("quarantined"), "{}", err.message);
     let calls = fs::read_to_string(&log).unwrap();
     assert_eq!(calls.lines().count(), 1, "{calls}");
     assert!(!calls.contains("registry.npmjs.org"), "{calls}");
 }
 
+/// npm tools that share an installer package install together, and uninstalling one
+/// keeps what another installed tool still uses. Covered on Formatter-kind tools now
+/// that language servers are discovery-only.
 #[cfg(unix)]
 #[test]
-fn vue_installs_the_selected_release_without_replacing_other_projects() {
-    let env = Env::new();
-    env.script(&env.sys, "node", "exit 0");
-    env.script(
-        &env.sys,
-        "npm",
-        r#"prefix=""; version=""
-for arg in "$@"; do
-  [ "$previous" = "--prefix" ] && prefix="$arg"
-  case "$arg" in
-    @vue/language-server@3.0.x) version=3.0.8;;
-    @vue/language-server@3.1.2) version=3.1.2;;
-    @vue/language-server@latest) version=3.2.0;;
-  esac
-  previous="$arg"
-done
-[ -n "$version" ] || exit 1
-/bin/mkdir -p "$prefix/node_modules/.bin" "$prefix/node_modules/@vue/language-server"
-printf '{"version":"%s"}\n' "$version" > "$prefix/node_modules/@vue/language-server/package.json"
-printf '#!/bin/sh\necho %s\n' "$version" > "$prefix/node_modules/.bin/vue-language-server"
-/bin/chmod +x "$prefix/node_modules/.bin/vue-language-server""#,
-    );
-    let project = env._tmp.path().join("vue-two");
-    fs::create_dir(&project).unwrap();
-    fs::write(project.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
-    let tools = env.tools();
-    let legacy = tools.clone().with_work_dir(Some(project));
-    let manual = legacy
-        .clone()
-        .with_downloads(ToolDownloadSettings { vue_language_server_version: "3.1.2".into(), ..Default::default() });
-    let install = |tools: &Tools| tools.install(vue::SERVER, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
-    let stable_info = install(&tools);
-    let legacy_info = install(&legacy);
-    let manual_info = install(&manual);
-    assert_eq!(stable_info.version.as_deref(), Some("3.2.0"));
-    assert_eq!(legacy_info.version.as_deref(), Some("3.0.8"));
-    assert_eq!(manual_info.version.as_deref(), Some("3.1.2"));
-    let path = |release| vue::managed_command(env.root.parent().unwrap(), release);
-    assert_eq!(legacy_info.path.as_deref(), Some(path("3.0.x").as_path()));
-    assert_eq!(manual_info.path.as_deref(), Some(path("3.1.2").as_path()));
-    assert_eq!(tools.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.2.0"));
-    assert_eq!(legacy.info_for(vue::SERVER, None).unwrap().version.as_deref(), Some("3.0.8"));
-}
-
-/// Servers that load TypeScript as a library get one with its JS API: `@latest`
-/// is TypeScript 7 (native, no `ts.server`), which crashed vue-language-server (#25).
-/// Uninstalling one keeps the TypeScript another installed server still uses.
-#[cfg(unix)]
-#[test]
-fn npm_typescript_is_pinned_and_shared() {
+fn npm_tools_with_shared_packages_install_together() {
+    let _serial = NPM_INSTALL_LOCK.lock();
     let env = Env::new();
     let log = env.root.parent().unwrap().join("npm-args.txt");
     env.script(&env.sys, "node", "exit 0");
@@ -707,10 +715,10 @@ prefix=""; for a in "$@"; do [ "$prev" = "--prefix" ] && prefix="$a"; prev="$a";
 [ "$1" = "install" ] || exit 0
 /bin/mkdir -p "$prefix/node_modules/.bin"
 for a in "$@"; do case "$a" in
-  typescript-language-server@latest) n=typescript-language-server;;
-  @vue/language-server@latest) n=vue-language-server; d=@vue/language-server;;
-  @astrojs/language-server@latest) n=astro-ls; d=@astrojs/language-server;;
-  @mdx-js/language-server@latest) n=mdx-language-server; d=@mdx-js/language-server;;
+  prettier@latest) n=prettier;;
+  oxfmt@latest) n=oxfmt; d=oxfmt;;
+  dprint@latest) n=dprint; d=dprint;;
+  @devcontainers/cli@latest) n=devcontainer; d=@devcontainers/cli;;
   *) continue;;
 esac
 d="${{d:-$n}}"; /bin/mkdir -p "$prefix/node_modules/$d"
@@ -721,25 +729,22 @@ done"#,
         ),
     );
     let tools = env.tools();
-    for name in ["vue-language-server", "typescript-language-server", "astro-ls", "mdx-language-server"] {
+    for name in ["prettier", "oxfmt", "dprint", "devcontainer"] {
         assert_eq!(
             tools.install(name, &langs(), &CancellationToken::new(), &|_| {}).unwrap().status,
             ToolStatus::Installed
         );
     }
     let installs = fs::read_to_string(&log).unwrap();
-    for line in installs.lines() {
-        assert!(line.contains("typescript@6") && !line.contains("typescript@latest"), "{line}");
-    }
-    assert!(installs.contains("@vue/language-server@latest"), "{installs}");
-    assert!(installs.contains("@astrojs/language-server@latest"), "{installs}");
-    assert!(installs.contains("@mdx-js/language-server@latest"), "{installs}");
+    assert!(installs.contains("prettier@latest"), "{installs}");
+    assert!(installs.contains("oxfmt@latest"), "{installs}");
+    assert!(installs.contains("dprint@latest"), "{installs}");
+    assert!(installs.contains("@devcontainers/cli@latest"), "{installs}");
 
     fs::write(&log, "").unwrap();
-    tools.uninstall("vue-language-server", &langs()).unwrap();
+    tools.uninstall("devcontainer", &langs()).unwrap();
     let uninstall = fs::read_to_string(&log).unwrap();
-    assert!(uninstall.contains("uninstall") && uninstall.contains("@vue/language-server"), "{uninstall}");
-    assert!(!uninstall.contains("typescript"), "typescript-language-server still needs it: {uninstall}");
+    assert!(uninstall.contains("uninstall") && uninstall.contains("@devcontainers/cli"), "{uninstall}");
 }
 
 #[test]
@@ -792,20 +797,20 @@ fn a_debugger_named_like_its_server_is_listed_by_its_command() {
 
 #[cfg(unix)]
 #[test]
-fn elixir_ls_needs_elixir_and_lists_its_debugger() {
+fn elixir_ls_lists_its_debugger_and_only_the_debugger_is_installable() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 0");
     let list = env.tools().list(&langs());
     let server = find(&list, "elixir-ls");
     assert_eq!(server.install_method.as_deref(), Some("GitHub release"));
     assert!(!server.can_install);
-    assert!(server.unavailable_reason.as_deref().unwrap().contains("Elixir is required"));
+    assert_eq!(server.unavailable_reason, None);
     let debugger = find(&list, "elixir-ls-debugger");
     assert_eq!((debugger.kind, debugger.languages.as_slice()), (ToolKind::Debugger, ["Elixir".to_string()].as_slice()));
 
     env.script(&env.sys, "elixir", "exit 0");
     let list = env.tools().list(&langs());
-    assert!(find(&list, "elixir-ls").can_install);
+    assert!(!find(&list, "elixir-ls").can_install);
     assert!(find(&list, "elixir-ls-debugger").can_install);
 }
 
@@ -825,8 +830,15 @@ printf '#!/bin/sh\necho "$GEM_HOME"\n' > "$bin/solargraph"; /bin/chmod +x "$bin/
     env.script(&sdk, "ruby", "exit 0");
     env.script(&env.sys, "ruby", "exit 99");
     env.script(&env.sys, "gem", "exit 99");
-    let tools = env.tools().with_runtime(BTreeMap::from([("ruby".into(), sdk.join("ruby"))]), BTreeMap::new());
-    let info = tools.install("solargraph", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let tools = env
+        .tools()
+        .with_runtime(BTreeMap::from([("ruby".into(), sdk.join("ruby"))]), BTreeMap::new())
+        .for_tool(registry::find("solargraph").unwrap());
+    // solargraph is a language server now: the gem machinery runs directly on its spec.
+    let spec = registry::find("solargraph").unwrap();
+    let Method::Gem { gem } = spec.method else { panic!("solargraph is a gem tool") };
+    tools.install_gem(spec, gem, &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("solargraph", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.50.0"));
     let wrapper = env.root.join("solargraph/bin/solargraph");
@@ -864,10 +876,17 @@ esac"#,
     );
     env.script(&env.sys, "ruby", "exit 99");
     env.script(&env.sys, "gem", "exit 99");
-    let tools = env.tools().with_runtime(BTreeMap::from([("ruby".into(), sdk.join("ruby"))]), BTreeMap::new());
-    let tools = tools.with_work_dir(Some(project.clone()));
+    let tools = env
+        .tools()
+        .with_runtime(BTreeMap::from([("ruby".into(), sdk.join("ruby"))]), BTreeMap::new())
+        .with_work_dir(Some(project.clone()))
+        .for_tool(registry::find("ruby-lsp").unwrap());
     assert_eq!(find(&tools.list(&langs()), "ruby-lsp").status, ToolStatus::Missing);
-    let info = tools.install("ruby-lsp", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    // ruby-lsp is a language server now: the gem machinery runs directly on its spec.
+    let spec = registry::find("ruby-lsp").unwrap();
+    let Method::GemActive { gem } = spec.method else { panic!("ruby-lsp is an active-ruby gem tool") };
+    tools.install_gem_active(gem, &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("ruby-lsp", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::OnPath);
     assert_eq!(info.version.as_deref(), Some("0.26.11"));
     // Found in the Ruby's own bindir, not reported as the `gem` command.
@@ -878,22 +897,29 @@ esac"#,
     assert!(log.contains("install --no-document ruby-lsp") && !log.contains("--install-dir"), "{log}");
     // No private gem home, no wrapper directory on the search path.
     assert!(!env.root.join("ruby-lsp").exists());
-    // Uninstalling removes the gem, and an older managed copy.
-    fs::create_dir_all(env.root.join("ruby-lsp/gems")).unwrap();
-    let info = tools.uninstall("ruby-lsp", &langs()).unwrap();
-    assert_eq!(info.status, ToolStatus::Missing);
-    assert!(!env.root.join("ruby-lsp").exists());
+    // Uninstalling is refused: language servers are not installed by the IDE.
+    let err = tools.uninstall("ruby-lsp", &langs()).unwrap_err();
+    assert!(err.message.contains("ruby-lsp is not installed by the IDE"), "{}", err.message);
+    assert!(bindir.join("ruby-lsp").exists());
 }
 
-/// Installs of one tool name share a slot, so parallel .NET tool tests would join each other's install.
+/// The .NET tool machinery, driven directly: csharp-ls and roslyn are language servers now,
+/// so `install` refuses them (checked in `language_servers_are_refused_and_other_kinds_stay_installable`).
 #[cfg(unix)]
 static CSHARP_LS_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+#[cfg(unix)]
+fn dotnet_options(spec: &ToolSpec) -> DotnetToolOptions {
+    let Method::DotnetTool { package, prerelease, min_sdk } = spec.method else { panic!("not a dotnet tool") };
+    DotnetToolOptions { package, prerelease, min_sdk }
+}
 
 #[cfg(unix)]
 #[test]
 fn dotnet_tool_install_into_tool_path() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     env.script(
         &env.sys,
         "dotnet",
@@ -905,7 +931,9 @@ esac
 [ "$1" = --list-sdks ] && echo '9.0.100 [/opt/dotnet/sdk]'
 exit 0"#,
     );
-    let info = env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let tools = env.tools().for_tool(spec);
+    tools.install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("csharp-ls", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.15.0"));
     let wrapper = env.root.join("csharp-ls/bin/csharp-ls");
@@ -979,8 +1007,12 @@ const FAKE_TOOL_INSTALL: &str =
 fn dotnet_tool_too_new_for_every_sdk_names_the_sdk_it_needs() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     let calls = dotnet_with_nuget(&env, "6.0.300", FAKE_TOOL_INSTALL);
-    let err = env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let tools = env.tools().for_tool(spec);
+    let err = tools
+        .install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {})
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unavailable);
     assert_eq!(
         err.message,
@@ -994,10 +1026,13 @@ fn dotnet_tool_too_new_for_every_sdk_names_the_sdk_it_needs() {
 fn dotnet_tool_falls_back_to_the_newest_version_the_sdk_runs() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     let calls = dotnet_with_nuget(&env, "10.0.403", FAKE_TOOL_INSTALL);
     let events = Mutex::new(Vec::new());
     let emit = |e: InstallEvent| events.lock().push(e);
-    let info = env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &emit).unwrap();
+    let tools = env.tools().for_tool(spec);
+    tools.install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &emit).unwrap();
+    let info = tools.info("csharp-ls", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     assert_eq!(info.version.as_deref(), Some("0.28.0"));
     let call = fs::read_to_string(&calls).unwrap();
@@ -1013,8 +1048,10 @@ fn dotnet_tool_falls_back_to_the_newest_version_the_sdk_runs() {
 fn dotnet_tool_installs_the_latest_on_a_new_enough_sdk() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     let calls = dotnet_with_nuget(&env, "11.0.100", FAKE_TOOL_INSTALL);
-    env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let tools = env.tools().for_tool(spec);
+    tools.install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {}).unwrap();
     let call = fs::read_to_string(&calls).unwrap();
     assert!(!call.contains("--version"), "{call}");
 }
@@ -1024,8 +1061,12 @@ fn dotnet_tool_installs_the_latest_on_a_new_enough_sdk() {
 fn dotnet_without_an_sdk_is_reported_before_installing() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     let calls = dotnet_with_nuget(&env, "", FAKE_TOOL_INSTALL);
-    let err = env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let tools = env.tools().for_tool(spec);
+    let err = tools
+        .install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {})
+        .unwrap_err();
     assert!(
         err.message.starts_with("csharp-ls needs the .NET SDK, but `dotnet --list-sdks` lists none"),
         "{}",
@@ -1039,6 +1080,7 @@ fn dotnet_without_an_sdk_is_reported_before_installing() {
 fn dotnet_tool_failure_quotes_the_nuget_error_not_the_generic_hint() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("csharp-ls").unwrap();
     let calls = dotnet_with_nuget(
         &env,
         "6.0.300",
@@ -1052,7 +1094,9 @@ exit 1"#,
     env.script(&env.sys, "curl", "exit 6");
     let events = Mutex::new(Vec::new());
     let emit = |e: InstallEvent| events.lock().push(e);
-    let err = env.tools().install("csharp-ls", &langs(), &CancellationToken::new(), &emit).unwrap_err();
+    let tools = env.tools().for_tool(spec);
+    let err =
+        tools.install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &emit).unwrap_err();
     assert!(calls.exists());
     assert!(
         err.message.ends_with(
@@ -1072,12 +1116,15 @@ exit 1"#,
 fn prerelease_dotnet_tool_installs_with_prerelease_on_a_new_enough_sdk() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("roslyn-language-server").unwrap();
     let calls = dotnet_with_nuget(
         &env,
         "10.0.404",
         r#"/bin/mkdir -p "$5"; printf '#!/bin/sh\n' > "$5/roslyn-language-server"; /bin/chmod +x "$5/roslyn-language-server""#,
     );
-    let info = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let tools = env.tools().for_tool(spec);
+    tools.install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+    let info = tools.info("roslyn-language-server", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Installed);
     let call = fs::read_to_string(&calls).unwrap();
     assert!(call.trim_end().ends_with("--verbosity normal --prerelease"), "{call}");
@@ -1088,8 +1135,12 @@ fn prerelease_dotnet_tool_installs_with_prerelease_on_a_new_enough_sdk() {
 fn dotnet_tool_on_an_older_sdk_names_the_sdk_and_an_alternative_that_runs_on_it() {
     let _serial = CSHARP_LS_INSTALL.lock();
     let env = Env::new();
+    let spec = registry::find("roslyn-language-server").unwrap();
     let calls = dotnet_with_nuget(&env, "8.0.416", FAKE_TOOL_INSTALL);
-    let err = env.tools().install("roslyn-language-server", &langs(), &CancellationToken::new(), &|_| {}).unwrap_err();
+    let tools = env.tools().for_tool(spec);
+    let err = tools
+        .install_dotnet_tool(spec, dotnet_options(spec), &langs(), &CancellationToken::new(), &|_| {})
+        .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unavailable);
     assert_eq!(
         err.message,
@@ -1120,6 +1171,60 @@ fn the_installing_request_can_still_cancel_its_shared_install() {
     release_install_slot("taplo", &slot);
 }
 
+/// The Rust servers fallback languages use: listed with their language and homepage,
+/// and covered for every platform they publish a build for.
+#[test]
+fn rust_server_fallbacks_are_listed_with_their_language() {
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 0");
+    let tools = env.tools();
+    let list = tools.list(&langs());
+    for (name, command, language, homepage) in [
+        ("markdown-oxide", "markdown-oxide", "Markdown", "https://github.com/Feel-ix-343/markdown-oxide"),
+        ("shuck", "shuck", "Shell Script", "https://github.com/ewhauser/shuck"),
+        ("rlsp-yaml", "rlsp-yaml", "YAML", "https://github.com/chdalski/rlsp"),
+    ] {
+        let info = find(&list, name);
+        assert_eq!(info.command, command, "{name}");
+        assert_eq!(info.languages, [language], "{name}");
+        assert_eq!(info.homepage.as_deref(), Some(homepage), "{name}");
+        assert_eq!(info.status, ToolStatus::Missing, "{name}");
+        assert!(!info.can_install, "{name}: language servers are discovery-only");
+        assert_eq!(info.unavailable_reason, None, "{name}");
+        assert!(!info.alternatives.is_empty(), "{name}: the primary server it stands in for");
+    }
+}
+
+/// Asset rules stay honest: every rule picks a file the server actually publishes,
+/// and platforms without a native build (shuck on x64 macOS) are not installable.
+#[test]
+fn rust_server_release_assets_match_published_builds() {
+    let mac_arm = Platform { os: Os::Mac, arch: platform::Arch::Arm64 };
+    let mac_x64 = Platform { os: Os::Mac, arch: platform::Arch::X64 };
+    let linux_x64 = Platform { os: Os::Linux, arch: platform::Arch::X64 };
+    let win_x64 = Platform { os: Os::Windows, arch: platform::Arch::X64 };
+
+    let published = |spec_name: &str, platform: Platform| {
+        let spec = registry::find(spec_name).unwrap();
+        let Method::Release { assets, .. } = spec.method else { panic!("{spec_name} is not a release tool") };
+        assets
+            .iter()
+            .filter(|r| r.os == platform.os && r.arch.is_none_or(|a| a == platform.arch))
+            .map(|r| r.pattern)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    assert!(published("markdown-oxide", mac_arm).contains("markdown-oxide-v*-aarch64-apple-darwin"));
+    assert!(published("markdown-oxide", mac_x64).contains("markdown-oxide-v*-x86_64-apple-darwin"));
+    // shuck publishes no x64 macOS build: nothing must be selected there.
+    assert_eq!(published("shuck", mac_x64), "");
+    assert!(published("shuck", mac_arm).contains("shuck-cli-aarch64-apple-darwin.tar.xz"));
+    assert!(published("shuck", linux_x64).contains("shuck-cli-x86_64-unknown-linux-gnu.tar.xz"));
+    assert!(published("rlsp-yaml", linux_x64).contains("rlsp-yaml-x86_64-unknown-linux-gnu.tar.gz"));
+    assert!(published("rlsp-yaml", win_x64).contains("rlsp-yaml-x86_64-pc-windows-msvc.zip"));
+}
+
 #[cfg(unix)]
 #[test]
 fn rust_analyzer_selects_openvsx_without_rustup() {
@@ -1134,67 +1239,14 @@ fn rust_analyzer_selects_openvsx_without_rustup() {
     let info = tools.info("rust-analyzer", &langs()).unwrap();
     assert_eq!(info.status, ToolStatus::Missing);
     assert_eq!(info.install_method.as_deref(), Some("Open VSX"));
-    assert!(info.can_install);
-    assert!(info.unavailable_reason.is_none());
+    assert!(!info.can_install);
+    assert_eq!(info.unavailable_reason, None);
     assert!(bin_dirs_in(&env.root, Platform::current()).contains(&env.root.join("rust-analyzer/bin")));
-}
-
-#[cfg(unix)]
-static RUST_ANALYZER_INSTALL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-
-#[cfg(unix)]
-#[test]
-fn rust_analyzer_prefers_rustup_and_installs_component() {
-    let _guard = RUST_ANALYZER_INSTALL.lock();
-    let env = Env::new();
-    env.script(&env.sys, "rustup", "test \"$*\" = 'component add rust-analyzer'");
-    env.script(&env.sys, "rust-analyzer", "echo 'rust-analyzer 1.0.0'");
-    let tools = env.tools();
-    assert!(matches!(
-        tools.install_method(registry::find("rust-analyzer").unwrap()),
-        Method::Rustup { component: "rust-analyzer" }
-    ));
-    let info = tools.info("rust-analyzer", &langs()).unwrap();
-    assert_eq!(info.install_method.as_deref(), Some("rustup"));
-    assert!(info.can_install, "rustup does not require curl");
-    let mut lines = Vec::new();
-    let emit = parking_lot::Mutex::new(&mut lines);
-    tools
-        .install("rust-analyzer", &langs(), &CancellationToken::new(), &|event| {
-            if let InstallEvent::Line { text } = event {
-                emit.lock().push(text);
-            }
-        })
-        .unwrap();
-    assert!(lines.iter().any(|line| line.contains("via rustup")));
-}
-
-#[cfg(unix)]
-#[test]
-fn rustup_checks_and_installs_the_component_for_the_projects_toolchain() {
-    let _guard = RUST_ANALYZER_INSTALL.lock();
-    let env = Env::new();
-    let project = env.sys.parent().unwrap().join("project");
-    fs::create_dir_all(&project).unwrap();
-    fs::write(project.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"1.100.1\"\n").unwrap();
-    // Both act on the toolchain `rust-toolchain.toml` selects, so they must run in the project.
-    env.script(
-        &env.sys,
-        "rustup",
-        "test -f rust-toolchain.toml && test \"$*\" = 'component add rust-analyzer' && : > added",
-    );
-    env.script(&env.sys, "rust-analyzer", "test -f added && echo 'rust-analyzer 1.100.1'");
-    let tools = env.tools().with_work_dir(Some(project.clone()));
-    assert_eq!(tools.info("rust-analyzer", &langs()).unwrap().status, ToolStatus::Missing);
-    tools.install("rust-analyzer", &langs(), &CancellationToken::new(), &|_| {}).unwrap();
-    let info = tools.info("rust-analyzer", &langs()).unwrap();
-    assert_eq!((info.status, info.version.as_deref()), (ToolStatus::Installed, Some("1.100.1")));
 }
 
 #[cfg(unix)]
 #[test]
 fn rust_analyzer_managed_copy_survives_rustup_becoming_available() {
-    let _guard = RUST_ANALYZER_INSTALL.lock();
     let env = Env::new();
     let bin = env.root.join("rust-analyzer/bin");
     env.script(&bin, "rust-analyzer", "echo 'rust-analyzer 1.0.0'");
@@ -1207,10 +1259,11 @@ fn rust_analyzer_managed_copy_survives_rustup_becoming_available() {
         assert_eq!(info.status, ToolStatus::Installed);
         assert_eq!(info.path.as_deref(), Some(bin.join("rust-analyzer").as_path()));
         assert_eq!(info.install_method.as_deref(), Some("Open VSX"), "Reinstall refreshes the copy in use");
-        assert!(info.can_uninstall);
+        assert!(!info.can_uninstall, "language servers are discovery-only");
     }
-    env.tools().uninstall("rust-analyzer", &langs()).unwrap();
-    assert!(!env.root.join("rust-analyzer").exists());
+    let err = env.tools().uninstall("rust-analyzer", &langs()).unwrap_err();
+    assert!(err.message.contains("rust-analyzer is not installed by the IDE"), "{}", err.message);
+    assert!(env.root.join("rust-analyzer").exists(), "the copy stays: discovery still finds it");
 }
 
 /// Windows has `python.exe` and `py`, not `python3.exe`; the `WindowsApps` aliases only count
@@ -1284,19 +1337,32 @@ esac
             BTreeMap::from([("go".into(), sdk.join("bin/go"))]),
             BTreeMap::from([("GOROOT".into(), sdk.to_string_lossy().into_owned())]),
         );
-        let info = tools.install(spec.name, &langs(), &CancellationToken::new(), &|_| {}).unwrap();
+        // Language servers are refused at `install`; the go machinery runs directly.
+        let registry::Method::Go { module } = spec.method else { unreachable!() };
+        tools.install_go(spec, module, &CancellationToken::new(), &|_| {}).unwrap();
+        let info = tools.info(spec.name, &langs()).unwrap();
         assert_eq!(info.status, ToolStatus::Installed, "{}", spec.name);
         assert_eq!(info.version.as_deref(), Some("1.2.3"));
         let log = fs::read_to_string(log).unwrap();
         assert!(log.contains("install -v ") && log.contains("version -m"), "{log}");
-        tools.uninstall(spec.name, &langs()).unwrap();
-        assert!(
-            env.tools()
-                .install(spec.name, &langs(), &CancellationToken::new(), &|_| {})
-                .unwrap_err()
-                .message
-                .contains("failed")
-        );
+        if spec.kind == ToolKind::Debugger {
+            tools.uninstall(spec.name, &langs()).unwrap();
+            assert!(
+                env.tools()
+                    .install(spec.name, &langs(), &CancellationToken::new(), &|_| {})
+                    .unwrap_err()
+                    .message
+                    .contains("failed")
+            );
+        } else {
+            assert!(
+                env.tools()
+                    .install(spec.name, &langs(), &CancellationToken::new(), &|_| {})
+                    .unwrap_err()
+                    .message
+                    .contains("is not installed by the IDE")
+            );
+        }
     }
 }
 
@@ -1340,7 +1406,10 @@ exit 1
     assert!(fs::read_to_string(pip_log).unwrap().contains("-m pip install"));
     let log = env._tmp.path().join("uv.log");
     env.script(&env.sys, "uv", &format!("echo \"$@\" >> '{}'; exit 1", log.display()));
-    let _ = tools.install("ruff", &langs(), &CancellationToken::new(), &|_| {});
+    // ruff is a language server now: the venv machinery runs directly on its spec.
+    let ruff = registry::find("ruff").unwrap();
+    let Method::PipVenv { package } = ruff.method else { panic!("ruff is a venv tool") };
+    let _ = tools.install_venv(ruff, package, &CancellationToken::new(), &|_| {});
     let args = fs::read_to_string(log).unwrap();
     assert!(args.contains(&format!("--python {}", sdk.join("python3.14").display())), "{args}");
 }
@@ -1409,27 +1478,35 @@ fn a_cancelled_install_leaves_the_previous_one_in_place() {
     assert!(aside.join("old").exists(), "the previous install is moved aside");
 }
 
-/// An npm tool the IDE installed is offered the version the user's npm registry has now.
+/// An npm tool the IDE installed is offered the version the user's npm registry has now;
+/// language servers are no longer managed, so they never appear.
 #[cfg(unix)]
 #[test]
 fn npm_tools_report_a_newer_registry_version() {
     let env = Env::new();
     let sdk = env._tmp.path().join("node-sdk/bin");
     let modules = env.root.join("node_modules");
-    env.script(&modules.join(".bin"), "bash-language-server", "echo 5.4.0");
-    fs::create_dir_all(modules.join("bash-language-server")).unwrap();
-    fs::write(modules.join("bash-language-server/package.json"), r#"{"version":"5.4.0"}"#).unwrap();
+    env.script(&modules.join(".bin"), "prettier", "echo 3.4.2");
+    fs::create_dir_all(modules.join("prettier")).unwrap();
+    fs::write(modules.join("prettier/package.json"), r#"{"version":"3.4.2"}"#).unwrap();
     env.script(&sdk, "node", "exit 0");
     let tools = |latest: &str| {
-        env.script(&sdk, "npm", &format!(r#"[ "$1 $2 $3" = "view bash-language-server version" ] && echo {latest}"#));
+        env.script(&sdk, "npm", &format!(r#"[ "$1 $2 $3" = "view prettier version" ] && echo {latest}"#));
         env.tools().with_runtime(BTreeMap::from([("node".into(), sdk.join("node"))]), BTreeMap::new())
     };
     let cancel = CancellationToken::new();
+    assert_eq!(tools("3.4.2").updates(&cancel).unwrap(), vec![]);
     assert_eq!(
         tools("5.6.1").updates(&cancel).unwrap(),
-        vec![ToolUpdate { name: "bash-language-server".into(), current: "5.4.0".into(), latest: "5.6.1".into() }]
+        vec![ToolUpdate { name: "prettier".into(), current: "3.4.2".into(), latest: "5.6.1".into() }]
     );
-    assert_eq!(tools("5.4.0").updates(&cancel).unwrap(), vec![]);
+
+    // A managed language-server copy is not offered updates anymore.
+    env.script(&modules.join(".bin"), "vtsls", "echo 0.2.9");
+    fs::create_dir_all(modules.join("@vtsls/language-server")).unwrap();
+    fs::write(modules.join("@vtsls/language-server/package.json"), r#"{"version":"0.2.9"}"#).unwrap();
+    let updates = tools("9.9.9").updates(&cancel).unwrap();
+    assert!(!updates.iter().any(|u| u.name == "vtsls"), "{updates:?}");
 }
 
 /// Tools › Download sources: a configured mirror serves a GitHub release the official host
@@ -1440,16 +1517,17 @@ fn a_mirror_serves_what_the_official_host_cannot() {
     let env = Env::new();
     let fixtures = env.root.parent().unwrap().join("fixtures");
     fs::create_dir_all(&fixtures).unwrap();
-    let archive = fixtures.join("lls.tar.gz");
+    // js-debug again: a Debugger-kind GitHub release tool.
+    let archive = fixtures.join("js-debug.tar.gz");
     {
         let gz = flate2::write::GzEncoder::new(fs::File::create(&archive).unwrap(), flate2::Compression::fast());
         let mut b = tar::Builder::new(gz);
-        let body = b"#!/bin/sh\necho 3.13.5\n";
+        let body = b"#!/bin/sh\necho 1.97.0\n";
         let mut h = tar::Header::new_gnu();
         h.set_size(body.len() as u64);
         h.set_mode(0o755);
         h.set_cksum();
-        b.append_data(&mut h, "bin/lua-language-server", &body[..]).unwrap();
+        b.append_data(&mut h, "dapDebugServer.js", &body[..]).unwrap();
         b.into_inner().unwrap().finish().unwrap();
     }
     let digest = sources::sha256_file(&archive).unwrap();
@@ -1458,13 +1536,13 @@ fn a_mirror_serves_what_the_official_host_cannot() {
         .iter()
         .map(|s| {
             format!(
-                r#"{{"name":"lua-language-server-3.13.5-{s}","browser_download_url":"https://github.com/LuaLS/lua-language-server/releases/download/3.13.5/{s}","size":{},"digest":"sha256:{digest}"}}"#,
+                r#"{{"name":"js-debug-dap-1.97.0-{s}","browser_download_url":"https://github.com/microsoft/vscode-js-debug/releases/download/1.97.0/{s}","size":{},"digest":"sha256:{digest}"}}"#,
                 fs::metadata(&archive).unwrap().len()
             )
         })
         .collect();
     let json = fixtures.join("release.json");
-    fs::write(&json, format!(r#"{{"tag_name":"3.13.5","assets":[{}]}}"#, assets.join(","))).unwrap();
+    fs::write(&json, format!(r#"{{"tag_name":"1.97.0","assets":[{}]}}"#, assets.join(","))).unwrap();
     // The mirror serves the asset; the official host is unreachable.
     let log = fixtures.join("asked.log");
     env.script(
@@ -1490,10 +1568,7 @@ esac"#,
         ..Default::default()
     };
     let emit = |_: InstallEvent| {};
-    env.tools()
-        .with_downloads(downloads)
-        .install("lua-language-server", &langs(), &CancellationToken::new(), &emit)
-        .unwrap();
+    env.tools().with_downloads(downloads).install("js-debug", &langs(), &CancellationToken::new(), &emit).unwrap();
     let asked = fs::read_to_string(&log).unwrap();
     // A configured mirror is tried first — waiting for a slow official host would defeat it.
     let down_at = asked.find("https://down.mirror.test/https://github.com/").expect("the first mirror is tried");

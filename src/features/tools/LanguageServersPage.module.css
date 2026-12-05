@@ -295,6 +295,24 @@
   -webkit-user-select: text;
   user-select: text;
 }
+.setupNotice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+  color: var(--fg-secondary);
+}
+.setupCommand {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: var(--fs-small);
+  -webkit-user-select: text;
+  user-select: text;
+}
 .job {
   display: flex;
   flex-direction: column;

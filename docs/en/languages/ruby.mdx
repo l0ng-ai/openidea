@@ -24,15 +24,15 @@ ERB files (`.erb`, `.html.erb` and friends) are highlighted but have no language
 
 ### Installing the language server
 
-When a Ruby file opens and no server is installed, a notification offers **Install**. Everything is also listed in **Settings › Languages & Frameworks › Language Servers**.
+When a Ruby file opens and no server is installed, a notification shows how to set it up yourself; OpenIDEA does not download language servers. Everything is also listed in **Settings › Languages & Frameworks › Language Servers**.
 
-| Tool              | Installed with                                                                                                                                 |
+| Tool              | Install with                                                                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ruby LSP          | `gem install ruby-lsp` into the project's Ruby (it re-launches itself under Bundler, which breaks in a private gem home whose path has spaces) |
-| Solargraph        | `gem install` into the IDE's own tools folder                                                                                                  |
+| Solargraph        | `gem install solargraph`                                                                                                                       |
 | `rdbg` (debugger) | Not installed by the IDE: run `gem install debug` or add `debug` to the Gemfile                                                                |
 
-Both installs need `gem` on `PATH`. Gem executables are found even when the Ruby's gem `bin` directory is not on `PATH` (as with Homebrew's Ruby).
+Both servers need `gem` on `PATH`. Gem executables are found even when the Ruby's gem `bin` directory is not on `PATH` (as with Homebrew's Ruby).
 
 ## Run and test
 

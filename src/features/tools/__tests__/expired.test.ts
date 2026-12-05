@@ -1,4 +1,4 @@
-/** A language server build past its expiry date: offer the latest release instead of restarting it. */
+/** A language server build past its expiry date: get a newer build, installed by the IDE or outside it. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToolInfo } from "@/bindings";
 import type { NotificationService } from "@/workbench/contributions";
@@ -21,7 +21,9 @@ const KOTLIN: Partial<ToolInfo> = {
   name: "kotlin-lsp",
   displayName: "Kotlin LSP (JetBrains)",
   command: "kotlin-lsp",
-  canInstall: true,
+  canInstall: false,
+  installHint: "Download a newer build from JetBrains",
+  homepage: "https://kotlinlang.org",
 };
 
 beforeEach(() => {
@@ -41,7 +43,7 @@ describe("expired language server builds", () => {
     expect(isExpiredBuild(null)).toBe(false);
   });
 
-  it("offer an update of the IDE's own copy", async () => {
+  it("point outside the IDE when it cannot install the tool", async () => {
     store.tool = { ...KOTLIN, status: "installed" };
     await promptUpdateExpired("kotlin-lsp");
     const note = notes.at(-1)!;
@@ -49,14 +51,22 @@ describe("expired language server builds", () => {
       level: "warning",
       title: "Kotlin LSP (JetBrains) has expired",
       key: "lsp-expired-kotlin-lsp",
+      body: "This build of Kotlin LSP (JetBrains) no longer starts. Install a newer build outside the IDE.",
     });
+    expect(note.actions?.map((a) => a.label)).toEqual(["Language Servers…"]);
+  });
+
+  it("still offer the IDE's own copy for an installable tool", async () => {
+    store.tool = { ...KOTLIN, status: "installed", canInstall: true };
+    await promptUpdateExpired("kotlin-lsp");
+    const note = notes.at(-1)!;
     expect(note.actions?.map((a) => a.label)).toEqual(["Update", "Language Servers…"]);
     note.actions![0]!.run();
     expect(store.installTool).toHaveBeenCalledWith("kotlin-lsp", { notificationKey: "lsp-expired-kotlin-lsp" });
   });
 
   it("offer the latest release for the IDE over one found on PATH", async () => {
-    store.tool = { ...KOTLIN, status: "onPath", path: "/opt/homebrew/bin/kotlin-lsp" };
+    store.tool = { ...KOTLIN, status: "onPath", path: "/opt/homebrew/bin/kotlin-lsp", canInstall: true };
     await promptUpdateExpired("kotlin-lsp");
     const note = notes.at(-1)!;
     expect(note.body).toContain("/opt/homebrew/bin/kotlin-lsp");
@@ -80,9 +90,9 @@ describe("expired language server builds", () => {
     status("ready", message);
     await vi.waitFor(() => expect(notes).toHaveLength(1));
     expect(notes[0]!.body).toBe(
-      "This build of Kotlin LSP (JetBrains) has expired and stops working soon. Update it to the latest release?",
+      "This build of Kotlin LSP (JetBrains) has expired and stops working soon. Install a newer build outside the IDE.",
     );
-    expect(notes[0]!.actions?.map((a) => a.label)).toEqual(["Update", "Language Servers…"]);
+    expect(notes[0]!.actions?.map((a) => a.label)).toEqual(["Language Servers…"]);
     // A restarted instance asks again.
     status("starting", null);
     status("ready", message);

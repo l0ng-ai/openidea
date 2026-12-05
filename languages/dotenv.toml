@@ -14,4 +14,4 @@ command = "phoxite-lsp"
 args = []
 root-markers = ["composer.json", "artisan", "index.php"]
 joins = "php"
-install-hint = "Install Phoxite in Settings › Languages & Frameworks › Language Servers"
+install-hint = "Download Phoxite (https://github.com/samehelhawary/phoxite) and put phoxite-lsp on PATH"

@@ -40,7 +40,7 @@ TypeScript 服务器以 `tsconfig.json`、`jsconfig.json` 或 `package.json` 所
 - 项目中已安装的 `node_modules/typescript`。
 - 通过文件夹按钮选择任意 TypeScript `lib` 目录。
 
-Vue、Astro 和 Angular 服务器也会使用这里选择的版本。TypeScript 7（原生移植版）没有语言服务 API，因此 IDE 在安装 `typescript-language-server` 以及 Vue、Svelte、Astro 服务器时会一并安装 `typescript@6`。
+Vue、Astro 和 Angular 服务器也会使用这里选择的版本。TypeScript 7（原生移植版）没有语言服务 API，因此安装 `typescript-language-server` 以及 Vue、Svelte、Astro 服务器时要连同 `typescript@6` 一起装。
 
 原生 TypeScript 7 服务器与基于 tsserver 的服务器共用 **JavaScript 和 TypeScript** 配色方案。模块级函数使用 **全局函数**，局部函数调用使用 **函数调用**。语言服务器将符号标记为标准库成员时，会应用 **预定义函数** 配色。TypeScript 7.0.2 在不区分大小写的文件系统上可能漏掉该标记（[TypeScript 修复](https://github.com/microsoft/typescript-go/pull/4654)）。
 
@@ -48,9 +48,9 @@ Vue、Astro 和 Angular 服务器也会使用这里选择的版本。TypeScript 
 
 ### 安装语言服务器
 
-打开某类文件而对应服务器缺失时，IDE 会弹出通知（例如 “vtsls (TypeScript) 未安装”），提供 **安装** 和 **语言服务器…** 两个按钮。**安装** 会调用 npm（或 pnpm）把包装进 IDE 自己的工具目录，不做全局安装，也不需要 `sudo`。前提是 `PATH` 上有 `npm` 或 `pnpm`。
+打开某类文件而对应服务器缺失时，IDE 会弹出通知（例如 “vtsls (TypeScript) 未安装”），显示安装方法并提供 **语言服务器…** 按钮。OpenIDEA 不下载语言服务器：请自行用 `npm` 或 `pnpm` 安装（例如 `npm i -g @vtsls/language-server`），`PATH` 上的可执行文件会直接使用。IDE 不做全局安装，也不需要 `sudo`。
 
-所有语言服务器、调试器和格式化工具都列在 **设置 › 语言和框架 › 语言服务器** 中，可以在这里安装、重新安装、改用自己的可执行文件，或修改启动参数、环境变量和初始化选项。`PATH` 上已有的服务器也会被直接使用。
+所有语言服务器、调试器和格式化工具都列在 **设置 › 语言和框架 › 语言服务器** 中，可以在这里改用自己的可执行文件，或修改启动参数、环境变量和初始化选项。
 
 | 工具                                                                                   | 安装方式                                                                       |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
