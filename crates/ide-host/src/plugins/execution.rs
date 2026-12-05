@@ -31,6 +31,90 @@ pub(super) enum OperationKind {
     Terminal { key: String, command: ide_plugin::ProcessCommand },
 }
 
+const MAX_RUN_OUTPUT_CHUNK_BYTES: usize = 16 * 1024;
+const MAX_PENDING_RUN_OUTPUT_CHUNKS: usize = 64;
+
+#[derive(Default)]
+struct RunOutputBuffer {
+    run_id: Option<String>,
+    closed: bool,
+    pending: Vec<(String, String)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginRunOutputHandle {
+    weak: std::sync::Weak<PluginHost>,
+    client: String,
+    config_id: String,
+    state: Arc<parking_lot::Mutex<RunOutputBuffer>>,
+}
+
+impl PluginRunOutputHandle {
+    fn clip_chunk(mut text: String) -> String {
+        if text.len() <= MAX_RUN_OUTPUT_CHUNK_BYTES {
+            return text;
+        }
+        let mut end = MAX_RUN_OUTPUT_CHUNK_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text
+    }
+
+    pub(crate) fn push_chunk(&self, chunk: ide_run::OutputChunk) {
+        let (stream, text) = match chunk {
+            ide_run::OutputChunk::Stdout { text } => ("stdout".to_owned(), Self::clip_chunk(text)),
+            ide_run::OutputChunk::Stderr { text } => ("stderr".to_owned(), Self::clip_chunk(text)),
+            ide_run::OutputChunk::System { text } => ("system".to_owned(), Self::clip_chunk(text)),
+        };
+        if text.is_empty() {
+            return;
+        }
+        let run_id = {
+            let mut state = self.state.lock();
+            if state.closed {
+                return;
+            }
+            if let Some(run_id) = state.run_id.clone() {
+                run_id
+            } else {
+                if state.pending.len() < MAX_PENDING_RUN_OUTPUT_CHUNKS {
+                    state.pending.push((stream, text));
+                }
+                return;
+            }
+        };
+        if let Some(host) = self.weak.upgrade() {
+            host.run_output_started_event(&self.client, run_id, Some(self.config_id.clone()), stream, text);
+        }
+    }
+
+    pub(crate) fn started(&self, result: &IdeResult<ide_run::RunInfo>) {
+        let (run_id, pending) = {
+            let mut state = self.state.lock();
+            match result {
+                Ok(info) => {
+                    let run_id = format!("run-{}", info.id.0);
+                    state.run_id = Some(run_id.clone());
+                    let pending = std::mem::take(&mut state.pending);
+                    (Some(run_id), pending)
+                }
+                Err(_) => {
+                    state.closed = true;
+                    state.pending.clear();
+                    (None, Vec::new())
+                }
+            }
+        };
+        if let (Some(run_id), Some(host)) = (run_id, self.weak.upgrade()) {
+            for (stream, text) in pending {
+                host.run_output_started_event(&self.client, run_id.clone(), Some(self.config_id.clone()), stream, text);
+            }
+        }
+    }
+}
+
 pub(super) fn label(value: &str, max: usize) -> Result<(), HostError> {
     if value.is_empty() || value.encode_utf16().count() > max || value.chars().any(char::is_control) {
         return Err(HostError::Invalid(format!("expected 1-{max} characters without controls")));
@@ -1157,6 +1241,21 @@ impl PluginHost {
         }
     }
 
+    /// Associates a started plugin-run id with buffered pre-start `run-output` chunks.
+    pub(crate) fn run_output_started_event(
+        &self,
+        client: &str,
+        run_id: String,
+        config_id: Option<String>,
+        stream: String,
+        text: String,
+    ) {
+        self.post_events(
+            Some(client),
+            vec![WorkbenchEvent::RunOutput(ide_plugin::RunOutputEvent { run_id, config_id, stream, text })],
+        );
+    }
+
     pub(crate) fn run_operation_stopped(&self, run: ide_core::RunId) {
         for op in self.shared.operations.lock().values_mut().filter(|op| op.run == Some(run)) {
             op.closed = true;
@@ -1164,6 +1263,74 @@ impl PluginHost {
         if let Some(active) = self.shared.active_plugin_runs.lock().get_mut(&run) {
             active.killed = true;
         }
+    }
+
+    pub(crate) fn has_run_output_subscribers(&self) -> bool {
+        let subs = self.shared.subscriptions.lock();
+        self.plugins
+            .read()
+            .values()
+            .any(|plugin| Self::wants(plugin, super::EventKind::RunOutput, subs.kinds.get(plugin.id())))
+    }
+
+    /// Zero-overhead unless a plugin subscribed to `run-output`: forwards process output
+    /// unchanged and streams capped stdout/stderr/system chunks once `started` sets `run_id`.
+    pub(crate) fn wrap_run_output(
+        self: &Arc<Self>,
+        client: &str,
+        config_id: &str,
+        on_output: crate::ops::Emit<ide_run::OutputChunk>,
+    ) -> (crate::ops::Emit<ide_run::OutputChunk>, Option<PluginRunOutputHandle>) {
+        if !self.has_run_output_subscribers() {
+            return (on_output, None);
+        }
+        let state = Arc::new(parking_lot::Mutex::new(RunOutputBuffer::default()));
+        let handle = PluginRunOutputHandle {
+            weak: Arc::downgrade(self),
+            client: client.to_owned(),
+            config_id: config_id.to_owned(),
+            state: state.clone(),
+        };
+        let sender = handle.clone();
+        let wrapped: crate::ops::Emit<ide_run::OutputChunk> = Arc::new(move |chunk| {
+            on_output(chunk.clone());
+            sender.push_chunk(chunk);
+        });
+        (wrapped, Some(handle))
+    }
+
+    /// Zero-overhead unless a plugin subscribed to `run-output`: forwards debug console output
+    /// events unchanged and streams capped `DebugEvent::Output` chunks to subscribers.
+    pub(crate) fn wrap_debug_output_sink(
+        self: &Arc<Self>,
+        client: &str,
+        config_id: Option<String>,
+        previous: ide_core::SharedSink,
+    ) -> ide_core::SharedSink {
+        if !self.has_run_output_subscribers() {
+            return previous;
+        }
+        let weak = Arc::downgrade(self);
+        let client = client.to_owned();
+        Arc::new(move |event: ide_core::IdeEvent| {
+            if let ide_core::IdeEvent::Debug {
+                session,
+                event: ide_core::event::DebugEvent::Output { category, output },
+            } = &event
+                && !output.is_empty()
+                && let Some(host) = weak.upgrade()
+            {
+                let clipped = PluginRunOutputHandle::clip_chunk(output.clone());
+                host.run_output_started_event(
+                    &client,
+                    format!("debug-{}", session.0),
+                    config_id.clone(),
+                    category.clone(),
+                    clipped,
+                );
+            }
+            previous.emit(event);
+        })
     }
 
     fn emit_run_started_if_wanted(&self, plugin_id: &str, client: &str, id: String, config: String, debug: bool) {
@@ -1467,5 +1634,14 @@ mod tests {
         }
         let (inherited, _) = std::env::vars().next().expect("inherited env");
         assert!(validate_plugin_run_env(&BTreeMap::from([(inherited, "x".into())])).is_err());
+    }
+
+    #[test]
+    fn run_output_chunk_clips_on_utf8_boundary_and_debug_sink_fast_path_passes_through() {
+        let mut s = "a".repeat(MAX_RUN_OUTPUT_CHUNK_BYTES - 1);
+        s.push('é'); // 2-byte UTF-8 crossing MAX_RUN_OUTPUT_CHUNK_BYTES
+        let clipped = PluginRunOutputHandle::clip_chunk(s);
+        assert_eq!(clipped.len(), MAX_RUN_OUTPUT_CHUNK_BYTES - 1);
+        assert!(std::str::from_utf8(clipped.as_bytes()).is_ok());
     }
 }

@@ -8189,7 +8189,6 @@
   "CPU": "CPU",
   "Memory": "Память",
   "Network I/O": "Сетевой ввод-вывод",
-  "Block I/O": "Блочный ввод-вывод",
   "PIDs": "PID",
   "Metrics unavailable": "Метрики недоступны",
   "Port Bindings": "Привязки портов",

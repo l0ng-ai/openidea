@@ -888,4 +888,34 @@ describe("Diff navigation caret", () => {
       useKeymap.setState(keymap);
     }
   });
+
+  it("runs the first F7 in the real diff editor when its host receives the window's initial focus", async () => {
+    const keymap = useKeymap.getState();
+    applyKeymapSettings("intellij-macos", {});
+    const unregister = registerCompareActions();
+    const uninstall = installKeyboardDispatcher(window);
+    localStorage.setItem("openidea.vcs.diffOptions", JSON.stringify({ mode: "split" }));
+    texts.HEAD = "a\nb\nc\n";
+    texts.abc123 = "a\nB\nc\n";
+    const mounted = render(
+      <div data-editor-focus="" tabIndex={-1}>
+        <DiffEditor input={input} />
+      </div>,
+    );
+    try {
+      await waitFor(() => expect(document.querySelectorAll(".cm-editor")).toHaveLength(2));
+      const view = () => EditorView.findFromDOM([...document.querySelectorAll<HTMLElement>(".cm-editor")][1]!)!;
+      const host = document.querySelector<HTMLElement>("[data-editor-focus]")!;
+      host.focus();
+      await waitFor(() => expect(view().hasFocus).toBe(true));
+      view().dispatch({ selection: { anchor: 0 } });
+      fireEvent.keyDown(view().contentDOM, { key: "F7", code: "F7" });
+      await waitFor(() => expect(view().state.doc.lineAt(view().state.selection.main.head).number).toBe(2));
+    } finally {
+      mounted.unmount();
+      uninstall();
+      unregister();
+      useKeymap.setState(keymap);
+    }
+  });
 });

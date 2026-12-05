@@ -405,8 +405,11 @@ fn classpaths(
     if compile_first {
         args.push("compile");
     }
-    let build_classpath =
-        maven::plugin_goal("dependency:build-classpath", maven::local_repository_for(&top.options).as_deref());
+    let build_classpath = maven::plugin_goal(
+        "dependency:build-classpath",
+        maven::local_repository_for(&top.options).as_deref(),
+        maven::maven_version(&top.command),
+    );
     args.extend([build_classpath.as_str(), output_arg.as_str(), scope_arg.as_str(), "-q"]);
     let top_dir = subdir(root, &top.dir);
     let owned_args: Vec<String> = args.into_iter().map(str::to_owned).collect();

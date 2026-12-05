@@ -38,6 +38,7 @@ import {
   ENDPOINTS_WINDOW,
   EndpointsHeaderActions,
   EndpointsView,
+  resetEndpointsView,
   useEndpointsHeaderMenu,
 } from "./endpointsWindow/EndpointsView";
 import { installEndpointsStore, refreshEndpoints } from "./endpointsWindow/store";
@@ -155,7 +156,7 @@ async function newRequest(directory?: string) {
 
 export function activate(): () => void {
   const disposers = [
-    installEndpointsStore(),
+    installEndpointsStore(resetEndpointsView),
     registerToolWindow({
       id: ENDPOINTS_WINDOW,
       title: "Endpoints",

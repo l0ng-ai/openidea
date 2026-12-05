@@ -59,6 +59,8 @@ describe("Endpoints tool window model", () => {
     const rows = [endpointRow(entry(), 0, null), endpointRow(entry({ path: "/project/other.rs" }), 1, null)];
     expect(groupBy(rows, (e) => e.type).map((g) => [g.key, g.endpoints.length])).toEqual([["HTTP", 2]]);
     expect(relativeTo("/project", "/project/src/photos.rs")).toBe("src/photos.rs");
+    expect(relativeTo("/project/", "/project/src/photos.rs")).toBe("src/photos.rs");
+    expect(relativeTo("C:\\project", "C:\\project\\src\\photos.rs")).toBe("src\\photos.rs");
     expect(relativeTo("/project", "/elsewhere/photos.rs")).toBe("/elsewhere/photos.rs");
   });
 });

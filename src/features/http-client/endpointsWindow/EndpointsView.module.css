@@ -28,10 +28,11 @@
 .filterBar {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-0-5);
-  height: 32px;
-  padding: 0 6px 0 8px;
+  min-height: 32px;
+  padding: 4px 6px 4px 8px;
   border-bottom: 1px solid var(--border);
 }
 .filterButton {
@@ -45,10 +46,15 @@
   background: transparent;
   color: var(--fg-secondary);
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
-.filterButton:hover {
+.filterButton:hover:not(:disabled) {
   background: var(--bg-hover);
+}
+.filterButton:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 .filterActive {
   color: var(--accent, var(--info));
@@ -89,9 +95,13 @@
   color: var(--fg-muted);
 }
 .groupName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--fg-emphasis);
 }
 .count {
+  flex: none;
   color: var(--fg-subtle);
   font-size: var(--fs-small);
   margin-left: 4px;
@@ -111,10 +121,10 @@
   color: var(--fg-muted);
 }
 .path {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 60%;
 }
 .verb {
   flex: none;
@@ -135,7 +145,7 @@
   color: var(--danger);
 }
 .controller {
-  flex: none;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -205,6 +215,7 @@
 .detailButtons {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   padding: 8px;
   border-top: 1px solid var(--border);
@@ -237,6 +248,12 @@
   white-space: nowrap;
 }
 .link {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
   padding: 0;
   border: none;
   background: none;

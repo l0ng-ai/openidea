@@ -7,7 +7,7 @@ import { create } from "zustand";
 import clsx from "clsx";
 import { tx } from "@/platform/i18n";
 import { basename, useProject } from "@/platform/project";
-import { editorService, useOccurrenceNavigator } from "@/workbench/contributions";
+import { editorService, notifications, useOccurrenceNavigator } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
@@ -95,6 +95,17 @@ export const useEndpointsView = create<ViewState>(() => ({
   currentId: null,
 }));
 
+export function resetEndpointsView(): void {
+  useEndpointsView.setState({
+    query: "",
+    hiddenModules: new Set(),
+    hiddenTypes: new Set(),
+    hiddenFrameworks: new Set(),
+    collapsed: new Set(),
+    currentId: null,
+  });
+}
+
 export function useEndpointsHeaderMenu(): MenuItem[] {
   const o = useEndpointsViewOptions();
   const toggle = (key: keyof ViewOptions) => () => useEndpointsViewOptions.setState({ [key]: !o[key] });
@@ -158,6 +169,7 @@ function FilterMenu({
   onToggle: (entry: string) => void;
 }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const active = entries.some((e) => hidden.has(e));
   const items: MenuItem[] = entries.map((e) => ({
     id: e,
     label: e,
@@ -169,7 +181,8 @@ function FilterMenu({
     <>
       <button
         type="button"
-        className={clsx(styles.filterButton, hidden.size > 0 && styles.filterActive)}
+        className={clsx(styles.filterButton, active && styles.filterActive)}
+        disabled={entries.length === 0}
         aria-haspopup="menu"
         aria-expanded={!!anchor}
         onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
@@ -299,11 +312,15 @@ function HttpClientTab({ endpoint: e }: { endpoint: EndpointRow }) {
     if (block) void runRequest(null, block, 0);
   };
   const openInEditor = () => {
-    if (block) void appendGeneratedRequests([block]);
+    if (!block) return;
+    void appendGeneratedRequests([block]).catch((err) => {
+      notifications().notify({ level: "error", title: tx("Cannot generate the HTTP request"), body: String(err) });
+    });
   };
+  const displayMethod = e.method === "*" ? "GET" : e.method;
   return (
     <div className={styles.httpTab}>
-      <div className={styles.request} role="region" aria-label="HTTP request">
+      <div className={styles.request} role="region" aria-label={tx("HTTP request")}>
         {!block ? (
           <div className={styles.loading}>
             <Spinner size={14} /> <T>Reading endpoints…</T>
@@ -317,10 +334,8 @@ function HttpClientTab({ endpoint: e }: { endpoint: EndpointRow }) {
               <span className={styles.requestText}>
                 {number === 1 ? (
                   <>
-                    <span className={clsx(styles.verb, methodClass(e.method))}>
-                      {e.method === "*" ? "GET" : e.method}
-                    </span>{" "}
-                    {line.replace(/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+/, "")}
+                    <span className={clsx(styles.verb, methodClass(displayMethod))}>{displayMethod}</span>{" "}
+                    {line.replace(/^\S+\s+/, "")}
                   </>
                 ) : (
                   line

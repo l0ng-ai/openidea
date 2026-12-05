@@ -41,7 +41,7 @@ export async function refreshEndpoints(): Promise<void> {
       error: null,
     });
   } catch (error) {
-    if (seq !== refreshSeq) return;
+    if (seq !== refreshSeq || root !== (useProject.getState().project?.root ?? null)) return;
     useEndpoints.setState({
       loading: false,
       loaded: true,
@@ -51,14 +51,17 @@ export async function refreshEndpoints(): Promise<void> {
 }
 
 /** Keeps an opened window in step with endpoint providers and the open project. */
-export function installEndpointsStore(): () => void {
+export function installEndpointsStore(onProjectChange?: () => void): () => void {
   const unsubscribe = onEndpointsChanged(() => {
     const s = useEndpoints.getState();
     if (s.loaded || s.loading) void refreshEndpoints();
   });
   const projectUnsubscribe = useProject.subscribe((state, previous) => {
-    if (state.project?.root !== previous.project?.root)
+    if (state.project?.root !== previous.project?.root) {
+      refreshSeq++;
       useEndpoints.setState({ endpoints: [], loading: false, loaded: false, error: null });
+      onProjectChange?.();
+    }
   });
   return () => {
     refreshSeq++;

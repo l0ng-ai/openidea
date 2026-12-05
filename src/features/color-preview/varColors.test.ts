@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CssVariable } from "@/platform/ipc";
-import { resolveVarColor, varSwatches, varsByName } from "./varColors";
+import { resolveVarColor, varLocations, varSwatches, varsByName } from "./varColors";
 
 // The browser decides whether a resolved value is a color; tests stub it deterministically.
 beforeEach(() => vi.stubGlobal("CSS", { supports: (_p: string, value: string) => /^#|^red|^oklch/.test(value) }));
@@ -70,5 +70,15 @@ describe("varSwatches", () => {
     expect(varSwatches("color: red;", byName)).toEqual([]);
     expect(varSwatches("color: var(--not-color);", byName)).toEqual([]);
     expect(varSwatches("--declared-here: var(--surface);", byName)).toHaveLength(1);
+  });
+});
+
+describe("varLocations", () => {
+  it("points each swatch at the declaration whose value it shows", () => {
+    const own = { ...v("--x", "#111111"), location: { ...v("--x", "").location, path: "/p/own.css" } };
+    const decls = [v("--x", null), own, v("--x", "#222222")];
+    const locations = varLocations(decls);
+    expect(locations.get("--x")?.path).toBe("/p/own.css");
+    expect(varSwatches("color: var(--x);", varsByName(decls), locations)[0]?.target?.path).toBe("/p/own.css");
   });
 });

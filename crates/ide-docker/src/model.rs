@@ -145,6 +145,37 @@ pub struct DockerContainerStats {
     pub pids: String,
 }
 
+/// One time-series resource sample for a running container (from Docker Engine
+/// `GET /containers/{id}/stats?stream=true` or the `docker stats` CLI stream fallback).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerContainerStatsSample {
+    /// Sample timestamp as Unix epoch milliseconds.
+    pub timestamp_ms: u64,
+    /// CPU utilization percentage (may exceed 100.0 on multi-core containers).
+    pub cpu_percent: f64,
+    /// Number of CPUs visible to this container/daemon, if reported.
+    pub online_cpus: Option<u32>,
+    /// Working memory usage in bytes (excluding reclaimable page cache, matching `docker stats`).
+    pub mem_used_bytes: u64,
+    /// Effective memory limit in bytes (container cgroup limit or Docker VM memory).
+    pub mem_limit_bytes: u64,
+    /// Memory usage percentage (`0.0..=100.0`).
+    pub mem_percent: f64,
+    /// Cumulative network bytes received across all interfaces.
+    pub net_rx_bytes: u64,
+    /// Cumulative network bytes transmitted across all interfaces.
+    pub net_tx_bytes: u64,
+    /// Cumulative block device bytes read.
+    pub disk_read_bytes: u64,
+    /// Cumulative block device bytes written.
+    pub disk_write_bytes: u64,
+    /// Current PID count inside the container.
+    pub pids: u64,
+    /// True when I/O or memory counters came from rounded CLI strings rather than raw Engine API bytes.
+    pub approximate_io: bool,
+}
+
 /// CPU and memory capacity of the Docker daemon / VM (`docker info`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -514,6 +545,342 @@ pub fn parse_container_stats(text: &str) -> Option<DockerContainerStats> {
         net_io: r.net_io,
         block_io: r.block_io,
         pids: r.pids,
+    })
+}
+
+/// Previous CPU counters retained across Engine API stats frames so CPU% stays
+/// accurate even when the daemon omits `precpu_stats` on the first frame.
+#[derive(Clone, Debug, Default)]
+pub struct EngineStatsState {
+    prev_cpu_total: Option<u64>,
+    prev_system_cpu: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiStatsFrame {
+    read: String,
+    pids_stats: ApiPidsStats,
+    blkio_stats: ApiBlkioStats,
+    storage_stats: ApiStorageStats,
+    cpu_stats: ApiCpuStats,
+    precpu_stats: ApiCpuStats,
+    memory_stats: ApiMemoryStats,
+    networks: Option<BTreeMap<String, ApiNetworkStats>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiPidsStats {
+    current: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiBlkioStats {
+    io_service_bytes_recursive: Option<Vec<ApiBlkioEntry>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiBlkioEntry {
+    op: String,
+    value: u64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiStorageStats {
+    read_size_bytes: Option<u64>,
+    write_size_bytes: Option<u64>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiCpuStats {
+    cpu_usage: ApiCpuUsage,
+    system_cpu_usage: Option<u64>,
+    online_cpus: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiCpuUsage {
+    total_usage: u64,
+    percpu_usage: Option<Vec<u64>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiMemoryStats {
+    usage: Option<u64>,
+    limit: Option<u64>,
+    privateworkingset: Option<u64>,
+    stats: Option<BTreeMap<String, u64>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct ApiNetworkStats {
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let d = day as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Parses an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|±HH:MM)`) into Unix
+/// epoch milliseconds, rejecting Docker's zero timestamp (`0001-01-01…`).
+pub fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
+    let s = raw.trim();
+    if s.len() < 20 {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't' && b[10] != b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: u32 = s[5..7].parse().ok()?;
+    let day: u32 = s[8..10].parse().ok()?;
+    let hour: u64 = s[11..13].parse().ok()?;
+    let minute: u64 = s[14..16].parse().ok()?;
+    let second: u64 = s[17..19].parse().ok()?;
+    if year <= 1 || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let mut rest = &s[19..];
+    let mut millis: u64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        let frac = &after_dot[..digits_len];
+        let mut scale = 100u64;
+        for ch in frac.bytes().take(3) {
+            millis += u64::from(ch - b'0') * scale;
+            scale /= 10;
+        }
+        rest = &after_dot[digits_len..];
+    }
+    let offset_secs: i64 = if rest.eq_ignore_ascii_case("Z") {
+        0
+    } else if rest.len() == 6 && (rest.starts_with('+') || rest.starts_with('-')) && rest.as_bytes()[3] == b':' {
+        let sign = if rest.starts_with('-') { -1i64 } else { 1i64 };
+        let oh: i64 = rest[1..3].parse().ok()?;
+        let om: i64 = rest[4..6].parse().ok()?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + (hour * 3600 + minute * 60 + second) as i64 - offset_secs;
+    if secs < 0 {
+        return None;
+    }
+    Some((secs as u64).saturating_mul(1000).saturating_add(millis))
+}
+
+/// Parses one newline-delimited JSON frame from Docker Engine `GET /containers/{id}/stats`.
+/// Returns `None` for malformed lines or Docker's empty final frame after a container stops.
+pub fn parse_engine_stats_frame(
+    line: &str,
+    state: &mut EngineStatsState,
+    fallback_timestamp_ms: u64,
+) -> Option<DockerContainerStatsSample> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let frame: ApiStatsFrame = serde_json::from_str(trimmed).ok()?;
+
+    let mem_limit = frame.memory_stats.limit.unwrap_or(0);
+    let sys_cpu = frame.cpu_stats.system_cpu_usage.unwrap_or(0);
+    let raw_usage = frame.memory_stats.usage.unwrap_or(0);
+    let private_ws = frame.memory_stats.privateworkingset.unwrap_or(0);
+
+    // When a container stops mid-stream, Docker sends a final zeroed frame with read="0001-01-01…".
+    if frame.read.starts_with("0001-01-01") && mem_limit == 0 && sys_cpu == 0 && raw_usage == 0 && private_ws == 0 {
+        return None;
+    }
+
+    let timestamp_ms = parse_rfc3339_ms(&frame.read).unwrap_or(fallback_timestamp_ms);
+
+    let online_cpus = frame
+        .cpu_stats
+        .online_cpus
+        .filter(|&n| n > 0)
+        .or_else(|| frame.cpu_stats.cpu_usage.percpu_usage.as_ref().map(|v| v.len() as u32).filter(|&n| n > 0));
+
+    let cur_cpu = frame.cpu_stats.cpu_usage.total_usage;
+    let (pre_cpu, pre_sys) = match frame.precpu_stats.system_cpu_usage.filter(|&s| s > 0) {
+        Some(s) => (frame.precpu_stats.cpu_usage.total_usage, s),
+        None => (state.prev_cpu_total.unwrap_or(0), state.prev_system_cpu.unwrap_or(0)),
+    };
+    state.prev_cpu_total = Some(cur_cpu);
+    state.prev_system_cpu = Some(sys_cpu);
+
+    let cpu_delta = cur_cpu.saturating_sub(pre_cpu);
+    let system_delta = sys_cpu.saturating_sub(pre_sys);
+    let cpu_percent = if system_delta > 0 && cpu_delta > 0 {
+        (cpu_delta as f64 / system_delta as f64) * f64::from(online_cpus.unwrap_or(1)) * 100.0
+    } else {
+        0.0
+    };
+
+    // Match Docker CLI `calculateMemUsageUnixNoCache`: subtract inactive_file (cgroup v2)
+    // or total_inactive_file (cgroup v1) when below raw usage; fall back to Windows privateworkingset.
+    let mem_used_bytes = if raw_usage > 0 {
+        let reclaimable = frame
+            .memory_stats
+            .stats
+            .as_ref()
+            .and_then(|s| s.get("total_inactive_file").or_else(|| s.get("inactive_file")).copied())
+            .filter(|&v| v < raw_usage)
+            .unwrap_or(0);
+        raw_usage - reclaimable
+    } else {
+        private_ws
+    };
+    let mem_percent = if mem_limit > 0 { (mem_used_bytes as f64 / mem_limit as f64) * 100.0 } else { 0.0 };
+
+    let (mut net_rx_bytes, mut net_tx_bytes) = (0u64, 0u64);
+    if let Some(nets) = frame.networks {
+        for net in nets.values() {
+            net_rx_bytes = net_rx_bytes.saturating_add(net.rx_bytes);
+            net_tx_bytes = net_tx_bytes.saturating_add(net.tx_bytes);
+        }
+    }
+
+    let (mut disk_read_bytes, mut disk_write_bytes) = (0u64, 0u64);
+    let mut saw_blkio = false;
+    if let Some(entries) = frame.blkio_stats.io_service_bytes_recursive {
+        for entry in entries {
+            if entry.op.eq_ignore_ascii_case("read") {
+                disk_read_bytes = disk_read_bytes.saturating_add(entry.value);
+                saw_blkio = true;
+            } else if entry.op.eq_ignore_ascii_case("write") {
+                disk_write_bytes = disk_write_bytes.saturating_add(entry.value);
+                saw_blkio = true;
+            }
+        }
+    }
+    if !saw_blkio {
+        disk_read_bytes = frame.storage_stats.read_size_bytes.unwrap_or(0);
+        disk_write_bytes = frame.storage_stats.write_size_bytes.unwrap_or(0);
+    }
+
+    Some(DockerContainerStatsSample {
+        timestamp_ms,
+        cpu_percent,
+        online_cpus,
+        mem_used_bytes,
+        mem_limit_bytes: mem_limit,
+        mem_percent,
+        net_rx_bytes,
+        net_tx_bytes,
+        disk_read_bytes,
+        disk_write_bytes,
+        pids: frame.pids_stats.current.unwrap_or(0),
+        approximate_io: false,
+    })
+}
+
+fn parse_unit_bytes(raw: &str) -> u64 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return 0;
+    }
+    let split = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
+    let num = match s[..split].trim().parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => v,
+        _ => return 0,
+    };
+    let unit = s[split..].trim();
+    let mult: f64 = match unit {
+        "" | "B" => 1.0,
+        "KiB" | "Ki" => 1024.0,
+        "MiB" | "Mi" => 1024.0 * 1024.0,
+        "GiB" | "Gi" => 1024.0 * 1024.0 * 1024.0,
+        "TiB" | "Ti" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "PiB" | "Pi" => 1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        "kB" | "KB" | "K" | "k" => 1000.0,
+        "MB" | "M" => 1000.0 * 1000.0,
+        "GB" | "G" => 1000.0 * 1000.0 * 1000.0,
+        "TB" | "T" => 1000.0 * 1000.0 * 1000.0 * 1000.0,
+        "PB" | "P" => 1000.0 * 1000.0 * 1000.0 * 1000.0 * 1000.0,
+        _ => 1.0,
+    };
+    (num * mult).round().max(0.0) as u64
+}
+
+fn parse_pair_bytes(raw: &str) -> (u64, u64) {
+    let mut parts = raw.split('/');
+    let a = parts.next().map(parse_unit_bytes).unwrap_or(0);
+    let b = parts.next().map(parse_unit_bytes).unwrap_or(0);
+    (a, b)
+}
+
+/// Parses one line of `docker stats --no-trunc --format '{{json .}}'` (stripping any
+/// leading ANSI screen-clear control codes Docker CLI emits before each JSON object).
+pub fn parse_cli_stats_sample(line: &str, timestamp_ms: u64) -> Option<DockerContainerStatsSample> {
+    let start = line.find('{')?;
+    let end = line.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let raw: RawStats = serde_json::from_str(&line[start..=end]).ok()?;
+    let cpu_percent = raw
+        .cpu_perc
+        .trim()
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0);
+    let (mem_used_bytes, mem_limit_bytes) = parse_pair_bytes(&raw.mem_usage);
+    let mem_percent = raw
+        .mem_perc
+        .trim()
+        .trim_end_matches('%')
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or_else(|| {
+            if mem_limit_bytes > 0 { (mem_used_bytes as f64 / mem_limit_bytes as f64) * 100.0 } else { 0.0 }
+        });
+    let (net_rx_bytes, net_tx_bytes) = parse_pair_bytes(&raw.net_io);
+    let (disk_read_bytes, disk_write_bytes) = parse_pair_bytes(&raw.block_io);
+    let pids = raw.pids.trim().parse::<u64>().unwrap_or(0);
+    Some(DockerContainerStatsSample {
+        timestamp_ms,
+        cpu_percent,
+        online_cpus: None,
+        mem_used_bytes,
+        mem_limit_bytes,
+        mem_percent,
+        net_rx_bytes,
+        net_tx_bytes,
+        disk_read_bytes,
+        disk_write_bytes,
+        pids,
+        approximate_io: true,
     })
 }
 
@@ -936,5 +1303,101 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.id, "running-c");
+    }
+
+    #[test]
+    fn parses_rfc3339_timestamps() {
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339_ms("2026-12-04T18:12:06.250999999Z"), Some(1_796_407_926_250));
+        assert_eq!(parse_rfc3339_ms("2026-12-04T10:12:06.5-08:00"), Some(1_796_407_926_500));
+        assert_eq!(parse_rfc3339_ms("0001-01-01T00:00:00Z"), None);
+    }
+
+    #[test]
+    fn parses_engine_stats_frames_for_cgroup_v1_v2_and_stopped_containers() {
+        let mut state = EngineStatsState::default();
+        // cgroup v2 frame with multi-core CPU (> 100%), multiple interfaces, and blkio.
+        let frame = r#"{
+            "read": "2026-12-04T18:12:06.500000000Z",
+            "pids_stats": { "current": 17 },
+            "blkio_stats": {
+                "io_service_bytes_recursive": [
+                    { "major": 259, "minor": 0, "op": "read", "value": 274000000 },
+                    { "major": 259, "minor": 0, "op": "write", "value": 11400000000 },
+                    { "major": 259, "minor": 0, "op": "sync", "value": 999 }
+                ]
+            },
+            "cpu_stats": {
+                "cpu_usage": { "total_usage": 250000000 },
+                "system_cpu_usage": 2000000000,
+                "online_cpus": 4
+            },
+            "precpu_stats": {
+                "cpu_usage": { "total_usage": 100000000 },
+                "system_cpu_usage": 1500000000,
+                "online_cpus": 4
+            },
+            "memory_stats": {
+                "usage": 1000000000,
+                "stats": { "inactive_file": 100000000 },
+                "limit": 4000000000
+            },
+            "networks": {
+                "eth0": { "rx_bytes": 280000000, "tx_bytes": 1000000 },
+                "eth1": { "rx_bytes": 1000000, "tx_bytes": 200000 }
+            }
+        }"#;
+        let sample = parse_engine_stats_frame(frame, &mut state, 0).unwrap();
+        assert_eq!(sample.timestamp_ms, 1_796_407_926_500);
+        // (150M / 500M) * 4 * 100 = 120%
+        assert!((sample.cpu_percent - 120.0).abs() < 1e-6);
+        assert_eq!(sample.online_cpus, Some(4));
+        assert_eq!(sample.mem_used_bytes, 900_000_000);
+        assert_eq!(sample.mem_limit_bytes, 4_000_000_000);
+        assert!((sample.mem_percent - 22.5).abs() < 1e-6);
+        assert_eq!(sample.net_rx_bytes, 281_000_000);
+        assert_eq!(sample.net_tx_bytes, 1_200_000);
+        assert_eq!(sample.disk_read_bytes, 274_000_000);
+        assert_eq!(sample.disk_write_bytes, 11_400_000_000);
+        assert_eq!(sample.pids, 17);
+        assert!(!sample.approximate_io);
+
+        // Next frame omits `precpu_stats`: uses saved EngineStatsState from previous frame.
+        let frame2 = r#"{
+            "read": "2026-12-04T18:12:07.500000000Z",
+            "cpu_stats": {
+                "cpu_usage": { "total_usage": 300000000 },
+                "system_cpu_usage": 2500000000,
+                "online_cpus": 4
+            },
+            "memory_stats": {
+                "usage": 500000000,
+                "stats": { "total_inactive_file": 50000000 },
+                "limit": 4000000000
+            }
+        }"#;
+        let sample2 = parse_engine_stats_frame(frame2, &mut state, 0).unwrap();
+        // (50M / 500M) * 4 * 100 = 40%
+        assert!((sample2.cpu_percent - 40.0).abs() < 1e-6);
+        assert_eq!(sample2.mem_used_bytes, 450_000_000);
+
+        // Final stopped-container empty frame is ignored.
+        let stopped = r#"{"read":"0001-01-01T00:00:00Z","cpu_stats":{},"memory_stats":{}}"#;
+        assert_eq!(parse_engine_stats_frame(stopped, &mut state, 1234), None);
+    }
+
+    #[test]
+    fn parses_cli_stats_stream_lines_with_ansi_screen_clear() {
+        let line = "\x1b[2J\x1b[H{\"CPUPerc\":\"12.34%\",\"MemUsage\":\"891.8MiB / 114.3GiB\",\"MemPerc\":\"0.76%\",\"NetIO\":\"281MB / 1.2MB\",\"BlockIO\":\"274MB / 11.4GB\",\"PIDs\":\"17\"}";
+        let sample = parse_cli_stats_sample(line, 42_000).unwrap();
+        assert_eq!(sample.timestamp_ms, 42_000);
+        assert!((sample.cpu_percent - 12.34).abs() < 1e-6);
+        assert!(sample.mem_used_bytes > 930_000_000 && sample.mem_used_bytes < 940_000_000);
+        assert_eq!(sample.net_rx_bytes, 281_000_000);
+        assert_eq!(sample.net_tx_bytes, 1_200_000);
+        assert_eq!(sample.disk_read_bytes, 274_000_000);
+        assert_eq!(sample.disk_write_bytes, 11_400_000_000);
+        assert_eq!(sample.pids, 17);
+        assert!(sample.approximate_io);
     }
 }

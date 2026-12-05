@@ -83,7 +83,11 @@ export function navigationTarget(e: EndpointRow): { path: string; line: number; 
 }
 
 export function relativeTo(root: string, path: string): string {
-  return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+  const trimmed = root.replace(/[/\\]+$/, "");
+  if (!trimmed) return path;
+  const normRoot = trimmed.replaceAll("\\", "/");
+  const normPath = path.replaceAll("\\", "/");
+  return normPath.startsWith(`${normRoot}/`) ? path.slice(trimmed.length + 1) : path;
 }
 
 /** Distinct values in first-use order. */
