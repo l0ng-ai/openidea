@@ -117,7 +117,9 @@ test("erasing the @ filter restores the popup's fitting side and height", async 
 
   await editor.pressSequentially("a");
   await expect(list.getByText("a.ts", { exact: true })).toBeVisible();
-  await expect.poll(() => geometry(list)).toMatchObject({ side: "below", footerVisible: true });
+  await expect.poll(() => geometry(list)).toMatchObject({ side: "above", inViewport: true, footerVisible: true });
+  const narrowed = await geometry(list);
+  expect(narrowed.height).toBeLessThan(initial.height);
   await editor.press("Backspace");
   await expect(list.getByText("file0.ts", { exact: true })).toBeVisible();
   await expect.poll(() => geometry(list)).toEqual(initial);
@@ -133,7 +135,7 @@ test("first-open @ results can grow and flip after asynchronous file search", as
   await editor.press("ArrowUp");
   await editor.pressSequentially("@");
   await expect(list.getByRole("option").first()).toBeVisible();
-  await expect.poll(() => geometry(list)).toMatchObject({ side: "below", footerVisible: true });
+  await expect.poll(() => geometry(list)).toMatchObject({ side: "above", inViewport: true, footerVisible: true });
   await expect(list.getByText("file0.ts", { exact: true })).toHaveCount(0);
 
   await page.evaluate(() => window.dispatchEvent(new Event("test:release-composer-files")));
