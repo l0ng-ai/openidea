@@ -1428,6 +1428,19 @@ export function registerVcsActions(): () => void {
       run: ({ arg }) => openSvnConfigureBranchesDialog(rootOfKind(operationRepo(arg), "subversion")),
     },
     {
+      // Version Control › Show Tool Window Tab › Show Working Copies (`Svn.Show.Working.Copies`).
+      id: "svn.showWorkingCopies",
+      title: "Show Working Copies",
+      category: "Subversion",
+      when: `${VCS} && ${SUBVERSION}`,
+      visibleWhen: SUBVERSION,
+      keywords: ["svn", "working copies information"],
+      run: () => {
+        selectGitTab("svnInfo");
+        showGitWindow();
+      },
+    },
+    {
       id: "svn.cleanup",
       title: "Cleanup",
       category: "Subversion",

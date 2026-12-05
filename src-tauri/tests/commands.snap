@@ -820,6 +820,7 @@ svn_eligible_revisions                       trusted            project_host bin
 svn_export                                   outside_restricted project_host bindings async
 svn_ignore_pattern                           trusted            project_host bindings async
 svn_incoming                                 trusted            project_host bindings async
+svn_incoming_revisions                       trusted            project_host bindings async
 svn_item_url                                 trusted            project_host bindings async
 svn_list_url                                 outside_restricted project_host bindings async
 svn_lock                                     trusted            project_host bindings async
@@ -835,11 +836,13 @@ svn_remote_mkdir                             trusted            project_host bin
 svn_repository_file_at                       trusted            project_host bindings async
 svn_repository_info                          trusted            project_host bindings async
 svn_revert_revision                          trusted            project_host bindings async
+svn_revisions_between                        trusted            project_host bindings async
 svn_set_property                             trusted            project_host bindings async
 svn_set_property_options                     trusted            project_host bindings async
 svn_switch_url                               trusted            project_host bindings async
 svn_unlock                                   trusted            project_host bindings async
 svn_update_options                           trusted            project_host bindings async
+svn_upgrade                                  trusted            project_host bindings async
 svn_version                                  always             project_host bindings async
 svn_working_copy_info                        trusted            project_host bindings async
 syntax_errors                                always             project_host bindings async

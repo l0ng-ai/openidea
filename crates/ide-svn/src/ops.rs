@@ -190,6 +190,31 @@ impl Depth {
 /// The items an `svn update` changed: its lines of four status columns (contents,
 /// properties, lock, tree conflict) and a path, as `U    a.txt`, ` U   dir`, `   C b.txt`.
 /// A broken lock alone (`  B  a.txt`) changes nothing in the working copy.
+/// The files and folders `svn update` printed, with their action (see [`ide_vcs::UpdatedItem`]):
+/// its status lines, `Restored 'x'` and `Skipped 'x'`. A relative path is under `root`.
+pub(crate) fn update_items(output: &str, root: &Path) -> Vec<ide_vcs::UpdatedItem> {
+    let path_of = |p: &str| {
+        let p = PathBuf::from(p.trim());
+        if p.is_absolute() { p } else { root.join(p) }
+    };
+    let quoted = |rest: &str| rest.split('\'').nth(1).map(str::to_owned);
+    output
+        .lines()
+        .filter_map(|line| {
+            if let Some(path) = line.strip_prefix("Restored ").and_then(quoted) {
+                return Some(ide_vcs::UpdatedItem { path: path_of(&path), action: "restored".into() });
+            }
+            if line.starts_with("Skipped") {
+                return quoted(line).map(|p| ide_vcs::UpdatedItem { path: path_of(&p), action: "skipped".into() });
+            }
+            if updated_items(line) == 1 {
+                return Some(ide_vcs::UpdatedItem { path: path_of(&line[5..]), action: line[..4].to_owned() });
+            }
+            None
+        })
+        .collect()
+}
+
 pub(crate) fn updated_items(output: &str) -> usize {
     output
         .lines()
@@ -375,7 +400,7 @@ impl WorkingCopy {
         revision: Option<&str>,
         cancel: &CancellationToken,
     ) -> IdeResult<(u64, usize)> {
-        self.update_reporting(paths, revision, cancel, &|_| {})
+        self.update_reporting(paths, revision, cancel, &|_| {}).map(|(revision, summary)| (revision, summary.changed))
     }
 
     /// [`update_counted`](Self::update_counted), with each line svn prints (`Updating '.':`,
@@ -386,14 +411,21 @@ impl WorkingCopy {
         revision: Option<&str>,
         cancel: &CancellationToken,
         on_line: &dyn Fn(String),
-    ) -> IdeResult<(u64, usize)> {
+    ) -> IdeResult<(u64, ide_vcs::UpdateSummary)> {
+        let from = self.current_repository().revision;
         let mut argv = args(["update", "--accept", "postpone", "-r", revision.unwrap_or("HEAD")]);
         argv.extend(targets(&self.paths_or_root(paths)?));
         let out = String::from_utf8_lossy(&self.remote_streaming(&argv, Some(cancel), on_line)?).into_owned();
         let _ = self.refresh();
         let reached = reached_revision(&out)
             .ok_or_else(|| IdeError::internal(format!("unexpected `svn update` output: {out}")))?;
-        Ok((reached, updated_items(&out)))
+        let summary = ide_vcs::UpdateSummary {
+            changed: updated_items(&out),
+            items: update_items(&out, self.root()),
+            from_revision: from.map(|r| r.to_string()),
+            to_revision: Some(reached.to_string()),
+        };
+        Ok((reached, summary))
     }
 
     /// `svn update` with IDEA Update Directory options (revision, depth, set-depth, ignore-externals)
@@ -1343,11 +1375,92 @@ impl WorkingCopy {
             last_changed_time_ms: info.last_changed_date_ms,
             depth: info.depth,
             format,
+            is_wc_root: path == self.wc_root(),
             is_switched,
         })
     }
 
     /// Reads structured working copy metadata (`svn info --xml`) for Working Copies Info view.
+    /// The revisions committed to the working copy's URL after its BASE revision, newest first,
+    /// with their files (`svn log -v` from BASE+1 to HEAD): IntelliJ's Incoming changes.
+    pub fn incoming_revisions(&self, cancel: &CancellationToken) -> IdeResult<Vec<IncomingRevision>> {
+        let repo = self.current_repository();
+        let base = match repo.revision {
+            Some(base) => base,
+            None => return Ok(Vec::new()),
+        };
+        let head_argv = [args(["info", "--show-item", "revision", "-r", "HEAD", "--"]), vec![url_target(&repo.url)]];
+        let head = String::from_utf8_lossy(&self.remote(&head_argv.concat(), Some(cancel))?).trim().parse::<u64>();
+        let head = head.map_err(|_| IdeError::internal("unexpected `svn info` output for HEAD"))?;
+        if head <= base {
+            return Ok(Vec::new());
+        }
+        self.revisions_between(base + 1, head, cancel)
+    }
+
+    /// The revisions `from` to `to` committed to the working copy's URL, newest first, with their
+    /// files (`svn log -v`): Incoming, and Update Info grouped by changelist.
+    pub fn revisions_between(
+        &self,
+        from: u64,
+        to: u64,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<IncomingRevision>> {
+        if from > to {
+            return Ok(Vec::new());
+        }
+        let repo = self.current_repository();
+        let range = format!("{from}:{to}");
+        let argv = [args(["log", "--xml", "-v", "-r", &range, "--"]), vec![url_target(&repo.url)]].concat();
+        let entries = xml::log(&self.remote(&argv, Some(cancel))?)?;
+        // The working copy root's repository path: `/trunk`, percent-decoded as log paths are.
+        let prefix = repo.path.trim_end_matches('/').to_owned();
+        let local = |path: &str| -> Option<PathBuf> {
+            let rest = if prefix.is_empty() { Some(path) } else { path.strip_prefix(&prefix) }?;
+            if !(rest.is_empty() || rest.starts_with('/')) {
+                return None;
+            }
+            let rel = rest.trim_start_matches('/');
+            Some(if rel.is_empty() { self.root().to_path_buf() } else { self.root().join(rel) })
+        };
+        let mut out: Vec<IncomingRevision> = entries
+            .into_iter()
+            .map(|e| IncomingRevision {
+                revision: e.revision,
+                author: e.author,
+                time_ms: e.time_ms,
+                message: e.message,
+                paths: e
+                    .paths
+                    .into_iter()
+                    .map(|p| IncomingPath { local: local(&p.path), action: p.action, path: p.path, kind: p.kind })
+                    .collect(),
+            })
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.revision));
+        Ok(out)
+    }
+
+    /// The working copy formats the configured svn writes, oldest first (IntelliJ's Change Format
+    /// choices): `1.8`, and `1.15` from svn 1.15 on.
+    pub fn supported_formats(&self) -> Vec<String> {
+        match self.context().version() {
+            Ok(version) if version >= (1, 15) => vec!["1.8".to_owned(), "1.15".to_owned()],
+            Ok(_) => vec!["1.8".to_owned()],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Working Copies Information › Format › Change: `svn upgrade` of the working copy to the
+    /// format `version` (`--compatible-version`).
+    pub fn upgrade(&self, version: &str, cancel: &CancellationToken) -> IdeResult<()> {
+        if !version.chars().all(|c| c.is_ascii_digit() || c == '.') || version.is_empty() {
+            return Err(IdeError::invalid(format!("invalid working copy format: {version}")));
+        }
+        let argv = [args(["upgrade", "--compatible-version", version, "--"]), vec![target(self.wc_root())]].concat();
+        self.remote(&argv, Some(cancel)).map(|_| ())
+    }
+
     pub fn working_copy_info(&self) -> IdeResult<WorkingCopyInfo> {
         self.working_copy_info_for(self.root())
     }
@@ -1597,6 +1710,29 @@ pub struct IncomingChange {
     pub locked_by: Option<String>,
 }
 
+/// A revision committed after a working copy's BASE (IntelliJ's Incoming changes): its files
+/// as repository paths, and where they are in the working copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomingRevision {
+    pub revision: u64,
+    pub author: String,
+    pub time_ms: f64,
+    pub message: String,
+    pub paths: Vec<IncomingPath>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomingPath {
+    /// `A`, `D`, `M` or `R`.
+    pub action: String,
+    /// Repository path: `/trunk/a.txt`.
+    pub path: String,
+    /// The file in the working copy, for a path under the working copy's URL.
+    pub local: Option<PathBuf>,
+    /// `file`, `dir`, or empty from old servers.
+    pub kind: String,
+}
+
 /// Working copy metadata returned by [`WorkingCopy::working_copy_info`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkingCopyInfo {
@@ -1611,6 +1747,8 @@ pub struct WorkingCopyInfo {
     pub depth: String,
     pub format: Option<String>,
     pub is_switched: bool,
+    /// `root` is the root of its working copy, not a switched folder in it.
+    pub is_wc_root: bool,
 }
 
 /// One discovered branch or tag folder returned inside [`BranchLayout`].

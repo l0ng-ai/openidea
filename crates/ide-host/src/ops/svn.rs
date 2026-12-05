@@ -137,6 +137,28 @@ pub async fn svn_cleanup(host: &Host, window: &str, repo: Option<PathBuf>) -> Id
     .await
 }
 
+/// Working Copies Information › Format › Change: `svn upgrade` of the working copy at `repo`
+/// to the format `version` (`1.8`, `1.15`).
+#[command(trust = trusted)]
+pub async fn svn_upgrade(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: PathBuf,
+    version: String,
+) -> IdeResult<()> {
+    let project = host.project(window)?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        with_working_copy(&project, Some(&repo), |wc| wc.upgrade(&version, &cancel))?;
+        project.vcs_changed();
+        Ok(())
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// VCS › Subversion › Lock: `svn lock` with a comment; `steal` takes a lock someone else holds.
 #[command(trust = trusted)]
 pub async fn svn_lock(host: &Host, window: &str, paths: Vec<PathBuf>, comment: String, steal: bool) -> IdeResult<()> {
@@ -702,7 +724,7 @@ impl From<ide_svn::IncomingChange> for SvnIncomingChange {
 }
 
 /// Working copy metadata returned by `svn_working_copy_info`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SvnWorkingCopyInfo {
     pub root: String,
@@ -716,6 +738,14 @@ pub struct SvnWorkingCopyInfo {
     pub depth: String,
     pub format: Option<String>,
     pub is_switched: bool,
+    /// `root` is the root of its working copy (IntelliJ's "Working copy root").
+    pub is_wc_root: bool,
+    /// A working copy of its own inside another one: an `svn:externals` definition.
+    pub is_external: bool,
+    /// Why the working copy could not be read; the other fields are then empty.
+    pub error: Option<String>,
+    /// The formats the configured svn can convert it to (Format › Change), oldest first.
+    pub formats: Vec<String>,
 }
 
 impl From<ide_svn::WorkingCopyInfo> for SvnWorkingCopyInfo {
@@ -731,7 +761,9 @@ impl From<ide_svn::WorkingCopyInfo> for SvnWorkingCopyInfo {
             last_changed_time_ms: w.last_changed_time_ms,
             depth: w.depth,
             format: w.format,
+            is_wc_root: w.is_wc_root,
             is_switched: w.is_switched,
+            ..Self::default()
         }
     }
 }
@@ -789,6 +821,123 @@ pub async fn svn_incoming(
     result
 }
 
+/// A revision committed after a working copy's BASE: a row of the Incoming tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnIncomingRevision {
+    /// The working copy it is incoming to.
+    pub root: String,
+    pub revision: u32,
+    pub author: String,
+    pub time_ms: f64,
+    pub message: String,
+    pub paths: Vec<SvnIncomingPath>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnIncomingPath {
+    /// `A`, `D`, `M` or `R`.
+    pub action: String,
+    /// Repository path: `/trunk/a.txt`.
+    pub path: String,
+    /// The file in the working copy, for a path under the working copy's URL.
+    pub local: Option<String>,
+    pub kind: String,
+}
+
+/// The Incoming tab's revisions of every Subversion working copy, and the working copies that
+/// could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnIncomingRevisions {
+    pub revisions: Vec<SvnIncomingRevision>,
+    pub errors: Vec<SvnWorkingCopyError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SvnWorkingCopyError {
+    pub root: String,
+    pub message: String,
+}
+
+fn incoming_revision(root: &str, r: ide_svn::IncomingRevision) -> SvnIncomingRevision {
+    SvnIncomingRevision {
+        root: root.to_owned(),
+        revision: u32::try_from(r.revision).unwrap_or(u32::MAX),
+        author: r.author,
+        time_ms: r.time_ms,
+        message: r.message,
+        paths: r
+            .paths
+            .into_iter()
+            .map(|p| SvnIncomingPath {
+                action: p.action,
+                path: p.path,
+                local: p.local.map(|l| l.display().to_string()),
+                kind: p.kind,
+            })
+            .collect(),
+    }
+}
+
+/// Update Info › Group by Changelist: the revisions `from` to `to` of the working copy at `repo`,
+/// newest first, with their files.
+#[command(trust = trusted)]
+pub async fn svn_revisions_between(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+    repo: PathBuf,
+    from: u32,
+    to: u32,
+) -> IdeResult<Vec<SvnIncomingRevision>> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        with_working_copy(&project, Some(&repo), |wc| {
+            let root = wc.root().display().to_string();
+            let found = wc.revisions_between(u64::from(from), u64::from(to), &cancel)?;
+            Ok(found.into_iter().map(|r| incoming_revision(&root, r)).collect())
+        })
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// Incoming: for each Subversion working copy, the revisions committed to its URL after its
+/// BASE revision, from BASE+1 to HEAD, as IntelliJ's Incoming tab lists them.
+#[command(trust = trusted)]
+pub async fn svn_incoming_revisions(
+    host: &Host,
+    window: &str,
+    request: ide_core::RequestId,
+) -> IdeResult<SvnIncomingRevisions> {
+    let project = host.project(window)?;
+    project.require_trust()?;
+    let cancel = host.begin_request(request);
+    let result = blocking(move || {
+        let mut out = SvnIncomingRevisions::default();
+        for backend in project.backends() {
+            let Some(wc) = as_svn(backend.as_ref()) else { continue };
+            let root = wc.root().display().to_string();
+            match wc.incoming_revisions(&cancel) {
+                Ok(found) => out.revisions.extend(found.into_iter().map(|r| incoming_revision(&root, r))),
+                Err(e) if cancel.is_cancelled() => return Err(e),
+                Err(e) => out.errors.push(SvnWorkingCopyError { root, message: e.message }),
+            }
+        }
+        out.revisions.sort_by(|a, b| b.time_ms.total_cmp(&a.time_ms).then(b.revision.cmp(&a.revision)));
+        Ok(out)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Reads metadata for one Subversion working copy (`repo = Some`) or all Subversion working copies in the project.
 #[command(trust = trusted)]
 pub async fn svn_working_copy_info(
@@ -805,14 +954,38 @@ pub async fn svn_working_copy_info(
         let mut infos: Vec<SvnWorkingCopyInfo> = Vec::new();
         for backend in project.backends() {
             if let Some(wc) = as_svn(backend.as_ref()) {
-                infos.extend(wc.working_copy_infos()?.into_iter().map(Into::into));
+                // One working copy that cannot be read shows its error; the others still show.
+                match wc.working_copy_infos() {
+                    Ok(found) => {
+                        let formats = wc.supported_formats();
+                        infos.extend(
+                            found.into_iter().map(|w| SvnWorkingCopyInfo { formats: formats.clone(), ..w.into() }),
+                        );
+                    }
+                    Err(e) => infos.push(SvnWorkingCopyInfo {
+                        root: wc.root().display().to_string(),
+                        error: Some(e.message),
+                        ..SvnWorkingCopyInfo::default()
+                    }),
+                }
             }
         }
         infos.sort_by(|a, b| a.root.cmp(&b.root));
         infos.dedup_by(|a, b| a.root == b.root);
+        mark_externals(&mut infos);
         Ok(infos)
     })
     .await
+}
+
+/// A working copy root inside another listed working copy is an external of it: svn checks
+/// `svn:externals` definitions out as working copies of their own, which the IDE finds as roots.
+fn mark_externals(infos: &mut [SvnWorkingCopyInfo]) {
+    let roots: Vec<PathBuf> = infos.iter().filter(|i| i.is_wc_root).map(|i| PathBuf::from(&i.root)).collect();
+    for info in infos.iter_mut().filter(|i| i.is_wc_root) {
+        let path = PathBuf::from(&info.root);
+        info.is_external = roots.iter().any(|outer| outer != &path && path.starts_with(outer));
+    }
 }
 
 /// Lists configured or standard-layout branches and tags for a Subversion working copy.
@@ -1122,6 +1295,8 @@ ide_command::domain!(
     svn_eligible_revisions,
     svn_export,
     svn_incoming,
+    svn_incoming_revisions,
+    svn_revisions_between,
     svn_list_url,
     svn_ignore_pattern,
     svn_item_url,
@@ -1142,6 +1317,7 @@ ide_command::domain!(
     svn_set_property_options,
     svn_switch_url,
     svn_unlock,
+    svn_upgrade,
     svn_update_options,
     svn_version,
     svn_working_copy_info,
