@@ -118,6 +118,7 @@ import {
   pendingFixup,
   setAmend,
   setCommitDiffPreview,
+  setDialogDiffPreview,
   setDiffPreview,
   setGroupByDir,
   setGroupByModule,
@@ -818,6 +819,19 @@ function ChangesPanel() {
   );
 }
 
+/** The Commit dialog's diff of the selected file, below the changes and the message. */
+export function DialogDiffPreview() {
+  const path = useCommit((s) => (s.selection.length === 1 ? s.selection[0] : null));
+  const preview = usePreviewDiff("dialog", path);
+  return preview.data ? (
+    <DiffEditor input={diffInput(preview.data)} onNeighbour={preview.onNeighbour} />
+  ) : (
+    <EmptyState>
+      <T>Select a file to preview its changes</T>
+    </EmptyState>
+  );
+}
+
 /**
  * The Git window's Local Changes tab: a diff preview beside the tree when
  * bottom-docked, below it when side-docked (off via View Options › Show Diff Preview).
@@ -877,7 +891,7 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   const groupByModule = useCommit((s) => s.groupByModule);
   const showUnversionedSeparately = useCommit((s) => s.showUnversionedSeparately);
   const diffPreview = useCommit((s) => s.diffPreview);
-  const commitDiffPreview = useCommit((s) => s.commitDiffPreview);
+  const commitDiffPreview = useCommit((s) => (mode === "dialog" ? s.dialogDiffPreview : s.commitDiffPreview));
   const doubleClickOpensDiff = useWorkflowSettings((s) => s.vcs.commit.doubleClickOpensDiff);
   const changelists = useChangelists((s) => s.state);
   // The Commit Changes dialog shows the changelist chosen above it, and the unversioned files.
@@ -979,17 +993,16 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
   );
 
   // The embedded diff preview walks this tree's files and asks it to select the one it moved to.
-  const previewTree = dialogMode ? null : mode;
+  const previewTree: PreviewTree = mode;
   const previewFiles = useMemo(
     () => [...new Set(changeFileNodes(roots).flatMap((n) => (n.historicalDiff || !n.path ? [] : [n.path])))],
     [roots],
   );
   useEffect(() => {
-    if (previewTree) publishPreviewFiles(previewTree, previewFiles);
+    publishPreviewFiles(previewTree, previewFiles);
   }, [previewTree, previewFiles]);
-  useEffect(() => () => void (previewTree && publishPreviewFiles(previewTree, undefined)), [previewTree]);
+  useEffect(() => () => publishPreviewFiles(previewTree, undefined), [previewTree]);
   useEffect(() => {
-    if (!previewTree) return;
     return useChangesPreview.subscribe(({ moved }, prev) => {
       if (!moved || moved === prev.moved || moved.tree !== previewTree) return;
       const node = [...byKey.values()].find((n) => n.type === "file" && n.path === moved.path && !n.historicalDiff);
@@ -1157,13 +1170,15 @@ export function ChangesTree({ mode, amended }: { mode: "commit" | "local" | "dia
             }
           />
           {/* WebStorm's Preview Diff: an embedded diff of the selection beside the changes (#1599). */}
-          {mode === "commit" && (
+          {mode !== "local" && (
             <IconButton
               icon="editor-preview"
               title="Preview Diff"
               size="small"
               pressed={commitDiffPreview}
-              onClick={() => setCommitDiffPreview(!commitDiffPreview)}
+              onClick={() =>
+                mode === "dialog" ? setDialogDiffPreview(!commitDiffPreview) : setCommitDiffPreview(!commitDiffPreview)
+              }
             />
           )}
         </div>
