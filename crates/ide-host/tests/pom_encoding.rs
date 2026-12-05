@@ -73,6 +73,18 @@ async fn opened(host: &Host, window: &str, path: PathBuf) -> String {
     ops::doc::doc_open(host, window, path).await.unwrap().encoding
 }
 
+/// The build model is read in the background after the project opens.
+async fn pom_encodings_loaded(host: &Host, window: &str) {
+    let project = host.project(window).unwrap();
+    for _ in 0..400 {
+        if !project.documents.file_defaults().pom_encodings.is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the POM source encodings were not loaded");
+}
+
 #[test]
 fn maven_source_encoding_configures_the_modules_sources() {
     let tmp = tempfile::tempdir().unwrap();
@@ -84,8 +96,13 @@ fn maven_source_encoding_configures_the_modules_sources() {
         let host = open_test_host(tmp.path());
         host.trust.decide(&project, true, false).unwrap();
         host.open_project("main", &project).unwrap();
-
-        assert_eq!(opened(&host, "main", project.join("legacy/src/main/java/A.java")).await, "iso-8859-15");
+        // A file the window restores before the build model is read is decoded again afterwards.
+        let early = opened(&host, "main", project.join("legacy/src/main/java/A.java")).await;
+        pom_encodings_loaded(&host, "main").await;
+        let doc =
+            host.project("main").unwrap().documents.by_path(&project.join("legacy/src/main/java/A.java")).unwrap();
+        let now = host.project("main").unwrap().documents.snapshot(doc).unwrap().encoding;
+        assert_eq!(now, "iso-8859-15", "opened as {early}");
         assert_eq!(opened(&host, "main", project.join("windows/src/main/java/A.java")).await, "windows-1252");
         for unchanged in ["modern", "unknown", "plain"] {
             assert_eq!(
@@ -109,6 +126,7 @@ fn settings_reloads_keep_the_pom_encodings_and_utf8_in_a_pom_is_a_choice() {
         let host = open_test_host(tmp.path());
         host.trust.decide(&project, true, false).unwrap();
         host.open_project("main", &project).unwrap();
+        pom_encodings_loaded(&host, "main").await;
 
         ops::project::set_settings(&host, "main", SettingsScope::Project, "editor.encodings.project", "\"gbk\"")
             .unwrap();
@@ -135,6 +153,7 @@ fn editorconfig_wins_over_the_pom_source_encoding() {
         let host = open_test_host(tmp.path());
         host.trust.decide(&project, true, false).unwrap();
         host.open_project("main", &project).unwrap();
+        pom_encodings_loaded(&host, "main").await;
         assert_eq!(opened(&host, "main", project.join("legacy/src/main/java/A.java")).await, "windows-1252");
     });
 }
