@@ -9,6 +9,10 @@ use tauri::WebviewWindow;
 ///
 /// macOS WebKit can deliver a tap's `mousedown` after the button is already up. AppKit would then run
 /// its drag loop with no release left to end it, and the window follows the pointer until the next click.
+///
+/// On Windows, `start_dragging` posts `WM_NCLBUTTONDOWN`/`HTCAPTION`. If the button is already up
+/// (a short click that only activated a background window, after an async invoke), Win32's move loop
+/// follows the pointer until the next click (#7142).
 #[desktop_command(trust = always)]
 #[tauri::command]
 #[specta::specta]
@@ -17,8 +21,19 @@ pub fn window_start_drag(window: WebviewWindow) -> IdeResult<bool> {
     if objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 0 {
         return Ok(false);
     }
+    #[cfg(windows)]
+    if !primary_mouse_button_down() {
+        return Ok(false);
+    }
     window.start_dragging().map_err(|e| IdeError::internal(e.to_string()))?;
     Ok(true)
+}
+
+#[cfg(windows)]
+fn primary_mouse_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // High-order bit is set while the button is down.
+    unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) as u16 & 0x8000 != 0 }
 }
 
 /// Drags `paths` (local files and folders) out of `window` while the primary mouse button is
