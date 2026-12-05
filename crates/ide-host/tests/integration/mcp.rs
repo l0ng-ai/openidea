@@ -3446,6 +3446,30 @@ async fn execute_sql_query_refuses_several_statements_and_writes_before_asking()
     assert_eq!(count.rows, vec![vec![Some("150".into())]]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn execute_sql_query_refuses_a_driver_without_a_read_only_session_before_asking() {
+    let h = Harness::new();
+    let db = h.host.project("main").unwrap().db.clone();
+    db.save_sources(vec![DataSource {
+        id: "mssql".into(),
+        name: "SQL Server".into(),
+        driver: DbDriver::SqlServer,
+        host: "127.0.0.1".into(),
+        port: Some(1),
+        user: "sa".into(),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    h.events.lock().unwrap().clear();
+    // The refusal happens before a connection is opened, so no server is needed.
+    let error = h.error("execute_sql_query", json!({"connectionId": "mssql", "sql": "SELECT 1"})).await;
+    assert!(error.contains("SQL Server has no read-only session"), "{error}");
+    assert!(!h.events.lock().unwrap().iter().any(|(_, e)| matches!(e, IdeEvent::McpRequest { .. })), "nothing asked");
+}
+
 /// A statement that passes the `SELECT`/`WITH` allowlist but writes through a CTE is refused by the
 /// driver-enforced read-only session (`PRAGMA query_only`), not by the keyword check. Unlike the
 /// gated PostgreSQL test, this runs everywhere SQLite does.

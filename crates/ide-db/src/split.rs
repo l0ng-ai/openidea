@@ -451,7 +451,9 @@ fn split_with(text: &str, driver: DbDriver, mut delimiter: String) -> (Vec<SqlSt
                 }
             }
             State::LineComment => {
-                if c == '\n' {
+                // PostgreSQL ends a `--` comment at `\r` as well as `\n` (`scan.l`:
+                // `non_newline [^\n\r]`); MySQL and SQLite read a bare `\r` as comment text.
+                if c == '\n' || (postgres && c == '\r') {
                     state = State::Code;
                 }
             }
@@ -1047,6 +1049,17 @@ mod tests {
             texts("SELECT a$b$ FROM t; SELECT b$b$ FROM t", DbDriver::Postgres),
             vec!["SELECT a$b$ FROM t", "SELECT b$b$ FROM t"]
         );
+    }
+
+    #[test]
+    fn postgres_line_comments_end_at_a_carriage_return_like_the_server() {
+        // `scan.l` reads `\r` as a newline, so the `;` after it ends the statement; MySQL and
+        // SQLite keep a bare `\r` inside the comment.
+        let sql = "SELECT 1 --\r; SELECT 2";
+        assert_eq!(texts(sql, DbDriver::Postgres), vec!["SELECT 1 --", "SELECT 2"]);
+        assert_eq!(texts(sql, DbDriver::Mysql), vec![sql]);
+        assert_eq!(texts(sql, DbDriver::Sqlite), vec![sql]);
+        assert_eq!(texts("SELECT 1 --\r\n; SELECT 2", DbDriver::Postgres), vec!["SELECT 1 --", "SELECT 2"]);
     }
 
     #[test]
