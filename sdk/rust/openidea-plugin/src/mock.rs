@@ -96,6 +96,7 @@ struct Editor {
     text: String,
     version: u64,
     selections: Vec<Range>,
+    visible_lines: Option<(u32, u32)>,
 }
 
 type DatabaseSchemaKey = (String, String, Option<String>, String, String);
@@ -125,6 +126,7 @@ struct State {
     window_status: BTreeMap<String, StatusItem>,
     status_menus: BTreeMap<String, Vec<StatusMenuEntry>>,
     console_rules: Vec<ConsoleRule>,
+    console_links: Vec<ConsoleLinkRule>,
     ipc: BTreeMap<u64, VecDeque<u8>>,
     next_ipc: u64,
     /// Open `fetch_stream` bodies, read in pieces of at most the asked size.
@@ -168,6 +170,8 @@ struct State {
     search: Option<SearchHandler>,
     commits: Vec<CommitInfo>,
     build_graph: Vec<DependencyNode>,
+    sdks: Vec<SdkInfo>,
+    artifacts: Vec<ArtifactInfo>,
     blame: BTreeMap<String, Vec<BlameLine>>,
     patch: Option<String>,
     restricted: bool,
@@ -202,9 +206,21 @@ struct State {
     database_credentials: BTreeSet<(String, String)>,
     database_connections: Vec<(String, String)>,
     database_schemas: BTreeMap<DatabaseSchemaKey, DatabaseTableSchema>,
+    database_connected_sources: BTreeMap<String, Vec<ConnectedDataSource>>,
+    database_schema_names: BTreeMap<(String, String), Vec<String>>,
+    database_tables: BTreeMap<(String, String, String), Vec<DatabaseTableSummary>>,
+    database_query_results: BTreeMap<(String, String, String), DatabaseQueryResult>,
+    opened_db_consoles: Vec<(String, String, Option<String>, Option<String>)>,
+    opened_db_tables: Vec<(String, DatabaseTableRef)>,
     lsp_responses: BTreeMap<(String, String), String>,
     lsp_requests: Vec<MockServerMessage>,
     lsp_notifications: Vec<MockServerMessage>,
+    lsp_definitions: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_type_definitions: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_implementations: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_references: BTreeMap<(String, String, u32, u32), Vec<Location>>,
+    lsp_hovers: BTreeMap<(String, String, u32, u32), String>,
+    lsp_document_symbols: BTreeMap<(String, String), Vec<SymbolInfo>>,
     mcp_stdio: Option<Vec<String>>,
     extension_points: BTreeMap<String, Vec<crate::Contribution>>,
     run_targets: BTreeMap<(String, String), crate::PluginRunTargetWithOverrides>,
@@ -263,21 +279,31 @@ pub struct MockHost {
     state: Rc<RefCell<State>>,
 }
 
-/// Every capability a plugin can hold, except `process:`/`net:`/`fs.read:`.
+/// Every capability a plugin can hold that takes no value. Those with one (`net:`, `net.http:`,
+/// `process:`, `fs.read:`, `fs.write:`, `ipc:`, `lsp:`) and `net:ask` are granted with
+/// [`MockHost::with_capabilities`].
 const ALL: &[&str] = &[
     "ide.commands",
     "database.sources",
+    "database.schema",
+    "database.query",
     "project.read",
+    "project.write",
     "editor.read",
     "editor.write",
     "vcs.read",
     "vcs.write",
     "build.read",
     "storage",
+    "secrets",
     "events",
     "events.input",
     "clipboard",
     "clipboard.read",
+    "java.agent",
+    "agents",
+    "run.output",
+    "code.semantics",
 ];
 
 impl MockHost {
@@ -332,6 +358,22 @@ impl MockHost {
             schema,
         );
     }
+    /// Supplies already-connected project sources for [`crate::Project::connected_data_sources`].
+    pub fn set_connected_data_sources(&self, root: &str, sources: Vec<ConnectedDataSource>) {
+        self.state.borrow_mut().database_connected_sources.insert(root.into(), sources);
+    }
+    /// Supplies schemas of an already-connected project source for [`crate::Project::database_schemas`].
+    pub fn set_database_schemas(&self, root: &str, source_id: &str, schemas: Vec<String>) {
+        self.state.borrow_mut().database_schema_names.insert((root.into(), source_id.into()), schemas);
+    }
+    /// Supplies tables of an already-connected schema for [`crate::Project::database_tables`].
+    pub fn set_database_tables(&self, root: &str, source_id: &str, schema: &str, tables: Vec<DatabaseTableSummary>) {
+        self.state.borrow_mut().database_tables.insert((root.into(), source_id.into(), schema.into()), tables);
+    }
+    /// Supplies a canned SQL query result for [`crate::Project::database_execute_query`].
+    pub fn set_database_query_result(&self, root: &str, source_id: &str, sql: &str, result: DatabaseQueryResult) {
+        self.state.borrow_mut().database_query_results.insert((root.into(), source_id.into(), sql.into()), result);
+    }
     /// Supplies search responses without duplicating the IDE search engine.
     pub fn on_search(&self, handler: impl Fn(&TextQuery, u32) -> Result<TextSearch, Error> + 'static) {
         self.state.borrow_mut().search = Some(Box::new(handler));
@@ -347,6 +389,14 @@ impl MockHost {
     /// modules are the roots, every parent comes before its children.
     pub fn set_build_dependencies(&self, nodes: Vec<DependencyNode>) {
         self.state.borrow_mut().build_graph = nodes;
+    }
+    /// Installed interpreters, JDKs, or toolchains returned by [`crate::Project::sdks`].
+    pub fn set_sdks(&self, sdks: Vec<SdkInfo>) {
+        self.state.borrow_mut().sdks = sdks;
+    }
+    /// Project Structure › Artifacts definitions returned by [`crate::Project::artifacts`].
+    pub fn set_artifacts(&self, artifacts: Vec<ArtifactInfo>) {
+        self.state.borrow_mut().artifacts = artifacts;
     }
     /// Simulates Restricted Mode for new VCS read APIs.
     pub fn set_restricted(&self, restricted: bool) {
@@ -381,7 +431,7 @@ impl MockHost {
         self.state.borrow().revealed_ranges.clone()
     }
 
-    /// Installs a mock granting the usual capabilities, with project `/project`.
+    /// Installs a mock granting every capability that takes no value, with project `/project`.
     pub fn install() -> Self {
         let state = Rc::new(RefCell::new(State {
             capabilities: ALL.iter().map(|s| (*s).to_owned()).collect(),
@@ -467,8 +517,21 @@ impl MockHost {
     pub fn open_editor(&self, path: &str, language: &str, text: &str, selections: &[(u32, u32, u32, u32)]) {
         let selections =
             selections.iter().map(|&(a, b, c, d)| Range::new(Position::new(a, b), Position::new(c, d))).collect();
-        self.state.borrow_mut().editor =
-            Some(Editor { path: path.into(), language: language.into(), text: text.into(), version: 1, selections });
+        self.state.borrow_mut().editor = Some(Editor {
+            path: path.into(),
+            language: language.into(),
+            text: text.into(),
+            version: 1,
+            selections,
+            visible_lines: None,
+        });
+    }
+
+    /// Scrolls the focused editor so lines `first..=last` are on screen.
+    pub fn set_visible_lines(&self, first: u32, last: u32) {
+        if let Some(e) = self.state.borrow_mut().editor.as_mut() {
+            e.visible_lines = Some((first, last));
+        }
     }
 
     pub fn editor_text(&self) -> String {
@@ -523,6 +586,43 @@ impl MockHost {
     /// The rules of the last successful [`crate::host::set_console_rules`].
     pub fn console_rules(&self) -> Vec<ConsoleRule> {
         self.state.borrow().console_rules.clone()
+    }
+
+    pub fn opened_db_consoles(&self) -> Vec<(String, String, Option<String>, Option<String>)> {
+        self.state.borrow().opened_db_consoles.clone()
+    }
+
+    pub fn opened_db_tables(&self) -> Vec<(String, DatabaseTableRef)> {
+        self.state.borrow().opened_db_tables.clone()
+    }
+
+    /// The clickable link rules of the last successful [`crate::host::set_console_links`] (API 1.21).
+    pub fn console_links(&self) -> Vec<ConsoleLinkRule> {
+        self.state.borrow().console_links.clone()
+    }
+
+    pub fn set_lsp_definition(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_definitions.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_type_definition(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_type_definitions.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_implementations(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_implementations.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_references(&self, root: &str, path: &str, at: Position, locs: Vec<Location>) {
+        self.state.borrow_mut().lsp_references.insert((root.into(), path.into(), at.line, at.character), locs);
+    }
+
+    pub fn set_lsp_hover(&self, root: &str, path: &str, at: Position, markdown: &str) {
+        self.state.borrow_mut().lsp_hovers.insert((root.into(), path.into(), at.line, at.character), markdown.into());
+    }
+
+    pub fn set_lsp_document_symbols(&self, root: &str, path: &str, symbols: Vec<SymbolInfo>) {
+        self.state.borrow_mut().lsp_document_symbols.insert((root.into(), path.into()), symbols);
     }
 
     pub fn context_keys(&self) -> BTreeMap<String, ContextValue> {
@@ -1233,6 +1333,29 @@ pub mod current {
         Ok(())
     }
 
+    pub fn set_console_links(rules: &[ConsoleLinkRule]) -> Result<(), Error> {
+        if rules.len() > 100 {
+            return Err(Error::Invalid("at most 100 console link rules".into()));
+        }
+        if let Some(i) = rules.iter().position(|r| r.pattern.is_empty() || r.pattern.len() > 512) {
+            return Err(Error::Invalid(format!("console link rule {i}: a pattern is 1-512 bytes")));
+        }
+        with(|s| {
+            for r in rules {
+                if r.command.is_empty() {
+                    return Err(Error::Invalid("console link rule: command must be non-empty".into()));
+                }
+                let declared = s.owned_commands.contains(&r.command)
+                    || s.owned_commands.contains(&format!("plugin.mock.{}", r.command));
+                if !declared {
+                    return Err(Error::Invalid(format!("undeclared command `{}`", r.command)));
+                }
+            }
+            s.console_links = rules.to_vec();
+            Ok(())
+        })
+    }
+
     pub fn set_window_status_item(id: &str, item: &StatusItem) -> Result<(), Error> {
         with(|s| {
             s.window_status.insert(id.into(), item.clone());
@@ -1762,6 +1885,13 @@ pub mod current {
         })
     }
 
+    pub fn editor_visible_lines(_: &EditorRes) -> Result<Option<(u32, u32)>, Error> {
+        editor(|s, e| {
+            require(s, "editor.read")?;
+            Ok(e.visible_lines)
+        })
+    }
+
     pub fn editor_apply(_: &EditorRes, version: u64, edits: &[TextEdit]) -> Result<u64, Error> {
         editor(|s, e| {
             require(s, "editor.write")?;
@@ -1876,6 +2006,7 @@ pub mod current {
                 text,
                 version: 1,
                 selections: selection.into_iter().collect(),
+                visible_lines: None,
             });
         });
         Ok(())
@@ -2388,6 +2519,7 @@ pub mod current {
         with(|s| {
             let cap = match kind {
                 EventKind::ActionPerformed | EventKind::InputModeChanged => Some("events.input"),
+                EventKind::RunOutput => Some("run.output"),
                 EventKind::Scheduled
                 | EventKind::RunStarted
                 | EventKind::RunExited
@@ -2737,6 +2869,67 @@ pub mod current {
                 .ok_or_else(|| Error::NotFound("no connected table".into()))
         })
     }
+    pub fn database_connected_sources(project: &ProjectRes) -> Result<Vec<ConnectedDataSource>, Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.database_connected_sources.get(&project.root).cloned().unwrap_or_default())
+        })
+    }
+    pub fn database_list_schemas(project: &ProjectRes, source_id: &str) -> Result<Vec<String>, Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.database_schema_names
+                .get(&(project.root.clone(), source_id.into()))
+                .cloned()
+                .ok_or_else(|| Error::Invalid("Connect the data source in the Database tool window first".into()))
+        })
+    }
+    pub fn database_list_tables(
+        project: &ProjectRes,
+        source_id: &str,
+        schema: &str,
+    ) -> Result<Vec<DatabaseTableSummary>, Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.database_tables
+                .get(&(project.root.clone(), source_id.into(), schema.into()))
+                .cloned()
+                .ok_or_else(|| Error::Invalid("Connect the data source in the Database tool window first".into()))
+        })
+    }
+    pub fn database_execute_query(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: &str,
+        max_rows: Option<u32>,
+    ) -> Result<DatabaseQueryResult, Error> {
+        with(|s| {
+            require(s, "database.query")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            let mut res = s
+                .database_query_results
+                .get(&(project.root.clone(), source_id.into(), sql.into()))
+                .cloned()
+                .ok_or_else(|| Error::Invalid("Connect the data source in the Database tool window first".into()))?;
+            let cap = max_rows.unwrap_or(100).clamp(1, 1000) as usize;
+            if res.rows.len() > cap {
+                res.rows.truncate(cap);
+                res.has_more = true;
+            }
+            Ok(res)
+        })
+    }
     pub fn database_upsert(project: &ProjectRes, source: &PluginDataSource) -> Result<(), Error> {
         with(|s| {
             require(s, "database.sources")?;
@@ -2801,6 +2994,36 @@ pub mod current {
             Ok(())
         })
     }
+    pub fn database_open_console(
+        project: &ProjectRes,
+        source_id: &str,
+        sql: Option<&str>,
+        schema: Option<&str>,
+    ) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.schema")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_consoles.push((
+                project.root.clone(),
+                source_id.into(),
+                sql.map(str::to_owned),
+                schema.map(str::to_owned),
+            ));
+            Ok(())
+        })
+    }
+    pub fn database_open_table_data(project: &ProjectRes, table: &DatabaseTableRef) -> Result<(), Error> {
+        with(|s| {
+            require(s, "database.query")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            s.opened_db_tables.push((project.root.clone(), table.clone()));
+            Ok(())
+        })
+    }
     /// The host's rule: only a server's own methods, none of LSP's.
     fn lsp_method_allowed(method: &str) -> bool {
         const LSP: [&str; 14] = [
@@ -2851,6 +3074,75 @@ pub mod current {
             answer.ok_or_else(|| Error::Failed(format!("{server}: method not found: {method}")))
         })
     }
+    pub fn lsp_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_definitions
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_type_definition(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_type_definitions
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_implementations(project: &ProjectRes, path: &str, at: Position) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_implementations
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+    pub fn lsp_references(project: &ProjectRes, path: &str, at: Position, limit: u32) -> Result<Vec<Location>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            let mut out = s
+                .lsp_references
+                .get(&(project.root.clone(), path.into(), at.line, at.character))
+                .cloned()
+                .unwrap_or_default();
+            out.truncate(limit as usize);
+            Ok(out)
+        })
+    }
+    pub fn lsp_hover_info(project: &ProjectRes, path: &str, at: Position) -> Result<Option<String>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_hovers.get(&(project.root.clone(), path.into(), at.line, at.character)).cloned())
+        })
+    }
+    pub fn lsp_document_symbols(project: &ProjectRes, path: &str) -> Result<Vec<SymbolInfo>, Error> {
+        with(|s| {
+            require(s, "code.semantics")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.lsp_document_symbols.get(&(project.root.clone(), path.into())).cloned().unwrap_or_default())
+        })
+    }
     /// The module roots matching `module` (`group:artifact`, or a Gradle path) and what is
     /// under them, with `parent` renumbered.
     pub fn build_dependencies(_project: &ProjectRes, module: Option<&str>) -> Result<Vec<DependencyNode>, Error> {
@@ -2889,6 +3181,45 @@ pub mod current {
                 }
                 _ => Ok(out),
             }
+        })
+    }
+    pub fn build_sdks(_project: &ProjectRes, kind: Option<&str>) -> Result<Vec<SdkInfo>, Error> {
+        const VALID_KINDS: [&str; 14] = [
+            "jdk",
+            "maven",
+            "python",
+            "node",
+            "php",
+            "package-manager",
+            "rust",
+            "go",
+            "typescript",
+            "ruby",
+            "zig",
+            "dotnet",
+            "flutter",
+            "xcode",
+        ];
+        if let Some(k) = kind
+            && !VALID_KINDS.contains(&k)
+        {
+            return Err(Error::Invalid(format!("unknown SDK kind `{k}`")));
+        }
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.sdks.iter().filter(|sdk| kind.is_none_or(|k| sdk.kind == k)).cloned().collect())
+        })
+    }
+    pub fn build_artifacts(_project: &ProjectRes) -> Result<Vec<ArtifactInfo>, Error> {
+        with(|s| {
+            require(s, "build.read")?;
+            if s.restricted {
+                return Err(Error::Denied("project is not trusted".into()));
+            }
+            Ok(s.artifacts.clone())
         })
     }
     pub fn lsp_notify(_project: &ProjectRes, server: &str, method: &str, params: Option<&str>) -> Result<(), Error> {
@@ -3391,6 +3722,24 @@ fn glob_match(glob: &str, path: &str) -> bool {
 mod tests {
     use super::*;
     use crate::host::{self, WebSocket, WebSocketRequest};
+
+    #[test]
+    fn install_grants_every_capability_the_mock_checks_by_name() {
+        let source = include_str!("mock.rs");
+        let mut checked: Vec<&str> = source
+            .split("require(s, \"")
+            .skip(1)
+            .chain(source.split("c == \"").skip(1))
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .filter(|name| !name.contains(':'))
+            .collect();
+        checked.sort_unstable();
+        checked.dedup();
+        assert!(checked.contains(&"project.write") && checked.contains(&"secrets"), "{checked:?}");
+        for name in checked {
+            assert!(ALL.contains(&name), "MockHost::install() does not grant {name:?}, which the mock requires");
+        }
+    }
 
     #[test]
     fn background_websocket_mock_records_transport_and_resource_lifecycle() {

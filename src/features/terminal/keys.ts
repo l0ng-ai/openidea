@@ -17,7 +17,7 @@
  */
 import { executeAction } from "@/platform/actions";
 import { setContext } from "@/platform/context";
-import { effectiveBindings, isMacHost, letterOf, registerKeyClaim, strokeOf } from "@/platform/keymap";
+import { effectiveBindings, isMacHost, letterOf, limitKeyActions, registerKeyClaim, strokeOf } from "@/platform/keymap";
 import { workflowSettings } from "@/platform/workflowSettings";
 import { terminalRuntime } from "./loader";
 import { isImeKey } from "@/platform/ime";
@@ -129,7 +129,22 @@ const ALLOWED_ACTION_IDS = new Set([
   "terminal.closeSession",
   "terminal.splitRight",
   "terminal.splitDown",
+  "editor.nextTab",
+  "editor.prevTab",
 ]);
+
+/** Next / Previous Tab keys a shell uses to move the cursor by a word (Windows and Linux bind them). */
+const SHELL_WORD_KEYS = new Set(["Alt+Left", "Alt+Right"]);
+
+/** Whether action `id` may take `stroke` from the terminal. */
+export function isAllowedIdeAction(id: string, stroke: string, inEditorTab = false): boolean {
+  if (id === "terminal.newInEditor" && !inEditorTab) return false;
+  if (id === "terminal.new" && inEditorTab) return false;
+  // Ctrl+E stays with the shell (end of line), as in IDEA.
+  if (id === "navigate.recentFiles" && stroke === "Ctrl+E") return false;
+  if ((id === "editor.nextTab" || id === "editor.prevTab") && SHELL_WORD_KEYS.has(stroke)) return false;
+  return ALLOWED_ACTION_IDS.has(id);
+}
 
 /** Whether `stroke` starts a binding of an allowed action. */
 export function isAllowedIdeShortcut(
@@ -137,13 +152,10 @@ export function isAllowedIdeShortcut(
   bindings: ReadonlyArray<readonly [string, string]>,
   inEditorTab = false,
 ): boolean {
-  return bindings.some(([binding, id]) => {
-    if (id === "terminal.newInEditor" && !inEditorTab) return false;
-    if (id === "terminal.new" && inEditorTab) return false;
-    if (!ALLOWED_ACTION_IDS.has(id) || (binding !== stroke && !binding.startsWith(`${stroke} `))) return false;
-    // Ctrl+E stays with the shell (end of line), as in IDEA.
-    return !(id === "navigate.recentFiles" && stroke === "Ctrl+E");
-  });
+  return bindings.some(
+    ([binding, id]) =>
+      (binding === stroke || binding.startsWith(`${stroke} `)) && isAllowedIdeAction(id, stroke, inEditorTab),
+  );
 }
 
 export function installTerminalKeys(target: Window = window): () => void {
@@ -182,7 +194,12 @@ export function installTerminalKeys(target: Window = window): () => void {
     const t = workflowSettings().terminal;
     if (action.kind === "send" && (e.ctrlKey || e.key === "Escape") && !t.overrideIdeShortcuts) return;
     if (action.kind === "send" && (e.ctrlKey || e.key === "Escape")) {
-      if (stroke && isAllowedIdeShortcut(stroke, effectiveBindings(), inEditorTab)) return;
+      if (stroke && isAllowedIdeShortcut(stroke, effectiveBindings(), inEditorTab)) {
+        // Only the allowed action runs: another one sharing the key (a user's binding of
+        // Reopen Closed Tab on New Tab's Ctrl+Shift+T) stays out of the terminal, as in IDEA.
+        limitKeyActions(e, (id) => isAllowedIdeAction(id, stroke, inEditorTab));
+        return;
+      }
     }
     // "Move focus to the Editor with Escape": the IDE keymap's Escape (Focus Editor) runs instead.
     if (action.kind === "send" && e.key === "Escape" && t.escapeToEditor) return;

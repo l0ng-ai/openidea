@@ -113,3 +113,21 @@ test("Run Anything shows entries a provider reads in the background without anot
   await popup.getByLabel("Command line", { exact: true }).pressSequentially("npx ");
   await expect(popup.getByRole("option", { name: /npx vite/ })).toBeVisible();
 });
+
+test("Run Anything lists recent projects for open and filters them by name", async ({ workbench: page }) => {
+  await page.keyboard.press("Control");
+  await page.keyboard.press("Control");
+
+  const popup = page.getByRole("dialog", { name: "Run Anything", exact: true });
+  const field = popup.getByLabel("Command line", { exact: true });
+  const results = popup.getByRole("listbox", { name: "Run Anything entries" });
+
+  await field.fill("open");
+  await expect(results.getByText("Recent Projects", { exact: true })).toBeVisible();
+  await expect(results.getByRole("option", { name: /acme-api/ })).toBeVisible();
+  await expect(results.getByRole("option", { name: /tokio/ })).toBeVisible();
+
+  await field.fill("open tok");
+  await expect(results.getByRole("option", { name: /tokio/ })).toBeVisible();
+  await expect(results.getByRole("option", { name: /acme-api/ })).toHaveCount(0);
+});

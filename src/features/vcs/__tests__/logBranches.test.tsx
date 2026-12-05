@@ -46,6 +46,7 @@ import { ContextMenuHost, iconMarkup } from "@/ui";
 import syncStyles from "../BranchSync.module.css";
 import { BranchesPanel } from "../log/BranchesPanel";
 import { FilterBar } from "../log/FilterBar";
+import { setLogOptions } from "../logOptions";
 import { useBranchesPane } from "../logPaneActions";
 import { emptyFilters, useGitLog } from "../logStore";
 import { useVcs } from "../store";
@@ -111,6 +112,35 @@ describe("Git Log branches pane", () => {
     fireEvent.mouseDown(screen.getByText("feature"));
     expect(useGitLog.getState().filters.branches).toEqual([]);
     expect(screen.getByText("feature").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("one click filters the log when branchClickFilters is enabled, ignoring group rows", () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      render(<BranchesPanel />);
+      fireEvent.mouseDown(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("Local"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("main"));
+      expect(useGitLog.getState().filters.branches).toEqual(["main"]);
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
+  });
+
+  it("right click selects the branch without changing the log filter when branchClickFilters is enabled", () => {
+    setLogOptions({ branchClickFilters: true });
+    try {
+      render(<BranchesPanel />);
+      fireEvent.mouseDown(screen.getByText("feature"));
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      fireEvent.mouseDown(screen.getByText("main"), { button: 2 });
+      expect(useGitLog.getState().filters.branches).toEqual(["feature"]);
+      expect(screen.getByText("main").closest("[data-row]")).toHaveAttribute("aria-selected", "true");
+    } finally {
+      setLogOptions({ branchClickFilters: false });
+    }
   });
 
   it("collapses and expands every group from the toolbar", () => {

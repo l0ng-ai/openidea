@@ -156,6 +156,30 @@ export function withListDefaults(
   return out;
 }
 
+/**
+ * Whether the Commit Changes dialog shows `f` with list `id` chosen: that list's changes, and the
+ * files outside any list (unversioned), as IDEA's dialog (MultipleLocalChangeListsBrowser) does.
+ */
+export function inDialogList(f: FileStatus, root: string, state: ChangelistState, id: string): boolean {
+  return groupOf(f) !== "changes" || listOf(state, relTo(root, stripSlash(f.path))) === id;
+}
+
+/**
+ * The inclusion in the Commit Changes dialog with list `id` chosen: its changes follow their
+ * checkboxes (included by default), the other lists' changes are left out whatever theirs say.
+ */
+export function dialogListChecks(
+  status: readonly FileStatus[],
+  root: string,
+  state: ChangelistState,
+  checks: ReadonlyMap<string, CheckState>,
+  id: string,
+): Map<string, CheckState> {
+  const out = new Map(checks);
+  for (const f of status) if (!inDialogList(f, root, state, id)) out.set(f.path, "none");
+  return out;
+}
+
 /** Checkbox states that include exactly the changes of list `id`. */
 export function checksForList(
   status: readonly FileStatus[],

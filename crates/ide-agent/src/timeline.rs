@@ -20,6 +20,8 @@ pub(crate) struct Timeline {
     cards: HashMap<String, usize>,
     /// Session messages, by message id.
     messages: HashMap<String, usize>,
+    /// The next agent text starts an entry of its own (see [`Timeline::seal`]).
+    sealed: bool,
 }
 
 /// What a `session/update` changed in the timeline.
@@ -138,10 +140,17 @@ impl Timeline {
         out
     }
 
+    /// A prompt is being sent: text the agent sent before it (a startup notice) is not the
+    /// start of the reply, so the reply's text gets an entry of its own.
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+
     fn append_text(&mut self, thought: bool, text: &str) -> usize {
+        let sealed = std::mem::take(&mut self.sealed);
         match self.entries.last_mut() {
-            Some(AgentEntry::Agent { text: t }) if !thought => t.push_str(text),
-            Some(AgentEntry::Thought { text: t, .. }) if thought => t.push_str(text),
+            Some(AgentEntry::Agent { text: t }) if !thought && !sealed => t.push_str(text),
+            Some(AgentEntry::Thought { text: t, .. }) if thought && !sealed => t.push_str(text),
             _ => {
                 let text = text.to_owned();
                 return self.push(if thought {

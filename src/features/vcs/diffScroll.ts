@@ -212,6 +212,47 @@ export function bindDividerWheel(divider: HTMLElement, view: EditorView, beforeS
 }
 
 /**
+ * How long Next / Previous Difference animates a scroll of `distance` px, as IntelliJ's editor
+ * navigation does (`ScrollingModelImpl`): no animation for a line or less, growing to 100 ms at
+ * eleven lines and never longer, however far the next change is.
+ */
+export function navigationScrollDuration(distance: number, lineHeight: number): number {
+  if (!(lineHeight > 0)) return 0;
+  return Math.round(Math.min(Math.max((distance / lineHeight - 1) / 10, 0), 1) * 100);
+}
+
+/**
+ * Scrolls `el` to `top` over {@link navigationScrollDuration}, easing out, calling `step` after
+ * each move (so a synchronized pane moves in the same frame). Returns a function that stops it.
+ */
+export function animateScrollTop(el: HTMLElement, top: number, lineHeight: number, step = () => {}): () => void {
+  const from = el.scrollTop;
+  const duration = navigationScrollDuration(Math.abs(top - from), lineHeight);
+  if (!duration) {
+    el.scrollTop = top;
+    step();
+    return () => {};
+  }
+  const start = performance.now();
+  let frame = requestAnimationFrame(function tick(now) {
+    const t = Math.min(1, Math.max(0, now - start) / duration);
+    el.scrollTop = from + (top - from) * (1 - (1 - t) ** 3);
+    step();
+    if (t < 1) frame = requestAnimationFrame(tick);
+  });
+  return () => cancelAnimationFrame(frame);
+}
+
+/** Moves `view`'s pane: a "smooth" scroll is the short navigation scroll above, not the browser's. */
+function scrollPane(view: EditorView, options: ScrollToOptions, step: () => void): () => void {
+  if (options.behavior !== "smooth" || options.top === undefined) {
+    view.scrollDOM.scrollTo(options);
+    return () => {};
+  }
+  return animateScrollTop(view.scrollDOM, options.top, view.defaultLineHeight, step);
+}
+
+/**
  * The scroll machinery of a side-by-side diff's panes: added to both editors,
  * attached to their MergeView, and torn down with the diff.
  */
@@ -238,6 +279,8 @@ export class PaddedPanes implements DiffPanes {
   private mv: MergeView | null = null;
   private sync: boolean;
   private scrolling: Side | null = null;
+  /** Stops a Next / Previous Difference scroll still under way. */
+  private stopJump = () => {};
   private scrollTimer: ReturnType<typeof setTimeout> | undefined;
   private wheelLeader: Side | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -298,7 +341,9 @@ export class PaddedPanes implements DiffPanes {
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.view(side).scrollDOM.scrollTo(options);
+    this.stopJump = scrollPane(this.view(side), options, () => {
+      if (this.sync) this.follow(side);
+    });
   }
 
   /**
@@ -312,6 +357,7 @@ export class PaddedPanes implements DiffPanes {
   }
 
   destroy() {
+    this.stopJump();
     clearTimeout(this.scrollTimer);
     clearTimeout(this.wheelTimer);
     for (const f of this.cleanup) f();
@@ -373,6 +419,8 @@ export class PaddedPanes implements DiffPanes {
   }
 
   private interruptScroll() {
+    this.stopJump();
+    this.stopJump = () => {};
     const side = this.scrolling;
     this.scrolling = null;
     clearTimeout(this.scrollTimer);
@@ -403,6 +451,8 @@ export class UnalignedPanes implements DiffPanes {
   private readonly passed: Record<Side, { top: number; dir: number } | null> = { a: null, b: null };
   private sync: boolean;
   private scrolling: Side | null = null;
+  /** Stops a Next / Previous Difference scroll still under way. */
+  private stopJump = () => {};
   private scrollTimer: ReturnType<typeof setTimeout> | undefined;
   private wheelLeader: Side | null = null;
   private wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -582,7 +632,9 @@ export class UnalignedPanes implements DiffPanes {
     this.clearWheel();
     this.scrolling = this.sync ? side : null;
     this.releaseScroll();
-    this.view(side).scrollDOM.scrollTo(options);
+    this.stopJump = scrollPane(this.view(side), options, () => {
+      if (this.sync) this.follow(side);
+    });
   }
 
   private leadWheel(side: Side) {
@@ -602,6 +654,8 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   private interruptScroll() {
+    this.stopJump();
+    this.stopJump = () => {};
     const side = this.scrolling;
     this.scrolling = null;
     clearTimeout(this.scrollTimer);
@@ -612,6 +666,7 @@ export class UnalignedPanes implements DiffPanes {
   }
 
   destroy() {
+    this.stopJump();
     clearTimeout(this.scrollTimer);
     clearTimeout(this.wheelTimer);
     if (this.frame >= 0) cancelAnimationFrame(this.frame);

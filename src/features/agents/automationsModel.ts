@@ -655,12 +655,17 @@ export const defaultAutomationsBackend: AutomationsBackend = {
 // Store & Navigation
 // ---------------------------------------------------------------------------
 
+type AutomationSettingsPrefill = Pick<
+  AgentTask,
+  "projectRoot" | "isolation" | "base" | "provider" | "config" | "mcpOverrides" | "skillOverrides" | "memoryOverrides"
+>;
+
 export interface AutomationDialogRequest {
   open: boolean;
   editing: AgentAutomation_Serialize | null;
   prefillPrompt: string;
   prefillName: string;
-  prefillTask: AgentTask | null;
+  prefillSettings: AutomationSettingsPrefill | null;
 }
 
 interface AutomationsState {
@@ -669,6 +674,7 @@ interface AutomationsState {
   snapshot: AutomationSnapshot_Serialize;
   activeTab: "schedules" | "runs";
   focusAutomationId: string | null;
+  focusSeq: number;
   automatedRunFilter: AutomatedRunFilter;
   dialog: AutomationDialogRequest;
 }
@@ -679,13 +685,14 @@ export const useAutomations = create<AutomationsState>(() => ({
   snapshot: EMPTY_AUTOMATION_SNAPSHOT,
   activeTab: "schedules",
   focusAutomationId: null,
+  focusSeq: 0,
   automatedRunFilter: typeof window === "undefined" ? "attention" : readStoredFilter(),
   dialog: {
     open: false,
     editing: null,
     prefillPrompt: "",
     prefillName: "",
-    prefillTask: null,
+    prefillSettings: null,
   },
 }));
 
@@ -707,6 +714,7 @@ export function openAutomations(opts?: { tab?: "schedules" | "runs"; automationI
     useAutomations.setState((s) => ({
       activeTab: opts.tab ?? s.activeTab,
       focusAutomationId: opts.automationId ?? null,
+      focusSeq: opts.automationId ? s.focusSeq + 1 : s.focusSeq,
     }));
   }
   void editorService().openInput({
@@ -720,7 +728,7 @@ export function openAutomationDialog(opts?: {
   editing?: AgentAutomation_Serialize | null;
   prefillPrompt?: string;
   prefillName?: string;
-  prefillTask?: AgentTask | null;
+  prefillSettings?: AutomationSettingsPrefill | null;
 }): void {
   useAutomations.setState({
     dialog: {
@@ -728,7 +736,7 @@ export function openAutomationDialog(opts?: {
       editing: opts?.editing ?? null,
       prefillPrompt: opts?.prefillPrompt ?? "",
       prefillName: opts?.prefillName ?? "",
-      prefillTask: opts?.prefillTask ?? null,
+      prefillSettings: opts?.prefillSettings ?? null,
     },
   });
 }

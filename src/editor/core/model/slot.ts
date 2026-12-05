@@ -34,6 +34,9 @@ import {
 import { showContextMenu } from "@/ui";
 import { appearanceEffects, baseExtensions, compartments, contributionExtensions, prefsOf } from "../cm/setup";
 import { effectiveAppearance, localAppearanceField, setLocalAppearance, type LocalAppearanceKey } from "../cm/prefs";
+import { highlightingLevelOf, setHighlightingLevel, type HighlightingLevel } from "../cm/localAppearance";
+import { openideaHighlightStyle } from "../cm/highlight";
+import { syntaxHighlighting } from "@codemirror/language";
 import { markdownImageFolds } from "../cm/folding";
 import { gutterMenuItems, inGutterMenuArea } from "../gutterMenu";
 import { offerMakeWritable } from "../fileAttributes";
@@ -55,8 +58,19 @@ export interface SlotHost {
 export interface Reveal {
   anchor: number;
   head?: number;
-  /** Scroll so the target is centred (IDEA navigation) instead of minimally. */
-  center?: boolean;
+  /**
+   * Scroll so the target is centred (IDEA navigation) instead of minimally; `"ifHidden"` leaves
+   * a target already on screen where it is and centres one that is not.
+   */
+  center?: boolean | "ifHidden";
+}
+
+/** Whether the line of `pos` is fully inside the editor's visible area. */
+function visibleOnScreen(view: EditorView, pos: number): boolean {
+  const at = view.coordsAtPos(pos);
+  if (!at) return false;
+  const area = view.scrollDOM.getBoundingClientRect();
+  return at.top >= area.top && at.bottom <= area.bottom;
 }
 
 /** Reformat Code and Convert Indents rewrite the file's indents, which are then detected again. */
@@ -196,6 +210,19 @@ export class EditorSlot {
   /** The visible or kept view: the one holding the tab's state. */
   get live(): EditorView | null {
     return this.view ?? this.kept;
+  }
+
+  /** The per-editor highlighting level (IDEA's HighlightingLevelManager), defaulting to All Problems. */
+  highlightingLevel(): HighlightingLevel {
+    return highlightingLevelOf(this.currentState());
+  }
+
+  /** Switch the highlighting level and take the lezer highlighter out at None. */
+  setHighlightingLevel(level: HighlightingLevel): void {
+    this.reconfigure([
+      setHighlightingLevel.of(level),
+      compartments.highlighting.reconfigure(level === "none" ? [] : syntaxHighlighting(openideaHighlightStyle)),
+    ]);
   }
 
   get state(): EditorState {
@@ -420,11 +447,14 @@ export class EditorSlot {
       this.pendingReveal = r;
       return;
     }
+    const onScreen = r.center === "ifHidden" && visibleOnScreen(this.view, anchor);
     this.view.dispatch({
       selection: EditorSelection.single(anchor, head),
-      effects: EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
-        y: r.center === false ? "nearest" : "center",
-      }),
+      effects: onScreen
+        ? []
+        : EditorView.scrollIntoView(EditorSelection.range(anchor, head), {
+            y: r.center === false ? "nearest" : "center",
+          }),
       userEvent: "select.reveal",
     });
   }

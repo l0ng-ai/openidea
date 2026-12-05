@@ -99,7 +99,7 @@ function Chooser() {
         <span className={styles.widgetName} data-toolbar-label="">
           {busy && busy === current?.udid ? `${label}…` : label}
         </span>
-        <Icon name="chevron-down" size={14} className={styles.widgetChevron} />
+        <Icon name="chevron-down" size={16} className={styles.widgetChevron} />
       </BarButton>
       <Menu open={open} anchor={anchor} items={items} placement="bottom-end" onClose={() => setOpen(false)} />
     </>

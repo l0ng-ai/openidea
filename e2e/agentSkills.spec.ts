@@ -365,13 +365,14 @@ test("manages multi-level skills in Settings and per-session overrides via Compo
   await expect(settingsDialog.getByText("SKILL.md is valid")).toBeVisible();
   await expect(settingsDialog.getByText("Runs in a subagent where supported (context: fork)")).toBeVisible();
 
-  await settingsDialog.getByRole("tab", { name: /Plugins/ }).click();
-  await expect(settingsDialog.getByText("release-notes")).toBeVisible();
-  await expect(settingsDialog.getByText("[[contributes.skills]]")).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Filter by source" }).click();
+  await page.getByRole("listbox", { name: "Filter by source" }).getByText("Agent Plugins").click();
+  await expect(settingsDialog.getByRole("heading", { name: "release-notes" })).toBeVisible();
 
   if (screenshotDir) {
     await settingsDialog.screenshot({ path: `${screenshotDir}/after-settings-skills-plugins.png` });
-    await settingsDialog.getByRole("tab", { name: /All Sources/ }).click();
+    await settingsDialog.getByRole("button", { name: "Filter by source" }).click();
+    await page.getByRole("listbox", { name: "Filter by source" }).getByText("All sources").click();
     await settingsDialog.screenshot({ path: `${screenshotDir}/after-settings-skills.png` });
   }
 
@@ -395,8 +396,9 @@ test("manages multi-level skills in Settings and per-session overrides via Compo
   await installBtn.click();
 
   await expect(installDialog).toHaveCount(0);
-  await settingsDialog.getByRole("tab", { name: /^User/ }).click();
-  await expect(settingsDialog.getByText("find-skills")).toBeVisible();
+  await settingsDialog.getByRole("button", { name: "Filter by source" }).click();
+  await page.getByRole("listbox", { name: "Filter by source" }).getByText("User").click();
+  await expect(settingsDialog.getByRole("button", { name: /^find-skills/ })).toBeVisible();
 
   if (screenshotDir) {
     await settingsDialog.screenshot({ path: `${screenshotDir}/after-settings-skills-installed.png` });
@@ -444,7 +446,8 @@ test("opens SKILL.md in an editor tab from Settings and via the native Settings 
 
   const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
   await expect(settingsDialog).toBeVisible();
-  await settingsDialog.getByRole("tab", { name: /Agent Folders/ }).click();
+  await settingsDialog.getByRole("button", { name: "Filter by source" }).click();
+  await page.getByRole("listbox", { name: "Filter by source" }).getByText("Agent Folders").click();
   await settingsDialog.getByRole("button", { name: /^pg-tune/ }).click();
   await expect(settingsDialog.getByText(skillDir)).toBeVisible();
 

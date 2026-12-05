@@ -419,11 +419,7 @@ const Row = memo(function Row({
       onPointerDown={(e) => onPointerDown(node, e)}
     >
       <span className={styles.iconStack}>
-        <Icon
-          name={icon}
-          size={16}
-          className={clsx(styles.icon, node.dir && styles.folderIcon, dimIcon && styles.faded)}
-        />
+        <Icon name={icon} size={16} className={clsx(styles.icon, dimIcon && styles.faded)} />
         {typeBadge && projectType && (
           <Icon
             name={typeBadge}
@@ -624,6 +620,7 @@ export function ProjectView() {
   const model = useProjectTree(selectModel);
   const fileColors = useFileColors("projectView");
   const expanded = useProjectTree((s) => s.expanded);
+  const slowListings = useProjectTree((s) => s.slowListings);
   const selected = useProjectTree((s) => s.selected);
   const lead = useProjectTree((s) => s.lead);
   const editing = useProjectTree((s) => s.editing);
@@ -739,6 +736,7 @@ export function ProjectView() {
     (n: ProjectNode) => (n.member ? Promise.resolve() : n.dir ? loadDir(n.path) : loadOutline(n.path)),
     [],
   );
+  const showLoadingRow = useCallback((node: ProjectNode) => !node.dir || slowListings.has(node.path), [slowListings]);
 
   const getChildren = useCallback(
     (n: ProjectNode) => {
@@ -755,6 +753,7 @@ export function ProjectView() {
       const labels = new Map(children.map((child) => [child, decoratedLabel(child)]));
       return [...children].sort((a, b) => {
         if (!!a.placeholder !== !!b.placeholder) return a.placeholder ? -1 : 1;
+        if (!!a.group !== !!b.group) return a.group ? -1 : 1;
         if (options.foldersFirst && a.dir !== b.dir) return a.dir ? -1 : 1;
         return compareNames(labels.get(a)!, labels.get(b)!);
       });
@@ -804,7 +803,7 @@ export function ProjectView() {
     }
     const nodes = [...sel].map((k) => m.byKey.get(k)).filter((n): n is ProjectNode => !!n && !n.placeholder);
     const target = nodes.length ? nodes : [node];
-    const menuPath = target.length === 1 ? target[0]!.menuPath : undefined;
+    const menuPath = target.length === 1 && target[0]!.group ? target[0]!.menuPath : undefined;
     if (menuPath) {
       // A solution group: only the contributed items of its `.sln` (Build, Add Existing Project…).
       const items = menuGroupItems("projectView", { paths: [menuPath], dirs: [false] });
@@ -1233,6 +1232,7 @@ export function ProjectView() {
         isExpandable={isExpandable}
         activateExpandable={(node) => !node.dir && model.children.has(node.key)}
         loadChildren={loadChildren}
+        showLoadingRow={showLoadingRow}
         renderNode={renderNode}
         rowTint={(n) =>
           n.excluded ? EXCLUDED_TINT : n.group || n.placeholder ? undefined : fileColors?.(n.path, n.dir)

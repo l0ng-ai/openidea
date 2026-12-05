@@ -15,6 +15,19 @@ async function choosePreviewLayout(page: Page, layout: "Side by side" | "Stacked
   await expect(settings).toBeHidden();
 }
 
+async function chooseSoftLineBreaks(page: Page, mode: "Standard Markdown" | "Break on single newline") {
+  await page.keyboard.press("Meta+,");
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("textbox", { name: "Search settings" }).fill("Soft line breaks");
+  await settings.getByRole("treeitem", { name: "Markdown", exact: true, level: 2 }).click();
+  const select = settings.getByRole("button", { name: "Soft line breaks", exact: true });
+  await expect(select).toBeVisible();
+  await select.click();
+  await page.getByRole("option", { name: mode, exact: true }).click();
+  await settings.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(settings).toBeHidden();
+}
+
 async function ratio(editor: Locator, preview: Locator, axis: "height" | "width") {
   const [source, rendered] = await Promise.all([editor.boundingBox(), preview.boundingBox()]);
   return source![axis] / (source![axis] + rendered![axis]);
@@ -108,6 +121,70 @@ test("follows explicit Markdown anchors before generated heading IDs", async ({ 
   await expect(heading).not.toBeInViewport();
   await preview.getByRole("link", { name: "Heading", exact: true }).click();
   await expect(heading).toBeInViewport();
+});
+
+test("finds rendered text in Markdown Preview Only", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const backendPath = "/src/editor/core/backend.ts";
+    const servicePath = "/src/workbench/contributions.ts";
+    const { docBackend } = await import(backendPath);
+    const { editorService } = await import(servicePath);
+    const path = "/dev/acme-api/preview-find.md";
+    docBackend().files.set(
+      path,
+      [
+        "# Search",
+        "A **blue** foxglove.",
+        ...Array.from({ length: 40 }, (_, index) => `Paragraph ${index + 1}`),
+        "A second Blue foxglove.",
+        "[Reference](#hidden-target)",
+      ].join("\n\n"),
+    );
+    await editorService().openFile(path);
+  });
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  await page.keyboard.press("Meta+F");
+  const find = page.getByRole("search", { name: "Find in Preview" });
+  const field = find.getByRole("textbox", { name: "Find in Preview" });
+  const count = find.locator("[aria-live]");
+  await expect(field).toBeFocused();
+  await field.fill("blue foxglove");
+  await expect(count).toHaveText("1/2");
+  const second = preview.getByText("A second Blue foxglove.", { exact: true });
+  await expect(second).not.toBeInViewport();
+  await field.press("Enter");
+  await expect(count).toHaveText("2/2");
+  await expect(second).toBeInViewport();
+  await field.press("Shift+Enter");
+  await expect(count).toHaveText("1/2");
+  await field.press("Meta+g");
+  await expect(count).toHaveText("2/2");
+  await preview.focus();
+  await page.keyboard.press("Meta+Shift+g");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await expect(count).toHaveText("1/1");
+  await find.getByRole("button", { name: "Match Case", exact: true }).click();
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("blue fox(glove");
+  await expect(count).toHaveText("Bad regex");
+  await field.fill("blue fox\\w+");
+  await expect(count).toHaveText("1/2");
+  await find.getByRole("button", { name: "Regex", exact: true }).click();
+  await field.fill("hidden-target");
+  await expect(count).toHaveText("0 results");
+  await field.press("Escape");
+  await expect(find).toBeHidden();
+  await expect(preview).toBeFocused();
+  await page.keyboard.press("Meta+F");
+  await expect(field).toBeFocused();
+
+  await page.getByRole("button", { name: "Editor Only", exact: true }).click();
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Meta+F");
+  await expect(page.getByRole("search", { name: "Find in file" })).toBeVisible();
 });
 
 test("keeps unchanged preview blocks mounted while their source lines move", async ({ workbench: page }) => {
@@ -337,6 +414,43 @@ test("Markdown settings can stack the preview and remember each direction's spli
   await page.getByRole("button", { name: "Editor and Preview" }).click();
   await expect(divider).toHaveAttribute("aria-orientation", "horizontal");
   await expect.poll(() => ratio(editor, preview, "height")).toBeCloseTo(stackedRatio, 2);
+});
+
+test("Markdown soft line breaks setting updates open previews and survives tab switches", async ({
+  workbench: page,
+}) => {
+  const path = "/dev/acme-api/soft-breaks.md";
+  const source = "First line\nSecond line\nThird line\n\nHard one  \nHard two\n\nSecond paragraph\n";
+  await page.evaluate(
+    async ({ path, source }) => {
+      const backendPath = "/src/editor/core/backend.ts";
+      const servicePath = "/src/workbench/contributions.ts";
+      const { docBackend } = await import(backendPath);
+      const { editorService } = await import(servicePath);
+      docBackend().files.set(path, source);
+      await editorService().openFile(path);
+    },
+    { path, source },
+  );
+
+  const preview = page.getByRole("document", { name: "Markdown preview" });
+  const paragraphs = preview.locator("p");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await chooseSoftLineBreaks(page, "Break on single newline");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
+
+  await openFromTree(page, "App.tsx");
+  await page.getByRole("tab", { name: /soft-breaks\.md/ }).click();
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(2);
+
+  await chooseSoftLineBreaks(page, "Standard Markdown");
+  await expect(paragraphs.nth(0).locator("br")).toHaveCount(0);
+  await expect(paragraphs.nth(1).locator("br")).toHaveCount(1);
 });
 
 test("wrapped Markdown uses the source pane width beside the preview", async ({ workbench: page }) => {

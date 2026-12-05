@@ -29,8 +29,8 @@ const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
 const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
 /// How often the marketplace index is read again (revocations).
 const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Period of [`PluginHost::flush_events`]; [`PluginHost::tick`] runs every
-/// [`TICKS_PER_SUPERVISION`] of them.
+/// Longest wait between two [`PluginHost::flush_events`] (a linked plugin's change wakes the
+/// pump earlier); [`PluginHost::tick`] runs every [`TICKS_PER_SUPERVISION`] of them.
 const EVENT_FLUSH: Duration = Duration::from_millis(250);
 const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
@@ -135,15 +135,18 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         let Some(host) = loader.upgrade() else { return };
         host.startup_finished();
         host.warm_component_cache();
+        let wake = host.event_wake();
         drop(host);
         // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
         // the daily marketplace check (revocations).
         let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
-        for n in 1u32.. {
-            std::thread::sleep(EVENT_FLUSH);
+        let mut tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
+        loop {
+            wake.wait(EVENT_FLUSH);
             let Some(host) = loader.upgrade() else { return };
             host.flush_events();
-            if n % TICKS_PER_SUPERVISION == 0 {
+            if std::time::Instant::now() >= tick_due {
+                tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
                 host.tick();
             }
             if std::time::Instant::now() >= market_due {
@@ -402,8 +405,9 @@ pub(crate) async fn plugin_event_kinds(window: tauri::Window) -> Vec<EventKind> 
     kinds.await.unwrap_or_default()
 }
 
-/// The page of a plugin's web view or custom editor (`web = …`).
-#[desktop_command(trust = trusted)]
+/// The page of a plugin's web view or custom editor (`web = …`). Projectless
+/// Get from VCS windows show clone-source pages; Restricted Mode still runs no plugin UI.
+#[desktop_command(trust = outside_restricted)]
 #[tauri::command]
 #[specta::specta]
 pub fn plugin_web_page(

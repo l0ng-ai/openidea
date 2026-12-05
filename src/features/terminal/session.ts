@@ -21,6 +21,7 @@ import {
 import { OutputActivity } from "./activity";
 import { fitScheduler, settledResize } from "./fit";
 import { OutputGate, type TerminalMaxFps } from "./outputGate";
+import { osc7Directory } from "./osc7";
 import { watchWindowsPty, windowsPtyOptions } from "./windowsPty";
 import { installTerminalDrop } from "./drop";
 import { isHomePath, terminalHome } from "./home";
@@ -431,12 +432,8 @@ export class TerminalSession {
       this.term.onTitleChange((title) => this.update({ appTitle: title.trim() || null })),
       // OSC 7: `file://host/path` — shells report their cwd so relative links resolve correctly.
       this.term.parser.registerOscHandler(7, (data) => {
-        try {
-          const url = new URL(data);
-          if (url.protocol === "file:") this.update({ cwd: decodeURIComponent(url.pathname) });
-        } catch {
-          /* ignore malformed */
-        }
+        const cwd = osc7Directory(data);
+        if (cwd) this.update({ cwd });
         return true;
       }),
       // OSC 133 (shell integration): C = a command starts, D;<status> = it

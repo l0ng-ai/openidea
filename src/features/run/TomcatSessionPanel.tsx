@@ -533,69 +533,71 @@ export function TomcatSessionPanel({
   const canUpdateApplication = isUpdatable(session.config);
   const canDumpThreads = isJvmRun(session.config);
 
+  // In the tab row, after the tabs, as IDEA puts a run tab's toolbar beside its content tabs.
+  const lifecycle = showLifecycle && (
+    <div
+      className={styles.lifecycleToolbar}
+      role="toolbar"
+      aria-orientation="horizontal"
+      aria-label={tx("Run actions")}
+    >
+      <div className={styles.toolbarGroup}>
+        <IconButton
+          icon="rerun"
+          title="Rerun"
+          shortcut={shortcutLabel("run.rerun")}
+          onClick={() => rerunSession(session.id)}
+        />
+        <IconButton
+          icon="stop"
+          title={session.status === "stopping" ? tx`Stopping… (click to kill)` : "Stop"}
+          tone={running ? "danger" : "default"}
+          disabled={!running}
+          onClick={() => void stopSession(session.id)}
+        />
+        <IconButton
+          icon="debug"
+          title="Debug"
+          shortcut={shortcutLabel("run.debug")}
+          onClick={() => void debugSession(session.id)}
+        />
+        {canUpdateApplication && (
+          <IconButton
+            icon="refresh"
+            title="Update Application"
+            shortcut={shortcutLabel("run.updateApplication")}
+            disabled={session.status !== "running" || updating}
+            onClick={() => showApplicationUpdate(session.id)}
+          />
+        )}
+        {canDumpThreads && (
+          <IconButton
+            icon="thread-dump"
+            title="Dump Threads"
+            action="run.dumpThreads"
+            actionArg={session.id}
+            disabled={session.status !== "running"}
+          />
+        )}
+        <IconButton
+          icon="web"
+          title="Open in Browser"
+          disabled={!running}
+          onClick={() => void openUrl(tomcatBrowserUrl(session.config))}
+        />
+      </div>
+      <div className={styles.toolbarGroup}>
+        <IconButton
+          icon="settings"
+          title="Edit Configurations…"
+          onClick={() => void executeAction("run.editConfigs", session.config.id)}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <div className={styles.root}>
-      {showLifecycle && (
-        <div
-          className={styles.lifecycleToolbar}
-          role="toolbar"
-          aria-orientation="horizontal"
-          aria-label={tx("Run actions")}
-        >
-          <div className={styles.toolbarGroup}>
-            <IconButton
-              icon="rerun"
-              title="Rerun"
-              shortcut={shortcutLabel("run.rerun")}
-              onClick={() => rerunSession(session.id)}
-            />
-            <IconButton
-              icon="stop"
-              title={session.status === "stopping" ? tx`Stopping… (click to kill)` : "Stop"}
-              tone={running ? "danger" : "default"}
-              disabled={!running}
-              onClick={() => void stopSession(session.id)}
-            />
-            <IconButton
-              icon="debug"
-              title="Debug"
-              shortcut={shortcutLabel("run.debug")}
-              onClick={() => void debugSession(session.id)}
-            />
-            {canUpdateApplication && (
-              <IconButton
-                icon="refresh"
-                title="Update Application"
-                shortcut={shortcutLabel("run.updateApplication")}
-                disabled={session.status !== "running" || updating}
-                onClick={() => showApplicationUpdate(session.id)}
-              />
-            )}
-            {canDumpThreads && (
-              <IconButton
-                icon="thread-dump"
-                title="Dump Threads"
-                action="run.dumpThreads"
-                actionArg={session.id}
-                disabled={session.status !== "running"}
-              />
-            )}
-            <IconButton
-              icon="web"
-              title="Open in Browser"
-              disabled={!running}
-              onClick={() => void openUrl(tomcatBrowserUrl(session.config))}
-            />
-          </div>
-          <div className={styles.toolbarGroup}>
-            <IconButton
-              icon="settings"
-              title="Edit Configurations…"
-              onClick={() => void executeAction("run.editConfigs", session.config.id)}
-            />
-          </div>
-        </div>
-      )}
       <Tabs
         variant="compact"
         className={styles.subTabs}
@@ -604,6 +606,7 @@ export function TomcatSessionPanel({
         items={TOMCAT_TAB_ITEMS}
         activeId={activeTab}
         onSelect={(id) => selectTab(id as TomcatTabId)}
+        trailing={lifecycle || undefined}
       />
       <div
         className={styles.tabBody}

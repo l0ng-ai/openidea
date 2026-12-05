@@ -50,6 +50,20 @@ describe("tool window icons", () => {
     for (const icon of icons) expect(hasIcon(icon), icon).toBe(true);
     expect(new Set(icons).size).toBe(icons.length);
   });
+
+  it("renders every tool window icon monochrome at menu (16px) and stripe (20px) sizes", () => {
+    const names = new Set<string>([
+      ...[...useContributions.getState().toolWindows.values()].map((w) => w.icon),
+      ...ICON_NAMES.filter((n) => n.startsWith("toolwindow-")),
+    ]);
+    for (const name of names) {
+      for (const size of [16, 20]) {
+        const html = iconMarkup(name, size) ?? "";
+        expect(html, `${name}@${size}`).toContain("currentColor");
+        expect(html, `${name}@${size}`).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+      }
+    }
+  });
 });
 
 describe("Icon", () => {
@@ -107,6 +121,34 @@ describe("Icon", () => {
     expect(mono!.innerHTML).toContain("currentColor");
     expect(mono!.innerHTML).not.toMatch(/#6C707E/i);
     expect(colour!.querySelectorAll("g")).toHaveLength(2);
+  });
+
+  it("draws a theme's Rerun and Stop icons in the filled button's foreground", () => {
+    const unregister = registerExternalIcons([
+      ["ext:t/rerun", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M1 1h9z"/></svg>'],
+      ["ext:t/rerun-plain", '<svg viewBox="0 0 16 16"><path fill="#91B859" d="M2 2h9z"/></svg>'],
+    ]);
+    setFileIconTheme({
+      file: () => null,
+      folder: () => null,
+      icon: (n) => (n === "rerun-filled" ? "ext:t/rerun" : n === "rerun" ? "ext:t/rerun-plain" : null),
+    });
+    const { container, unmount } = render(
+      <>
+        <Icon name="rerun-filled" />
+        <Icon name="rerun" />
+      </>,
+    );
+    const [filled, plain] = container.querySelectorAll("svg");
+    expect(filled!.innerHTML).toContain("M1 1h9z");
+    expect(filled!.innerHTML).toContain("currentColor");
+    expect(filled!.innerHTML).not.toMatch(/#91B859/i);
+    expect(plain!.innerHTML).toMatch(/#91B859/i);
+    unmount();
+    setFileIconTheme(null);
+    unregister();
+    // The built-in ones are white already.
+    expect(iconMarkup("stop-filled")).toContain('stroke="white"');
   });
 
   it("preserves the dedicated read/write palettes in both themes", () => {
@@ -261,6 +303,7 @@ describe("fileIconName", () => {
     ["app.rb", "file-ruby"],
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
+    ["main.odin", "file-odin"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],

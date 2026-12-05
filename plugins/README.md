@@ -152,7 +152,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `secrets`           | `name`, `label`, `description?` (see _Network_)                                                                                                                                                                                                                                                              | to use them   |
 | `menus`             | `menu` (`editor.context`, `projectView.context`, `editorTab.context`, `viewItem.context`, `tools`, `commit.message`; API 1.4: `editor.title`, `mainToolbar`, `problems.context`, `searchResults.context`; API 1.18: `services.context`, `services.toolbar`; API 1.19: `openIn`), `view?`, `command`, `when?` | no            |
 | `keymaps`           | `command`, `key`, `mac?` (`Ctrl+Alt+C`; a chord: `Meta+K Meta+C`); `key = "Escape"` with a required `when` (API 1.10) runs after the editor's own Escape handling                                                                                                                                            | no            |
-| `statusBar`         | `id`, `text`, `tooltip?`, `command?`, `align?`, `priority?`                                                                                                                                                                                                                                                  | no            |
+| `statusBar`         | `id`, `text?`, `icon?`, `iconDark?` (API 1.21; at least `text` or `icon` is required), `tooltip?`, `command?`, `align?`, `priority?`                                                                                                                                                                         | no            |
 | `settings`          | `schema` (JSON file) or `pages` (API 1.3), `title?` — see _Settings_                                                                                                                                                                                                                                         | no            |
 | `views`             | `id`, `title`, `icon?` (an icon name or a package SVG), `location` (`left`, `right`, `bottom`, `services`), `web?` (_Web views_), `frames?` (API 1.16), `group?`, `when?` (API 1.3)                                                                                                                          | without `web` |
 | `customEditors`     | `id`, `title`, `patterns` (file names), `priority` (`default`, `option`), `layout?`, `web?`, `frames?`, `binary?` (API 1.16)                                                                                                                                                                                 | without `web` |
@@ -161,6 +161,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                            | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                | no            |
 | `runConfigTypes`    | `id`, `label`, `web`, `layout?` (`embedded` / `full`), `height?`, `icon?`, `iconDark?`, `group?`, `command?`, `args?`, `prepareCommand?`, `matchConfigPrefix?`, `defaults?` — a custom Run/Debug Configurations form (`openidea.runConfig`; API 1.20; _Custom run configuration forms_)                      | no            |
+| `cloneSources`      | `id`, `label`, `icon?` (icon name or package SVG), `web` — an entry of the Clone Repository dialog whose page posts the chosen URL (API 1.21; _Clone sources_)                                                                                                                                               | no            |
 | `fileIcons`         | `id`, `patterns` (file names), `icon` (SVG), `iconDark?` — whatever icon theme is in use                                                                                                                                                                                                                     | no            |
 | `fileTemplates`     | `id`, `name`, `extension`, `path`; API 1.3: `fileName`, `variables = [{ name, prompt }]` — New menu                                                                                                                                                                                                          | no            |
 | `commitChecks`      | `id`, `title` — a before-commit check in Commit Options (see _Commits_)                                                                                                                                                                                                                                      | yes           |
@@ -352,35 +353,37 @@ installing (or when a new version asks for more). Low-risk capabilities are
 listed; high-risk ones are called out as equivalent to running code on the
 machine. Users can revoke optional capabilities in Settings › Plugins.
 
-| Capability               | Risk   | Unlocks today                                                                                                                                                           |
-| ------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.      |
-| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                           |
-| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations |
-| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                        |
-| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                       |
-| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                    |
-| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                              |
-| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                               |
-| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                        |
-| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                |
-| `build.read`             | low    | API 1.10: `Project::build_dependencies`, the Maven / Gradle dependency graph the IDE resolved; trusted projects only                                                    |
-| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                            |
-| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                            |
-| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                      |
-| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                          |
-| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only     |
-| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                 |
-| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                       |
-| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                          |
-| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                   |
-| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL     |
-| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                          |
-| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                               |
-| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                            |
-| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                               |
-| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                        |
-| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                        |
+| Capability               | Risk   | Unlocks today                                                                                                                                                                       |
+| ------------------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ide.commands`           | high   | Run any IDE action or other plugins' commands as if you chose them, including running programs, committing and pushing. API 1.4; declared own commands are exempt.                  |
+| `database.sources`       | medium | API 1.4: manage only the plugin's own project database sources, write their secure credentials and request connection; trusted projects only.                                       |
+| `project.read`           | low    | `Project::root`, `read_file`, `read_bytes`, `find_files`, `symbols`, `search_text`, `host::projects`, `publish_diagnostics`, `problems`, editor opening and decorations             |
+| `project.write`          | high   | `Project::write_file` — creates and replaces text files inside the open projects, the settings and build scripts a trusted project runs included                                    |
+| `fs.read:<path>`         | high   | `host::fs::read_file`, `read_bytes`, `stat`, `read_dir` — files outside the projects, under the grant's directory                                                                   |
+| `fs.write:<path>`        | high   | `host::fs::write_file`, `write_bytes` — files under that path; doesn't imply reading                                                                                                |
+| `editor.read`            | low    | `TextEditor::document`, `selections`, `host::open_editors`                                                                                                                          |
+| `editor.write`           | medium | `TextEditor::apply_edits`                                                                                                                                                           |
+| `vcs.read`               | low    | `Project::vcs_status`, `vcs_remotes`, `vcs_log`, `vcs_blame`, `vcs_diff` (new reads require trust), `host::pending_commit`, before-commit checks                                    |
+| `vcs.write`              | medium | `Project::vcs_fetch` (trusted projects only), `host::set_commit_message`                                                                                                            |
+| `build.read`             | low    | API 1.10 (`build_dependencies`), API 1.21 (`sdks`, `artifacts`): Maven / Gradle dependency graph, installed SDKs/toolchains, and Project Structure artifacts; trusted projects only |
+| `storage`                | low    | `host::storage` (64 MiB per plugin, counting UTF-8 bytes of keys and values)                                                                                                        |
+| `events`                 | low    | file opened/saved, editor focused, repository changed events                                                                                                                        |
+| `events.input`           | medium | `action-performed` and `input-mode-changed` events                                                                                                                                  |
+| `process:<program>`      | high   | `Project::run_process`, language servers, debug adapters, runs                                                                                                                      |
+| `lsp:<server>`           | high   | API 1.9: `Project::language_server_request` / `language_server_notify` to that running language server (its name in the language definition); trusted projects only                 |
+| `java.agent`             | high   | API 1.10: the `[[contributes.javaAgents]]` jar runs inside the Java applications you start; derived from that declaration, never listed                                             |
+| `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                   |
+| `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                      |
+| `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                               |
+| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                 |
+| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                      |
+| `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                           |
+| `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                        |
+| `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
+| `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
+| `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -438,9 +441,54 @@ are always available. Calling a gated function without its capability returns
 
 ## 3. Writing code (Rust SDK)
 
+### API 1.21
+
+API 1.21.0 is in development on `main`. Use `engines.openidea = "^1.21"` and the
+matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
+
+- **Clone sources (`[[contributes.cloneSources]]`).** An entry in the Clone
+  Repository dialog's source list: `id`, `label`, `icon?` (an icon name or a
+  package SVG) and a required `web` page, served and messaged like a web view
+  under the key `cloneSources/<id>`. The page lists the service's repositories
+  and posts `{ "op": "clone-url", "url": … }` when one is picked; the dialog
+  fills its URL field and switches to its normal form, so git runs only when the
+  user confirms. See _Clone sources_.
+- **File-level context `when` keys for `projectView.context`,
+  `editorTab.context`, and `openIn`.** Expressions in those menus receive
+  `resourcePath`, `resourceFilename`, `resourceExtname`, `resourceDir`,
+  `resourceIsDir`, and `resourceSelectionCount`.
+- **Cross-language rename (`rename-provider`).** Declare `"rename"` in
+  `[[contributes.providers]]` and implement `RenameProvider`
+  (`register_plugin!(MyPlugin, rename)`) to participate in `prepare-rename` and
+  cross-file `rename` edits (confined to writable project roots).
+- **Read-only code semantics (`code.semantics`).** In trusted projects,
+  `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`,
+  `lsp_references` (capped by `limit`), `lsp_hover_info` and
+  `lsp_document_symbols` ask the running language servers, also for read-only
+  `jdt://` documents. Results outside the project's roots are dropped.
+- **Console links and run output.** `host::set_console_links` makes regex
+  matches in Run and Debug console output clickable; a click runs one of the
+  plugin's declared commands. With the `run.output` capability, plugins
+  subscribed to `run-output` receive the program's output in trusted projects.
+  See _Console links and run output_.
+- **Lazy completion item resolution (`completion-resolve-provider`).** Register
+  `CompletionResolveProvider` (`register_plugin!(MyPlugin, completion_resolve)`)
+  so `completion` returns items with an opaque `data` token and `resolve`
+  fills `detail`, `documentation`, or `additional_edits` lazily when focused;
+  the label and what the item inserts stay as listed, as with LSP
+  `completionItem/resolve`.
+- **Database menus and opening.** Plugins can add items to the context menus
+  of data sources (`database.source.context`), schemas and databases
+  (`database.schema.context`) and columns (`database.column.context`), next to
+  `database.table.context`; each item receives the selected nodes.
+  `Project::database_open_console(source_id, sql, schema)` (`database.schema`)
+  opens the IDE's Query Console with `sql` filled in, not run, and
+  `Project::database_open_table_data(&table)` (`database.query`) opens a
+  table's data grid; both only from a command the user invoked.
+
 ### API 1.19
 
-API 1.19.0 is in development on `main`. Use `engines.openidea = "^1.19"` and the
+API 1.19.0 shipped with OpenIDEA 0.1.56. Use `engines.openidea = "^1.19"` and the
 matching SDK. Plugins for 1.18 and earlier keep working. New in 1.19:
 
 - **`[capabilities.reasons]`.** One sentence per declared capability on why the
@@ -946,6 +994,8 @@ then run `openidea-plugin check`.
 | `Project::vcs_log(path, limit)`                                                                                | `vcs.log`                                    | API 1.4: newest first, at most 1000 commits, optional file history. Requires `vcs.read` and trust.                                                                                                                                                                                                                                                                                                                                          |
 | `Project::vcs_blame(path)`                                                                                     | `vcs.blame`                                  | API 1.4: attribution including unsaved editor text. Requires `vcs.read` and trust.                                                                                                                                                                                                                                                                                                                                                          |
 | `Project::build_dependencies(module)`                                                                          | `build.dependencies`                         | API 1.10: the Maven / Gradle dependency graph the IDE resolved, flat, each module a root; nothing is resolved for the call. Requires `build.read` and trust.                                                                                                                                                                                                                                                                                |
+| `Project::sdks(kind)`                                                                                          | `build.sdks`                                 | API 1.21: installed interpreters, JDKs, and toolchains visible to the IDE (optional `kind` filter, `active = true` for the project selection). Requires `build.read` and trust.                                                                                                                                                                                                                                                             |
+| `Project::artifacts()`                                                                                         | `build.artifacts`                            | API 1.21: deployable Maven/Gradle WAR artifacts from the build model and Project Structure › Artifacts entries (`id`, `origin`, `tool`). Requires `build.read` and trust.                                                                                                                                                                                                                                                                   |
 | `Project::vcs_diff(path, against)`                                                                             | `vcs.diff`                                   | API 1.4: disk working tree against HEAD/revision, optionally one file. None outside Git; fails above 4 MiB. Requires `vcs.read` and trust.                                                                                                                                                                                                                                                                                                  |
 | `TextEditor::apply_edits(version, edits)`                                                                      | `editor.text-editor.apply-edits`             | One undoable change, only if the document is still at `version` — else `Error::Stale` and nothing changes. `transform_selections` retries once.                                                                                                                                                                                                                                                                                             |
 | `Project::root()`, `read_file(path)`                                                                           | `workspace.project`                          | Absolute or project-relative; `..`/symlinks escaping the root are rejected; UTF-8 only, ≤ 16 MiB; unsaved editor contents win; a missing path is `Error::NotFound`.                                                                                                                                                                                                                                                                         |
@@ -1160,9 +1210,11 @@ for (i, node) in graph.iter().enumerate() {
 }
 ```
 
-| SDK                                   | WIT                                   | Notes                                         |
-| ------------------------------------- | ------------------------------------- | --------------------------------------------- |
-| `Project::build_dependencies(module)` | `build.dependencies(project, module)` | A flat `list<dependency-node>`, modules first |
+| SDK                                   | WIT                                   | Notes                                                                                                                      |
+| ------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Project::build_dependencies(module)` | `build.dependencies(project, module)` | A flat `list<dependency-node>`, modules first                                                                              |
+| `Project::sdks(kind)`                 | `build.sdks(project, kind)`           | API 1.21: `list<sdk-info>` installed SDKs/toolchains, optional `kind` filter                                               |
+| `Project::artifacts()`                | `build.artifacts(project)`            | API 1.21: `list<artifact-info>` build-model WAR modules and Project Structure › Artifacts entries (`id`, `origin`, `tool`) |
 
 - WIT records can't nest, so the graph is a flat list. Each module is a root
   (`parent` none, empty `scope`) — a Maven module by its `groupId:artifactId`, a
@@ -1280,6 +1332,36 @@ host::set_console_rules(&[
 In tests, `MockHost::console_rules()` returns the last list set. The mock checks
 the count and pattern length only, not the complexity.
 
+### Console links and run output (API 1.21)
+
+**Links.** `host::set_console_links(&[ConsoleLinkRule])` (WIT
+`ui.set-console-links`) turns matches of each rule into a link in Run and Debug
+console output, the way IDEA's console filters do. Clicking one runs the rule's
+`command`, which must be one the plugin declares under
+`[[contributes.commands]]`, with the JSON argument
+`{ "text": <the match>, "line": <the whole line>, "argument": <the rule's argument or null> }`.
+
+```rust
+host::set_console_links(&[
+    ConsoleLinkRule::new(r"sqlId=\w+", "show-sql").tooltip("Show the SQL").style("underline"),
+])?;
+```
+
+Patterns, colours and styles follow the highlight rules above (at most 100
+rules, the shared regex syntax, palette colour names). A built-in link (a file
+path or URL) wins where a plugin match overlaps it. Like highlight rules, links
+need no capability and go away when the plugin stops; `&[]` removes them.
+
+**Output.** A plugin granted the `run.output` capability that subscribes to
+`EventKind::RunOutput` receives `run-output` events (JSON
+`{ runId, configId, stream, text }`) for runs and debug sessions started in
+trusted projects. For a run, `runId` is `run-<n>`, `configId` its
+configuration and `stream` `stdout`, `stderr` or `system`; for a debug session,
+`runId` is `debug-<n>`, `configId` is null and `stream` is the debug adapter's
+output category (`stdout`, `stderr`, `console`, …). Each chunk is
+cut to 16 KiB. Runs started before any plugin subscribed are not followed, and a
+run whose plugin never subscribes costs nothing.
+
 ### Forking agent sessions (API 1.18)
 
 `host::fork_agent_session(agent, session_id, cwd)` (`agents.fork-session`) continues a
@@ -1315,6 +1397,16 @@ management continues to require `database.sources` independently. Requests are
 cancellable, bounded by the I/O timeout and limited to 4096 entries per collection.
 See the [database guide](../docs/en/plugins/guides/database.mdx) for a complete manifest
 and Rust example; generating files additionally requires `project.write`.
+
+API 1.21 extends `database` with schema discovery under `database.schema`:
+
+- `Project::connected_data_sources()` (`database.connected-sources`): non-secret identity of currently connected project sources in the invoking window.
+- `Project::database_schemas(source_id)` (`database.list-schemas`): schemas of an already-connected source.
+- `Project::database_tables(source_id, schema)` (`database.list-tables`): table/view summaries (`name`, `kind`, `comment`) of an already-connected schema.
+
+API 1.21 also adds SQL statement execution under the separate high-risk `database.query` capability in trusted projects:
+
+- `Project::database_execute_query(source_id, sql, max_rows)` (`database.execute-query`): runs SQL on an already-connected source (clamping `max_rows` to `1..=1000`, cell text to `8192` UTF-16 units, honoring `read_only` sources, cancellation, and I/O timeout). Neither schema discovery nor query execution ever connects a disconnected source or returns credentials.
 
 ### Syntax decorations (API 1.20)
 
@@ -2135,6 +2227,27 @@ name and merged with that server's other diagnostics for the host file. They
 clear when the range disappears. Formatting and rename use the host server.
 Remote projects use this same host-side LSP lifecycle and routing.
 
+### Rename participation (API 1.21)
+
+Declare `"rename"` in `[[contributes.providers]]` for the languages whose
+symbols the plugin can rename, implement `RenameProvider` and register it with
+`register_plugin!(MyPlugin, rename)` (WIT: `rename-provider`, world
+`plugin-rename`).
+
+- `prepare_rename(doc, at)` is asked only when the language server has no
+  rename target there (no server, or it answers none). The first plugin range
+  is the editable range.
+- `rename(doc, at, new_name)` returns edits per file. When the language server
+  renames, plugin edits are added to its edit (an edit overlapping one already
+  there is dropped), so a plugin can update references the server doesn't know
+  about, such as a mapper XML naming a Java method. Without a server, the
+  plugins' edits are the whole rename.
+- Edit paths must resolve inside the project's writable roots; any other path
+  fails the rename. When plugin edits join a server's rename, or the rename
+  spans more than one file, the preview opens.
+- Calls use the command budget and honour cancellation. Host imports keep
+  their normal capability checks.
+
 ### Snippets (API 1.4)
 
 Contribution-only or code plugins can package read-only live templates:
@@ -2264,6 +2377,47 @@ approved again and pinned by path and content hash. Project choices override
 the global choice for runs, process handles, terminals and log panes. Resetting
 a choice verifies its fallback, or revokes the grant if that is unavailable.
 The plugin continues to call its declared program name.
+
+### Clone sources (API 1.21)
+
+`[[contributes.cloneSources]]` adds an entry to the source list of **Get from
+VCS** — the Clone Repository dialog of the welcome screen and of
+`File › New` — so a hosting service the plugin knows can list its repositories
+next to the built-in GitHub one.
+
+```toml
+engines.openidea = "^1.21"
+
+[[contributes.cloneSources]]
+id = "gitee"
+label = "Gitee"
+icon = "branch"
+web = "clone/index.html"
+```
+
+`label` is localized through `locales/<tag>.json` like other contribution titles,
+and `icon` takes an IDE icon name or a package SVG (`icon = "icons/gitee.svg"`),
+as on a view.
+`web` is required: a source without a page would show an empty pane, so
+`openidea-plugin check` rejects it. The page lives in a directory of the
+package, like a view's `web`, and may load only the files in it (4096 files,
+256 MiB, no links leaving the package).
+
+The page runs in the same sandboxed frame as a web view — an opaque origin with
+no network and no IDE API — and talks to the plugin's code with
+`openidea.postMessage` / `openidea.onMessage`. The plugin receives that text as
+a `message` view event for the key `cloneSources/<id>` (so
+`register_plugin!(MyPlugin, views)` handles it like any view event) and answers
+with `views.post_message("cloneSources/<id>", …)`. To hand a repository to the
+dialog:
+
+```js
+openidea.postMessage(JSON.stringify({ op: "clone-url", url: "https://gitee.com/acme/widgets.git" }));
+```
+
+The dialog fills its URL field with it and switches to its normal form (target
+directory, shallow clone), so git only runs what the user confirms. Any other
+text reaches the plugin unchanged.
 
 ### Views and custom editors
 
@@ -2744,6 +2898,15 @@ fn handle(view: &str, event: ViewEvent) {
 The page talks to the plugin's code as any web view does (`openidea.postMessage`
 / `onMessage`, `views::post_message("preview", …)`), and sees nothing else of the
 IDE, so a dialog needs no capability. Only a dialog's page has `openidea.dialog`.
+The dialog gives its page the keyboard when it opens, as a tool window does when
+activated. The engine doesn't let a sandboxed page focus a field before the user
+types or clicks, so mark the field with `autofocus`: the first key typed goes to it.
+With API 1.21, `popup = true` makes it a lightweight popup instead, like Search
+Everywhere: the title heads the popup instead of a title bar, and a click outside
+it or switching to another window closes it as well (with the same `closed`
+event). Leave it off for a dialog that holds input the user shouldn't lose to a
+stray click.
+
 For something that stays open beside the editor without taking the keyboard,
 use an [overlay](#overlays) or a tool window.
 

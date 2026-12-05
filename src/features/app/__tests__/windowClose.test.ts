@@ -81,7 +81,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function close(general: Record<string, boolean>, lightEdit = false, welcome = false) {
+async function close(general: Record<string, unknown>, lightEdit = false, welcome = false) {
   useProject.setState({
     project: welcome || lightEdit ? null : { root: "/project", name: "project" },
     lightEdit: !welcome && lightEdit,
@@ -271,6 +271,43 @@ describe("native window close", () => {
     expect(terminate).not.toHaveBeenCalled();
     expect(ipc.commands.remoteStopBackend).not.toHaveBeenCalled();
     expect(flushSession).toHaveBeenCalledOnce();
+  });
+
+  it("remembers the remote backend choice when Don't ask again is checked, and applies it without asking", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/project",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 2,
+      hasDocumentWindows: false,
+      batch: false,
+    });
+    const remember = vi.fn(async () => {});
+    deps.rememberRemoteClose = remember;
+    deps.ask = vi.fn(async () => ({ button: "stop", checked: true }));
+    await close({});
+    expect(deps.ask).toHaveBeenCalledWith(expect.objectContaining({ checkbox: "Don't ask again" }));
+    expect(remember).toHaveBeenCalledWith("stop");
+    expect(ipc.commands.remoteStopBackend).toHaveBeenCalledOnce();
+
+    for (const [choice, stops] of [
+      ["stop", 1],
+      ["keep", 0],
+    ] as const) {
+      uninstall?.();
+      vi.mocked(ipc.commands.remoteStopBackend).mockClear();
+      deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+      // oxlint-disable-next-line no-await-in-loop -- each close installs and fires its own guard
+      const prevented = await close({ closeRemoteWindow: choice });
+      expect(prevented).not.toHaveBeenCalled();
+      expect(deps.ask).not.toHaveBeenCalled();
+      expect(ipc.commands.remoteStopBackend).toHaveBeenCalledTimes(stops);
+    }
   });
 });
 

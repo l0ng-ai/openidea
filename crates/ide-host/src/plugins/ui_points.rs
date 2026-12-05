@@ -19,7 +19,8 @@
 //!
 //! [[contributes.statusBar]]
 //! id = "branch"
-//! text = "…"                       # code replaces it with `set-status-item("branch", …)`
+//! icon = "icons/branch.svg"        # API 1.21: built-in name or package SVG (`iconDark` for dark themes); optional if `text` is given
+//! text = "…"                       # optional when `icon` is given (API 1.21); code replaces it with `set-status-item("branch", …)`
 //! command = "show"
 //!
 //! [contributes.settings]
@@ -109,8 +110,11 @@ pub const OVERLAYS: &str = "overlays";
 pub const DIALOGS: &str = "dialogs";
 pub const RUN_CONFIG_TYPES: &str = "runConfigTypes";
 pub const RUN_ANYTHING: &str = "runAnything";
+/// Entries of the Clone Repository dialog's source list, each a web page.
+pub const CLONE_SOURCES: &str = "cloneSources";
 /// The points whose declarations can name a `web` page (served, messaged, sent view events).
-pub const WEB_POINTS: [&str; 6] = [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES];
+pub const WEB_POINTS: [&str; 7] =
+    [VIEWS, CUSTOM_EDITORS, EDITOR_PANELS, OVERLAYS, DIALOGS, RUN_CONFIG_TYPES, CLONE_SOURCES];
 pub const FILE_ICONS: &str = "fileIcons";
 pub const MARKER_ICONS: &str = "markerIcons";
 pub const FILE_TEMPLATES: &str = "fileTemplates";
@@ -127,9 +131,13 @@ const SERVICES_MENUS: [&str; 2] = ["services.context", "services.toolbar"];
 const OPEN_IN_MENU: &str = "openIn";
 /// Context menu of tables/views in the Database tool window (API 1.20).
 const DATABASE_TABLE_MENU: &str = "database.table.context";
+/// Context menus of data sources, schemas/databases, and columns in the Database tool window (API 1.21).
+const DATABASE_SOURCE_MENU: &str = "database.source.context";
+const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
+const DATABASE_COLUMN_MENU: &str = "database.column.context";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
-const MENU_IDS: [&str; 15] = [
+const MENU_IDS: [&str; 18] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -144,6 +152,9 @@ const MENU_IDS: [&str; 15] = [
     SERVICES_MENUS[1],
     OPEN_IN_MENU,
     DATABASE_TABLE_MENU,
+    DATABASE_SOURCE_MENU,
+    DATABASE_SCHEMA_MENU,
+    DATABASE_COLUMN_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
 ];
 const MAX_TITLE: usize = 256;
@@ -215,6 +226,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     if d.menu == DATABASE_TABLE_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
     }
+    if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
+    }
     if d.menu == OPEN_IN_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {OPEN_IN_MENU}"), 19)?;
     }
@@ -269,7 +283,7 @@ struct KeymapDecl {
 const ESCAPE: &str = "Escape";
 
 const MODIFIERS: [&str; 4] = ["Meta", "Ctrl", "Alt", "Shift"];
-const NAMED_KEYS: [&str; 22] = [
+const NAMED_KEYS: [&str; 24] = [
     "Enter",
     "Escape",
     "Tab",
@@ -292,6 +306,8 @@ const NAMED_KEYS: [&str; 22] = [
     "Slash",
     "Semicolon",
     "Quote",
+    "Backslash",
+    "Backquote",
 ];
 
 /// `Ctrl+Alt+C`, `Meta+K Meta+C` (a chord): at least one modifier per
@@ -340,15 +356,24 @@ pub(super) fn keymap(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
         if binding != ESCAPE {
             validate_binding(binding).map_err(|e| format!("contributes.keymaps: {e}"))?;
         }
+        let key_names = binding.split_whitespace().filter_map(|stroke| stroke.rsplit('+').next());
+        if key_names.into_iter().any(|key| key == "Backslash" || key == "Backquote") {
+            pkg.manifest.needs_api("contributes.keymaps key `Backslash` / `Backquote`", 21)?;
+        }
     }
     Ok(UiDecl::new(d.command.clone(), d.key.clone(), json(&d)?))
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StatusDecl {
     id: String,
+    #[serde(default)]
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_dark: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tooltip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,11 +388,22 @@ fn right() -> String {
     "right".into()
 }
 
+/// Asset id of a status bar item's SVG (`dark`: its dark-theme variant).
+pub fn status_bar_icon_asset(id: &str, dark: bool) -> String {
+    format!("statusBarIcon/{id}/{}", if dark { "dark" } else { "light" })
+}
+
 pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: StatusDecl = decode(STATUS_BAR, decl)?;
     validate_item_id(&d.id, "status bar item id")?;
-    if d.text.is_empty() || d.text.len() > 128 || d.tooltip.as_ref().is_some_and(|t| t.len() > 1024) {
-        return Err(format!("status bar item {:?}: `text` 1–128 bytes, `tooltip` up to 1 KiB", d.id));
+    if d.icon.is_some() || d.icon_dark.is_some() || d.text.is_empty() {
+        pkg.manifest.needs_api(&format!("status bar item {:?}: `icon` / empty `text`", d.id), 21)?;
+    }
+    if d.text.len() > 128 || d.tooltip.as_ref().is_some_and(|t| t.len() > 1024) {
+        return Err(format!("status bar item {:?}: `text` up to 128 bytes, `tooltip` up to 1 KiB", d.id));
+    }
+    if d.text.is_empty() && d.icon.is_none() {
+        return Err(format!("status bar item {:?}: `text` (1–128 bytes) or `icon` is required", d.id));
     }
     if d.align != "left" && d.align != "right" {
         return Err(format!("status bar item {:?}: `align` is left or right", d.id));
@@ -378,7 +414,32 @@ pub(super) fn status_item(pkg: &Package, decl: toml::Value) -> Result<UiDecl, St
     if let Some(c) = &d.command {
         declared_command(pkg, STATUS_BAR, c)?;
     }
-    Ok(UiDecl::new(d.id.clone(), d.text.clone(), json(&d)?))
+    let mut files = Vec::new();
+    let mut assets = Vec::new();
+    if let Some(icon) = &d.icon {
+        if icon.ends_with(".svg") {
+            let path = PathBuf::from(icon);
+            let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+            files.push(path);
+            assets.push((status_bar_icon_asset(&d.id, false), svg));
+        } else if icon.trim().is_empty() || icon.len() > 128 || icon.chars().any(char::is_control) {
+            return Err(format!("status bar item {:?}: `icon` is 1–128 bytes without controls", d.id));
+        }
+    }
+    if let Some(dark) = &d.icon_dark {
+        if !d.icon.as_deref().is_some_and(|i| i.ends_with(".svg")) || !dark.ends_with(".svg") {
+            return Err(format!("status bar item {:?}: `iconDark` requires an .svg `icon` and an .svg path", d.id));
+        }
+        let path = PathBuf::from(dark);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        files.push(path);
+        assets.push((status_bar_icon_asset(&d.id, true), svg));
+    }
+    let label = if d.text.is_empty() { d.tooltip.clone().unwrap_or_else(|| d.id.clone()) } else { d.text.clone() };
+    let mut out = UiDecl::new(d.id.clone(), label, json(&d)?);
+    out.files = files;
+    out.assets = assets;
+    Ok(out)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1297,6 +1358,10 @@ struct DialogDecl {
     web: String,
     width: u32,
     height: u32,
+    /// API 1.21: a lightweight popup (the title in its header, no title bar) that closes when
+    /// the user clicks outside it or switches to another window, as Search Everywhere does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    popup: bool,
 }
 
 const DIALOG_WIDTH: std::ops::RangeInclusive<u32> = 320..=1600;
@@ -1311,6 +1376,9 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
     pkg.manifest.needs_api(&format!("contributes.{DIALOGS}"), 18)?;
     validate_item_id(&d.id, "dialog id")?;
     let what = format!("dialog {:?}", d.id);
+    if d.popup {
+        pkg.manifest.needs_api(&format!("{what}: `popup`"), 21)?;
+    }
     // `views.reveal(id)` opens it, so it can't share an id with a tool window.
     if pkg.manifest.declarations(VIEWS).iter().any(|v| v.get("id").and_then(|i| i.as_str()) == Some(&d.id)) {
         return Err(format!("{what}: a view has the same id"));
@@ -1480,6 +1548,48 @@ pub(super) fn run_config_type(pkg: &Package, decl: toml::Value) -> Result<UiDecl
     out.files = files;
     out.assets = assets;
     Ok(out)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CloneSourceDecl {
+    id: String,
+    label: String,
+    /// An IDE icon name (`branch`, `git-pull`) or a package SVG (`icons/gitee.svg`),
+    /// as on a view: the pane lists the service's own logo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
+    /// The page that lists repositories and posts the chosen clone URL.
+    /// Required: the dialog has nothing else to show for a source.
+    web: String,
+}
+
+pub(super) fn clone_source(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let d: CloneSourceDecl = decode(CLONE_SOURCES, decl)?;
+    pkg.manifest.needs_api(&format!("contributes.{CLONE_SOURCES}"), 21)?;
+    validate_item_id(&d.id, "clone source id")?;
+    title(CLONE_SOURCES, &d.label)?;
+    let what = format!("clone source {:?}", d.id);
+    if d.icon.as_ref().is_some_and(|i| i.len() > 64) {
+        return Err(format!("clone source {:?}: icon names are up to 64 bytes", d.id));
+    }
+    let files = super::web::web_files(pkg, &d.web, &what)?;
+    // The key is namespaced with the point: a source's page is served, messaged
+    // and sent view events under it, and it cannot collide with a view's id.
+    let mut out = UiDecl::new(format!("{CLONE_SOURCES}/{}", d.id), d.label.clone(), json(&d)?);
+    out.files = files;
+    if let Some(icon) = d.icon.as_deref().filter(|i| i.ends_with(".svg")) {
+        let path = std::path::PathBuf::from(icon);
+        let svg = super::icons::read_icon(pkg, &path, super::icons::MAX_SVG)?;
+        out.assets.push((clone_source_icon_asset(&d.id), svg));
+        out.files.push(path);
+    }
+    Ok(out)
+}
+
+/// Asset id of a clone source's SVG icon, fetched by the workbench for the dialog.
+pub fn clone_source_icon_asset(id: &str) -> String {
+    format!("cloneSourceIcon/{id}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -1841,6 +1951,21 @@ mod tests {
             assert_eq!(super::menu(&pkg, decl).is_ok(), valid);
             let undeclared = toml::from_str("menu='database.table.context'\ncommand='unknown'").unwrap();
             assert!(super::menu(&pkg, undeclared).is_err());
+        }
+    }
+
+    #[test]
+    fn database_granular_menus_require_api21() {
+        use ide_extension::{Manifest, Package};
+        for location in ["database.source.context", "database.schema.context", "database.column.context"] {
+            for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+                let source = format!(
+                    "id='schema'\nname='Schema'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='inspect'\ntitle='Inspect'"
+                );
+                let pkg = Package::new(Manifest::parse(&source).unwrap(), std::path::PathBuf::from("/unused"));
+                let decl = toml::from_str(&format!("menu='{location}'\ncommand='inspect'")).unwrap();
+                assert_eq!(super::menu(&pkg, decl).is_ok(), valid, "{api}:{location}");
+            }
         }
     }
     use super::*;
@@ -2567,7 +2692,11 @@ height = 600
             serde_json::json!({"id": "preview", "title": "SQL Preview", "web": "web/preview.html", "width": 900, "height": 600})
         );
         assert_eq!(valid.files, [PathBuf::from("web/preview.html")]);
+        // API 1.21: a popup dialog.
+        let popup = source.replace("^1.18", "^1.21").replace("height = 600", "height = 600\npopup = true");
+        assert_eq!(check(&popup).unwrap().json["popup"], true);
         for (bad, error) in [
+            (source.replace("height = 600", "height = 600\npopup = true"), "1.21"),
             (source.replace("^1.18", "^1.17"), "1.18"),
             (source.replace("width = 900", "width = 319"), "320–1600"),
             (source.replace("height = 600", "height = 1201"), "`height`"),
@@ -2729,6 +2858,76 @@ title = \"Prepare\"\n"
         let decl = locales(&pkg, toml::Value::Table(Default::default())).unwrap();
         assert_eq!(decl.json["tags"], serde_json::json!(["fr", "zh-CN"]));
         assert_eq!(decl.assets.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["locale/fr", "locale/zh-CN"]);
+    }
+
+    #[test]
+    fn backslash_and_backquote_keys_need_api_1_21() {
+        let dir = tempfile::tempdir().unwrap();
+        let check = |engines: &str, key: &str| {
+            let source = format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"{engines}\"\n\n[[contributes.commands]]\nid = \"go\"\ntitle = \"Go\"\n\n[[contributes.keymaps]]\ncommand = \"go\"\nkey = \"{key}\"\n"
+            );
+            let manifest = ide_extension::Manifest::parse(&source)?;
+            let decl = manifest.declarations(KEYMAPS).into_iter().next().unwrap();
+            keymap(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+        assert!(check("^1.21", "Ctrl+Backslash").is_ok());
+        assert!(check("^1.21", "Meta+K Ctrl+Backquote").is_ok());
+        assert!(check("^1.20", "Ctrl+Backslash").unwrap_err().contains("1.21"));
+        assert!(check("^1.20", "Ctrl+Slash").is_ok());
+    }
+
+    #[test]
+    fn status_bar_validates_icon_and_empty_text() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("icons")).unwrap();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg>"#;
+        std::fs::write(dir.path().join("icons/status.svg"), svg).unwrap();
+        std::fs::write(dir.path().join("icons/status_dark.svg"), svg).unwrap();
+
+        let check = |source: &str| {
+            let manifest = ide_extension::Manifest::parse(source)?;
+            let decl = manifest.declarations(STATUS_BAR).into_iter().next().unwrap();
+            status_item(&Package::new(manifest, dir.path().to_path_buf()), decl)
+        };
+
+        let legacy = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.0\"\n\n[[contributes.statusBar]]\nid = \"s\"\ntext = \"Hello\"\n";
+        let legacy_out = check(legacy).unwrap();
+        assert_eq!(legacy_out.label, "Hello");
+        assert!(legacy_out.assets.is_empty());
+
+        let svg_only = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"icons/status.svg\"\niconDark = \"icons/status_dark.svg\"\ntooltip = \"My Status\"\n";
+        let svg_out = check(svg_only).unwrap();
+        assert_eq!(svg_out.label, "My Status");
+        assert_eq!(svg_out.files, [PathBuf::from("icons/status.svg"), PathBuf::from("icons/status_dark.svg")]);
+        assert_eq!(
+            svg_out.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["statusBarIcon/s/light", "statusBarIcon/s/dark"]
+        );
+
+        let builtin = "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\n";
+        let builtin_out = check(builtin).unwrap();
+        assert_eq!(builtin_out.label, "s");
+        assert!(builtin_out.assets.is_empty());
+
+        for (bad, error) in [
+            (svg_only.replace("^1.21", "^1.20"), "1.21"),
+            (legacy.replace("text = \"Hello\"", "text = \"\"").replace("^1.0", "^1.20"), "1.21"),
+            (
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\n"
+                    .to_owned(),
+                "`text`",
+            ),
+            (
+                "id = \"p\"\nname = \"P\"\nversion = \"0.1.0\"\nengines.openidea = \"^1.21\"\n\n[[contributes.statusBar]]\nid = \"s\"\nicon = \"terminal\"\niconDark = \"icons/status_dark.svg\"\n"
+                    .to_owned(),
+                "`iconDark`",
+            ),
+            (svg_only.replace("icons/status.svg", "icons/missing.svg"), "no such file"),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert!(err.contains(error), "{bad}\n→ {err}");
+        }
     }
 
     #[test]

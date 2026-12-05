@@ -37,7 +37,8 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
-import { indentGuides, rainbowIndentGuides } from "./indentGuides";
+import { highlightingLevelField } from "./localAppearance";
+import { indentGuides, rainbowIndentGuides, rainbowIndentGuidesFill } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
 import { scopeContext } from "./scopeContext";
 import { stickyMaxLines, stickyScroll } from "./stickyScroll";
@@ -91,6 +92,8 @@ export const compartments = {
   caret: new Compartment(),
   prefs: new Compartment(),
   distractionFree: new Compartment(),
+  /** The lezer highlighter, so the None highlighting level can take all syntax colouring out. */
+  highlighting: new Compartment(),
 };
 
 /** Editor-group settings of an `editor` settings object (validated, with defaults). */
@@ -271,7 +274,13 @@ export function heavyExtension(
   const appearance = effectiveAppearance(prefs, settings?.showWhitespace, appearanceOverride);
   return [
     prefs.codeEditing.highlightBraces ? [bracketMatching({ renderMatch }), scopeContext] : [],
-    appearance.indentGuides ? (prefs.appearance.rainbowIndentGuides ? rainbowIndentGuides : indentGuides) : [],
+    appearance.indentGuides
+      ? prefs.appearance.rainbowIndentGuides
+        ? prefs.appearance.rainbowIndentGuidesFill
+          ? rainbowIndentGuidesFill
+          : rainbowIndentGuides
+        : indentGuides
+      : [],
     prefs.rainbowBrackets
       ? rainbowBrackets({ ...prefs.rainbowBracketKinds, colors: prefs.rainbowBracketColors, syntax: bracketSyntax() })
       : [],
@@ -460,7 +469,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
-    syntaxHighlighting(openideaHighlightStyle),
+    highlightingLevelField,
+    compartments.highlighting.of(syntaxHighlighting(openideaHighlightStyle)),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

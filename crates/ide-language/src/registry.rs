@@ -73,6 +73,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("objective-cpp", include_str!("../../../languages/objective-cpp.toml")),
     ("ocaml", include_str!("../../../languages/ocaml.toml")),
     ("ocaml-interface", include_str!("../../../languages/ocaml-interface.toml")),
+    ("odin", include_str!("../../../languages/odin.toml")),
     ("perl", include_str!("../../../languages/perl.toml")),
     ("php", include_str!("../../../languages/php.toml")),
     ("plaintext", include_str!("../../../languages/plaintext.toml")),
@@ -1168,10 +1169,36 @@ mod tests {
         // No other language starts a PHP server.
         for lang in reg.all() {
             for server in lang.language_servers.iter().filter(|s| s.joins.is_some()) {
-                assert_eq!((server.name.as_str(), server.joins.as_deref()), ("phoxite", Some("php")), "{}", lang.id);
+                assert!(["phoxite", "phpantom"].contains(&server.name.as_str()), "{}: {}", lang.id, server.name);
+                assert_eq!(server.joins.as_deref(), Some("php"), "{}", lang.id);
             }
         }
         assert!(php.language_servers.iter().all(|s| s.joins.is_none() && s.files.is_empty()));
+    }
+
+    #[test]
+    fn phpantom_reads_templates_and_configuration_where_it_serves_php() {
+        let reg = reg();
+        let php = reg.get(&LanguageId::new("php")).unwrap();
+        let of_php = php.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+        // It answers the Laravel strings itself.
+        assert_eq!(of_php.replaces, ["laravel-lsp"]);
+        // Only the XML it reads: an SVG would be parsed as PHP.
+        let xml = &["**/*.xml", "**/*.xlf", "**/*.xliff"][..];
+        for (language, files) in [("twig", &[][..]), ("yaml", &[][..]), ("xml", xml)] {
+            let cfg = reg.get(&LanguageId::new(language)).unwrap();
+            let phpantom = cfg.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+            assert_eq!(phpantom.joins.as_deref(), Some("php"), "{language}");
+            assert_eq!(phpantom.files, files, "{language}");
+            assert_eq!(
+                (&phpantom.command, &phpantom.args, &phpantom.root_markers),
+                (&of_php.command, &of_php.args, &of_php.root_markers),
+                "{language}"
+            );
+        }
+        let blade = reg.get(&LanguageId::new("blade")).unwrap();
+        let of_blade = blade.language_servers.iter().find(|s| s.name == "phpantom").unwrap();
+        assert_eq!((&of_blade.root_markers, &of_blade.replaces), (&of_php.root_markers, &of_php.replaces));
     }
 
     #[test]
@@ -1592,6 +1619,7 @@ mod tests {
             ("init.lua", "lua"),
             ("main.dart", "dart"),
             ("build.zig", "zig"),
+            ("main.odin", "odin"),
             ("mix.exs", "elixir"),
             ("Main.hs", "haskell"),
             ("a.ml", "ocaml"),

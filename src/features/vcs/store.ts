@@ -663,6 +663,18 @@ export function statusOf(path: string): FileStatus | undefined {
   return useVcs.getState().byPath.get(stripSlash(path));
 }
 
+/** Whether the workspace's status says the path has no committed history. */
+export function hasNoCommits(status: FileStatus | undefined): boolean {
+  return (
+    status?.staged === "added" ||
+    // Subversion schedules an addition in the working copy (no staging area).
+    status?.unstaged === "added" ||
+    status?.unstaged === "untracked" ||
+    status?.unstaged === "ignored" ||
+    status?.staged === "ignored"
+  );
+}
+
 /** Repositories found below a project that is not itself under git (scanned in the background). */
 export async function discoverRoots() {
   if (!useVcs.getState().root || !isTauri()) return;
@@ -672,6 +684,24 @@ export async function discoverRoots() {
   useVcs.setState({ available: true });
   setContext("vcsAvailable", true);
   void refreshNow();
+}
+
+export const useSvnPanelRefresh = create<{ incomingVersion: number; wcInfoVersion: number }>(() => ({
+  incomingVersion: 0,
+  wcInfoVersion: 0,
+}));
+
+/** Signals Subversion panels (Incoming & Working Copies) to reload after Update / Switch. */
+export function notifySvnProjectUpdated() {
+  useSvnPanelRefresh.setState((s) => ({
+    incomingVersion: s.incomingVersion + 1,
+    wcInfoVersion: s.wcInfoVersion + 1,
+  }));
+}
+
+/** Signals the Subversion Working Copies Information tab to reload metadata. */
+export function notifySvnWorkingCopiesChanged() {
+  useSvnPanelRefresh.setState((s) => ({ wcInfoVersion: s.wcInfoVersion + 1 }));
 }
 
 /** Tracks the open project and backend events. Returns a disposer. */

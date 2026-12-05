@@ -58,6 +58,7 @@ const ICONS = {
   "project-nextjs": "brands/nextjs",
   "project-node": "brands/node",
   "project-nuxt": "brands/nuxt",
+  "project-odin": "brands/odin",
   "project-phoenix": "brands/phoenix",
   "project-php": "brands/php",
   "project-python": "brands/python",
@@ -188,6 +189,7 @@ const ICONS = {
   "file-ruby": "openidea/fileTypes/ruby",
   "file-lua": "openidea/fileTypes/lua",
   "file-zig": "openidea/fileTypes/zig",
+  "file-odin": "openidea/fileTypes/odin",
   "file-gdscript": "openidea/fileTypes/gdscript",
   "file-godot": "openidea/fileTypes/godot",
   "file-gdshader": "openidea/fileTypes/gdshader",
@@ -245,7 +247,7 @@ const ICONS = {
   "toolwindow-structure": "toolwindows/structure",
   "toolwindow-hierarchy": "toolwindows/hierarchy",
   "toolwindow-find": "toolwindows/find",
-  "toolwindow-usages": "actions/findEntireFile",
+  "toolwindow-usages": "openidea/toolwindows/usages",
   "toolwindow-bookmarks": "toolwindows/bookmarks",
   "toolwindow-commit": "toolwindows/commit",
   "toolwindow-git": "toolwindows/vcs",
@@ -257,13 +259,21 @@ const ICONS = {
   "toolwindow-notifications": "toolwindows/notifications",
   "toolwindow-services": "toolwindows/services",
   "toolwindow-pull-requests": "toolwindows/pullRequests",
+  "toolwindow-github-issues": "openidea/toolwindows/githubIssues",
+  "toolwindow-github-actions": "openidea/toolwindows/githubActions",
   "toolwindow-inspection": "toolwindows/toolWindowInspection",
   "toolwindow-duplicates": "toolwindows/toolWindowDuplicates",
   "toolwindow-changes": "toolwindows/changes",
+  "toolwindow-documentation": "openidea/toolwindows/documentation",
   "toolwindow-database": "openidea/toolwindows/database",
   "toolwindow-agents": "openidea/toolwindows/agents",
   "toolwindow-graphql": "openidea/toolwindows/graphql",
   "toolwindow-sbt": "openidea/toolwindows/sbt",
+  "toolwindow-python-console": "openidea/toolwindows/pythonConsole",
+  "toolwindow-python-packages": "openidea/toolwindows/pythonPackages",
+  "toolwindow-jupyter-variables": "openidea/toolwindows/jupyterVariables",
+  "toolwindow-nuget": "openidea/toolwindows/nuget",
+  "toolwindow-ports": "openidea/toolwindows/ports",
   // Coding agents (logos via Paseo)
   "agent-claude": "openidea/agents/claude",
   "agent-codex": "openidea/agents/codex",
@@ -352,6 +362,8 @@ const ICONS = {
   quote: "openidea/general/quote",
   settings: "general/settings",
   "project-structure": "openidea/general/projectStructure",
+  "module-outline": "openidea/general/moduleOutline",
+  "library-outline": "openidea/general/libraryOutline",
   help: "openidea/general/help",
   "page-first": "openidea/general/pageFirst",
   "page-last": "openidea/general/pageLast",
@@ -435,6 +447,7 @@ const ICONS = {
   "db-schema": "openidea/database/schema",
   "db-database": "openidea/database/database",
   "db-console": "openidea/database/console",
+  "db-consoles": "openidea/database/consoles",
   "db-matview": "openidea/database/matview",
   "db-routine": "openidea/database/routine",
   "db-trigger": "openidea/database/trigger",
@@ -502,15 +515,15 @@ const ICONS = {
   debug: "run/debug",
   "run-coverage": "run/runWithCoverage",
   profile: "run/profile",
-  "toolwindow-coverage": "toolwindows/coverage",
+  "toolwindow-coverage": "openidea/toolwindows/coverage",
   "toolwindow-profiler": "toolwindows/profiler",
-  "toolwindow-logcat": "openidea/fileTypes/log",
-  "toolwindow-flutter-inspector": "flutter/inspector",
-  "toolwindow-flutter-devtools": "flutter/devTools",
-  "toolwindow-flutter-deep-links": "flutter/deepLinks",
-  "toolwindow-flutter-extensions": "flutter/extensions",
-  "toolwindow-flutter-property-editor": "flutter/propertyEditor",
-  "toolwindow-flutter-widget-preview": "flutter/widgetPreview",
+  "toolwindow-logcat": "openidea/toolwindows/logcat",
+  "toolwindow-flutter-inspector": "openidea/toolwindows/flutterInspector",
+  "toolwindow-flutter-devtools": "openidea/toolwindows/flutterDevTools",
+  "toolwindow-flutter-deep-links": "openidea/toolwindows/flutterDeepLinks",
+  "toolwindow-flutter-extensions": "openidea/toolwindows/flutterExtensions",
+  "toolwindow-flutter-property-editor": "openidea/toolwindows/flutterPropertyEditor",
+  "toolwindow-flutter-widget-preview": "openidea/toolwindows/flutterWidgetPreview",
   "gutter-navigate": "general/autoscrollToSource",
   "gutter-run": "gutter/run",
   "gutter-run-all": "actions/runAll",
@@ -767,21 +780,26 @@ function iconPath(name: string): string | undefined {
 const EXTERNAL_PREFIX = "ext:";
 const EXTERNAL = new Map<string, string>();
 
+function forget(name: string) {
+  for (const size of ["16", "20"]) {
+    prepared.delete(`${name}|${size}`);
+    prepared.delete(`${name}|${size}|on-fill`);
+  }
+}
+
 /** Registers icons by name (`ext:…`); the returned function removes them. */
 export function registerExternalIcons(icons: ReadonlyArray<readonly [name: string, svg: string]>): () => void {
   const names: string[] = [];
   for (const [name, svg] of icons) {
     if (!name.startsWith(EXTERNAL_PREFIX)) continue;
     EXTERNAL.set(name, svg);
-    prepared.delete(`${name}|16`);
-    prepared.delete(`${name}|20`);
+    forget(name);
     names.push(name);
   }
   return () => {
     for (const name of names) {
       EXTERNAL.delete(name);
-      prepared.delete(`${name}|16`);
-      prepared.delete(`${name}|20`);
+      forget(name);
     }
   };
 }
@@ -911,6 +929,25 @@ function build(lightSrc: string, darkSrc: string | undefined, keepColours: boole
   return { viewBox, html, mono: false };
 }
 
+/**
+ * Drawn in the button's foreground on a solid status fill (the running Run widget's Rerun and
+ * Stop): an icon theme may restyle their shape, but its colours would vanish on the fill.
+ */
+const ON_FILL = new Set<string>(["rerun-filled", "restart-debug-filled", "stop-filled"]);
+
+function prepareFor(name: string, path: string, large: boolean): Prepared | null {
+  const p = prepare(path, large);
+  if (!p || p.mono || !ON_FILL.has(name) || !EXTERNAL.has(path)) return p;
+  const key = `${path}|${large ? 20 : 16}|on-fill`;
+  let out = prepared.get(key);
+  if (out === undefined) {
+    const html = p.html.replace(COLOR_RE, "currentColor");
+    out = { viewBox: p.viewBox, html, hasIds: p.hasIds, mono: true };
+    prepared.set(key, out);
+  }
+  return out;
+}
+
 function prepare(path: string, large: boolean): Prepared | null {
   if (path === ICONS.quote) {
     return {
@@ -998,7 +1035,7 @@ function SvgIcon({ name, size = 16, className, style, label }: IconProps) {
   useFileIconRevision();
   const uid = useId();
   const path = iconPath(name);
-  const p = (path && prepare(path, size >= 18)) || prepare(ICONS.file, size >= 18) || EMPTY;
+  const p = (path && prepareFor(name, path, size >= 18)) || prepare(ICONS.file, size >= 18) || EMPTY;
   const html = useMemo(() => withIds(p, `i${uid.replace(/[^a-zA-Z0-9_-]/g, "")}-`), [p, uid]);
   const ref = useRef<SVGSVGElement>(null);
   useLayoutEffect(() => {
@@ -1034,7 +1071,7 @@ export function iconMarkup(name: string, size = 16, className?: string): string 
 
 function markupAs(name: string, shown: string, size: number, className?: string): string | null {
   const path = iconPath(name);
-  const p = path && prepare(path, size >= 18);
+  const p = path && prepareFor(name, path, size >= 18);
   if (!p) return null;
   const cls = clsx(styles.icon, p.mono && styles.mono, className);
   const html = withIds(p, `m${++markupSeq}-`);
@@ -1287,6 +1324,7 @@ const EXT_ICONS = table({
   "file-ruby": "rb rake gemspec ru rbi jbuilder podspec erb rhtml",
   "file-lua": "lua luau rockspec",
   "file-zig": "zig zon",
+  "file-odin": "odin",
   "file-gdscript": "gd",
   "file-godot": "tscn tres godot import",
   "file-gdshader": "gdshader gdshaderinc",
