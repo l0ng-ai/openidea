@@ -15,12 +15,12 @@ rust-analyzer 加载项目期间暂时无法回答跳转请求。OpenIDEA 会等
 
 ### 安装 rust-analyzer
 
-缺少 rust-analyzer 时，OpenIDEA 会弹出 **rust-analyzer 未安装** 通知，点 **安装** 即可。也可以在 **设置 › 语言和框架 › 语言服务器** 中安装，或指定你自己的可执行文件。
+缺少 rust-analyzer 时，OpenIDEA 会弹出 **rust-analyzer 未安装** 通知，并显示安装命令（`rustup component add rust-analyzer`）。OpenIDEA 不下载语言服务器：请自行安装，或在 **设置 › 语言和框架 › 语言服务器** 中指定你自己的可执行文件。
 
 - `PATH` 上有 rustup 时，IDE 执行 `rustup component add rust-analyzer`。
 - 没有 rustup 时，IDE 从 Open VSX 下载 rust-analyzer 到自己的工具文件夹。
 
-`~/.cargo/bin/rust-analyzer` 是 rustup 的代理程序，当前工具链没有该组件时会启动失败。这种情况下 IDE 会改用已安装工具链中最新的、带有 rust-analyzer 的那个；如果都没有，就视为未安装并提示安装。
+`~/.cargo/bin/rust-analyzer` 是 rustup 的代理程序，当前工具链没有该组件时会启动失败。这种情况下 IDE 会改用已安装工具链中最新的、带有 rust-analyzer 的那个；如果都没有，就视为未安装，通知会再次显示安装方法。
 
 ## 环境配置
 

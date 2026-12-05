@@ -29,7 +29,6 @@ mod process;
 pub mod registry;
 pub mod server;
 pub mod sources;
-pub mod vue;
 
 use ide_core::error::ErrorKind;
 use ide_core::settings::ToolDownloadSettings;
@@ -503,7 +502,6 @@ pub struct Tools {
     /// The project the tools are used for: tools that install into "the active runtime" (gems) run here,
     /// so a version manager picks the project's Ruby.
     work_dir: Option<PathBuf>,
-    vue_version: Option<String>,
     /// Tools › Download sources: the mirror prefix and its fallback behaviour.
     downloads: ToolDownloadSettings,
 }
@@ -530,7 +528,6 @@ impl Tools {
             runtime_env: BTreeMap::new(),
             version_timeout: Duration::from_secs(4),
             work_dir: None,
-            vue_version: None,
             downloads: ToolDownloadSettings::default(),
         }
     }
@@ -754,6 +751,11 @@ impl Tools {
 
     /// Requirement check for installing `spec` right now.
     fn unavailable_reason(&self, spec: &ToolSpec) -> Option<String> {
+        // Language servers are discovery-only: their setup is the user's, not a missing
+        // prerequisite, so nothing greys them out.
+        if spec.kind == ToolKind::LanguageServer {
+            return None;
+        }
         // Where netcoredbg has no prebuilt download, say how to get it instead of "no release asset".
         let (os, arch) = (self.platform.os, self.platform.arch);
         if spec.name == "netcoredbg"
@@ -805,24 +807,12 @@ impl Tools {
         }
     }
 
-    fn vue_release(&self) -> &str {
-        vue::release(self.work_dir.as_deref(), &self.downloads.vue_language_server_version)
-    }
-
     fn for_tool(&self, spec: &ToolSpec) -> Self {
-        let mut tools = self.for_method(spec.method);
-        if spec.name == vue::SERVER && self.vue_version.is_none() {
-            let release = self.vue_release();
-            if release != "latest" {
-                tools.root = vue::managed_prefix(&tools.root, release);
-                tools.vue_version = Some(release.to_owned());
-            }
-        }
-        tools
+        self.for_method(spec.method)
     }
 
     fn install_key(&self, name: &str) -> String {
-        self.vue_version.as_ref().map_or_else(|| name.to_owned(), |release| format!("{name}@{release}"))
+        name.to_owned()
     }
 
     fn info_for(&self, name: &str, usage: Option<&Usage>) -> Option<ToolInfo> {
@@ -864,9 +854,12 @@ impl Tools {
             .map(|info| self.apply_custom(info, None));
         };
         let (status, path, version) = self.detect(spec);
-        let unavailable_reason = self.unavailable_reason(spec);
         let bundled = matches!(spec.method, Method::Bundled { .. });
-        let can_uninstall = status == ToolStatus::Installed && !bundled;
+        // Language servers are discovered, not installed: their setup is the user's
+        // (the language definition's `install_hint` says how).
+        let managed_kind = spec.kind != ToolKind::LanguageServer;
+        let unavailable_reason = self.unavailable_reason(spec);
+        let can_uninstall = managed_kind && status == ToolStatus::Installed && !bundled;
         Some(ToolInfo {
             name: spec.name.to_string(),
             display_name: spec.display.to_string(),
@@ -877,7 +870,7 @@ impl Tools {
             path: path.map(Into::into),
             version,
             install_method: Some(self.method_label(self.install_method(spec)).to_string()),
-            can_install: unavailable_reason.is_none() && !bundled,
+            can_install: managed_kind && unavailable_reason.is_none() && !bundled,
             unavailable_reason,
             can_uninstall,
             install_hint,
@@ -942,9 +935,6 @@ impl Tools {
             }
             .or_else(|| self.query_version(spec, &path));
             return (ToolStatus::Installed, Some(path), version);
-        }
-        if self.vue_version.is_some() {
-            return (ToolStatus::Missing, None, None);
         }
         match self.install_method(spec) {
             Method::Rustup { .. } => {
@@ -1074,6 +1064,14 @@ impl Tools {
                 None => format!("{name} cannot be installed automatically"),
             })
         })?;
+        // The gate behind `can_install`: language servers are discovery-only.
+        if spec.kind == ToolKind::LanguageServer {
+            let hint = usages(langs).get(name).and_then(|u| u.install_hint.clone());
+            return Err(IdeError::unavailable(match hint {
+                Some(h) => format!("{name} is not installed by the IDE. {h}"),
+                None => format!("{name} is not installed by the IDE. See {}", spec.homepage),
+            }));
+        }
         if let Some(reason) = self.unavailable_reason(spec) {
             return Err(IdeError::unavailable(reason));
         }
@@ -1106,16 +1104,7 @@ impl Tools {
                     c.args(["component", "add", component]);
                     run_streamed(c, cancel, emit)?;
                 }
-                Method::Npm { packages } => {
-                    if let Some(release) = &self.vue_version {
-                        let primary = format!("{}@{release}", vue::PACKAGE);
-                        let mut packages = packages.to_vec();
-                        packages[0] = &primary;
-                        self.install_npm(&packages, cancel, emit)?;
-                    } else {
-                        self.install_npm(packages, cancel, emit)?;
-                    }
-                }
+                Method::Npm { packages } => self.install_npm(packages, cancel, emit)?,
                 Method::Go { module } => self.install_go(spec, module, cancel, emit)?,
                 Method::Gem { gem } => self.install_gem(spec, gem, cancel, emit)?,
                 Method::GemActive { gem } => self.install_gem_active(gem, cancel, emit)?,
@@ -1782,8 +1771,8 @@ impl Tools {
         let installed: Vec<(&ToolSpec, Method, String)> = TOOLS
             .iter()
             .filter_map(|spec| {
-                // Alternate Vue releases are version constraints, like pinned npm packages.
-                if spec.name == vue::SERVER && self.vue_release() != "latest" {
+                // Language servers are discovery-only: no managed updates for them.
+                if spec.kind == ToolKind::LanguageServer {
                     return None;
                 }
                 let method = self.install_method(spec);
@@ -1874,6 +1863,15 @@ impl Tools {
 
     fn uninstall_for_runtime(&self, name: &str, langs: &[LanguageConfig]) -> IdeResult<ToolInfo> {
         let spec = registry::find(name).ok_or_else(|| IdeError::not_found(format!("unknown tool `{name}`")))?;
+        if spec.kind == ToolKind::LanguageServer {
+            return Err(IdeError::unavailable(format!(
+                "{name} is not installed by the IDE. {}",
+                usages(langs)
+                    .get(name)
+                    .and_then(|u| u.install_hint.clone())
+                    .unwrap_or_else(|| format!("See {}", spec.homepage))
+            )));
+        }
         // Uninstalling mid-install would tear down the directory under the running installer.
         let install_key = self.install_key(name);
         if INSTALLING.lock().as_ref().is_some_and(|m| m.contains_key(&install_key)) {

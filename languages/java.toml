@@ -35,7 +35,7 @@ resolve-lazy-variables = true
 name = "java-analyzer"
 command = "java-analyzer"
 root-markers = ["java-analyzer.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
-install-hint = "Install java-analyzer in Settings › Languages & Frameworks › Language Servers (https://github.com/l0ng-ai/java-analyzer)"
+install-hint = "Download the java-analyzer release (https://github.com/l0ng-ai/java-analyzer) and put java-analyzer on PATH"
 
 [language-servers.initialization-options]
 # OpenIDEA owns New Java Class templates. Do not race the editor by inserting
@@ -91,4 +91,4 @@ name = "kmp-lsp"
 fallback = true
 command = "kmp-lsp"
 root-markers = ["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "build.xml", ".project"]
-install-hint = "Install kmp-lsp in Settings › Languages & Frameworks › Language Servers (https://github.com/Hessesian/kmp-lsp)"
+install-hint = "Download the kmp-lsp release (https://github.com/Hessesian/kmp-lsp) and put kmp-lsp on PATH"

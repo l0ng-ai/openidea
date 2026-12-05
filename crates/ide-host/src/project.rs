@@ -158,23 +158,6 @@ fn configure_clangd_database(
     }
 }
 
-/// Selects the same managed Vue executable for Volar and the vtsls companion plugin.
-fn configure_vue_release(settings: &mut ide_core::settings::Settings, project_root: &Path, app_data: &Path) {
-    let name = ide_tools::vue::SERVER;
-    if settings.tool_path(name).is_some()
-        || settings.language_servers.get(name).is_some_and(|entry| !entry.command.trim().is_empty())
-    {
-        return;
-    }
-    let release = ide_tools::vue::release(Some(project_root), &settings.tool_downloads.vue_language_server_version);
-    if release != "latest" {
-        let path = ide_tools::vue::managed_command(app_data, release);
-        settings
-            .tools
-            .insert(name.into(), ide_core::settings::ToolSettings { path: path.to_string_lossy().into_owned() });
-    }
-}
-
 impl Host {
     pub fn open_project(&self, window: &str, root: &Path) -> IdeResult<Arc<Project>> {
         let started = std::time::Instant::now();
@@ -307,15 +290,12 @@ impl Host {
                 let member = ide_workspace::workspace::Workspace::load(&root).ok().flatten().and_then(|w| {
                     w.projects.into_iter().filter(|p| server_root.starts_with(p)).max_by_key(|p| p.components().count())
                 });
-                let mut effective = member
+                let effective = member
                     .as_ref()
                     .map(|p| SettingsStore::load(&config_dir, Some(p)).effective())
                     .unwrap_or_else(|| settings.effective());
                 let window_root = &root;
                 let root = member.as_ref().unwrap_or(window_root);
-                if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
-                    configure_vue_release(&mut effective, root, &data_dir);
-                }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server(cfg, root, server_root, &effective);
                 configure_clangd_database(cfg, root, &effective);
@@ -3235,38 +3215,6 @@ fn notify_transfer(sink: &SharedSink, what: &str, path: &Path, result: IdeResult
         title: format!("{what} failed: {name}"),
         body: Some(body),
     });
-}
-
-#[cfg(test)]
-mod vue_release_tests {
-    use super::*;
-
-    #[test]
-    fn vue_release_configures_the_managed_command_and_respects_explicit_settings() {
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path();
-        std::fs::write(root.join("package.json"), r#"{"dependencies":{"vue":"^2.7.16"}}"#).unwrap();
-        let app_data = root.join("data");
-        let mut settings = ide_core::settings::Settings::default();
-        configure_vue_release(&mut settings, root, &app_data);
-        let name = ide_tools::vue::SERVER;
-        assert_eq!(
-            ide_sdk::apply::tool_command(root, &settings, name),
-            Some(ide_tools::vue::managed_command(&app_data, "3.0.x")),
-        );
-
-        let mut settings = ide_core::settings::Settings::default();
-        settings.tool_downloads.vue_language_server_version = "3.1.2".into();
-        configure_vue_release(&mut settings, root, &app_data);
-        assert_eq!(
-            ide_sdk::apply::tool_command(root, &settings, name),
-            Some(ide_tools::vue::managed_command(&app_data, "3.1.2")),
-        );
-
-        settings.tools.get_mut(name).unwrap().path = "custom-vue".into();
-        configure_vue_release(&mut settings, root, &app_data);
-        assert_eq!(ide_sdk::apply::tool_command(root, &settings, name), Some(root.join("custom-vue")));
-    }
 }
 
 #[cfg(test)]

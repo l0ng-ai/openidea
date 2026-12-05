@@ -145,7 +145,7 @@ export interface ValidSettings extends WorkflowSettings {
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
-  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean; vueLanguageServerVersion: string };
+  toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean };
   /** Settings Sync (global): the repository and the categories that sync. */
   settingsSync: SettingsSyncValid;
   languages: LanguagesValid;
@@ -273,7 +273,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
-  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false, vueLanguageServerVersion: "" },
+  toolDownloads: { githubMirror: "", configuredRegistriesOnly: false },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
   cmake: {},
@@ -562,10 +562,6 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
           ? String(obj(root.toolDownloads).githubMirror).trim()
           : "",
       configuredRegistriesOnly: obj(root.toolDownloads).configuredRegistriesOnly === true,
-      vueLanguageServerVersion:
-        typeof obj(root.toolDownloads).vueLanguageServerVersion === "string"
-          ? String(obj(root.toolDownloads).vueLanguageServerVersion).trim()
-          : "",
     },
     settingsSync: Object.fromEntries(
       Object.entries(DEFAULT_SETTINGS_SYNC).map(([key, fallback]) => {

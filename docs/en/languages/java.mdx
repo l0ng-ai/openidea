@@ -35,18 +35,18 @@ Library classes without sources open as decompiled `jdt://` documents. jdtls dow
 
 ### Installing the servers
 
-When you open a Java or Kotlin file and its server is missing, a notification offers **Install**. You can also install, reinstall or uninstall each tool in **Settings › Languages & Frameworks › Language Servers**. Everything goes into the IDE's own tools folder and never needs administrator rights:
+When you open a Java or Kotlin file and its server is missing, a notification shows how to set it up yourself. OpenIDEA does not download language servers: it uses the one you install, the executable you point it at, or the one on your `PATH`. The tools the IDE does install (debuggers and the Lombok agent) go into its own tools folder and never need administrator rights:
 
-| Tool                                 | Installed from                                              |
-| ------------------------------------ | ----------------------------------------------------------- |
-| Eclipse JDT Language Server          | The latest milestone from download.eclipse.org              |
-| Java Debugger (Microsoft java-debug) | The `vscjava.vscode-java-debug` extension on Open VSX       |
-| Lombok (jdtls agent)                 | Bundled with the app                                        |
-| Kotlin LSP (JetBrains)               | GitHub release of `Kotlin/kotlin-lsp`                       |
-| Kotlin Language Server (fwcd)        | GitHub release of `fwcd/kotlin-language-server`; needs Java |
-| Kotlin Debug Adapter                 | GitHub release of `fwcd/kotlin-debug-adapter`; needs Java   |
-| java-analyzer                        | GitHub release of `l0ng-ai/java-analyzer`                   |
-| kmp-lsp                              | GitHub release of `Hessesian/kmp-lsp`                       |
+| Tool                                 | How to get it                                                                                            |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| Eclipse JDT Language Server          | Install yourself: the latest milestone from download.eclipse.org, or Homebrew / Scoop                    |
+| Java Debugger (Microsoft java-debug) | The `vscjava.vscode-java-debug` extension on Open VSX; installed by the IDE                              |
+| Lombok (jdtls agent)                 | Bundled with the app                                                                                     |
+| Kotlin LSP (JetBrains)               | Install yourself: `brew install JetBrains/utils/kotlin-lsp` or the GitHub release of `Kotlin/kotlin-lsp` |
+| Kotlin Language Server (fwcd)        | Install yourself: GitHub release of `fwcd/kotlin-language-server`; needs Java                            |
+| Kotlin Debug Adapter                 | GitHub release of `fwcd/kotlin-debug-adapter`; installed by the IDE; needs Java                          |
+| java-analyzer                        | Install yourself: GitHub release of `l0ng-ai/java-analyzer`                                              |
+| kmp-lsp                              | Install yourself: GitHub release of `Hessesian/kmp-lsp`                                                  |
 
 A `jdtls` already on your `PATH` (Homebrew, Scoop or a release archive) is used too. OpenIDEA starts it on the JVM directly instead of through its Python launcher script, so Python is not required. When you start a debug session without java-debug, the IDE offers to install it and restarts jdtls with the bundle.
 

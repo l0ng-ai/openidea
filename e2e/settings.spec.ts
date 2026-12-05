@@ -252,69 +252,39 @@ test("editor appearance groups related controls and keeps whitespace options edi
   await expect(settings).toBeHidden();
 });
 
-test("Language Servers page installs a tool with progress (in-memory installer)", async ({ workbench: page }) => {
+test("Language Servers page shows a missing server's setup and installs a debugger with progress", async ({
+  workbench: page,
+}) => {
   await page.keyboard.press("Meta+,");
   const dialog = page.getByRole("dialog", { name: "Settings" });
   // The page tree is virtualized; search brings the page into view.
   await dialog.getByRole("textbox", { name: "Search settings" }).fill("Language Servers");
   await dialog.getByRole("treeitem", { name: "Language Servers", exact: true }).click();
   const languages = dialog.getByRole("list", { name: "Languages", exact: true });
+
+  // Language servers are not installed by the IDE: gopls explains how to set it up.
   await languages.getByRole("button", { name: /^Go\b/ }).click();
   const gopls = dialog.getByLabel("Go tools").locator('[data-tool="gopls"]');
   await gopls.click();
   await expect(gopls).toContainText("Missing");
-  const details = dialog.getByLabel("gopls details");
-  await details.getByRole("button", { name: "Install gopls" }).click();
-  await expect(details.getByRole("progressbar", { name: "Installing gopls" })).toBeVisible();
-  await expect(gopls).toContainText("Installed");
-  await expect(gopls).toContainText("1.0.0");
-  await expect(details.getByRole("button", { name: "Uninstall" })).toBeVisible();
+  const goplsDetails = dialog.getByLabel("gopls details");
+  await expect(goplsDetails).toContainText("This tool is not installed by the IDE. Install it yourself:");
+  await expect(goplsDetails.getByRole("button", { name: "Copy setup command" })).toBeVisible();
+  await expect(goplsDetails.getByRole("button", { name: "Install gopls" })).toBeHidden();
+
+  // Debuggers keep the install flow, with progress.
+  const delve = dialog.getByLabel("Go tools").locator('[data-tool="delve"]');
+  await delve.click();
+  await expect(delve).toContainText("Missing");
+  const delveDetails = dialog.getByLabel("Delve (Go debugger) details");
+  await delveDetails.getByRole("button", { name: "Install Delve (Go debugger)" }).click();
+  await expect(delveDetails.getByRole("progressbar", { name: "Installing Delve (Go debugger)" })).toBeVisible();
+  await expect(delve).toContainText("Installed");
+  await expect(delveDetails.getByRole("button", { name: "Uninstall" })).toBeVisible();
 
   // Tools without an installer explain how to get them.
   await languages.getByRole("button", { name: /^Ruby\b/ }).click();
   await expect(dialog.getByLabel("solargraph details")).toContainText("gem install solargraph");
-});
-
-test("Vue Language Server accepts a manual managed version in Settings", async ({ workbench: page }) => {
-  await page.evaluate(async () => {
-    const path = "/src/features/tools/backend.ts";
-    const { MemoryToolsBackend, sampleTools, setToolsBackend } = (await import(
-      /* @vite-ignore */ path
-    )) as typeof import("../src/features/tools/backend");
-    const sample = sampleTools().find((tool) => tool.name === "gopls")!;
-    setToolsBackend(
-      new MemoryToolsBackend([
-        {
-          ...sample,
-          name: "vue-language-server",
-          displayName: "Vue Language Server",
-          command: "vue-language-server",
-          languages: ["Vue"],
-          installMethod: "npm",
-        },
-      ]),
-    );
-  });
-  await page.keyboard.press("Meta+,");
-  const dialog = page.getByRole("dialog", { name: "Settings" });
-  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Language Servers");
-  await dialog.getByRole("treeitem", { name: "Language Servers", exact: true }).click();
-  await dialog
-    .getByRole("list", { name: "Languages", exact: true })
-    .getByRole("button", { name: /^Vue\b/ })
-    .click();
-  await dialog.locator('[data-tool="vue-language-server"]').click();
-  const version = dialog.getByLabel(/Vue Language Server version/);
-  await expect(version).toBeEmpty();
-  await version.fill("../invalid");
-  await expect(version).toHaveAttribute("aria-invalid", "true");
-  await version.fill("3.0.8");
-  await expect(version).not.toHaveAttribute("aria-invalid", "true");
-  const apply = dialog.getByRole("button", { name: "Apply", exact: true });
-  await expect(apply).toBeEnabled();
-  await apply.click();
-  await expect(apply).toBeDisabled();
-  await expect(version).toHaveValue("3.0.8");
 });
 
 test("font picker supports manual families and CJK fallback in browser development", async ({ workbench: page }) => {

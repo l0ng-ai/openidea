@@ -13,7 +13,7 @@ command = "roslyn-language-server"
 # --autoLoadProjects: the server finds and opens the solution or projects itself.
 args = ["--stdio", "--autoLoadProjects", "--telemetryLevel", "off"]
 root-markers = ["*.sln", "*.slnx", "*.csproj", "global.json", "Directory.Build.props", "ProjectSettings/ProjectVersion.txt"]
-install-hint = "Install Roslyn (C#) in Settings › Languages & Frameworks › Language Servers (needs the .NET 10 SDK), or csharp-ls for older SDKs"
+install-hint = "dotnet tool install --global roslyn-language-server --prerelease (needs the .NET 10 SDK), or csharp-ls for older SDKs"
 
 [language-servers.settings."csharp|completion"]
 dotnet_show_completion_items_from_unimported_namespaces = true

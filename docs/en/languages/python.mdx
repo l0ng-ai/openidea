@@ -29,9 +29,9 @@ To pick the type checker yourself, open **Settings › Languages & Frameworks �
 
 ### Installing the servers
 
-When you open a Python file and the server is missing, OpenIDEA shows a notification such as **basedpyright is not installed** with an **Install** button. You can also install, reinstall or point to your own executable in **Settings › Languages & Frameworks › Language Servers**.
+When you open a Python file and the server is missing, OpenIDEA shows a notification such as **basedpyright is not installed** with the command that installs it. You can also point to your own executable in **Settings › Languages & Frameworks › Language Servers**. OpenIDEA does not download language servers: install them into a private environment yourself.
 
-- basedpyright, ty, Pyrefly and Ruff go into a private virtualenv inside the IDE's tools folder. The IDE uses uv when it is on `PATH`, else `python3 -m venv`. Python 3 or uv must be installed.
+- basedpyright, ty, Pyrefly and Ruff: `uv tool install <name>` (or a virtualenv with `pip install`).
 - Pyright is installed with npm, so it needs Node.js.
 - Nothing is installed into your project's environment.
 

@@ -24,15 +24,15 @@ ERB 文件（`.erb`、`.html.erb` 等）只有语法高亮，没有语言服务�
 
 ### 安装语言服务器
 
-打开 Ruby 文件而没有任何服务器时，IDE 会弹出通知并提供 **安装** 按钮。所有工具也都列在 **设置 › 语言和框架 › 语言服务器** 中。
+打开 Ruby 文件而没有任何服务器时，IDE 会弹出通知并说明如何自行安装；OpenIDEA 不下载语言服务器。所有工具也都列在 **设置 › 语言和框架 › 语言服务器** 中。
 
 | 工具             | 安装方式                                                                                                              |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Ruby LSP         | 用 `gem install ruby-lsp` 装进项目所用的 Ruby（它会在 Bundler 下重新启动自身，放在路径含空格的私有 gem 目录里会出错） |
-| Solargraph       | 用 `gem install` 装进 IDE 自己的工具目录                                                                              |
+| Solargraph       | `gem install solargraph`                                                                                              |
 | `rdbg`（调试器） | IDE 不负责安装：执行 `gem install debug`，或把 `debug` 加进 Gemfile                                                   |
 
-两种安装都需要 `PATH` 上有 `gem`。即使 Ruby 的 gem `bin` 目录不在 `PATH` 上（例如 Homebrew 的 Ruby），IDE 也能找到 gem 的可执行文件。
+两个服务器都需要 `PATH` 上有 `gem`。即使 Ruby 的 gem `bin` 目录不在 `PATH` 上（例如 Homebrew 的 Ruby），IDE 也能找到 gem 的可执行文件。
 
 ## 运行与测试
 

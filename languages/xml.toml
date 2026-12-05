@@ -26,4 +26,4 @@ args = []
 root-markers = ["composer.json", ".phpantom.toml", "index.php"]
 joins = "php"
 files = ["**/*.xml", "**/*.xlf", "**/*.xliff"]
-install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"
+install-hint = "Download PHPantom (https://github.com/PHPantom-dev/phpantom_lsp) and put phpantom_lsp on PATH"

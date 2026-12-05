@@ -8,6 +8,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { ToolInfo } from "@/bindings";
+import { writeClipboardText } from "@/platform/clipboard";
 import {
   Badge,
   Button,
@@ -404,6 +405,12 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
     !tool.canInstall &&
     tool.status === "missing" &&
     (tool.unavailableReason ?? (tool.kind === "plugin" ? tool.installHint : null));
+  // Language servers are discovered, not installed: when one is missing, its
+  // setup is the user's, said by the language definition's install hint.
+  const setup = !pending && tool.status === "missing" && !tool.canInstall ? (tool.installHint ?? null) : null;
+  const copySetup = () => {
+    if (setup) void writeClipboardText(setup);
+  };
   const shared = tool.languages.filter((l) => l !== language);
   const others = shared.join(", ");
   return (
@@ -465,6 +472,15 @@ function ToolDetails({ tool, language, pending }: { tool: ToolInfo; language: st
       {lastError && (
         <div className={styles.error} role="alert">
           {lastError}
+        </div>
+      )}
+      {setup && (
+        <div className={styles.setupNotice} role="note">
+          <span>
+            <T>This tool is not installed by the IDE. Install it yourself:</T>
+          </span>
+          <code className={styles.setupCommand}>{setup}</code>
+          <IconButton icon="copy" size="small" title="Copy setup command" onClick={copySetup} />
         </div>
       )}
       {manualHint && (
@@ -663,8 +679,7 @@ export function LanguageServersPage() {
     if (!useTools.getState().updatesChecked) void checkToolUpdates();
     // Applied paths and servers change what is found and listed.
     return onIdeEvent("settingsChanged", (e) => {
-      if (!e.key || /^(tools|languageServers|toolDownloads\.vueLanguageServerVersion)(\.|$)/.test(e.key))
-        void refreshTools();
+      if (!e.key || /^(tools|languageServers)(\.|$)/.test(e.key)) void refreshTools();
     });
   }, []);
 

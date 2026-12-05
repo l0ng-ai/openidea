@@ -117,6 +117,14 @@ impl ToolSpec {
             _ => &[],
         }
     }
+
+    /// The `Method::Release` pieces, for callers that drive the machinery directly.
+    pub fn release_method(&self) -> Option<(ReleaseSource, &'static [AssetRule], &'static [&'static str])> {
+        match self.method {
+            Method::Release { source, assets, locate } => Some((source, assets, locate)),
+            _ => None,
+        }
+    }
 }
 
 use Arch::{Arm64, X64};

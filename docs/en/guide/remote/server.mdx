@@ -60,12 +60,12 @@ previous window shows that another window took over and does not reconnect autom
 
 ## Files on the host
 
-| Path                                                   | Contents                                                                                     |
-| ------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `~/.openidea/server/<version>/<build>/openidea-server` | The installed server binaries, one folder per version and build.                             |
-| `~/.openidea/config/`                                  | The host's settings, including custom language definitions in `languages/`.                  |
-| `~/.openidea/data/`                                    | Tools OpenIDEA installs on the host (language servers, debuggers, JDKs), caches and indexes. |
-| `~/.openidea/logs/server-<key>.log`                    | Backend log for each project (under `OPENIDEA_SERVER_HOME` if set).                          |
+| Path                                                   | Contents                                                                    |
+| ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| `~/.openidea/server/<version>/<build>/openidea-server` | The installed server binaries, one folder per version and build.            |
+| `~/.openidea/config/`                                  | The host's settings, including custom language definitions in `languages/`. |
+| `~/.openidea/data/`                                    | Tools OpenIDEA installs on the host (debuggers, JDKs), caches and indexes.  |
+| `~/.openidea/logs/server-<key>.log`                    | Backend log for each project (under `OPENIDEA_SERVER_HOME` if set).         |
 
 To stop all of your backends by hand, open a shell on the remote host, WSL distribution, or dev container and list
 your processes with `ps -u "$(id -un)" -o pid=,args=`. Review the rows for `openidea-server --daemon`, then run
@@ -73,7 +73,7 @@ your processes with `ps -u "$(id -un)" -o pid=,args=`. Review the rows for `open
 a window is still connected. It does not stop unrelated processes.
 
 To free space, delete old version folders under `~/.openidea/server/`. After deleting `~/.openidea/data/`, OpenIDEA
-installs its tools again when they are needed.
+installs the tools it manages (debuggers, JDKs) again when they are needed.
 
 ## Environment
 

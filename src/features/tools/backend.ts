@@ -109,7 +109,14 @@ export function sampleTools(): ToolInfo[] {
         alternatives: ["basedpyright", "pyright", "ty", "pyrefly"],
       }),
     ),
-    tool({ name: "gopls", languages: ["Go"], installMethod: "go install" }),
+    tool({
+      name: "gopls",
+      languages: ["Go"],
+      installMethod: "go install",
+      canInstall: false,
+      installHint: "go install golang.org/x/tools/gopls@latest",
+      homepage: "https://go.dev/s/gopls",
+    }),
     tool({
       name: "delve",
       displayName: "Delve (Go debugger)",
@@ -130,6 +137,9 @@ export function sampleTools(): ToolInfo[] {
       displayName: "Kotlin LSP (JetBrains)",
       languages: ["Kotlin"],
       installMethod: "GitHub release",
+      canInstall: false,
+      installHint: "Download a newer build from JetBrains",
+      homepage: "https://kotlinlang.org",
     }),
     tool({
       name: "zls",
