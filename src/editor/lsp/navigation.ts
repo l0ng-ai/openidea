@@ -19,6 +19,7 @@ import {
   type Extension,
   type Text,
 } from "@codemirror/state";
+import { findChangedRanges } from "@/editor/core/cm/find";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
 import {
   Decoration,
@@ -64,6 +65,7 @@ import { offsetToPos, rangeContains, rangeToOffsets } from "./positions";
 import {
   SYNTAX_NOTE,
   declarationFallback,
+  identifierText,
   indexDefinitions,
   isDeclarationName,
   isSelfTarget,
@@ -1115,6 +1117,24 @@ async function probeNavigation(
         const name = word ? view.state.sliceDoc(word.from, word.to) : null;
         const targets = name ? await indexDefinitions(doc.path, name).catch(() => []) : [];
         navigable = targets.length > 0;
+      }
+    }
+  }
+  if (!navigable && doc && doc.path.startsWith("git-revision:")) {
+    // A revision pane's changed line has no faithful mapped answer: mark the
+    // word from the syntax tree alone — an affordance to click, whose target
+    // the click still asks the servers for. The diff hands over the ranges it
+    // changed; a word fully inside one sits on a changed line.
+    const word = navigationWord(view, offset);
+    const changed = view.state.facet(findChangedRanges)?.(view.state) ?? [];
+    if (word && changed.some((range) => range.from <= word.from && word.to <= range.to)) {
+      const start = offsetToPos(view.state.doc, word.from);
+      try {
+        const at = await structure.nodeAt(doc.doc, { start, end: offsetToPos(view.state.doc, word.to) });
+        navigable = identifierText(view.state.doc, at, start) !== null;
+      } catch {
+        // No grammar for the language: nothing certain to mark.
+        navigable = false;
       }
     }
   }
