@@ -835,6 +835,7 @@
   "White": "White",
   "allocated": "allocated",
   "{size} allocated": "{size} allocated",
+  "{size} at peak memory": "{size} at peak memory",
   "1 live sample (≈ 512 KB)": "1 live sample (≈ 512 KB)",
   "{count} live samples (≈ 512 KB each)": "{count} live samples (≈ 512 KB each)",
   "Allocated type": "Allocated type",

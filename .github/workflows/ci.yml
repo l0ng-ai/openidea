@@ -212,6 +212,21 @@ jobs:
         with:
           path: ${{ runner.temp }}/jbuild-maven-repository
           key: ${{ steps.jbuild-maven-cache.outputs.cache-primary-key }}
+      # python_memray.rs profiles real runs. memray has no Windows build.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: runner.os != 'Windows' && runner.environment == 'github-hosted'
+        id: memray-python
+        with: { python-version: "3.12", update-environment: false }
+      - name: Install memray for the Python profiler tests
+        # Self-hosted runners have no setup-python; without MEMRAY_PYTHON those tests return early.
+        if: steps.memray-python.outputs.python-path != ''
+        shell: bash
+        env:
+          PYTHON: ${{ steps.memray-python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/memray-venv"
+          "$RUNNER_TEMP/memray-venv/bin/python" -m pip install memray==1.21.0
+          echo "MEMRAY_PYTHON=$RUNNER_TEMP/memray-venv/bin/python" >> "$GITHUB_ENV"
       - run: cargo nextest run --workspace --no-fail-fast
       - name: Remote backend with Docker Compose
         # Self-hosted runner containers do not mount /var/run/docker.sock (scripts/selfhost-runner/README.md).

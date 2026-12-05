@@ -15063,6 +15063,12 @@ export type ProfileSpec =
  */
 { kind: "pythonRun"; profiler: string; dir: IpcPath; root: IpcPath } | 
 /**
+ *  The `memray.bin` capture `python_profile.py` wrote in `dir`, read with
+ *  `<python> -m memray transform csv`: what was allocated at the memory peak.
+ *  Relative source files resolve against `root`, where the command runs.
+ */
+{ kind: "memray"; python: string[]; dir: IpcPath; root: IpcPath; env: { [key in string]: string } } | 
+/**
  *  Collapsed-stack files with extension `ext` in `dir`; relative frame files resolve
  *  against `base`. `jvm_root`: map JVM class frames to sources below it. For the
  *  allocation modes the last frame of a JVM stack is the allocated type.
