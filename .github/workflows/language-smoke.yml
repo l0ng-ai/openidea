@@ -319,12 +319,14 @@ jobs:
             ../../smoke-bin/language_smoke --ignored --exact "$lang" || status=1
             # Problems › TypeScript Project Errors runs the project's own tsc: the global install stands in.
             if [ "$lang" = typescript ]; then
-              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style || status=1
+              ../../smoke-bin/language_smoke --ignored --exact typescript_project_errors typescript_import_style typescript_restart typescript_external_change || status=1
             fi
             if [ "$lang" = java ]; then
+              ../../smoke-bin/language_smoke --ignored --exact java_restart java_external_change java_multimodule || status=1
               ../../smoke-bin/project_smoke --ignored --exact maven_sync jdk maven_launch_classpath_uses_the_runner_jdk_classifier || status=1
             fi
             if [ "$lang" = kotlin ]; then
+              ../../smoke-bin/language_smoke --ignored --exact kotlin_restart kotlin_external_change kotlin_multimodule || status=1
               ../../smoke-bin/project_smoke --ignored --exact gradle_sync || status=1
             fi
             if [ "$lang" = python ]; then
