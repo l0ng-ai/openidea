@@ -155,7 +155,7 @@ fn detection_deduplicates_projects_and_generates_commands() {
     let test = configs.iter().find(|c| c.is_test).unwrap();
     assert_eq!(test.kind, "dotnet-test");
     assert_eq!(test.args, ["test", "src/Test/Test.csproj", "--framework", "net10.0"]);
-    assert!(test.debug_adapter.is_none());
+    assert_eq!(test.debug_adapter.as_deref(), Some("netcoredbg"));
     let mut edited = app.clone();
     edited.env.insert("DEMO".into(), "override".into());
     let resolved = resolve(root, edited.clone()).unwrap();
@@ -230,7 +230,7 @@ fn fsharp_and_vb_projects_follow_the_csharp_rules() {
             assert_eq!(own.len(), usize::from(run || test), "{ext} {kind}");
             for c in own {
                 assert_eq!(c.kind, if test { "dotnet-test" } else { "dotnet" }, "{ext} {kind}");
-                assert_eq!(c.debug_adapter.is_some(), run, "{ext} {kind}");
+                assert_eq!(c.debug_adapter.as_deref(), Some("netcoredbg"), "{ext} {kind}");
             }
         }
         let multi = configs.iter().find(|c| c.name == "WinExe (.NET Project)").unwrap();

@@ -111,7 +111,7 @@ fn detected(project: &str, name: &str, profile: &str, params: BTreeMap<String, S
     );
     config.args = command_args(&params, test);
     config.is_test = test;
-    config.debug_adapter = (!test).then(|| "netcoredbg".into());
+    config.debug_adapter = Some("netcoredbg".into());
     config.extras.params = params;
     if !test {
         config.extras.before_launch.push(crate::BeforeLaunchTask { kind: "dotnetBuild".into(), ..Default::default() });

@@ -499,8 +499,10 @@ function replaceFinished(name: string, configId?: string, defer = false): Replac
  * An attach to `process` this soon after a session on it ended may be to such a JVM.
  */
 const RELISTEN_MS = 3000;
-export function justDetached(process: RunId | null | undefined): boolean {
+const JDWP_ADAPTERS = new Set(["java-debug", "kotlin-debug-adapter"]);
+export function justDetached(process: RunId | null | undefined, adapter?: string): boolean {
   if (process == null) return false;
+  if (adapter && !JDWP_ADAPTERS.has(adapter)) return false;
   const now = Date.now();
   return Object.values(useDebug.getState().sessions).some(
     (s) => s.process === process && s.status === "terminated" && s.endedAt != null && now - s.endedAt < RELISTEN_MS,
@@ -1005,7 +1007,7 @@ export async function startSession(
     return null;
   }
   // Attaching to a JVM that may be gone: the finished session stays until the attach succeeds.
-  const afterDetach = justDetached(options.process);
+  const afterDetach = justDetached(options.process, launch.adapter);
   const previousActive = useDebug.getState().active;
   // The finished tab stays in place until the new session appears there.
   let replaced =
