@@ -1433,20 +1433,29 @@ impl Pool {
         r
     }
 
-    /// Runs one statement in a driver-enforced read-only session: a write (including one in a
-    /// `WITH` clause) fails in the database, whatever the statement text looks like. Drivers
-    /// without such a session are refused rather than guarded by a keyword check.
+    /// Runs exactly one statement in a driver-enforced read-only session: a write (including one
+    /// in a `WITH` clause) fails in the database, whatever the statement text looks like. Drivers
+    /// without such a session are refused rather than guarded by a keyword check. SQL that
+    /// [`split`](crate::split::split) reads as more than one statement is refused here as well, so
+    /// a direct caller cannot hand a MySQL/PostgreSQL multi-statement batch to the session.
     pub async fn execute_read_only(
         &self,
         sql: &str,
         max_rows: usize,
         cancel: &CancellationToken,
     ) -> IdeResult<QueryResult> {
+        let driver = self.driver();
+        let statements = crate::split::split(sql, driver);
+        if statements.len() != 1 {
+            return Err(IdeError::invalid(format!(
+                "read-only execution runs exactly one statement, but this SQL has {}",
+                statements.len()
+            )));
+        }
         if self.transaction_read_only() {
             // The pool runs every statement in a verified `BEGIN READ ONLY` transaction.
             return self.execute_from(sql, 0, max_rows, cancel).await;
         }
-        let driver = self.driver();
         if !matches!(self, Pool::Sqlite(_) | Pool::Postgres(_) | Pool::Mysql(_) | Pool::Oracle(_)) {
             return Err(read_only_unsupported(driver));
         }
@@ -1627,6 +1636,25 @@ async fn open_read_only_session(conn: &mut Held, driver: DbDriver) -> IdeResult<
             }
         }
         DbDriver::Mysql => {
+            // sqlx sends a statement as the UTF-8 bytes of the Rust string and decodes text
+            // results as UTF-8, but the server's parser reads those bytes as
+            // `character_set_client`. Pin that connection to utf8mb4 (over the source's
+            // `charset` and any startup script) and verify it: in an East-Asian multibyte
+            // charset an ASCII backslash or quote can be swallowed as the second byte of a
+            // character, so the server would split a statement differently than `split` does.
+            conn.command("SET NAMES utf8mb4").await?;
+            let (client, connection) = mysql_connection_charsets(conn).await?;
+            for (name, value) in
+                [("character_set_client", client.as_str()), ("character_set_connection", connection.as_str())]
+            {
+                if !mysql_charset_is_safe(value) {
+                    return Err(IdeError::invalid(format!(
+                        "this MySQL/MariaDB connection reads SQL as {value} ({name}): the server could read \
+                         the statement's quotes or backslashes differently than the statement splitter, so \
+                         a hidden second statement could run"
+                    )));
+                }
+            }
             // MySQL has no per-transaction flag to read back (`transaction_read_only` is the
             // session default, which `START TRANSACTION READ ONLY` does not change). Set and
             // verify the session default first, so a vendor that ignores the clause is refused;
@@ -1679,6 +1707,26 @@ async fn mysql_session_read_only(conn: &mut Held) -> IdeResult<bool> {
         "this MySQL-compatible server has no transaction_read_only (or tx_read_only) setting, \
          so its read-only session cannot be verified",
     ))
+}
+
+/// Whether a MySQL connection charset decodes every ASCII byte as itself, so the server reads a
+/// statement the way [`split`](crate::split::split) and `mysql_guard` do. UTF-8 charsets, ASCII,
+/// latin1 and binary qualify; East-Asian multibyte charsets (GBK, Big5, SJIS, CP932, GB18030,
+/// EUC-KR…) can consume an ASCII byte as part of a multibyte character.
+fn mysql_charset_is_safe(name: &str) -> bool {
+    matches!(name.trim().to_ascii_lowercase().as_str(), "utf8mb4" | "utf8mb3" | "utf8" | "ascii" | "latin1" | "binary")
+}
+
+/// The session's `character_set_client` and `character_set_connection`; `SET NAMES` sets both.
+async fn mysql_connection_charsets(conn: &mut Held) -> IdeResult<(String, String)> {
+    let (_, rows, _, _, _) =
+        conn.fetch_rows("SELECT @@SESSION.character_set_client, @@SESSION.character_set_connection", 1).await?;
+    let row = rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| IdeError::invalid("MySQL/MariaDB did not report its connection character set"))?;
+    let mut columns = row.into_iter();
+    Ok((columns.next().flatten().unwrap_or_default(), columns.next().flatten().unwrap_or_default()))
 }
 
 /// The sql_mode values that change how the server reads quotes; the statement splitter assumes
@@ -2487,6 +2535,36 @@ mod tests {
         assert_eq!(mysql_quote_mode_unsupported("ANSI_QUOTES,STRICT_TRANS_TABLES"), Some("ANSI_QUOTES"));
         assert_eq!(mysql_quote_mode_unsupported("no_backslash_escapes"), Some("NO_BACKSLASH_ESCAPES"));
         assert_eq!(mysql_quote_mode_unsupported(""), None);
+    }
+
+    #[test]
+    fn mysql_connection_charsets_that_can_swallow_ascii_are_refused() {
+        for safe in ["utf8mb4", "utf8mb3", "utf8", "ascii", "latin1", "binary", "UTF8MB4", " utf8mb4 "] {
+            assert!(mysql_charset_is_safe(safe), "{safe}");
+        }
+        for unsafe_charset in ["gbk", "big5", "sjis", "cp932", "gb18030", "euckr", "ujis", ""] {
+            assert!(!mysql_charset_is_safe(unsafe_charset), "{unsafe_charset}");
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_execution_refuses_a_second_statement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("read-only-statements.db");
+        std::fs::File::create(&file).unwrap();
+        let source = DataSource { driver: DbDriver::Sqlite, file: Some(file.into()), ..Default::default() };
+        let pool = Pool::connect(&source, None, None).await.unwrap();
+        let cancel = CancellationToken::new();
+        for sql in
+            ["SELECT 1; SELECT 2", "SELECT 1; START TRANSACTION READ WRITE; DELETE FROM t", "SELECT 1; DELETE FROM t"]
+        {
+            let refused = pool.execute_read_only(sql, 1, &cancel).await.unwrap_err();
+            assert_eq!(refused.kind, ErrorKind::InvalidInput, "{sql}");
+            assert!(refused.message.contains("exactly one statement"), "{sql}: {}", refused.message);
+        }
+        // One statement with a trailing `;` (and comments) is still one statement.
+        let result = pool.execute_read_only("SELECT 1; -- done", 1, &cancel).await.unwrap();
+        assert_eq!(result.rows, vec![vec![Some("1".into())]]);
     }
 
     #[test]

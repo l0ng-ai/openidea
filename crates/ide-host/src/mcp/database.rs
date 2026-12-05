@@ -64,23 +64,34 @@ fn database_field(source: &DataSource) -> String {
     source.database.clone()
 }
 
+/// Replaces every ASCII-case-insensitive occurrence of `needle` in `haystack`. ASCII case folding
+/// keeps byte lengths, so an offset found in the lowered copy is a valid boundary of the original.
+fn replace_ascii_case_insensitive(haystack: &mut String, needle: &str, replacement: &str) {
+    let lowered = needle.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let Some(at) = haystack[from..].to_ascii_lowercase().find(&lowered) else { return };
+        let start = from + at;
+        haystack.replace_range(start..start + needle.len(), replacement);
+        from = start + replacement.len();
+    }
+}
+
 /// Replaces the data source's URL, host and user in an error before it reaches the agent: driver
-/// and tunnel errors quote them (auth failures name the user, tunnel failures the host).
+/// and tunnel errors quote them (auth failures name the user, tunnel failures the host), in
+/// whatever case the server reports (Oracle upper-cases user names). Percent-encoded forms are
+/// redacted too, and the plain forms are matched case-insensitively.
 fn redact_error(mut error: IdeError, source: &DataSource) -> IdeError {
     let mut secrets = vec![source.url.trim().to_owned(), source.host.trim().to_owned(), source.user.trim().to_owned()];
     for value in [source.host.trim(), source.user.trim()] {
         if !value.is_empty() {
-            let encoded = percent_encode(value);
-            if encoded != value {
-                secrets.push(encoded.clone());
-                secrets.push(encoded.to_ascii_lowercase());
-            }
+            secrets.push(percent_encode(value));
         }
     }
     for secret in secrets {
         // A one- or two-character name would mangle the message without hiding anything.
-        if secret.len() >= 3 && error.message.contains(&secret) {
-            error.message = error.message.replace(&secret, "<redacted>");
+        if secret.len() >= 3 {
+            replace_ascii_case_insensitive(&mut error.message, &secret, "<redacted>");
         }
     }
     error
@@ -158,6 +169,8 @@ fn list_database_connections() -> Tool {
         "list_database_connections",
         "Lists the project's database connections (data sources): `id`, `name`, `driver`, `database` and `readOnly`.
 Use a connection's `id` as `connectionId` in the other database tools.
+`database` is the source's configured database; it is empty when none is configured, and a source
+configured only by a URL is not read here, so its URL does not appear.
 Never returns passwords, secrets, URLs, hosts or user names.",
         |call| async move {
             let connections: Vec<_> = call
@@ -375,10 +388,12 @@ fn execute_sql_query() -> Tool {
 the exact statement. It runs in a driver-enforced read-only session on SQLite, PostgreSQL, MySQL/MariaDB and
 Oracle; other drivers are refused. Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
 refused (EXPLAIN PLAN writes PLAN_TABLE); on MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
-INTO OUTFILE/INTO DUMPFILE are refused. The session prevents changes to tables; file or other side effects of
+INTO OUTFILE/INTO DUMPFILE are refused, and the connection is pinned to utf8mb4 so the server reads the
+statement exactly as the splitter did. The session prevents changes to tables; file or other side effects of
 functions the query calls are outside that guarantee.
-Returns at most `maxRows` rows (default 100, clamped to 1000), each cell cut to 4096 UTF-16 units, and gives
-up after 30 seconds. The result and errors never include the data source URL, host or user.",
+Returns at most `maxRows` rows (default 100, clamped to 1000), each cell cut to 4096 UTF-16 units. The query
+is cancelled after 30 seconds, with up to 5 seconds more to roll back and close. The result and errors never
+include the data source URL, host or user.",
         execute_query,
     )
     .write()
@@ -580,11 +595,14 @@ mod tests {
             "connection to server at db.example.invalid (10.0.0.5), port 5432 failed".to_owned(),
             "user alice%40example.com cannot log in".to_owned(),
             "ALICE%40EXAMPLE.COM cannot log in".to_owned(),
+            "Alice%40Example.com cannot log in".to_owned(),
+            "DB.EXAMPLE.INVALID refused the connection".to_owned(),
             "could not open postgres://alice%40example.com:pw@db.example.invalid:5432/app".to_owned(),
         ] {
             let error = redact_error(IdeError::invalid(message.clone()), &source);
+            let lower = error.message.to_ascii_lowercase();
             for secret in ["alice", "db.example.invalid", "pw@db"] {
-                assert!(!error.message.contains(secret), "{message} -> {}", error.message);
+                assert!(!lower.contains(secret), "{message} -> {}", error.message);
             }
         }
         // Short names are left alone: replacing them would hide nothing and ruin the message.
