@@ -2842,7 +2842,7 @@ fn official_string_tools() {
 }
 
 /// Android Devices: a device provider without code, offered once
-/// `process:/bin/sh` is granted, for Gradle install and connected test tasks.
+/// `process:sh` is granted, for Gradle install and connected test tasks.
 #[cfg(unix)]
 #[test]
 fn official_android_devices() {

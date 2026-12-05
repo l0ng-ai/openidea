@@ -8,13 +8,13 @@ license = "Apache-2.0"
 engines.openidea = "^1.21"
 
 [capabilities]
-# `process:/bin/sh` runs `devices/list.sh`, which calls `adb` from PATH.
-required = ["process:/bin/sh"]
+# `process:sh` runs `devices/list.sh`, which calls `adb` from PATH.
+required = ["process:sh"]
 
 [[contributes.devices]]
 id = "android"
 name = "Android Devices"
-command = "/bin/sh"
+command = "sh"
 args = ["./devices/list.sh"]
 # Gradle install and connected test tasks: `./gradlew :app:installDebug`.
 appliesTo = '\b(install\w+|connected\w*AndroidTest)\b'

@@ -383,8 +383,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                           |
 | `clipboard.read`         | medium | API 1.11: `host::read_clipboard`, the clipboard's text and image, only in commands and view actions the user ran                                                                    |
 | `agents`                 | medium | API 1.18: `host::fork_agent_session`, fork a recorded native agent session into a new task in the project; trusted projects only                                                    |
-| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only |
-| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only |
+| `code.semantics`         | low    | API 1.21: `Project::lsp_definition`, `lsp_type_definition`, `lsp_implementations`, `lsp_references`, `lsp_hover_info`, `lsp_document_symbols`; trusted projects only                |
+| `run.output`             | medium | API 1.21: `run-output` events with the stdout and stderr of runs and debug sessions; trusted projects only                                                                          |
 
 `process:` capabilities are also derived from what the contributions start: a
 language's `language-servers` and `debugger` commands and a run detector's
@@ -3227,17 +3227,17 @@ apply to. Declare a program that lists them; no code is needed:
 engines.openidea = "^1.21"
 
 [capabilities]
-required = ["process:/bin/sh"]
+required = ["process:sh"]
 
 [[contributes.devices]]
 id = "android"                                  # unique within the plugin
 name = "Android Devices"                        # menu heading when devices have no group
-command = "/bin/sh"                             # one installed program: a process: capability
+command = "sh"                                  # one installed program: a process: capability
 args = ["./devices/list.sh"]                    # `./x` is a file in the package
 appliesTo = '\b(install\w+|connected\w*AndroidTest)\b'
 runArgs = ["--device", "${device.id}"]          # optional: appended to the arguments of a run
 env = { ANDROID_SERIAL = "${device.id}" }       # optional: added to runs and debug sessions
-prepare = ["/bin/sh", "./devices/boot.sh", "${device.id}"]  # optional
+prepare = ["sh", "./devices/boot.sh", "${device.id}"]  # optional
 ```
 
 - `command` prints a JSON array of devices on stdout:

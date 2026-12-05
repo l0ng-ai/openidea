@@ -7,7 +7,7 @@ tests (`./gradlew :app:installDebug`), and the chosen device reaches the run as
 
 ```
 android-devices/
-├─ plugin.toml          # manifest: the provider and the process:/bin/sh capability
+├─ plugin.toml          # manifest: the provider and the process:sh capability
 └─ devices/
    └─ list.sh           # prints `adb devices -l` as the JSON array the IDE reads
 ```
@@ -17,7 +17,7 @@ It is data only: no code, no WebAssembly, no build step. `adb` must be on PATH
 offline and unauthorized ones are not.
 
 Install the folder through Settings › Plugins › Install from Disk and allow
-`process:/bin/sh`. Check it from the repository root:
+`process:sh`. Check it from the repository root:
 
 ```sh
 cargo run -p ide-host --bin openidea-plugin -- check plugins/official/android-devices
