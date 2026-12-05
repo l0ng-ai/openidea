@@ -13,14 +13,15 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorView, highlightActiveLine, keymap, lineNumbers } from "@codemirror/view";
 import { Compartment, EditorState } from "@codemirror/state";
-import { history, historyKeymap, defaultKeymap } from "@codemirror/commands";
+import { history } from "@codemirror/commands";
 import { search, searchKeymap } from "@codemirror/search";
 import { syntaxHighlighting } from "@codemirror/language";
 import { openideaTheme } from "@/editor/core/cm/theme";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
+import { editorBaseKeymap, embeddedEditorKeys } from "@/editor/core/cm/baseKeymap";
 import { fileTabSizeExtension, useFileTabSize } from "@/editor/core/fileTabSize";
-import { attachDocument, embeddedEditorExtensions, type DocumentAttachment } from "@/editor/api";
+import { attachDocument, embeddedEditorExtensions, embeddedEditorFocus, type DocumentAttachment } from "@/editor/api";
 import { previewColors } from "@/editor/lineTokens";
 import { SourcePreview, T, type SourceHighlight } from "@/ui";
 import { todoHighlightExtension } from "./highlight";
@@ -98,7 +99,9 @@ export function PreviewEditor({
               // `file.save` (Save All) runs on capture before CodeMirror and
               // saves the attached document together with the rest — same as
               // the diff viewer's editable side.
-              keymap.of([...historyKeymap, ...searchKeymap, ...defaultKeymap]),
+              keymap.of([...searchKeymap, ...editorBaseKeymap]),
+              embeddedEditorKeys,
+              embeddedEditorFocus,
               att.extension,
               embeddedEditorExtensions(path),
               todoHighlightExtension(),
