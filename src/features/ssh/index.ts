@@ -9,7 +9,7 @@ import { registerOverlay } from "@/workbench/contributions";
 import { dropAskpass, enqueueAskpass, useAskpass } from "./askpass";
 import { AskpassHost } from "./AskpassDialog";
 import { startPasswordMigrationNotice } from "./passwordMigration";
-import { chooseSshSession, SSH_SETTINGS_PAGE, startSshSession } from "./session";
+import { chooseSshSession, sessionArg, SSH_SETTINGS_PAGE, startSshSession } from "./session";
 
 export function activate(): () => void {
   const disposers = [
@@ -21,12 +21,16 @@ export function activate(): () => void {
       {
         id: "ssh.startSession",
         title: "Start SSH Session…",
+        // `arg`: a configuration id or `{ id, cwd }` (Remote Host › Start SSH Session in Directory).
         description: "Opens a terminal tab connected to an SSH configuration (`arg`: its id; otherwise a chooser).",
         category: "Tools",
         icon: "terminal",
         when: "projectOpen",
         keywords: ["ssh", "remote", "terminal", "shell", "connect"],
-        run: ({ arg }) => (typeof arg === "string" && arg ? startSshSession(arg) : chooseSshSession()),
+        run: ({ arg }) => {
+          const { id, cwd } = sessionArg(arg);
+          return id ? startSshSession(id, cwd) : chooseSshSession();
+        },
       },
       {
         id: "ssh.configurations",
