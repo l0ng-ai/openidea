@@ -47,6 +47,14 @@ pub struct SourceFolder {
     pub detected_from: Option<String>,
 }
 
+impl SourceFolder {
+    /// Whether this root is an auto-detected excluded linked Git worktree.
+    pub fn is_detected_worktree(&self) -> bool {
+        self.kind == RootKind::Excluded
+            && self.detected_from.as_deref().is_some_and(|from| from == ".git" || from.ends_with("/.git"))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectRoots {

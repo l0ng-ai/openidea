@@ -40,11 +40,22 @@ pub(crate) fn context(sink: &SharedSink, prompts: bool) -> Arc<SvnContext> {
 /// the app's askpass like git's.
 pub(crate) fn settings(svn: &ide_core::workflow_settings::SvnSettings) -> Settings {
     let path = |s: &str| (!s.trim().is_empty()).then(|| PathBuf::from(s.trim()));
+    let branch_configurations = svn
+        .branch_configurations
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                ide_svn::BranchConfig { trunk_url: v.trunk_url.clone(), branch_locations: v.branch_locations.clone() },
+            )
+        })
+        .collect();
     Settings {
         executable: path(&svn.executable),
         interactive: svn.interactive,
         config_dir: if svn.use_custom_config_dir { path(&svn.config_dir) } else { None },
         env: ide_vcs::askpass_env(),
+        branch_configurations,
     }
 }
 

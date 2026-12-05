@@ -464,17 +464,17 @@ function nullSafeEqual(a: Value, b: Value): Truth {
 function value(tokens: readonly Token[]): Value {
   if (!tokens.length) return undefined;
   if (wrapped(tokens)) return value(tokens.slice(1, -1));
-  // `N'a'` (national), `E'a'` (escapes: only without any).
+  // `N'a'` (national).
   const [prefix, literal] = tokens;
-  if (tokens.length === 2 && prefix!.kind === "word" && literal!.kind === "string" && prefix!.to === literal!.from) {
-    const plain = prefix!.upper === "N" || (prefix!.upper === "E" && !literal!.text.includes("\\"));
-    return plain ? value([literal!]) : undefined;
-  }
+  if (tokens.length === 2 && prefix!.kind === "word" && literal!.kind === "string" && prefix!.to === literal!.from)
+    return prefix!.upper === "N" ? value([literal!]) : undefined;
   if (tokens.length === 1) {
     const t = tokens[0]!;
     if (t.kind === "number") return numberLiteral(t.text);
-    if (t.kind === "string" && t.text.startsWith("'") && t.text.endsWith("'") && t.text.length > 1)
-      return t.text.slice(1, -1).replaceAll("''", "'");
+    // `E'a'` (escapes: only without any).
+    const text = t.kind === "string" && !t.text.includes("\\") ? t.text.replace(/^[eE]'/, "'") : t.text;
+    if (t.kind === "string" && text.startsWith("'") && text.endsWith("'") && text.length > 1)
+      return text.slice(1, -1).replaceAll("''", "'");
     if (t.kind === "word") {
       if (t.upper === "NULL") return null;
       if (t.upper === "TRUE") return true;

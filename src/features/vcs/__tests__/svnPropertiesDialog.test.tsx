@@ -8,8 +8,9 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
     ...real,
     commands: {
       ...real.commands,
-      svnProperties: () => Promise.resolve({ status: "ok", data: [{ name: "color", value: "red" }] }),
-      svnSetProperty: setProperty,
+      svnPropertiesDiff: () =>
+        Promise.resolve({ status: "ok", data: [{ name: "color", value: "red", baseValue: "red" }] }),
+      svnSetPropertyOptions: setProperty,
     },
   };
 });
@@ -39,6 +40,6 @@ describe("Subversion Properties", () => {
     await vi.waitFor(() => expect(setProperty).toHaveBeenCalled());
     expect(save).toBeDisabled();
     await act(async () => finish({ status: "ok", data: null }));
-    expect(setProperty).toHaveBeenCalledExactlyOnceWith("/p/notes.txt", "color", "blue");
+    expect(setProperty).toHaveBeenCalledExactlyOnceWith("/p/notes.txt", "color", "blue", false);
   });
 });

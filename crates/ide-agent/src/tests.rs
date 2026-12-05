@@ -49,6 +49,8 @@ struct FakeAgent {
     /// Hold the late mode reply until the prompt's permission request is already waiting.
     hold_late_mode: bool,
     empty_config: AtomicBool,
+    /// Text sent as an agent message when a session opens, before any prompt (pi-acp's startup info).
+    startup_notice: Mutex<Option<String>>,
     /// Blocks `session/new` until discovery times out (see `acp::discover` test timeout).
     hold_session_new: AtomicBool,
     /// Sleeps this long at the start of `session/set_config_option`, after noting the time.
@@ -65,6 +67,8 @@ struct FakeAgent {
     mcp_calls: Mutex<Vec<(String, Vec<String>)>>,
     /// The params of every `session/fork`, in order.
     forks: Mutex<Vec<Value>>,
+    /// Cuts a fork at `_meta.openidea.forkTurns` itself, as the native agents do.
+    cuts_forks: bool,
     /// The content blocks of each `session/prompt`.
     prompts: Mutex<Vec<Value>>,
     /// Queued errors returned on the next `session/prompt` calls before succeeding.
@@ -219,6 +223,9 @@ impl Handler for FakeAgent {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
+                if let Some(notice) = self.startup_notice.lock().clone() {
+                    self.say("s1", &notice);
+                }
                 if self.empty_config.load(Ordering::Acquire) {
                     return Ok(json!({"sessionId": "s1"}));
                 }
@@ -230,7 +237,13 @@ impl Handler for FakeAgent {
             "session/fork" => {
                 self.forks.lock().push(params.clone());
                 let requested = params.pointer("/_meta/openidea/forkSessionId").and_then(Value::as_str);
-                Ok(json!({ "sessionId": requested.unwrap_or("s2") }))
+                let mut reply = json!({ "sessionId": requested.unwrap_or("s2") });
+                if self.cuts_forks
+                    && let Some(turns) = params.pointer("/_meta/openidea/forkTurns")
+                {
+                    reply["_meta"] = json!({ "openidea": { "forkTurns": turns } });
+                }
+                Ok(reply)
             }
             "_openidea/stop_task" => {
                 self.calls.lock().push(format!("{method} {}", params["taskId"]));
@@ -655,6 +668,30 @@ async fn subscribers_do_not_replace_or_close_each_other() {
     mgr.shutdown();
 }
 
+#[tokio::test]
+async fn detach_ui_sinks_preserves_internal_host_subscribers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let ui = Arc::new(Mutex::new(Vec::new()));
+    let watcher = Arc::new(Mutex::new(Vec::new()));
+    let subscribe = |key: &str, events: &Arc<Mutex<Vec<AgentEvent>>>| {
+        let events = events.clone();
+        mgr.subscribe_as(key, Arc::new(move |event| events.lock().push(event)));
+    };
+    subscribe("main", &ui);
+    subscribe("__automation_watch_run1", &watcher);
+
+    mgr.detach_ui_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(ui.lock().len(), 0, "UI window sink must be detached");
+    assert_eq!(watcher.lock().len(), 1, "internal __-prefixed automation watcher must stay attached");
+
+    mgr.detach_sinks();
+    mgr.shared.emit(AgentEvent::Providers);
+    assert_eq!(watcher.lock().len(), 1, "detach_sinks clears all remaining sinks");
+    mgr.shutdown();
+}
+
 fn manager_at(dir: &Path, models_file: &Path, agent: Arc<FakeAgent>) -> AgentManager {
     // These tests speak to FakeAgent, never an installed CLI, including after a provider reload.
     let agents = dir.join("agents");
@@ -885,6 +922,37 @@ async fn an_ephemeral_task_is_not_saved_and_asks_for_an_unsaved_session() {
         assert_eq!(restored.task(&task.id).is_ok(), !ephemeral);
         restored.shutdown();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_the_agent_sends_before_the_prompt_is_not_part_of_the_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.startup_notice.lock() = Some("pi v1.5.2\n---\n## Context\n- AGENTS.md\n".into());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ephemeral: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let replies: Vec<String> = mgr
+        .entries(&task.id, None)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(replies.last().map(String::as_str), Some("second turn"));
+    assert!(replies.iter().any(|t| t.starts_with("pi v1.5.2")));
+    shut_down(&mgr, &agent).await;
 }
 
 #[cfg(unix)]
@@ -1361,6 +1429,31 @@ async fn commands_are_remembered_per_project_and_merged_with_skills_on_disk() {
     assert!(mgr_b.commands("claude", None).await.unwrap().is_empty());
     let mgr_a = manager_at(&a, &models, Arc::new(FakeAgent::default()));
     assert_eq!(names(mgr_a.providers().into_iter().find(|p| p.id == "claude").unwrap().commands), ["review"]);
+}
+
+fn instance_of(id: &str, base: &str) -> crate::CustomAgentInput {
+    crate::CustomAgentInput {
+        id: id.into(),
+        name: id.into(),
+        base: Some(base.into()),
+        command: String::new(),
+        args: Vec::new(),
+        env: std::collections::BTreeMap::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_offer_the_commands_of_their_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager_at(tmp.path(), &tmp.path().join("models.json"), agent);
+    mgr.save_custom_agent(instance_of("codex-work", "codex")).unwrap();
+    mgr.reload_providers();
+    assert_eq!((mgr.base_provider_id("codex-work"), mgr.base_provider_id("custom")), ("codex".into(), "custom".into()));
+    let names = |commands: Vec<AgentCommand>| commands.into_iter().map(|c| c.name).collect::<Vec<_>>();
+    let instance = names(mgr.commands("codex-work", None).await.unwrap());
+    assert!(instance.iter().any(|name| name == "review"), "{instance:?}");
+    assert_eq!(instance, names(mgr.commands("codex", None).await.unwrap()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2240,14 +2333,25 @@ async fn a_session_that_fails_to_load_is_reported_and_replaced_only_when_sent_ag
     assert_eq!(calls(&agent), ["session/load", "session/new", "session/prompt"]);
 }
 
-/// A locked Codex recording can be forked without resuming it or moving its writer between tasks.
+/// A locked Codex recording can be forked without resuming it or moving its writer between tasks,
+/// also when the task runs an instance of Codex.
 #[tokio::test(flavor = "multi_thread")]
 async fn codex_writer_conflict_can_retry_or_fork_on_a_new_connection() {
+    for provider in ["codex", "codex-work"] {
+        codex_writer_conflict_forks_on_a_new_connection(provider).await;
+    }
+}
+
+async fn codex_writer_conflict_forks_on_a_new_connection(provider: &str) {
     let tmp = tempfile::tempdir().unwrap();
     let task = {
         let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        if provider != "codex" {
+            mgr.save_custom_agent(instance_of(provider, "codex")).unwrap();
+            mgr.reload_providers();
+        }
         let task = mgr
-            .create(NewAgentTask { prompt: text("again"), provider: "codex".into(), ..Default::default() })
+            .create(NewAgentTask { prompt: text("again"), provider: provider.into(), ..Default::default() })
             .await
             .unwrap();
         wait_for(&mgr, &task.id, AgentStatus::Ready).await;
@@ -3483,6 +3587,62 @@ fn plant_claude_session(mgr: &AgentManager, root: &Path, session_id: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn forks_a_running_task_up_to_its_finished_turns() {
+    for cuts_forks in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent { cuts_forks, ..Default::default() });
+        let mgr = manager(tmp.path(), agent.clone());
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                isolation: Isolation::Local,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        mgr.prompt(&task.id, text("wait"), false).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Running).await;
+
+        // The running turn stays behind, whatever was asked for.
+        for turns in [None, Some(2)] {
+            let copy = mgr.fork(&task.id, turns).await.unwrap();
+            assert_eq!(copy.status, AgentStatus::Ready);
+            let entries = mgr.entries(&copy.id, None).unwrap();
+            assert_eq!(turn_starts(&entries).len(), 1);
+            assert!(!entries.iter().any(|e| matches!(e, AgentEntry::User { text, .. } if text == "wait")));
+            let pending = mgr.task(&copy.id).unwrap().state.lock().pending_rollback;
+            assert_eq!(pending, if cuts_forks { 0 } else { 1 });
+            assert_eq!(agent.forks.lock().last().unwrap().pointer("/_meta/openidea/forkTurns"), Some(&json!(1)));
+        }
+        assert_eq!(mgr.task(&task.id).unwrap().state.lock().task.status, AgentStatus::Running);
+        mgr.cancel(&task.id, None).unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_first_turn_cannot_be_forked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let task = mgr
+        .create(NewAgentTask {
+            prompt: text("wait"),
+            provider: "claude".into(),
+            isolation: Isolation::Local,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Running).await;
+    assert!(mgr.fork(&task.id, None).await.is_err());
+    mgr.cancel(&task.id, None).unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn fork_session_starts_a_ready_task_as_the_recorded_session_s_fork() {
     let tmp = tempfile::tempdir().unwrap();
     let agent = Arc::new(FakeAgent::default());
@@ -3576,6 +3736,79 @@ async fn imports_copilot_sessions_and_loads_their_history() {
             .any(|entry| matches!(entry, AgentEntry::User { text, .. } if text == "earlier question"))
     );
     mgr.shutdown();
+}
+
+fn session_calls(agent: &FakeAgent) -> Vec<String> {
+    agent.calls.lock().iter().filter(|c| c.starts_with("session/")).cloned().collect()
+}
+
+/// Imports a claude session whose load fails, which leaves what a quit during the load leaves
+/// too: a task that holds the recorded session but no conversation.
+async fn import_without_history(dir: &Path) -> String {
+    let agent = Arc::new(FakeAgent {
+        load_error: Some((codes::INTERNAL_ERROR, "Claude Code exited".into())),
+        ..Default::default()
+    });
+    let mgr = manager(dir, agent.clone());
+    let _down = ShutDown(&mgr);
+    plant_claude_session(&mgr, dir, NATIVE_SOURCE);
+    let id = mgr.import_session("claude", NATIVE_SOURCE).unwrap().id;
+    for _ in 0..300 {
+        if !session_calls(&agent).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(session_calls(&agent), ["session/load"]);
+    assert_eq!(saved_task(&task_file(dir, &id)).unwrap().1, 0);
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_imported_task_without_its_history_loads_it_when_shown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = import_without_history(tmp.path()).await;
+
+    let agent = Arc::new(FakeAgent::default());
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    for _ in 0..300 {
+        if !mgr.entries(&id, None).unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entries = mgr.entries(&id, None).unwrap();
+    assert!(matches!(&entries[0], AgentEntry::User { text, .. } if text == "earlier question"), "{entries:?}");
+    assert_eq!(session_calls(&agent), ["session/load"], "loaded once, however often it is shown");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_history_load_leaves_the_new_session_to_the_user() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = import_without_history(tmp.path()).await;
+
+    let agent = Arc::new(FakeAgent {
+        load_error: Some((codes::INTERNAL_ERROR, "no conversation found".into())),
+        ..Default::default()
+    });
+    let mgr = manager(tmp.path(), agent.clone());
+    let _down = ShutDown(&mgr);
+    mgr.entries(&id, None).unwrap();
+    for _ in 0..300 {
+        if !session_calls(&agent).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    mgr.entries(&id, None).unwrap();
+    assert_eq!(session_calls(&agent), ["session/load"], "tried once in this run");
+
+    mgr.prompt(&id, text("again"), false).await.unwrap();
+    wait_for(&mgr, &id, AgentStatus::Failed).await;
+    assert_eq!(session_calls(&agent), ["session/load", "session/load"], "no new session behind the user's back");
+    assert!(mgr.entries(&id, None).unwrap().iter().any(|e| matches!(e,
+        AgentEntry::Error { message } if message.contains("Send the message again"))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4066,6 +4299,59 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     mgr.cancel(&other.id, None).unwrap();
     wait_for(&mgr, &other.id, AgentStatus::Ready).await;
     mgr.shutdown();
+}
+
+/// Saving or dropping a Cursor instance on disk is reflected on the very first `providers()` call.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_cursor_instance_has_approval_option_on_first_providers_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    // Saved through the API: base_provider_id and providers() see it immediately without reload_providers().
+    mgr.save_custom_agent(instance_of("cursor-work", "cursor")).unwrap();
+    assert_eq!(mgr.base_provider_id("cursor-work"), "cursor");
+    // Hand-written on disk: providers() updates its cache before mapping per-provider options.
+    std::fs::write(tmp.path().join("agents/cursor-disk.toml"), "base = \"cursor\"\nname = \"Cursor Disk\"\n").unwrap();
+    let list = mgr.providers();
+    for id in ["cursor-work", "cursor-disk"] {
+        let info = list.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{id}"));
+        assert!(info.config.iter().any(|o| o.id == config::CURSOR_APPROVAL), "{id}: {:?}", info.config);
+    }
+}
+
+/// An instance of Cursor offers Cursor's client-side approval option, and a scheduled turn
+/// clamps it as it clamps Cursor's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_take_the_approval_options_and_automation_clamp_of_their_base() {
+    for provider in ["cursor", "cursor-work"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+        let _down = ShutDown(&mgr);
+        mgr.save_custom_agent(instance_of("cursor-work", "cursor")).unwrap();
+        mgr.reload_providers();
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: provider.into(),
+                config: vec![AgentConfigChoice { id: config::CURSOR_APPROVAL.into(), value: "bypass".into() }],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        let approval = || {
+            let snapshot = mgr.task_snapshot(&task.id).unwrap();
+            snapshot.config.iter().find(|o| o.id == config::CURSOR_APPROVAL).and_then(|o| o.current.clone())
+        };
+        assert_eq!(approval().as_deref(), Some("bypass"), "{provider}");
+        let meta = ScheduledTurnMeta {
+            permissions: Some(automation::AutomationPermissionMode::Default),
+            ..Default::default()
+        };
+        mgr.prompt_scheduled(&task.id, text("again"), meta).await.unwrap();
+        wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+        assert_eq!(approval().as_deref(), Some("ask"), "{provider}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -7466,4 +7752,23 @@ async fn metadata_edits_do_not_bump_updated_ms() {
         )
         .unwrap();
     assert_eq!(after_memory.updated_ms, fixed_ms);
+}
+
+/// An automation reads the status as soon as its prompt is accepted: the previous turn's
+/// `Ready` would complete the run before its turn started.
+#[tokio::test]
+async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let _down = ShutDown(&mgr);
+    let task = mgr
+        .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+
+    mgr.prompt_scheduled(&task.id, text("again"), ScheduledTurnMeta::default()).await.unwrap();
+    // The single-threaded runtime has not started the spawned turn yet.
+    assert_eq!(mgr.task_snapshot(&task.id).unwrap().status, AgentStatus::Starting);
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
 }

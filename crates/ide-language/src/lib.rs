@@ -128,6 +128,14 @@ pub struct FrameworkFiles {
     /// Require the marker directly beside `folder`.
     #[serde(default)]
     pub root_marker_in_parent: bool,
+    /// Markers of a project the rule is not for. With these or `stop-markers`, the nearest
+    /// directory above decides (`exclude-markers` first), and the user's File Types
+    /// associations of the extension win over the rule.
+    #[serde(default)]
+    pub exclude_markers: Vec<String>,
+    /// The search does not go above a directory with one of these, nor into the home folder.
+    #[serde(default)]
+    pub stop_markers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, Type)]
@@ -336,6 +344,10 @@ pub struct LanguageInfo {
     #[serde(default)]
     #[specta(optional)]
     pub debuggable: bool,
+    /// The configured debug adapter (`[debugger] adapter`), offered for run configurations.
+    #[serde(default)]
+    #[specta(optional)]
+    pub debug_adapter: Option<String>,
     /// Names of the configured language servers (Settings › Inspections).
     #[serde(default)]
     #[specta(optional)]
@@ -369,6 +381,7 @@ impl From<&LanguageConfig> for LanguageInfo {
             block_comment: c.block_comment.clone(),
             indent: c.indent,
             debuggable: c.debugger.is_some(),
+            debug_adapter: c.debugger.as_ref().map(|d| d.adapter.clone()),
             language_servers: c.language_servers.iter().map(|s| s.name.clone()).collect(),
             filenames: c.filenames.clone(),
             first_line: c.first_line.clone(),
@@ -403,6 +416,10 @@ pub struct SymbolTag {
     /// Enclosing symbol, e.g. class name for a method.
     pub container: Option<String>,
     pub range: Range,
+    /// Whether the declaration carries its implementation (a function body, a class
+    /// body) rather than only announcing the name (`int f(void);` in C/C++).
+    #[serde(default)]
+    pub definition: bool,
     /// Bare base names written in a class definition (`class X(A, B)`); empty for
     /// every other symbol, and for languages whose classes carry none.
     #[serde(default)]

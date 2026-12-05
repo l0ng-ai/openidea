@@ -24,7 +24,7 @@ pub(crate) async fn run(shared: &Arc<Shared>, spec: &ProviderSpec, model: Option
     match run_once(shared, spec, prefer_stored, model).await {
         Err(err)
             if !prefer_stored
-                && crate::provider::is_copilot_provider(&spec.id)
+                && crate::provider::is_copilot_provider(spec.base_id())
                 && crate::provider::has_unconfigured_copilot_ambient_token(&spec.env, &shared.paths.project_root)
                 && super::auth_required(0, &err) =>
         {
@@ -53,7 +53,7 @@ async fn run_once(
     .await
     .map_err(|e| e.to_string())??;
     let cwd = dunce::canonicalize(&root).unwrap_or(root);
-    let updates = Arc::new(DiscoveryUpdates { provider: spec.id.clone(), ..Default::default() });
+    let updates = Arc::new(DiscoveryUpdates { provider: spec.base_id().to_owned(), ..Default::default() });
     let client = Dialect::wrap(updates.clone());
     let on_stderr: Box<dyn Fn(String) + Send + Sync> = Box::new(|_| {});
     let peer = (shared.connector)(&launch, &cwd, client.clone(), on_stderr)
@@ -69,7 +69,7 @@ async fn run_once(
             .await
             .map_err(discovery_error)?;
         let mut options = config::options_of(&new);
-        config::add_client_options(&launch.id, &mut options);
+        config::add_client_options(launch.base_id(), &mut options);
         let model_option = options.iter().find(|o| o.category.as_deref() == Some("model"));
         let mut levels = BTreeMap::new();
         let has_config = new.get("configOptions").is_some_and(Value::is_array);
@@ -119,7 +119,7 @@ async fn run_once(
             .commands
             .lock()
             .clone()
-            .or_else(|| new.get("availableCommands").map(|_| config::commands_of(&new, &launch.id)));
+            .or_else(|| new.get("availableCommands").map(|_| config::commands_of(&new, launch.base_id())));
         Ok::<_, String>(Discovered { config: options, commands, levels })
     };
     let result = tokio::time::timeout(DISCOVER_TIMEOUT, work).await;

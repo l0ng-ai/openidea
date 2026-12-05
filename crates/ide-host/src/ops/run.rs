@@ -327,6 +327,10 @@ pub async fn run_start(
         let _ = on_output.send(chunk);
     });
     let operation = config.extras.params.get("plugin.operation").cloned();
+    let plugin_debug =
+        config.extras.params.contains_key("__pluginJavaDebug") || config.extras.params.contains_key("__pluginDebug");
+    let user_owner = if operation.is_none() { crate::plugins::plugin_run_config_owner(&config)? } else { None };
+    let user_config_snap = user_owner.as_ref().map(|_| config.clone());
     let mut config = config;
     let project = host.project(window)?;
     let agent = host.mcp_agent_runs.launch(&project.root, window, &mut config)?;
@@ -341,6 +345,10 @@ pub async fn run_start(
         Some(mcp) => mcp.wrap_output(on_output),
         None => on_output,
     };
+    let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
+        Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
+        None => (on_output, None),
+    };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
@@ -348,11 +356,18 @@ pub async fn run_start(
     if let Some(mcp) = &mcp {
         mcp.started(&result);
     }
+    if let Some(plugin_output) = &plugin_output {
+        plugin_output.started(&result);
+    }
     if let Some(id) = request {
         host.end_request(id);
     }
-    if let (Ok(info), Some(operation), Some(plugins)) = (&result, operation, host.plugin_host()) {
-        plugins.run_operation_started(window, &operation, info.id);
+    if let (Ok(info), Some(plugins)) = (&result, host.plugin_host()) {
+        if let Some(operation) = operation {
+            plugins.run_operation_started(window, &operation, info.id);
+        } else if let (Some(owner), Some(snap)) = (&user_owner, &user_config_snap) {
+            plugins.user_run_started(window, owner, snap, info.id, plugin_debug);
+        }
     }
     result
 }
@@ -389,6 +404,7 @@ async fn start_inner(
             IdeError::new(ide_core::error::ErrorKind::PermissionDenied, "plugin host is not available")
         })?;
         direct_stop = plugins.authorize_run_config(&project.root, &owner, &mut config)?;
+        sink = plugins.user_run_exit_sink(window, &owner, &config, sink);
         plugin_authorized = true;
     }
     if let Some(agent) = agent {
@@ -518,6 +534,10 @@ async fn start_inner(
         ide_sdk::go::apply_to_run(&mut config, &settings.languages.go.build_tags);
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
+    // A single Java source file runs on the project's JDK: JDK 6/8 compile it with javac
+    // first (their launchers have no JEP 330 source mode), and its Eclipse module's class
+    // path is honoured. The rewritten command starts below like any other.
+    java_file::prepare(&project.root, root, &settings, &mut config, &on_output, cancel).await?;
     add_java_agents(&mut config, &on_output, Some(&run_dir));
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
@@ -921,6 +941,7 @@ pub async fn run_attach(host: &Host, window: &str, id: RunId, on_output: Channel
 
 pub mod commands;
 pub(crate) mod container;
+mod java_file;
 pub use commands::*;
 
 #[cfg(test)]
@@ -1232,6 +1253,39 @@ pub async fn run_container_path(
     .await
 }
 
+/// Where the debugger listens for the Xdebug of a PHP run in a container of `target`, and the
+/// folders the container mounts.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerXdebug {
+    /// A free port on this machine.
+    pub port: u16,
+    /// `(folder in the container, folder here)`, the project's first.
+    pub mounts: Vec<(String, ide_core::IpcPath)>,
+}
+
+/// What debugging PHP in a container of the Docker or Compose run target `target` needs before
+/// the run starts: the debugger listens first, then Xdebug connects to it.
+#[command(trust = trusted)]
+pub async fn run_container_xdebug(host: &Host, window: &str, target: String) -> IdeResult<ContainerXdebug> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let settings = project.settings.effective();
+    let run_target = ide_remote::service::run_target(&settings, &target)?;
+    if !matches!(run_target.kind, RunTargetKind::Docker | RunTargetKind::Compose) {
+        return Err(IdeError::invalid(format!("Run target '{}' is not a container", run_target.name)));
+    }
+    let (root, data_dir) = (project.root.clone(), host.data_dir.clone());
+    host.blocking(move || {
+        let mounts = container::mounts(&data_dir, &root, &run_target)?;
+        Ok(ContainerXdebug {
+            port: container::free_port()?,
+            mounts: mounts.into_iter().map(|(here, there)| (there, here.into())).collect(),
+        })
+    })
+    .await
+}
+
 /// `config` for a container or WSL distribution: without what settings derived from this
 /// machine (its `PATH`, `VIRTUAL_ENV`, toolchain homes, resolved interpreter paths), which
 /// would replace the values there, and with the project's source roots on `PYTHONPATH`.
@@ -1282,6 +1336,7 @@ ide_command::domain!(
     run_close_stdin,
     run_configs,
     run_container_path,
+    run_container_xdebug,
     run_list,
     run_resize,
     run_save_configs,

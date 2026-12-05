@@ -687,7 +687,7 @@ Never modifies OS login-service settings (`autoStartService`) or global approval
         false,
         json!({
             "type": "array",
-            "description": "Optional session configuration choices (for example model or reasoning effort)",
+            "description": "Optional session configuration choices (for example model, reasoning effort, or context window)",
             "items": {
                 "type": "object",
                 "properties": {

@@ -232,6 +232,38 @@ fn file_operations() {
 }
 
 #[test]
+fn same_file_ignores_how_a_path_is_spelled() {
+    let (_t, r) = root();
+    write(&r.join("dir/a.txt"), "same");
+    write(&r.join("other/a.txt"), "same");
+    let a = r.join("dir/a.txt");
+    assert!(same_file(&a, &a).unwrap());
+    assert!(same_file(&a, &r.join("other/../dir/a.txt")).unwrap());
+    assert!(same_file(&r.join("dir"), &PathBuf::from(format!("{}/", r.join("dir").display()))).unwrap());
+    assert!(!same_file(&a, &r.join("other/a.txt")).unwrap(), "equal content is not the same file");
+    assert!(!same_file(&a, &r.join("dir")).unwrap());
+    assert_eq!(same_file(&a, &r.join("missing.txt")).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(same_file(&r.join("missing.txt"), &a).unwrap_err().kind, ErrorKind::NotFound);
+
+    // Whether another case is the same file depends on the disk, not on the system.
+    let upper = r.join("dir/A.TXT");
+    if upper.exists() {
+        assert!(same_file(&a, &upper).unwrap());
+    } else {
+        write(&upper, "same");
+        assert!(!same_file(&a, &upper).unwrap());
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r.join("dir"), r.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&a, r.join("link.txt")).unwrap();
+        assert!(same_file(&a, &r.join("linked/a.txt")).unwrap());
+        assert!(same_file(&a, &r.join("link.txt")).unwrap());
+    }
+}
+
+#[test]
 fn walk_honours_ignores() {
     let (_t, r) = root();
     write(&r.join(".gitignore"), "*.log\ngen/\n");
@@ -489,6 +521,33 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
     std::fs::write(nested.join(".git/info/exclude"), "/private\n").unwrap();
     let entries = ide_vfs::read_dir(&nested, &[]).unwrap();
     assert!(entries.iter().find(|e| e.name == "private").unwrap().ignored);
+}
+
+#[test]
+fn watcher_read_dir_anchors_excludes_at_root_outside_git_repo() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("repo.worktrees/task-1")).unwrap();
+    fs::create_dir_all(r.join("repo.worktrees/keep")).unwrap();
+    let watcher =
+        Watcher::start(&r, vec!["/repo.worktrees/task-1".into()], Arc::new(ide_core::NullSink), Box::new(|_| {}))
+            .unwrap();
+    let entries = watcher.read_dir(&r.join("repo.worktrees"), &["/repo.worktrees/task-1".into()]).unwrap();
+    assert!(entries.iter().find(|e| e.name == "task-1").unwrap().excluded);
+    assert!(!entries.iter().find(|e| e.name == "keep").unwrap().excluded);
+}
+
+#[test]
+fn per_directory_set_excludes_unwatches_newly_excluded_dirs() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::create_dir_all(r.join("wt/sub")).unwrap();
+    let watcher =
+        Watcher::start_with(&r, vec![], Arc::new(ide_core::NullSink), Box::new(|_| {}), WatchMode::PerDirectory)
+            .unwrap();
+    assert!(watcher.watch_count() >= 4, "expected root, src, wt, wt/sub watched: {}", watcher.watch_count());
+    let before = watcher.watch_count();
+    watcher.set_excludes(&["/wt".into()]);
+    assert!(watcher.watch_count() < before, "newly excluded subtree should be unwatched");
 }
 
 #[test]

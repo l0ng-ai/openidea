@@ -2,10 +2,13 @@
  * Modal dialog for creating or editing a host-owned Agent Automation.
  */
 import clsx from "clsx";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentConfigChoice,
+  AgentConfigOption,
   AgentMemoryOverrides,
+  AgentModelCatalog,
+  AgentProvider,
   AgentSkillMode,
   AutomationContinuity,
   AutomationMisfirePolicy,
@@ -22,6 +25,7 @@ import { ConfigPickers } from "./ConfigPickers";
 import { McpPicker } from "./McpPicker";
 import { MemoryPicker } from "./MemoryPicker";
 import { SkillsPicker } from "./SkillsPicker";
+import { isPerModelOption, isPerModelOptionId } from "./composerModel";
 import {
   closeAutomationDialog,
   defaultAutomationsBackend,
@@ -34,7 +38,7 @@ import {
 import { useAgentSettings } from "./agentSettings";
 import { providerIcon } from "./model";
 import { providerOptions as buildProviderOptions } from "./providerOptions";
-import { useAgents } from "./store";
+import { draftModelSettings, refreshModelsForProvider, useAgents } from "./store";
 import styles from "./Automations.module.css";
 
 type TriggerKind = AutomationTrigger["kind"];
@@ -90,6 +94,91 @@ const WEEKDAYS = [
 
 const EMPTY_BRANCHES: Branch[] = [];
 
+const EXCLUDED_AUTOMATION_CATEGORIES = new Set(["permissions", "approval", "mode"]);
+const EXCLUDED_AUTOMATION_OPTION_IDS = new Set([
+  "mode",
+  "allow_all",
+  "permissions",
+  "approval",
+  "approval_policy",
+  "openidea.cursor.approval",
+]);
+
+function isExcludedAutomationOption(opt: Pick<AgentConfigOption, "id" | "category">): boolean {
+  return (
+    (opt.category != null && EXCLUDED_AUTOMATION_CATEGORIES.has(opt.category)) ||
+    EXCLUDED_AUTOMATION_OPTION_IDS.has(opt.id)
+  );
+}
+
+interface ConfigChoicesState {
+  base: Record<string, string>;
+  byModel: Record<string, Record<string, string>>;
+  unscopedPerModel: Record<string, string>;
+}
+
+const EMPTY_CONFIG_CHOICES: ConfigChoicesState = {
+  base: {},
+  byModel: {},
+  unscopedPerModel: {},
+};
+
+function initialConfigChoices(
+  editingConfig: readonly AgentConfigChoice[] | undefined,
+  prefillConfig: readonly AgentConfigOption[] | undefined,
+  provider: AgentProvider | undefined,
+  catalog: AgentModelCatalog | undefined,
+): ConfigChoicesState {
+  if (editingConfig) {
+    const base: Record<string, string> = {};
+    const byModel: Record<string, Record<string, string>> = {};
+    const unscopedPerModel: Record<string, string> = {};
+    const offered = catalog?.config ?? provider?.config ?? [];
+    const modelOptionId = offered.find((o) => o.category === "model")?.id ?? "model";
+    const initialModel = editingConfig.find((c) => c.id === modelOptionId || c.id === "model")?.value ?? null;
+    const knownOptions = [
+      ...offered,
+      ...(initialModel ? ((catalog ?? provider)?.thoughtLevels?.[initialModel] ?? []) : []),
+    ];
+    for (const choice of editingConfig) {
+      if (!choice.value) continue;
+      const opt = knownOptions.find((o) => o.id === choice.id);
+      if (opt ? isExcludedAutomationOption(opt) : EXCLUDED_AUTOMATION_OPTION_IDS.has(choice.id)) continue;
+      const perModel = opt ? isPerModelOption(opt) : isPerModelOptionId(choice.id);
+      if (perModel) {
+        if (initialModel) {
+          byModel[initialModel] = { ...byModel[initialModel], [choice.id]: choice.value };
+        } else {
+          unscopedPerModel[choice.id] = choice.value;
+        }
+      } else {
+        base[choice.id] = choice.value;
+      }
+    }
+    return { base, byModel, unscopedPerModel };
+  }
+  if (prefillConfig) {
+    const base: Record<string, string> = {};
+    const byModel: Record<string, Record<string, string>> = {};
+    const unscopedPerModel: Record<string, string> = {};
+    const initialModel = prefillConfig.find((o) => o.category === "model")?.current ?? null;
+    for (const opt of prefillConfig) {
+      if (!opt.current || isExcludedAutomationOption(opt)) continue;
+      if (isPerModelOption(opt)) {
+        if (initialModel) {
+          byModel[initialModel] = { ...byModel[initialModel], [opt.id]: opt.current };
+        } else {
+          unscopedPerModel[opt.id] = opt.current;
+        }
+      } else {
+        base[opt.id] = opt.current;
+      }
+    }
+    return { base, byModel, unscopedPerModel };
+  }
+  return EMPTY_CONFIG_CHOICES;
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, "0");
 }
@@ -102,7 +191,7 @@ function toDatetimeLocalValue(ms: number): string {
 export function AutomationDialog({ backend = defaultAutomationsBackend }: { backend?: AutomationsBackend }) {
   const dialog = useAutomations((s) => s.dialog);
   if (!dialog.open) return null;
-  const formKey = `${dialog.editing?.id ?? "new"}:${dialog.editing?.updatedMs ?? 0}:${dialog.prefillName}:${dialog.prefillPrompt}:${dialog.prefillTask?.id ?? ""}`;
+  const formKey = `${dialog.editing?.id ?? "new"}:${dialog.editing?.updatedMs ?? 0}:${dialog.prefillName}:${dialog.prefillPrompt}:${JSON.stringify(dialog.prefillSettings)}`;
   return <AutomationDialogBody key={formKey} backend={backend} />;
 }
 
@@ -115,7 +204,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const draftProvider = useAgents((s) => s.draft.provider);
 
   const editing = dialog.editing;
-  const preTask = dialog.prefillTask;
+  const preSettings = dialog.prefillSettings;
   const defaultRoot = project?.root ?? "";
   const fallbackProvider = providers[0]?.id ?? draftProvider ?? "claude";
 
@@ -128,35 +217,37 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   });
   const [projectRoot, setProjectRoot] = useState(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.root || defaultRoot;
-    return preTask?.projectRoot ?? defaultRoot;
+    return preSettings?.projectRoot ?? defaultRoot;
   });
   const [isolation, setIsolation] = useState<Isolation>(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.isolation;
-    return preTask?.isolation ?? "worktree";
+    return preSettings?.isolation ?? "worktree";
   });
   const [baseBranch, setBaseBranch] = useState<string>(() => {
     if (editing && editing.workspace.kind === "project") return editing.workspace.base ?? "";
-    return preTask?.base ?? "";
+    return preSettings?.base ?? "";
   });
   const [autoCleanWorktree, setAutoCleanWorktree] = useState(() =>
     editing && editing.workspace.kind === "project" ? editing.workspace.autoCleanWorktree : true,
   );
   const [continuity, setContinuity] = useState<AutomationContinuity>(() => editing?.continuity ?? "newTask");
-  const [providerId, setProviderId] = useState(() => editing?.provider || preTask?.provider || fallbackProvider);
-  const [configMap, setConfigMap] = useState<Record<string, string>>(() => {
-    if (editing) return Object.fromEntries(editing.config.map((c) => [c.id, c.value]));
-    if (preTask) return Object.fromEntries(preTask.config.filter((c) => c.current).map((c) => [c.id, c.current!]));
-    return {};
+  const initialProviderId = editing?.provider || preSettings?.provider || fallbackProvider;
+  const [providerId, setProviderId] = useState(() => initialProviderId);
+  const [configChoices, setConfigChoices] = useState<ConfigChoicesState>(() => {
+    const state = useAgents.getState();
+    const initialProvider = state.providers.find((p) => p.id === initialProviderId);
+    const initialCatalog = state.modelCatalogs.get(initialProviderId);
+    return initialConfigChoices(editing?.config, preSettings?.config, initialProvider, initialCatalog);
   });
   const [permissions, setPermissions] = useState<AutomationPermissionMode>(() => editing?.permissions ?? "assisted");
   const [mcpOverrides, setMcpOverrides] = useState<Record<string, boolean>>(() => ({
-    ...(editing?.mcpOverrides ?? preTask?.mcpOverrides ?? {}),
+    ...(editing?.mcpOverrides ?? preSettings?.mcpOverrides ?? {}),
   }));
   const [skillOverrides, setSkillOverrides] = useState<Record<string, AgentSkillMode>>(() => ({
-    ...(editing?.skillOverrides ?? preTask?.skillOverrides ?? {}),
+    ...(editing?.skillOverrides ?? preSettings?.skillOverrides ?? {}),
   }));
   const [memoryOverrides, setMemoryOverrides] = useState<AgentMemoryOverrides | null>(
-    () => editing?.memoryOverrides ?? preTask?.memoryOverrides ?? null,
+    () => editing?.memoryOverrides ?? preSettings?.memoryOverrides ?? null,
   );
 
   const [triggerKind, setTriggerKind] = useState<TriggerKind>(() => editing?.trigger.kind ?? "weekdays");
@@ -316,18 +407,142 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
   const previewRuns = currentTrigger.kind === "manual" ? [] : previewState.runs;
   const previewError = currentTrigger.kind === "manual" ? null : previewState.error;
 
-  const selectedProvider = providers.find((p) => p.id === providerId) ?? providers[0];
-  // Exclude interactive permission/approval controls here so they don't conflict with Unattended Permissions.
-  const providerConfig = useMemo(
-    () =>
-      (selectedProvider?.config ?? [])
-        .filter((opt) => opt.category !== "permissions" && opt.category !== "approval" && opt.category !== "mode")
-        .map((opt) => ({
-          ...opt,
-          current: configMap[opt.id] ?? opt.current,
-        })),
-    [selectedProvider, configMap],
+  const selectedProvider = providers.find((p) => p.id === providerId);
+  const catalog = useAgents((s) => s.modelCatalogs.get(selectedProvider?.id ?? ""));
+  const requestingModels = useAgents((s) => s.modelRequests.has(selectedProvider?.id ?? ""));
+  const requestTarget = useAgents((s) => s.modelRequestTargets.get(selectedProvider?.id ?? ""));
+  const providerDefaultsMap = useMemo(
+    () => (selectedProvider && agentSettings.defaults[selectedProvider.id]) || {},
+    [selectedProvider, agentSettings.defaults],
   );
+
+  // Exclude interactive permission/approval controls here so they don't conflict with Unattended Permissions.
+  const providerConfig = useMemo<AgentConfigOption[]>(() => {
+    const offered = catalog?.config ?? selectedProvider?.config ?? [];
+    const priorModel = selectedProvider?.config.find((o) => o.category === "model");
+    const source =
+      priorModel && configChoices.base[priorModel.id] !== undefined && !offered.some((o) => o.category === "model")
+        ? [...offered, { ...priorModel, values: [] }]
+        : offered;
+    const base = source.filter((o) => !isPerModelOption(o) && !isExcludedAutomationOption(o));
+    const resolved = base.map((o) => {
+      const explicit = configChoices.base[o.id];
+      const choice = explicit ?? providerDefaultsMap[o.id];
+      return {
+        ...o,
+        defaultValue: o.defaultValue ?? o.current,
+        current:
+          o.category === "model" && explicit !== undefined
+            ? explicit
+            : choice !== undefined && o.values.some((v) => v.value === choice)
+              ? choice
+              : o.current,
+      };
+    });
+    const model = resolved.find((o) => o.category === "model")?.current;
+    if (model) {
+      const modelChoices = {
+        ...configChoices.unscopedPerModel,
+        ...configChoices.byModel[model],
+      };
+      resolved.push(
+        ...(
+          draftModelSettings(
+            (catalog ?? selectedProvider)?.thoughtLevels?.[model],
+            modelChoices,
+            providerDefaultsMap,
+            selectedProvider?.base ?? selectedProvider?.id,
+          ) ?? []
+        ).filter((o) => !isExcludedAutomationOption(o)),
+      );
+    }
+    return resolved;
+  }, [catalog, selectedProvider, configChoices, providerDefaultsMap]);
+
+  const modelOption = providerConfig.find((o) => o.category === "model");
+  const selectedModel = modelOption?.current ?? null;
+  const selectedModelRef = useRef(selectedModel);
+  useEffect(() => {
+    selectedModelRef.current = selectedModel;
+  }, [selectedModel]);
+  const attemptedModels = useRef(new Set<string>());
+  const providerLaunch =
+    selectedProvider &&
+    JSON.stringify([selectedProvider.program, selectedProvider.args, selectedProvider.env, selectedProvider.command]);
+  const selectedProviderId = selectedProvider?.id;
+  const selectedProviderInstalled = Boolean(selectedProvider?.installed);
+  const canRefreshModels = Boolean(selectedProviderInstalled && isTauri());
+
+  useEffect(() => {
+    if (!selectedProviderId || !canRefreshModels) return;
+    const refresh = () => void refreshModelsForProvider(selectedProviderId, false, selectedModelRef.current);
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [selectedProviderId, canRefreshModels, providerLaunch, project?.root]);
+
+  const thoughtLevelsLoaded = Boolean(
+    selectedModel && Object.hasOwn((catalog ?? selectedProvider)?.thoughtLevels ?? {}, selectedModel),
+  );
+  const unknownModelSettings = Boolean(
+    selectedModel && modelOption?.values.some((v) => v.value === selectedModel) && !thoughtLevelsLoaded,
+  );
+  useEffect(() => {
+    if (!selectedProviderId || !canRefreshModels || !selectedModel || !unknownModelSettings) return;
+    const key = JSON.stringify([selectedProviderId, providerLaunch, project?.root, selectedModel]);
+    if (requestTarget === selectedModel) attemptedModels.current.add(key);
+    if (requestingModels || catalog?.refreshing || attemptedModels.current.has(key)) return;
+    attemptedModels.current.add(key);
+    void refreshModelsForProvider(selectedProviderId, false, selectedModel);
+  }, [
+    selectedProviderId,
+    canRefreshModels,
+    providerLaunch,
+    project?.root,
+    selectedModel,
+    unknownModelSettings,
+    requestingModels,
+    catalog,
+    requestTarget,
+  ]);
+  const currentModelRequest = requestTarget === undefined || requestTarget === selectedModel;
+
+  const handleProviderChange = (nextProviderId: string) => {
+    if (nextProviderId === providerId) return;
+    setProviderId(nextProviderId);
+    setConfigChoices(EMPTY_CONFIG_CHOICES);
+  };
+
+  const handleConfigChange = (id: string, value: string) => {
+    const target = providerConfig.find((o) => o.id === id);
+    const currentModel = modelOption?.current ?? null;
+    if (currentModel && target && isPerModelOption(target)) {
+      setConfigChoices((prev) => ({
+        ...prev,
+        byModel: {
+          ...prev.byModel,
+          [currentModel]: { ...prev.byModel[currentModel], [id]: value },
+        },
+      }));
+      return;
+    }
+    setConfigChoices((prev) => ({
+      ...prev,
+      base: { ...prev.base, [id]: value },
+      ...(target?.category === "model" && value !== currentModel
+        ? {
+            byModel:
+              currentModel && Object.keys(prev.unscopedPerModel).length > 0
+                ? {
+                    ...prev.byModel,
+                    [currentModel]: { ...prev.unscopedPerModel, ...prev.byModel[currentModel] },
+                  }
+                : prev.byModel,
+            unscopedPerModel: {},
+          }
+        : {}),
+    }));
+  };
 
   const providerSelectOptions = useMemo<SelectOption[]>(() => {
     const built = buildProviderOptions(providers, tx, providerIcon).filter((o) => o.value !== "__add__");
@@ -371,9 +586,37 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
     setSaving(true);
     setSaveError(null);
     try {
-      const choices: AgentConfigChoice[] = Object.entries(configMap)
-        .filter(([, val]) => !!val)
-        .map(([id, value]) => ({ id, value }));
+      const modelChoices = selectedModel
+        ? { ...configChoices.unscopedPerModel, ...configChoices.byModel[selectedModel] }
+        : configChoices.unscopedPerModel;
+      const choices: AgentConfigChoice[] = [];
+      const seenIds = new Set<string>();
+      const pushChoice = (id: string, value: string) => {
+        if (!value || seenIds.has(id) || EXCLUDED_AUTOMATION_OPTION_IDS.has(id)) return;
+        seenIds.add(id);
+        choices.push({ id, value });
+      };
+
+      if (providerConfig.length === 0 && editing && providerId === editing.provider) {
+        for (const c of editing.config) pushChoice(c.id, c.value);
+      } else {
+        for (const o of providerConfig) {
+          if (isExcludedAutomationOption(o)) continue;
+          // An untouched Codex tier inherits the runtime's default; explicit choice must still be sent.
+          const value = o.id === "service_tier" ? (modelChoices[o.id] ?? providerDefaultsMap[o.id] ?? null) : o.current;
+          if (value === null) continue;
+          const valid = o.values.length === 0 || o.values.some((v) => v.value === value);
+          const untouchedSavedModel =
+            o.category === "model" &&
+            Boolean(editing && providerId === editing.provider) &&
+            editing!.config.some((c) => c.id === o.id && c.value === value);
+          if (valid || untouchedSavedModel) pushChoice(o.id, value);
+        }
+        // Preserve previously saved per-model settings if the user saves before `thoughtLevels` load.
+        if (selectedModel && !thoughtLevelsLoaded) {
+          for (const [id, value] of Object.entries(modelChoices)) pushChoice(id, value);
+        }
+      }
       const maxRunsNum = maxRunsStr.trim() ? Number(maxRunsStr.trim()) : null;
       const disableAfterMs = disableAfterStr.trim() ? Date.parse(`${disableAfterStr.trim()}T23:59:59`) : null;
       await backend.save({
@@ -462,7 +705,7 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
               aria-label={tx("Agent")}
               value={providerId}
               options={providerSelectOptions}
-              onChange={setProviderId}
+              onChange={handleProviderChange}
             />
           </div>
         </div>
@@ -481,8 +724,24 @@ function AutomationDialogBody({ backend }: { backend: AutomationsBackend }) {
             />
             <div className={styles.promptBar}>
               <ConfigPickers
+                key={providerId}
                 config={providerConfig}
-                onChange={(id, val) => setConfigMap((prev) => ({ ...prev, [id]: val }))}
+                onChange={handleConfigChange}
+                modelRefresh={
+                  canRefreshModels && selectedProvider
+                    ? {
+                        draft: true,
+                        refreshing: requestingModels || (catalog?.refreshing ?? false),
+                        loadingSettings: unknownModelSettings && (requestingModels || (catalog?.refreshing ?? false)),
+                        retryAtMs:
+                          currentModelRequest || (!unknownModelSettings && !catalog?.error)
+                            ? (catalog?.retryAtMs ?? null)
+                            : null,
+                        error: !requestingModels && currentModelRequest ? (catalog?.error ?? null) : null,
+                        onRefresh: () => void refreshModelsForProvider(selectedProvider.id, true, selectedModel),
+                      }
+                    : undefined
+                }
               />
               <McpPicker provider={providerId} overrides={mcpOverrides} onChange={setMcpOverrides} />
               <SkillsPicker provider={providerId} overrides={skillOverrides} onChange={setSkillOverrides} />

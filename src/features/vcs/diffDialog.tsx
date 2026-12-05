@@ -61,6 +61,11 @@ export function openDiffDialog(data: DiffData): () => void {
   return showFront((onClose) => <DiffDialog data={data} onClose={onClose} />);
 }
 
+/** Closes the open diff dialog, if any: the diff moved to a window or an editor tab. */
+export function closeOpenDiffDialog() {
+  shown?.();
+}
+
 /** Opens a merge commit's file (parent ↔ merge result ↔ parent, a `git-merge-diff` input) in front. */
 export function openMergeDiffDialog(input: EditorInput): () => void {
   const title = (input.data as { path: string }).path;

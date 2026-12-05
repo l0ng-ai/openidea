@@ -67,7 +67,11 @@ test("a project lists its packages, projects, frameworks and analyzers under Dep
   // Core has no dependencies: no node.
   await expect(tree.getByRole("treeitem", { name: "Dependencies" })).toHaveCount(1);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/b2-dependencies.png`, animations: "disabled" });
+  // The project node lists the project's folder; its project file opens from the context menu.
   const editorTabs = page.getByRole("tablist", { name: "Editor tabs" }).getByRole("tab");
+  await expect(editorTabs).toHaveCount(0);
+  await app.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit 'App.csproj'" }).click();
   await expect(editorTabs).toHaveText(["App.csproj"]);
   await tree.getByRole("treeitem", { name: /Newtonsoft\.Json/ }).dblclick();
   await expect(editorTabs).toHaveText(["App.csproj"]);

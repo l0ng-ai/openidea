@@ -353,8 +353,13 @@ async function remoteCheckoutTargets(name: string, roots: readonly (string | nul
 
 type BranchSource = string | NamedBranch | { tag: string };
 
+interface BranchPreset {
+  suggestedName: string;
+  onCreated?: (name: string) => void;
+}
+
 /** New Branch from the current HEAD or a selected revision. */
-export async function newBranch(from?: BranchSource, repo = currentRepo()) {
+export async function newBranch(from?: BranchSource, repo = currentRepo(), preset?: BranchPreset) {
   // A Subversion working copy has no local branches: New Branch is Create Branch or Tag.
   if (vcsKindOf(repo) === "subversion") {
     const { createSvnLine } = await import("./svn");
@@ -363,12 +368,17 @@ export async function newBranch(from?: BranchSource, repo = currentRepo()) {
   // Git's branches: the project's Git repositories only (a working copy has none to make).
   const roots = useVcs.getState().roots.filter((root) => vcsKindOf(root) === "git");
   if (!from && roots.length > 1) return createBranch(roots, from, repo && roots.includes(repo) ? repo : roots[0]);
-  return createBranch([repo], from);
+  return createBranch([repo], from, undefined, preset);
 }
 
 const ALL_BRANCH_REPOS = "*";
 
-async function createBranch(roots: readonly (string | null)[], from?: BranchSource, initialRepo?: string) {
+async function createBranch(
+  roots: readonly (string | null)[],
+  from?: BranchSource,
+  initialRepo?: string,
+  preset?: BranchPreset,
+) {
   if (!roots.length) return;
   const project = useProject.getState().project;
   const state = useVcs.getState();
@@ -419,7 +429,7 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
     label: "New branch name:",
     labelPlacement: "inline",
     // Kept even when that branch exists (the current one always does): the user edits it.
-    initial: suggestion,
+    initial: preset?.suggestedName ?? suggestion,
     prefixes: (scope) => (scope && scope !== ALL_BRANCH_REPOS ? (repoPrefixes.get(scope) ?? []) : allPrefixes),
     scope: multipleRoots
       ? {
@@ -550,7 +560,9 @@ async function createBranch(roots: readonly (string | null)[], from?: BranchSour
           },
           checkout,
         )) > 0;
-  if (!done || !checkout || useProject.getState().project !== project) return;
+  if (!done || useProject.getState().project !== project) return;
+  preset?.onCreated?.(r.value);
+  if (!checkout) return;
   // Each repository keeps its own recent branches.
   for (const repo of selected) {
     rememberBranch(head(repo), repo);
@@ -1490,7 +1502,7 @@ export async function updateBranches(targets: readonly BranchUpdateTarget[]) {
       actions: [
         ...worktrees.map((path) => {
           const name = repoName(path);
-          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path, true) };
+          return { label: tx`Open Worktree ${name}`, run: () => void openWorktree(path) };
         }),
         ...(help ? [help.action] : []),
       ],

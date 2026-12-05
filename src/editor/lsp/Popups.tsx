@@ -36,6 +36,7 @@ import { DOC_MIN_HEIGHT, DOC_MIN_WIDTH, loadDocSize, saveDocSize, useDocWindow }
 import { DocView, DomContent } from "./DocView";
 import { renderCode } from "./markdown";
 import { describeSummary } from "./workspaceEdit";
+import { searchInComments, setSearchInComments } from "./renameOptions";
 import { useUsagesStatus } from "./navigation";
 import styles from "./Popups.module.css";
 import fieldsetStyles from "@/ui/DialogFieldset.module.css";
@@ -479,6 +480,7 @@ function RenamePopup({ popup }: { popup: Extract<LspPopup, { kind: "rename" }> }
 
 function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbolRename" }> }) {
   const [value, setValue] = useState(popup.initial);
+  const [comments, setComments] = useState(searchInComments);
   const field = useId();
   const name = value.trim();
   return (
@@ -496,6 +498,7 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
           disabled: !name,
           onClick: () => {
             closePopup();
+            if (popup.commentsOption) setSearchInComments(comments);
             popup.onSubmit(name);
           },
         },
@@ -518,6 +521,11 @@ function SymbolRenameDialog({ popup }: { popup: Extract<LspPopup, { kind: "symbo
             onChange={(e) => setValue(e.target.value)}
             invalid={!name}
           />
+          {popup.commentsOption && (
+            <div className={styles.symbolRenameOption}>
+              <Checkbox checked={comments} onChange={setComments} label="Search in comments and strings" />
+            </div>
+          )}
           {popup.note && <div className={styles.symbolRenameNote}>{popup.note}</div>}
         </div>
       </div>
@@ -707,6 +715,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
   const root = useProject((s) => s.project?.root ?? "");
   const { summary } = popup;
   const [initialSize] = useState(loadPreviewSize);
+  const [excluded, setExcluded] = useState<ReadonlySet<number>>(new Set<number>());
   return (
     <Dialog
       open
@@ -728,7 +737,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onConfirm();
+            popup.onConfirm(excluded);
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -798,6 +807,41 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
           })}
         </ul>
       )}
+      {popup.textMatches && (
+        <>
+          <div className={styles.previewSummary}>
+            <T>Non-code usages</T>
+          </div>
+          <ul className={clsx(styles.previewMatches, popup.renameThemeClasses)} aria-label={tx("Non-code usages")}>
+            {popup.textMatches.map((m, i) => (
+              <li key={`${m.path}:${m.line}:${m.from}`} className={styles.previewRow}>
+                <Checkbox
+                  className={styles.previewMatchRow}
+                  checked={!excluded.has(i)}
+                  onChange={(on) => {
+                    const next = new Set(excluded);
+                    if (on) next.delete(i);
+                    else next.add(i);
+                    setExcluded(next);
+                  }}
+                  label={
+                    <>
+                      <span className={styles.previewLocation} title={relativePath(root, m.path)}>
+                        {basename(m.path)}:{m.line + 1}
+                      </span>
+                      <span className={styles.previewCode}>
+                        {m.text.slice(0, m.from).trimStart()}
+                        <mark className={styles.previewMatch}>{m.text.slice(m.from, m.to)}</mark>
+                        {m.text.slice(m.to)}
+                      </span>
+                    </>
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </Dialog>
   );
 }
@@ -806,6 +850,7 @@ function PreviewDialog({ popup }: { popup: Extract<LspPopup, { kind: "preview" }
 function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat" }> }) {
   const [selectionOnly, setSelectionOnly] = useState(popup.hasSelection && popup.initial.selectionOnly);
   const [optimizeImports, setOptimizeImports] = useState(popup.canOptimizeImports && popup.initial.optimizeImports);
+  const [rearrange, setRearrange] = useState(popup.canRearrange && popup.initial.rearrange);
   return (
     <Dialog
       open
@@ -819,7 +864,7 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
           autoFocus: true,
           onClick: () => {
             closePopup();
-            popup.onRun({ selectionOnly, optimizeImports });
+            popup.onRun({ selectionOnly, optimizeImports, rearrange });
           },
         },
         { label: "Cancel", role: "cancel" },
@@ -853,6 +898,12 @@ function ReformatDialog({ popup }: { popup: Extract<LspPopup, { kind: "reformat"
             disabled={!popup.canOptimizeImports}
             onChange={setOptimizeImports}
             label="Optimize imports"
+          />
+          <Checkbox
+            checked={rearrange && !selectionOnly}
+            disabled={!popup.canRearrange || selectionOnly}
+            onChange={setRearrange}
+            label="Rearrange entries"
           />
         </fieldset>
       </div>

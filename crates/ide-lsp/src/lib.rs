@@ -36,9 +36,11 @@ mod phoxite;
 mod plugin_requests;
 mod pull;
 mod razor;
+mod roslyn;
 mod scope;
 mod server;
 mod source_actions;
+mod spring_beans;
 mod switch_source_header;
 mod tcp;
 mod text;
@@ -314,6 +316,9 @@ pub struct LspManager {
     /// java-debug DAP port → the module path whose jdtls serves it.
     debug_servers: Mutex<HashMap<u16, PathBuf>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
+    /// Generated Java sources last reported per Maven root; see
+    /// [`LspManager::notify_generated_sources`].
+    generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
     /// go.mod files whose upgrades gopls has been asked to check this session.
@@ -636,6 +641,7 @@ impl LspManager {
             java_usages_warned: AtomicBool::new(false),
             debug_servers: Mutex::new(HashMap::new()),
             configuration_cache: Arc::new(Mutex::new(Default::default())),
+            generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
@@ -3540,11 +3546,28 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
+    }
+
+    /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
+    pub(crate) fn watched_files_changed_for(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+    ) {
         use file_watch::Change;
         if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        let reload = if servers.iter().any(|s| s.name == roslyn::NAME) {
+            roslyn::projects_under_new_editorconfigs(created)
+        } else {
+            Vec::new()
+        };
         let open: HashMap<(ide_core::ServerId, u64), HashSet<PathBuf>> = {
             let docs = self.docs.lock();
             let mut open: HashMap<_, HashSet<_>> = HashMap::new();
@@ -3562,6 +3585,9 @@ impl LspManager {
         let canonical: HashMap<_, _> =
             created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
         for s in servers {
+            if only.is_some_and(|only| !only.contains(&s.id)) {
+                continue;
+            }
             let Some(run) = s.running() else { continue };
             let open = open.get(&(s.id, run.generation)).filter(|_| run.caps.read().sync != SyncKind::None);
             // jdtls owns its annotation-processor output; javac's copy of those files is not an edit.
@@ -3579,7 +3605,7 @@ impl LspManager {
                 .flat_map(|(paths, change)| paths.iter().map(move |p| (p, change)));
             let watchers = run.watchers.read();
             let roots = self.server_workspace_roots(&s);
-            let changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
+            let mut changes: Vec<(&PathBuf, Change)> = if watchers.is_empty() {
                 // Dart watches the filesystem itself and rejects this unregistered notification.
                 if s.name == "dart" {
                     continue;
@@ -3597,21 +3623,41 @@ impl LspManager {
                     .collect()
             };
             drop(watchers);
+            if s.name == roslyn::NAME {
+                changes.extend(reload.iter().map(|p| (p, Change::Changed)));
+            }
             if changes.is_empty() {
                 continue;
             }
-            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
-            // open files it checked before: a reference to a class another tool adds after
-            // rewriting the open file stays "cannot be resolved" until the file is reopened.
-            // Sending the open files again makes it check them against the new sources.
-            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
+            // A Java server (jdtls, java-analyzer) rebuilds a source file that changed on disk but
+            // keeps the diagnostics of the open files it checked before: a reference to a class
+            // another tool adds (a code generator's output) stays "cannot be resolved" until the
+            // file is edited or reopened. Sending the open files again makes it check them
+            // against the new sources.
+            let recheck_open = (jdtls || s.languages().iter().any(|l| l.as_str() == "java"))
+                && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
             } else if recheck_open {
-                self.resync_documents(&s, run.generation);
+                self.recheck_documents(&s, run.generation);
             }
+        }
+    }
+
+    /// [`Self::resync_documents`], then pulls their diagnostics from `server` again.
+    fn recheck_documents(&self, server: &Server, generation: u64) {
+        self.resync_documents(server, generation);
+        let docs: Vec<DocId> = self
+            .docs
+            .lock()
+            .iter()
+            .filter(|(_, d)| d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)))
+            .map(|(id, _)| *id)
+            .collect();
+        for doc in docs {
+            self.schedule_pull(doc, Some(server), pull::AFTER_EDIT);
         }
     }
 
@@ -5183,5 +5229,29 @@ mod external_go_routing_tests {
         assert_ne!(restored.id, consumer.id);
         assert_eq!(route(&manager, &dependency).id, restored.id);
         assert_eq!(manager.servers.lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod fsharp_signature_routing_tests {
+    use super::*;
+
+    // `.fsi` files are their own language (own grammar) but belong to the same F# server.
+    #[tokio::test]
+    async fn signature_files_share_the_source_server_and_are_opened_as_fsharp() {
+        let workspace = tempfile::tempdir().unwrap();
+        let languages = Arc::new(LanguageRegistry::load(None).unwrap());
+        let manager = LspManager::new(workspace.path().to_owned(), languages, Arc::new(|_: ide_core::IdeEvent| {}));
+        let route = |id: &str, file: &str| {
+            let language = LanguageId::new(id);
+            let config = manager.languages.get(&language).unwrap();
+            manager.server_for(&config.language_servers[0], &language, &workspace.path().join(file))
+        };
+
+        let source = route("fsharp", "Library.fs");
+        let signature = route("fsharp.signature", "Library.fsi");
+
+        assert_eq!(source.id, signature.id);
+        assert_eq!(manager.languages.server_language_id(&LanguageId::new("fsharp.signature"), &source.name), "fsharp");
     }
 }

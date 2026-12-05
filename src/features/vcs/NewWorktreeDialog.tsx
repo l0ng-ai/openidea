@@ -4,6 +4,7 @@ import { toBase64 } from "@/platform/base64";
 import { choosePath } from "@/platform/choosePath";
 import { cleanUpBranchNameOnTyping } from "@/platform/gitRefName";
 import { tx } from "@/platform/i18n";
+import { effectiveContentRoots, validateProjectStructure } from "@/platform/languageSettings";
 import { call, commands, isErrorKind, nextRequestId } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, IconButton, Input, Select, T, useSanitizedField } from "@/ui";
@@ -16,7 +17,7 @@ import { baseName } from "./model";
 import { errorMessage } from "./ops";
 import { currentRepo, loadBranches, rootOfKind, useVcs } from "./store";
 import { openWorktree } from "./openWorktree";
-import { worktreeLocation, worktreePath } from "./worktrees";
+import { newWorktreeLocation, worktreePath } from "./worktrees";
 import { cancelWorktreeIncludeEdit, trackWorktreeIncludeEdit, worktreeIncludeTemplate } from "./worktreeInclude";
 import styles from "./common.module.css";
 
@@ -103,6 +104,9 @@ function WorktreeForm({
   onRepoChange: (repo: string) => void;
 }) {
   const [projectRoot] = useState(() => useProject.getState().project?.root);
+  const [contentRoots] = useState(() =>
+    effectiveContentRoots(validateProjectStructure(useProject.getState().settings?.projectStructure)),
+  );
   const [hasRepositories] = useState(() => useVcs.getState().roots.length > 1);
   const [data, setData] = useState<RepositoryData>();
   const [sourceRef, setSourceRef] = useState(initialSource);
@@ -165,7 +169,7 @@ function WorktreeForm({
     name ??
     (source ? `${baseName(base.replace(/\\/g, "/"))}-${(createLocal ? branchName : shortName).split("/").pop()}` : "")
   ).trim();
-  const parent = (location ?? worktreeLocation(main?.submodule && projectRoot ? projectRoot : base)).trim();
+  const parent = (location ?? newWorktreeLocation(projectRoot, base, contentRoots)).trim();
   const target = worktreePath(parent, folderName);
   const localBranch = createLocal ? branchName : source?.kind === "remote" ? shortName : null;
   const branchError = localBranch === null ? null : validateBranchName(localBranch, false, data?.branches);
@@ -247,7 +251,7 @@ function WorktreeForm({
     }
     void loadBranches().catch(() => undefined);
     onCreated?.(target);
-    if (openAfter) await openWorktree(target, true);
+    if (openAfter) await openWorktree(target);
   };
 
   const editInclude = async () => {

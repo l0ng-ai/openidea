@@ -308,6 +308,12 @@ pub fn plugin_console_rules(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<i
     plugins.console_rules()
 }
 
+/// Every plugin's clickable console link rules (later changes arrive as `consoleLinksChanged`, API 1.21).
+#[command(trust = trusted)]
+pub fn plugin_console_links(plugins: &Arc<PluginHost>) -> BTreeMap<String, Vec<ide_plugin::ConsoleLinkRule>> {
+    plugins.console_links()
+}
+
 /// Reports exactly one completion from the operation's launching window.
 #[command(trust = trusted)]
 pub fn plugin_finish_operation(
@@ -412,6 +418,59 @@ pub async fn plugin_debug_attach_target(
     blocking(move || plugins.debug_attach_target(&host, &client, &config, run)).await
 }
 
+/// Bounded slice of a log file tailed for a plugin run console tab.
+#[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLogTailChunk {
+    pub content: String,
+    pub offset: u64,
+    pub truncated: bool,
+    pub exists: bool,
+}
+
+/// Reads an incremental chunk of an authorized log file for a plugin run session.
+#[command(trust = trusted)]
+pub async fn plugin_run_log_tail(
+    host: &Arc<Host>,
+    plugins: &Arc<PluginHost>,
+    window: &str,
+    plugin_id: String,
+    path: String,
+    offset: u64,
+    max_bytes: Option<u32>,
+) -> IdeResult<PluginLogTailChunk> {
+    host.require_trust(window)?;
+    let project = host.project(window)?;
+    let plugins = plugins.clone();
+    let root = project.root.clone();
+    blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let (resolved, exists) = plugins.authorize_run_log_read(&plugin_id, &root, &path)?;
+        if !exists || !resolved.is_file() {
+            return Ok(PluginLogTailChunk { content: String::new(), offset: 0, truncated: false, exists: false });
+        }
+        let mut file = std::fs::File::open(&resolved)?;
+        let len = file.metadata()?.len();
+        let (start, truncated) = if offset > len { (0, true) } else { (offset, false) };
+        file.seek(SeekFrom::Start(start))?;
+        let cap = usize::try_from(max_bytes.unwrap_or(131_072).min(262_144)).unwrap_or(131_072);
+        let mut buf = vec![0u8; cap];
+        let n = file.read(&mut buf)?;
+        buf.truncate(n);
+        // Leave a character cut by the chunk size for the next read.
+        if let Err(e) = std::str::from_utf8(&buf)
+            && e.error_len().is_none()
+            && e.valid_up_to() > 0
+        {
+            buf.truncate(e.valid_up_to());
+        }
+        let n = buf.len();
+        let content = String::from_utf8_lossy(&buf).into_owned();
+        Ok(PluginLogTailChunk { content, offset: start + n as u64, truncated, exists: true })
+    })
+    .await
+}
+
 ide_command::domain!(
     plugins_commands:
     plugin_answer_clipboard,
@@ -420,6 +479,7 @@ ide_command::domain!(
     plugin_answer_prompt,
     plugin_cancel_task,
     plugin_choose_program,
+    plugin_console_links,
     plugin_console_rules,
     plugin_content_tab_action,
     plugin_context_keys,
@@ -435,6 +495,7 @@ ide_command::domain!(
     plugin_run_anything_suggest,
     plugin_run_command,
     plugin_run_configuration_complete,
+    plugin_run_log_tail,
     plugin_select_tests,
     plugin_set_active_file,
     plugin_set_ui_locale,

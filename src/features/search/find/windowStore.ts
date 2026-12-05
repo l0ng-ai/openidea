@@ -34,7 +34,7 @@ export const useFindWindow = create<FindWindowState>(() => ({ tabs: [], active: 
 
 export function ipcFindDeps(): FindDeps {
   return {
-    validate: (q) => call(commands.searchValidate(q)).then(() => undefined),
+    validate: (q) => call(commands.searchValidate(q, null)).then(() => undefined),
     start: streamSearch,
     cancel: cancelRequest,
     nextRequestId,

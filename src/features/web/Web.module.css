@@ -34,3 +34,20 @@
   color: var(--fg-muted);
   font-family: var(--font-ui);
 }
+
+.confirmBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--fs-ui);
+  line-height: 1.5;
+}
+.confirmPath {
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-small);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  word-break: break-all;
+}

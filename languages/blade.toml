@@ -10,7 +10,8 @@ ui-mode = "Blade"
 
 # The PHP servers, in `php.toml`'s order, so a view is served by the server that
 # serves the project's PHP. Phoxite knows the file as a Blade view; the others
-# are told `php`, as they were before Blade was a language of its own.
+# are told `php`, as they were before Blade was a language of its own. PHPantom
+# serves the view as Blade all the same: it goes by the `.blade.php` extension.
 [[language-servers]]
 name = "intelephense"
 command = "intelephense"
@@ -26,7 +27,8 @@ ignored-progress-token-prefixes = ["find_references", "goto_implementation"]
 fallback = true
 command = "phpantom_lsp"
 args = []
-root-markers = ["composer.json", "index.php"]
+root-markers = ["composer.json", ".phpantom.toml", "index.php"]
+replaces = ["laravel-lsp"]
 install-hint = "Install PHPantom in Settings › Languages & Frameworks › Language Servers"
 language-id = "php"
 

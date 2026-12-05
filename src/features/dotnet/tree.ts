@@ -25,6 +25,7 @@ import { ensureDotnetModel, useDotnet } from "./store";
 import { isDotnetProjectPath, isDotnetSolutionPath } from "./target";
 
 const ICON = "project-dotnet";
+const PROJECT_EXCLUDED_DIRS = ["bin", "obj"];
 
 const solutionId = (path: string) => `dotnetSolution:${path}`;
 const projectId = (path: string) => `dotnetProject:${path}`;
@@ -205,12 +206,20 @@ export function treeRoots(
   // node above the folder. Nested ones (a .NET part of a larger repository) stay in their folders.
   const topLevel = (path: string) => contentRoots.includes(dirname(path));
   const projectName = (path: string) => model.projects.find((p) => p.path === path)?.name ?? solutionName(path);
-  const leaf = (path: string): ProjectViewRootEntry => {
+  const projectEntry = (path: string): ProjectViewRootEntry => {
     const children = dependencies(
       model.projects.find((p) => p.path === path),
       projectName,
     );
-    return { label: projectName(path), icon: ICON, path, file: true, ...(children.length && { children }) };
+    return {
+      id: projectId(path),
+      label: projectName(path),
+      icon: ICON,
+      path: dirname(path),
+      menuPath: path,
+      excludeNames: PROJECT_EXCLUDED_DIRS,
+      ...(children.length && { children }),
+    };
   };
   const grouped = new Set(model.solutions.flatMap((s) => s.projects));
   const roots: ProjectViewRootContribution[] = [];
@@ -222,7 +231,7 @@ export function treeRoots(
       icon: ICON,
       menuPath: solution.path,
       beforeProject: true,
-      children: solutionChildren(solution, leaf),
+      children: solutionChildren(solution, projectEntry),
     });
   }
   for (const project of model.projects)
@@ -230,7 +239,7 @@ export function treeRoots(
       roots.push({
         id: projectId(project.path),
         beforeProject: true,
-        ...leaf(project.path),
+        ...projectEntry(project.path),
       });
   return roots.map((root, i) => ({ ...root, order: -200 + i }));
 }

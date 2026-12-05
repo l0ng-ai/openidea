@@ -94,11 +94,7 @@ it("creates and opens a worktree from the selected branch, requiring a new branc
     expect(screen.getByRole("textbox", { name: "Location:" })).toHaveValue("/work");
     fireEvent.click(screen.getByRole("button", { name: "Create and Open" }));
     await waitFor(() =>
-      expect(run).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          arg: { path: "/work/app-feature-wt", newWindow: true },
-        }),
-      ),
+      expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ arg: "/work/app-feature-wt" })),
     );
     expect(add).toHaveBeenCalledExactlyOnceWith(
       "/work/app",
@@ -275,7 +271,7 @@ it.each([
   fireEvent.mouseDown(row);
   if (entry === "toolbar") fireEvent.click(screen.getByRole("button", { name: "Open in New Window" }));
   else fireEvent.doubleClick(row);
-  await waitFor(() => expect(windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, "/work/app", true));
+  await waitFor(() => expect(windowOpenRemote).toHaveBeenCalledExactlyOnceWith(target, "/work/app", true, false));
   expect(useProject.getState().project?.root).toBe("/work/app-feature");
 });
 
@@ -292,7 +288,9 @@ it.each(["toolbar", "double click"])("preserves the local project open via %s", 
     else fireEvent.doubleClick(row);
     await waitFor(() =>
       expect(run).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ arg: { path: "/work/app", newWindow: true } }),
+        expect.objectContaining(
+          entry === "toolbar" ? { arg: { path: "/work/app", newWindow: true } } : { arg: "/work/app" },
+        ),
       ),
     );
     expect(windowOpenRemote).not.toHaveBeenCalled();

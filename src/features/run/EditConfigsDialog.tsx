@@ -230,8 +230,28 @@ function EditConfigsDialog() {
     }
     return out;
   }, [draft, formErrorsById, types]);
-  const invalid = Object.keys(errorsById).length > 0;
+  // Only configurations added or changed here keep the dialog from saving: one that was already
+  // invalid when it opened (an older temporary, a project file) doesn't block the others.
+  // What the form on screen reports about itself (a plugin's `setErrors`) blocks too.
+  const [opened] = useState(() => new Map(initialConfigs.map((c) => [c.id, JSON.stringify(c)])));
+  const [savedUnedited] = useState(() => (useRun.getState().editDirty ? target : null));
+  const shownId = mode === "configs" && selection?.type === "config" ? selection.id : null;
+  const blocking = useMemo(
+    () =>
+      draft
+        .filter(
+          (c) =>
+            errorsById[c.id] &&
+            (c.id === savedUnedited ||
+              (c.id === shownId && formErrorsById[c.id]) ||
+              opened.get(c.id) !== JSON.stringify(c)),
+        )
+        .map((c) => c.id),
+    [draft, errorsById, formErrorsById, opened, savedUnedited, shownId],
+  );
+  const invalid = blocking.length > 0;
   const errors = (current && errorsById[current.id]) ?? {};
+  const cannotLaunch = invalid || (!!current && !!errorsById[current.id]);
   const currentType = current ? typeForConfig(current, types) : undefined;
   const currentTemplateType = currentTemplate ? typeFor(currentTemplate.kind) : undefined;
 
@@ -323,7 +343,7 @@ function EditConfigsDialog() {
 
   const save = async (andClose: boolean): Promise<boolean> => {
     if (invalid) {
-      const firstBad = Object.keys(errorsById)[0];
+      const firstBad = blocking[0];
       if (firstBad) {
         setMode("configs");
         setSelection({ type: "config", id: firstBad });
@@ -414,14 +434,14 @@ function EditConfigsDialog() {
         <span className={styles.footerRun}>
           <Button
             icon="run"
-            disabled={!current || saving || invalid || mode !== "configs"}
+            disabled={!current || saving || cannotLaunch || mode !== "configs"}
             onClick={() => void launch(false)}
           >
             <T>Run</T>
           </Button>
           <Button
             icon="debug"
-            disabled={!current || saving || invalid || mode !== "configs"}
+            disabled={!current || saving || cannotLaunch || mode !== "configs"}
             onClick={() => void launch(true)}
           >
             <T>Debug</T>

@@ -297,6 +297,24 @@ pub fn discover_skills_with_agent_plugins(
     plugin_skill_dirs: &[PathBuf],
     agent_plugin_roots: &[crate::plugins::ProjectedSkillRoot],
 ) -> Vec<AgentSkill> {
+    discover_skills_with_indexed_files(workspaces, home, plugin_skill_dirs, agent_plugin_roots, &[])
+}
+
+/// Discovers skills across `workspaces`, `home`, OpenIDEA IDE-plugin skill folders (`plugin_skill_dirs`),
+/// resolved agent plugin bundle roots (`agent_plugin_roots`), and deeply nested workspace packages
+/// inferred from `indexed_skill_files` (typically `ProjectIndex::files_with_names(&["SKILL.md"])`).
+///
+/// Direct workspace roots and shallow monorepo packages (depth 1–2) are scanned directly on disk
+/// first so discovery works before indexing finishes and preserves shallow-over-deep precedence.
+/// Any deeper package roots discovered via `indexed_skill_files` are scanned next, sorted from
+/// shallowest to deepest and deduplicated by canonical path.
+pub fn discover_skills_with_indexed_files(
+    workspaces: &[PathBuf],
+    home: Option<&Path>,
+    plugin_skill_dirs: &[PathBuf],
+    agent_plugin_roots: &[crate::plugins::ProjectedSkillRoot],
+    indexed_skill_files: &[PathBuf],
+) -> Vec<AgentSkill> {
     let mut out: Vec<AgentSkill> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -319,6 +337,13 @@ pub fn discover_skills_with_agent_plugins(
             if seen_workspaces.insert(sub_canon) {
                 roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
             }
+        }
+    }
+    // Deeply nested packages (arbitrary depth) surfaced by the project file index.
+    for sub in indexed_package_roots(&all_workspaces, indexed_skill_files) {
+        let sub_canon = dunce::canonicalize(&sub).unwrap_or_else(|_| sub.clone());
+        if seen_workspaces.insert(sub_canon) {
+            roots.extend(WORKSPACE_ROOTS.iter().map(|(rel, source)| (sub.join(rel), *source)));
         }
     }
     if let Some(home) = home {
@@ -411,6 +436,74 @@ fn monorepo_subdirs(root: &Path, max_depth: usize) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+/// Extracts workspace package roots from indexed `SKILL.md` file paths.
+///
+/// Only accepts `SKILL.md` files located inside one of [`WORKSPACE_ROOTS`] at depth 0, 1, or 2
+/// below `<dot_dir>/skills` (`skills/SKILL.md`, `skills/<name>/SKILL.md`, or
+/// `skills/<category>/<name>/SKILL.md`), rejecting unrelated fixture/doc `SKILL.md` files as well
+/// as packages under hidden directories or [`SKIP_MONOREPO_DIRS`]. Returns roots sorted from
+/// shallowest to deepest (then lexicographically) so shallower packages always win on name clashes.
+fn indexed_package_roots(workspaces: &[PathBuf], indexed_skill_files: &[PathBuf]) -> Vec<PathBuf> {
+    if workspaces.is_empty() || indexed_skill_files.is_empty() {
+        return Vec::new();
+    }
+    let workspace_pairs: Vec<(&Path, Option<PathBuf>)> =
+        workspaces.iter().map(|ws| (ws.as_path(), dunce::canonicalize(ws).ok())).collect();
+    let mut candidates: Vec<(usize, PathBuf)> = Vec::new();
+    for file in indexed_skill_files {
+        let Some(pkg_root) = package_root_of_skill_file(file) else { continue };
+        let Some(rel) = relative_within_workspaces(&pkg_root, &workspace_pairs) else { continue };
+        if rel.components().any(|c| match c {
+            std::path::Component::Normal(seg) => {
+                seg.to_str().is_none_or(|s| s.starts_with('.') || SKIP_MONOREPO_DIRS.contains(&s))
+            }
+            _ => true,
+        }) {
+            continue;
+        }
+        if !pkg_root.is_dir() {
+            continue;
+        }
+        candidates.push((rel.components().count(), pkg_root));
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates.dedup_by(|a, b| a.1 == b.1);
+    candidates.into_iter().map(|(_, p)| p).collect()
+}
+
+/// If `skill_md` sits inside `<pkg>/<dot_dir>/skills[/<category>][/<name>]/SKILL.md` for one of
+/// [`WORKSPACE_ROOTS`], returns `<pkg>`.
+fn package_root_of_skill_file(skill_md: &Path) -> Option<PathBuf> {
+    if skill_md.file_name().and_then(|n| n.to_str()) != Some("SKILL.md") {
+        return None;
+    }
+    let mut cur = skill_md.parent()?;
+    for _ in 0..=2 {
+        if cur.file_name().and_then(|n| n.to_str()) == Some("skills")
+            && let Some(dot_dir) = cur.parent()
+            && let Some(dot_name) = dot_dir.file_name().and_then(|n| n.to_str())
+            && WORKSPACE_ROOTS.iter().any(|(rel, _)| rel.split('/').next() == Some(dot_name))
+            && let Some(pkg_root) = dot_dir.parent()
+        {
+            return Some(pkg_root.to_path_buf());
+        }
+        cur = cur.parent()?;
+    }
+    None
+}
+
+fn relative_within_workspaces(pkg_root: &Path, workspaces: &[(&Path, Option<PathBuf>)]) -> Option<PathBuf> {
+    let pick_shortest =
+        |iter: &mut dyn Iterator<Item = &Path>| iter.min_by_key(|rel| rel.components().count()).map(Path::to_path_buf);
+    let mut direct = workspaces.iter().filter_map(|(ws, _)| pkg_root.strip_prefix(ws).ok());
+    if let Some(rel) = pick_shortest(&mut direct) {
+        return Some(rel);
+    }
+    let canon_pkg = dunce::canonicalize(pkg_root).ok()?;
+    let mut canonical = workspaces.iter().filter_map(|(_, canon_ws)| canon_pkg.strip_prefix(canon_ws.as_ref()?).ok());
+    pick_shortest(&mut canonical)
 }
 
 /// The skills of one root: `<name>/SKILL.md` folders and `<category>/<name>/SKILL.md`
@@ -1468,5 +1561,66 @@ mod tests {
         let _ = stage(&farm, "copilot", &states, &ws, None).unwrap();
         let staged_md = std::fs::read_to_string(farm.join("copilot/verify-ux/SKILL.md")).unwrap();
         assert_eq!(staged_md, raw_md);
+    }
+
+    #[test]
+    fn indexed_skill_files_discover_deep_monorepo_skills_and_respect_filters_and_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let ws = root.join("ws");
+
+        let deep_grafana =
+            ws.join("mango/tools/mai-grafana-dashboards/.github/skills/edit-grafana-dashboards/SKILL.md");
+        let deep_category = ws.join("a/b/c/.agents/skills/ops/deploy/SKILL.md");
+        let deep_named_skills = ws.join("a/b/c/.claude/skills/skills/SKILL.md");
+        let shallow_clash = ws.join("pkg/.agents/skills/shared/SKILL.md");
+        let deep_clash = ws.join("a/b/c/.github/skills/shared/SKILL.md");
+        let depth3_clash = ws.join("x/y/z/.github/skills/depth-race/SKILL.md");
+        let depth4_clash = ws.join("x/y/z/w/.agents/skills/depth-race/SKILL.md");
+        let fixture_skill = ws.join("crates/ide-plugin/tests/fixtures/agent-skills/skills/fixture-only/SKILL.md");
+        let hidden_dir_skill = ws.join(".worktrees/branch/.github/skills/wt-only/SKILL.md");
+        let target_dir_skill = ws.join("crates/app/target/gen/.github/skills/build-only/SKILL.md");
+
+        write(&deep_grafana, "---\nname: edit-grafana-dashboards\ndescription: Edit Grafana dashboards\n---\n");
+        write(&deep_category, "---\nname: deploy\ndescription: Deploy service\n---\n");
+        write(&deep_named_skills, "---\nname: skills\ndescription: Skill named skills\n---\n");
+        write(&shallow_clash, "---\nname: shared\ndescription: Shallow copy\n---\n");
+        write(&deep_clash, "---\nname: shared\ndescription: Deep copy\n---\n");
+        write(&depth3_clash, "---\nname: depth-race\ndescription: Depth 3 wins\n---\n");
+        write(&depth4_clash, "---\nname: depth-race\ndescription: Depth 4 loses\n---\n");
+        write(&fixture_skill, "---\nname: fixture-only\ndescription: Fixture not under a skill root\n---\n");
+        write(&hidden_dir_skill, "---\nname: wt-only\ndescription: Inside hidden dir\n---\n");
+        write(&target_dir_skill, "---\nname: build-only\ndescription: Inside target dir\n---\n");
+
+        // Without indexed files, depth-3+ packages are beyond the 2-level direct walk.
+        let shallow_only = discover_skills(&ws, None);
+        assert!(shallow_only.iter().all(|s| s.name != "edit-grafana-dashboards"));
+        assert!(shallow_only.iter().any(|s| s.name == "shared" && s.description == "Shallow copy"));
+
+        // Passing indexed `SKILL.md` paths (even in reversed depth order) surfaces deep skills
+        // while keeping shallow-over-deep precedence and ignoring fixtures/hidden/build dirs.
+        let indexed = vec![
+            depth4_clash,
+            depth3_clash,
+            deep_clash,
+            deep_grafana,
+            deep_category,
+            deep_named_skills,
+            fixture_skill,
+            hidden_dir_skill,
+            target_dir_skill,
+        ];
+        let found = discover_skills_with_indexed_files(std::slice::from_ref(&ws), None, &[], &[], &indexed);
+        let by = |n: &str| found.iter().find(|s| s.name == n);
+
+        let grafana = by("edit-grafana-dashboards").expect("depth-3 .github/skills discovered");
+        assert_eq!(grafana.source, AgentSkillSource::GithubWorkspace);
+        assert!(by("deploy").is_some(), "category skill under depth-3 package discovered");
+        assert!(by("skills").is_some(), "skill named `skills` under depth-3 package discovered");
+        assert_eq!(by("shared").unwrap().description, "Shallow copy", "shallow package beats deep package");
+        assert_eq!(by("depth-race").unwrap().description, "Depth 3 wins", "depth 3 beats depth 4");
+        assert!(by("fixture-only").is_none(), "unrelated fixture SKILL.md ignored");
+        assert!(by("wt-only").is_none(), "hidden directory tree ignored");
+        assert!(by("build-only").is_none(), "SKIP_MONOREPO_DIRS tree ignored");
     }
 }

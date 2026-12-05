@@ -27,6 +27,7 @@ import { summarizeBranchSync, type BranchSyncSummary } from "../branchSyncState"
 import { FetchButton } from "../FetchButton";
 import styles from "../GitLog.module.css";
 import { LogIdContext } from "../logContext";
+import { useLogOptions } from "../logOptions";
 import { canUpdateBranch, useBranchesPane, type BranchTarget } from "../logPaneActions";
 import { reloadLog, scopedLogRepositories, setLogBranches, setLogFilters, useGitLog } from "../logStore";
 import { branchesByRepo } from "../multiRoot";
@@ -87,6 +88,7 @@ function sharedHead(roots: readonly string[]): string | null {
 
 export function BranchesPanel() {
   const scope = useContext(LogIdContext);
+  const branchClickFilters = useLogOptions((s) => s.branchClickFilters);
   const shown = useGitLog((s) => s.shownLog);
   const active = !scope || scope === shown;
   const logGeneration = useGitLog((s) => s.generation);
@@ -475,7 +477,16 @@ export function BranchesPanel() {
           }}
           getTooltip={(n) => mergedRefTooltip(n, (r) => repoName(branchRoots[r] ?? r))}
           selected={selected}
-          onSelectionChange={(sel) => setSelected(sel)}
+          onSelectionChange={(sel, _lead, reason) => {
+            setSelected(sel);
+            if (!branchClickFilters || reason === "contextMenu") return;
+            const branchTargets = refs.filter((r) => sel.has(r.key)).map(({ ref, repo }) => ({ ref, repo }));
+            if (!branchTargets.length) return;
+            setLogFilters({
+              branches: [...new Set(branchTargets.map(({ ref }) => ref))],
+              branchTargets: branchTargets.some(({ repo }) => repo) ? branchTargets : undefined,
+            });
+          }}
           onActivate={(n) => {
             if (!n.ref) return;
             const activated = selected.has(n.key) ? targets : expand(n, scopedRepo);
