@@ -22,6 +22,9 @@ type ToolKey = (typeof TOOLS)[number][0];
 /** A product name and a path, never translated. */
 const MINGW = "MinGW";
 const MINGW_EXAMPLE = String.raw`C:\msys64\ucrt64`;
+const VISUAL_STUDIO = "Visual Studio";
+const VS_EXAMPLE = String.raw`C:\Program Files\Microsoft Visual Studio\2022\Community`;
+const VS_ARCHITECTURES = ["x64", "x86", "arm64", "x64_x86", "x64_arm64", "x86_x64", "arm64_x64"];
 
 /** Which executable each tool of `toolchain` resolves to, with its version, refreshed as it is edited. */
 function useCheck(toolchain: ToolchainValid | undefined): Partial<Record<ToolKey, ToolCheck>> | null {
@@ -168,7 +171,7 @@ export function Toolchains() {
           </div>
         </div>
         <Button onClick={() => void detect()} disabled={detecting}>
-          {detecting ? tx("Detecting…") : tx("Detect MinGW")}
+          {detecting ? tx("Detecting…") : tx("Detect toolchains")}
         </Button>
         <div className={styles.note}>
           <T>The first toolchain is the default one; a CMake profile can choose another.</T>
@@ -197,19 +200,41 @@ export function Toolchains() {
               options={[
                 { value: "system", label: tx("System") },
                 { value: "mingw", label: MINGW, verbatim: true },
+                { value: "visualStudio", label: VISUAL_STUDIO, verbatim: true },
               ]}
               onChange={(kind) => update({ kind })}
             />
           </Row>
-          {current.kind === "mingw" && (
-            <Row label="Toolset" htmlFor={`${id}-path`} className={styles.alignedRow}>
+          {(current.kind === "mingw" || current.kind === "visualStudio") && (
+            <Row
+              label={current.kind === "mingw" ? "Toolset" : "Installation"}
+              htmlFor={`${id}-path`}
+              className={styles.alignedRow}
+            >
               <Input
                 id={`${id}-path`}
                 className={styles.wide}
                 value={current.path}
-                placeholder={MINGW_EXAMPLE}
+                placeholder={current.kind === "mingw" ? MINGW_EXAMPLE : VS_EXAMPLE}
                 onChange={(e) => update({ path: e.target.value })}
               />
+            </Row>
+          )}
+          {current.kind === "visualStudio" && (
+            <Row label="Architecture" htmlFor={`${id}-arch`} className={styles.alignedRow}>
+              <Input
+                id={`${id}-arch`}
+                className={styles.wide}
+                value={current.arch}
+                list={`${id}-arch-options`}
+                placeholder={tx("Host architecture")}
+                onChange={(e) => update({ arch: e.target.value })}
+              />
+              <datalist id={`${id}-arch-options`}>
+                {VS_ARCHITECTURES.map((v) => (
+                  <option key={v} value={v} />
+                ))}
+              </datalist>
             </Row>
           )}
           {TOOLS.map(([key, label]) => (
@@ -228,8 +253,9 @@ export function Toolchains() {
           ))}
           <div className={styles.note}>
             <T>
-              Empty fields are detected: from the MinGW toolset, else from PATH. The compilers and the build tool are
-              passed to CMake as CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.
+              For MinGW, empty fields are detected from the toolset, otherwise from PATH. Visual Studio uses vcvarsall
+              for its compiler, headers and libraries. Explicit compilers and build tools are passed to CMake as
+              CMAKE_C_COMPILER, CMAKE_CXX_COMPILER and CMAKE_MAKE_PROGRAM.
             </T>
           </div>
         </Section>

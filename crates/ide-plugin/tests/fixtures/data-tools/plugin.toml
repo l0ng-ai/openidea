@@ -1,12 +1,12 @@
 id = "test.data-tools"
 name = "Data tools fixture"
 version = "0.1.0"
-engines.openidea = "^1.20"
+engines.openidea = "^1.21"
 wasm = "dist/plugin.wasm"
 activation = ["on-command:*"]
 [capabilities]
 required = ["project.read"]
-optional = ["database.sources", "database.schema"]
+optional = ["database.sources", "database.schema", "database.query"]
 
 [[contributes.commands]]
 id = "upsert"
@@ -70,6 +70,22 @@ destructive = false
 [[contributes.commands]]
 id = "table-schema"
 title = "Read table schema"
+
+[[contributes.commands]]
+id = "connected-sources"
+title = "Connected sources"
+
+[[contributes.commands]]
+id = "list-schemas"
+title = "List schemas"
+
+[[contributes.commands]]
+id = "list-tables"
+title = "List tables"
+
+[[contributes.commands]]
+id = "execute-query"
+title = "Execute query"
 
 [[contributes.menus]]
 menu = "database.table.context"

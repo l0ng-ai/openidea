@@ -20,6 +20,7 @@ import {
 import type {
   BuildKind,
   CommitSelection,
+  ConsoleLinkRule,
   ConsoleRule,
   FileMatches,
   Location,
@@ -829,6 +830,8 @@ export interface EditorDropTarget {
 export interface OpenOptions {
   /** Select / reveal this range (0-based line, UTF-16 col). */
   selection?: { line: number; col: number; endLine?: number; endCol?: number };
+  /** How `selection` is scrolled to: centred (default), or `"visible"` — left where it is when already on screen. */
+  scroll?: "center" | "visible";
   /** Preview tab (replaced by the next preview), like IDEA's preview tab. */
   preview?: boolean;
   /** Open to the side (split right). */
@@ -1109,6 +1112,18 @@ export interface CommitChanges {
   patch: string;
 }
 
+/** Opening database views, provided by the Database feature (plugins' `database.open-*`). */
+export interface DatabaseService {
+  openConsole(sourceId: string, schema?: string): Promise<void>;
+  /** The console with `sql` filled in, not run. */
+  openConsoleWith(sourceId: string, sql: string, schema?: string): Promise<void>;
+  openTableData(sourceId: string, schema: string, table: string, catalog?: string): void;
+}
+
+let databaseServiceImpl: DatabaseService | undefined;
+export const provideDatabaseService = (s: DatabaseService | undefined) => void (databaseServiceImpl = s);
+export const maybeDatabaseService = (): DatabaseService | undefined => databaseServiceImpl;
+
 let commitServiceImpl: CommitService | undefined;
 export const provideCommitService = (s: CommitService | undefined) => void (commitServiceImpl = s);
 export const maybeCommitService = (): CommitService | undefined => commitServiceImpl;
@@ -1191,6 +1206,73 @@ export function databaseTableMenuItems(tables: readonly DatabaseTableContext[]):
   return [...databaseTableMenuProviders].flatMap((provider) => provider(tables));
 }
 
+/** The non-secret identity of a data source selected in the Database tool window (API 1.21). */
+export interface DatabaseSourceContext {
+  sourceId: string;
+  name: string;
+  driver: string;
+  readOnly: boolean;
+}
+
+export type DatabaseSourceMenuProvider = (sources: readonly DatabaseSourceContext[]) => MenuItem[];
+const databaseSourceMenuProviders = new Set<DatabaseSourceMenuProvider>();
+
+export function registerDatabaseSourceMenuProvider(provider: DatabaseSourceMenuProvider): () => void {
+  databaseSourceMenuProviders.add(provider);
+  return () => void databaseSourceMenuProviders.delete(provider);
+}
+
+export function databaseSourceMenuItems(sources: readonly DatabaseSourceContext[]): MenuItem[] {
+  return [...databaseSourceMenuProviders].flatMap((provider) => provider(sources));
+}
+
+/** The non-secret identity of a database or schema node selected in the Database tool window (API 1.21). */
+export interface DatabaseSchemaContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  kind: "database" | "schema";
+  driver: string;
+}
+
+export type DatabaseSchemaMenuProvider = (schemas: readonly DatabaseSchemaContext[]) => MenuItem[];
+const databaseSchemaMenuProviders = new Set<DatabaseSchemaMenuProvider>();
+
+export function registerDatabaseSchemaMenuProvider(provider: DatabaseSchemaMenuProvider): () => void {
+  databaseSchemaMenuProviders.add(provider);
+  return () => void databaseSchemaMenuProviders.delete(provider);
+}
+
+export function databaseSchemaMenuItems(schemas: readonly DatabaseSchemaContext[]): MenuItem[] {
+  return [...databaseSchemaMenuProviders].flatMap((provider) => provider(schemas));
+}
+
+/** The non-secret identity of a column node selected in the Database tool window (API 1.21). */
+export interface DatabaseColumnContext {
+  sourceId: string;
+  catalog: string | null;
+  schema: string;
+  table: string;
+  column: string;
+  typeName: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  foreignKey: boolean;
+  driver: string;
+}
+
+export type DatabaseColumnMenuProvider = (columns: readonly DatabaseColumnContext[]) => MenuItem[];
+const databaseColumnMenuProviders = new Set<DatabaseColumnMenuProvider>();
+
+export function registerDatabaseColumnMenuProvider(provider: DatabaseColumnMenuProvider): () => void {
+  databaseColumnMenuProviders.add(provider);
+  return () => void databaseColumnMenuProviders.delete(provider);
+}
+
+export function databaseColumnMenuItems(columns: readonly DatabaseColumnContext[]): MenuItem[] {
+  return [...databaseColumnMenuProviders].flatMap((provider) => provider(columns));
+}
+
 export function registerCommitCheckProvider(p: CommitCheckProvider): () => void {
   useCommitCheckProviders.setState((s) => ({ providers: [...s.providers, p] }));
   return () => useCommitCheckProviders.setState((s) => ({ providers: s.providers.filter((x) => x !== p) }));
@@ -1268,6 +1350,20 @@ export const useConsoleRules = create<{ providers: ReadonlyMap<string, readonly 
 /** Replaces the rules of one provider (a plugin id); an empty list removes them. */
 export function setConsoleRules(provider: string, rules: readonly ConsoleRule[]) {
   useConsoleRules.setState((s) => {
+    const providers = new Map(s.providers);
+    if (rules.length) providers.set(provider, rules);
+    else if (!providers.delete(provider)) return s;
+    return { providers };
+  });
+}
+
+export const useConsoleLinks = create<{ providers: ReadonlyMap<string, readonly ConsoleLinkRule[]> }>(() => ({
+  providers: new Map(),
+}));
+
+/** Replaces the clickable link rules of one provider (a plugin id); an empty list removes them (API 1.21). */
+export function setConsoleLinks(provider: string, rules: readonly ConsoleLinkRule[]) {
+  useConsoleLinks.setState((s) => {
     const providers = new Map(s.providers);
     if (rules.length) providers.set(provider, rules);
     else if (!providers.delete(provider)) return s;

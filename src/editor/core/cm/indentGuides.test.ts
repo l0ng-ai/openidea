@@ -281,7 +281,7 @@ describe("fill indent levels", () => {
   const fill = (levels: number, step = 4, active = 0, brace = 0, brackets: readonly (number | undefined)[] = []) =>
     guideVars(levels, step, true, active, brace, brackets, true);
   const fills = (levels: number[]) => levels.map((n) => `var(--openidea-guide-fill-${n})`).join(", ");
-  const at = (col: number) => `calc(0.5px + ${col} * var(--openidea-space, 1ch)) 0`;
+  const at = (col: number) => `calc(2.5px + ${col} * var(--openidea-space, 1ch)) 0`;
 
   it("fills every step of the leading whitespace, the first one too (Indent Rainbow)", () => {
     expect(fill(0)).toBeNull();
@@ -309,17 +309,18 @@ describe("fill indent levels", () => {
   });
 
   it("leaves guides without the option exactly as they are", () => {
+    const line = (col: number) => `calc(0.5px + ${col} * var(--openidea-space, 1ch)) 0`;
     expect(guideVars(3, 4)).toEqual({
       images: "var(--openidea-guide), var(--openidea-guide)",
-      positions: `${at(4)}, ${at(8)}`,
+      positions: `${line(4)}, ${line(8)}`,
     });
     expect(guideVars(3, 4, true)).toEqual({
       images: "var(--openidea-guide-1), var(--openidea-guide-2)",
-      positions: `${at(4)}, ${at(8)}`,
+      positions: `${line(4)}, ${line(8)}`,
     });
     expect(guideVars(3, 4, true, 0, 0, [undefined, 1])).toEqual({
       images: "var(--openidea-guide-bracket-2), var(--openidea-guide-2)",
-      positions: `${at(4)}, ${at(8)}`,
+      positions: `${line(4)}, ${line(8)}`,
     });
   });
 
@@ -376,9 +377,12 @@ describe("fill indent levels", () => {
       parent: document.body,
     });
     expect(images(line(view, 3))).toBe(fills([5, 1, 2]));
+    // The class that puts the stripes under the selection layer (theme.ts).
+    expect(view.contentDOM.classList.contains("cm-openidea-guidesFill")).toBe(true);
     view.dispatch({ effects: guides.reconfigure(rainbowIndentGuides) });
     expect(images(line(view, 3))).toBe("var(--openidea-guide-1), var(--openidea-guide-2)");
     expect(sizes(line(view, 3))).toBe("");
+    expect(view.contentDOM.classList.contains("cm-openidea-guidesFill")).toBe(false);
     view.dispatch({ effects: guides.reconfigure([]) });
     expect(view.contentDOM.querySelector(".cm-openidea-guides")).toBeNull();
   });

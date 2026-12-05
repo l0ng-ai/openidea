@@ -961,3 +961,15 @@
   padding: 0;
   border: 0;
 }
+
+/* Settings › .NET: the installed SDKs, one per line. */
+.dotnetSdks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  margin: 0;
+  /* The first line sits level with the row label. */
+  padding: max(0px, calc((var(--h-field) - 1.4em) / 2)) 0 0;
+  list-style: none;
+}

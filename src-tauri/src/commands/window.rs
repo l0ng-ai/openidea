@@ -543,13 +543,13 @@ pub fn menu_set_remote_recent(
 #[tauri::command]
 #[specta::specta]
 pub fn menu_set_disabled(window: WebviewWindow, app: AppHandle, menu_state: State<'_, MenuState>, ids: Vec<String>) {
-    // The window whose menu runs: a project window also while its Settings window is focused.
-    if menu::native_menu_bar()
-        && windows::target_window(&app).is_some_and(|target| !owns_menu_config(window.label(), target.label()))
-    {
-        return;
-    }
-    let disabled: std::collections::HashSet<String> = ids.into_iter().collect();
+    let source = window.label().to_owned();
+    let focused = windows::target_window(&app).map(|w| w.label().to_owned()).unwrap_or_else(|| source.clone());
+    let disabled = {
+        let mut by_window = menu_state.disabled_by_window.lock();
+        by_window.insert(source, ids.into_iter().collect());
+        windows::effective_menu_disabled(&focused, &by_window)
+    };
     if *menu_state.disabled.lock() == disabled {
         return;
     }
@@ -883,7 +883,13 @@ pub async fn app_install_update(
                 let exe = tauri::utils::platform::current_exe()?;
                 return ide_tools::portable_update::install(&exe, &bytes);
             }
-            update.install(bytes).map_err(|e| IdeError::internal(e.to_string()))
+            if crate::updates::installs_rpm(std::env::consts::OS, tauri::utils::platform::bundle_type()) {
+                return crate::updates::install_rpm(&bytes);
+            }
+            update.install(bytes).map_err(|e| {
+                tracing::error!(target = %update.target, error = %e, "update install failed");
+                IdeError::internal(e.to_string())
+            })
         })
         .await
         .map_err(|e| IdeError::internal(e.to_string()))?;

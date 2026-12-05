@@ -85,7 +85,8 @@ export function guideVars(
               ? `var(--openidea-guide-${prefix}bracket-${(bracket % BRACKET_COLORS) + 1})`
               : `var(--openidea-guide-${prefix}${depth})`,
     );
-    positions.push(`calc(${LINE_INSET - GUIDE_SHIFT}px + ${level * step} * ${SPACE}) 0`);
+    // A 1px guide sits GUIDE_SHIFT left of its column; a filled step covers exactly its columns.
+    positions.push(`calc(${fill ? LINE_INSET : LINE_INSET - GUIDE_SHIFT}px + ${level * step} * ${SPACE}) 0`);
   }
   if (!fill) return { images: images.join(", "), positions: positions.join(", ") };
   return { images: images.join(", "), positions: positions.join(", "), sizes: `calc(${step} * ${SPACE}) 100%` };
@@ -427,4 +428,10 @@ export const indentGuides: Extension = [
 export const rainbowIndentGuides: Extension = [indentGuides, rainbowGuides.of(true)];
 
 /** Rainbow indent guides drawn as faint filled steps (Rainbow indent guides › Fill indent levels). */
-export const rainbowIndentGuidesFill: Extension = [indentGuides, rainbowGuides.of(true), rainbowGuidesFill.of(true)];
+export const rainbowIndentGuidesFill: Extension = [
+  indentGuides,
+  rainbowGuides.of(true),
+  rainbowGuidesFill.of(true),
+  // The filled steps are a row background: theme.ts puts them under the selection layer.
+  EditorView.contentAttributes.of({ class: "cm-openidea-guidesFill" }),
+];

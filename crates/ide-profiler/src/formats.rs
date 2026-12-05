@@ -207,6 +207,110 @@ pub(crate) fn add_cpuprofile(b: &mut TreeBuilder, json: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// RFC 4180 records, as Python's `csv` module writes them.
+fn csv_records(text: &str) -> Vec<Vec<String>> {
+    let (mut records, mut record, mut field, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => field.extend(chars.next()),
+            '"' if quoted => quoted = false,
+            '"' if field.is_empty() => quoted = true,
+            ',' if !quoted => record.push(std::mem::take(&mut field)),
+            '\r' if !quoted => {}
+            '\n' if !quoted => {
+                record.push(std::mem::take(&mut field));
+                records.push(std::mem::take(&mut record));
+            }
+            c => field.push(c),
+        }
+    }
+    if !field.is_empty() || !record.is_empty() {
+        record.push(field);
+        records.push(record);
+    }
+    records
+}
+
+/// `(function, file, line)` of a memray stack.
+type MemrayFrame<'a> = (&'a str, &'a str, u32);
+
+/// The frames of a `stack_trace`. memray escapes nothing, so a frame ends at a `|` that
+/// follows `;<line>`; any other `|` belongs to a path.
+fn memray_frames(trace: &str) -> Vec<MemrayFrame<'_>> {
+    let mut frames = Vec::new();
+    let mut start = 0;
+    for end in trace.match_indices('|').map(|(i, _)| i).chain([trace.len()]) {
+        let frame = trace[start..end].split_once(';').and_then(|(name, rest)| {
+            let (file, line) = rest.rsplit_once(';')?;
+            Some((name, file, line.parse().ok()?))
+        });
+        if let Some(frame) = frame {
+            frames.push(frame);
+            start = end + 1;
+        }
+    }
+    frames
+}
+
+/// Adds `memray transform csv`: one row per allocation site with its `size` in bytes and a
+/// leaf-first `stack_trace` of `function;file;line` joined by `|`. The frames of `launcher`
+/// and `runpy` below the program are left out. memray gives the line being executed, not the
+/// function's, so a function (name and file) is one frame at its first line seen; two methods
+/// of the same name in one file share it.
+pub(crate) fn add_memray_csv(b: &mut TreeBuilder, text: &str, base: &Path, launcher: &Path) -> Result<(), String> {
+    let records = csv_records(text);
+    let header = records.first().ok_or("it is empty")?;
+    let column = |name: &str| header.iter().position(|h| h == name).ok_or(format!("it has no `{name}` column"));
+    let (size, trace) = (column("size")?, column("stack_trace")?);
+    // `<out>/python_profile.py`, compared without what is above `<out>` (`/var` is `/private/var`).
+    let tail: PathBuf = launcher.parent().and_then(Path::file_name).into_iter().chain(launcher.file_name()).collect();
+    let mut stacks: Vec<(Vec<MemrayFrame>, f64)> = Vec::new();
+    let mut first_line: HashMap<(&str, &str), u32> = HashMap::new();
+    for row in &records[1..] {
+        let (Some(bytes), Some(trace)) = (row.get(size).and_then(|v| v.parse::<f64>().ok()), row.get(trace)) else {
+            // A capture cut short (the disk filled) ends in a partial row.
+            continue;
+        };
+        let mut frames: Vec<MemrayFrame> = memray_frames(trace);
+        frames.reverse();
+        let own = frames
+            .iter()
+            .take_while(|(name, file, _)| {
+                // `runpy` is frozen from 3.11 on, a file before.
+                let runpy = *file == "<frozen runpy>"
+                    || (Path::new(file).ends_with("runpy.py")
+                        && ["_run_code", "_run_module_code", "run_path"].contains(name));
+                runpy || Path::new(file).ends_with(&tail)
+            })
+            .count();
+        // What the launcher itself allocated is not the program's.
+        if own > 0 && own == frames.len() {
+            continue;
+        }
+        frames.drain(..own);
+        for &(name, file, line) in &frames {
+            let first = first_line.entry((name, file)).or_insert(line);
+            *first = (*first).min(line);
+        }
+        stacks.push((frames, bytes));
+    }
+    for (frames, bytes) in stacks {
+        if frames.is_empty() {
+            // A thread that runs no Python code.
+            b.add_stack([FrameKey::named("<no Python stack>")], bytes);
+            continue;
+        }
+        let stack = frames.into_iter().map(|(name, file, _)| {
+            let source = (!file.starts_with('<')).then(|| base.join(file));
+            let line = source.as_ref().map(|_| first_line[&(name, file)].saturating_sub(1));
+            FrameKey { name: name.to_owned(), file: source, line, kind: ProfileFrameKind::Code }
+        });
+        b.add_stack(stack, bytes);
+    }
+    Ok(())
+}
+
 /// Adds `perf script` output: one sample per blank-line separated block,
 /// a header line followed by leaf-first frames `  addr symbol+0x1f (dso)`.
 pub(crate) fn add_perf_script(b: &mut TreeBuilder, text: &str) {
@@ -383,5 +487,78 @@ mod tests {
             root.children.iter().map(|c| p.frames[p.nodes[*c as usize].frame as usize].name.as_str()).collect();
         assert!(names.contains(&"main") && names.contains(&"[unknown]"));
         assert!(p.frames.iter().any(|f| f.name == "app::work"));
+    }
+
+    const MEMRAY: &str = "allocator,num_allocations,size,tid,thread_name,stack_trace\r\n";
+
+    fn memray(rows: &str) -> Result<crate::Profile, String> {
+        let mut b = TreeBuilder::new();
+        add_memray_csv(&mut b, &format!("{MEMRAY}{rows}"), Path::new("/p"), Path::new("/tmp/run1/python_profile.py"))?;
+        Ok(b.finish("memray", "bytes", crate::ProfileMode::Allocations))
+    }
+
+    fn frame<'a>(p: &'a crate::Profile, name: &str) -> &'a crate::ProfileFrame {
+        p.frames.iter().find(|f| f.name == name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    #[test]
+    fn memray_stacks_are_leaf_first_and_lose_the_launcher() {
+        let p = memray(concat!(
+            // Two lines of `grow`, called from the module; below it the launcher and runpy.
+            "MALLOC,2,100,1,0x1,grow;/p/a.py;7|<module>;main.py;3|run_path;<frozen runpy>;294|run;/private/tmp/run1/python_profile.py;55\r\n",
+            "MALLOC,1,50,1,0x1,grow;/p/a.py;5|<module>;main.py;3|run;/tmp/run1/python_profile.py;55\r\n",
+            // The launcher's own, a thread without Python frames, `-c` code and a frozen module.
+            "MALLOC,1,999,1,0x1,main;/tmp/run1/python_profile.py;130\r\n",
+            "MALLOC,1,8,2,0x2,\r\n",
+            "MALLOC,1,4,1,0x1,f;<frozen os>;3|<module>;<string>;0\r\n",
+        ))
+        .unwrap();
+        assert_eq!(p.total, 162.0);
+        let grow = frame(&p, "grow");
+        assert_eq!(grow.file.as_deref(), Some(Path::new("/p/a.py")));
+        assert_eq!(grow.line, Some(4), "one frame at the first line seen");
+        assert_eq!(p.methods.iter().filter(|m| p.frames[m.frame as usize].name == "grow").count(), 1);
+        assert_eq!(
+            frame(&p, "<module>").file.as_deref(),
+            Some(Path::new("/p/main.py")),
+            "relative to the run's folder"
+        );
+        assert!(p.frames.iter().all(|f| f.name != "run_path" && f.name != "main" && f.name != "run"));
+        assert_eq!((frame(&p, "f").file.clone(), frame(&p, "f").line), (None, None));
+        frame(&p, "<no Python stack>");
+    }
+
+    #[test]
+    fn memray_quoted_fields_non_ascii_names_and_the_users_own_launcher_name() {
+        let p = memray(concat!(
+            "MALLOC,1,10,1,\"worker, \"\"2\"\"\nx\",\"成长;/p/数据, 一;x/a.py;2\"\n",
+            "MALLOC,1,5,1,0x1,mine;/p/python_profile.py;9\n",
+            // Cut short while being written.
+            "MALLOC,1,7\n",
+        ))
+        .unwrap();
+        assert_eq!(p.total, 15.0);
+        assert_eq!(frame(&p, "成长").file.as_deref(), Some(Path::new("/p/数据, 一;x/a.py")));
+        frame(&p, "mine");
+    }
+
+    #[test]
+    fn memray_pipes_in_paths_and_unfrozen_runpy() {
+        let p = memray(concat!(
+            "MALLOC,1,10,1,0x1,f;/p/a|b/x.py;2|<module>;/p/a|b/x.py;4|_run_code;/usr/lib/python3.10/runpy.py;86",
+            "|run;/tmp/run1/python_profile.py;55\n",
+        ))
+        .unwrap();
+        assert_eq!(frame(&p, "f").file.as_deref(), Some(Path::new("/p/a|b/x.py")));
+        assert_eq!(p.frames.len(), 3, "all, f and <module>: {:?}", p.frames);
+    }
+
+    #[test]
+    fn memray_reports_without_rows_or_columns() {
+        assert!(memray("").unwrap().methods.is_empty());
+        let mut b = TreeBuilder::new();
+        let parse = |b: &mut TreeBuilder, text| add_memray_csv(b, text, Path::new("/p"), Path::new("/o/l.py"));
+        assert!(parse(&mut b, "").is_err());
+        assert!(parse(&mut b, "a,b\n1,2\n").unwrap_err().contains("size"));
     }
 }

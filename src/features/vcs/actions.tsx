@@ -1155,8 +1155,23 @@ export function registerVcsActions(): () => void {
       when: VCS,
       // `{ repos }` (Branches popup with several repositories): in each of them.
       run: ({ arg }) => {
-        const repos = (arg as { repos?: unknown } | undefined)?.repos;
-        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos as string[]) : newBranch());
+        const options = arg as
+          | {
+              repos?: string[];
+              repo?: string | null;
+              from?: { name: string; remote: boolean };
+              suggestedName?: string;
+              onCreated?: (name: string) => void;
+            }
+          | undefined;
+        if (options?.from && options.suggestedName) {
+          return newBranch(options.from, options.repo, {
+            suggestedName: options.suggestedName,
+            onCreated: options.onCreated,
+          });
+        }
+        const repos = options?.repos;
+        void (Array.isArray(repos) && repos.length ? newBranchInRepos(repos) : newBranch());
       },
     },
     {

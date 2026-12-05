@@ -345,12 +345,19 @@ pub async fn run_start(
         Some(mcp) => mcp.wrap_output(on_output),
         None => on_output,
     };
+    let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
+        Some(plugins) => plugins.wrap_run_output(window, &config.id, on_output),
+        None => (on_output, None),
+    };
     let result = start_inner(host, window, config, on_output, agent.as_ref(), &cancel).await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
     if let Some(mcp) = &mcp {
         mcp.started(&result);
+    }
+    if let Some(plugin_output) = &plugin_output {
+        plugin_output.started(&result);
     }
     if let Some(id) = request {
         host.end_request(id);
@@ -500,6 +507,17 @@ async fn start_inner(
     }
     let mut config = config;
     let (root, settings, fallback) = settings_for(host, &project, &mut config)?;
+    // A CMake profile's Visual Studio toolchain: vcvarsall can take seconds the first time.
+    if config.extras.params.contains_key("cmakeToolchain") {
+        let mut applied = config.clone();
+        let tool_settings = settings.clone();
+        config = host
+            .blocking(move || {
+                super::build::apply_cmake_toolchain(&mut applied, &tool_settings)?;
+                Ok(applied)
+            })
+            .await?;
+    }
     let root = &root;
     // Configurations made in the UI name bare tools (`godot`) that may live outside PATH.
     // Maven re-applies too: a config listed before a settings change (daemon toggle,
