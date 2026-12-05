@@ -162,17 +162,21 @@ struct ConnectionInfo {
     driver: DbDriver,
     database: String,
     read_only: bool,
+    global: bool,
 }
 
 fn list_database_connections() -> Tool {
     Tool::new(
         "list_database_connections",
-        "Lists the project's database connections (data sources): `id`, `name`, `driver`, `database` and `readOnly`.
+        "Lists the project's database connections (data sources): `id`, `name`, `driver`, `database`,
+`readOnly` and `global`. Needs a trusted project; in Restricted Mode the call is refused.
 Use a connection's `id` as `connectionId` in the other database tools.
 `database` is the source's configured database; it is empty when none is configured, and a source
-configured only by a URL is not read here, so its URL does not appear.
+configured only by a URL is not read here, so its URL does not appear. Global data sources are
+stored app-wide, are listed in every project and carry `\"global\": true`.
 Never returns passwords, secrets, URLs, hosts or user names.",
         |call| async move {
+            call.project.require_trust()?;
             let connections: Vec<_> = call
                 .project()
                 .db
@@ -187,6 +191,7 @@ Never returns passwords, secrets, URLs, hosts or user names.",
                         driver: source.driver,
                         database,
                         read_only: source.read_only,
+                        global: source.global,
                     }
                 })
                 .collect();
@@ -199,8 +204,10 @@ fn list_database_schemas() -> Tool {
     Tool::new(
         "list_database_schemas",
         "Lists the schemas a database connection exposes (its databases on MySQL and Oracle).
-Returns `connectionId`, the configured `database`, and `schemas`.",
+Returns `connectionId`, the configured `database`, and `schemas`. Needs a trusted project; in
+Restricted Mode the call is refused.",
         |call| async move {
+            call.project.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let source = connection(&call, &connection_id)?;
             let schemas = bounded(&call, METADATA_TIMEOUT, call.project().db.schemas(&connection_id))
@@ -224,8 +231,9 @@ and other objects, as `{ kind, name }`; table-like objects and routines also car
 `returns` when the database has them.
 Pass `kind` to filter (case-insensitive): `table`, `view`, `materializedView`, `function`, `procedure`, `package`,
 `sequence`, `routine` (functions and procedures), or another object kind the database reports. An unknown kind
-returns an empty list.",
+returns an empty list. Needs a trusted project; in Restricted Mode the call is refused.",
         |call| async move {
+            call.project.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let kind = call.opt_str("kind")?;
@@ -316,8 +324,10 @@ fn get_database_object_description() -> Tool {
         "Describes a table, view or materialized view: columns (type, nullability, default, primary key and comment),
 indexes, foreign keys, triggers and the object's comment, plus the owner, tablespace, access method,
 storage options and partitioning when the database reports them.
-Describing routines, packages and sequences is not supported yet.",
+Describing routines, packages and sequences is not supported yet. Needs a trusted project; in
+Restricted Mode the call is refused.",
         |call| async move {
+            call.project.require_trust()?;
             let connection_id = call.str("connectionId")?;
             let schema = call.str("schema")?;
             let object_name = call.str("objectName")?;
@@ -387,10 +397,15 @@ fn execute_sql_query() -> Tool {
         "Runs one read-only SQL statement (SELECT, WITH or EXPLAIN) against a data source after the user confirms
 the exact statement. It runs in a driver-enforced read-only session on SQLite, PostgreSQL, MySQL/MariaDB and
 Oracle; other drivers are refused. Multiple statements, writes and DDL are refused. On Oracle, EXPLAIN is
-refused (EXPLAIN PLAN writes PLAN_TABLE); on MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
+refused (EXPLAIN PLAN writes PLAN_TABLE). On MySQL/MariaDB, executable comments (`/*! … */`, `/*M! … */`) and
 INTO OUTFILE/INTO DUMPFILE are refused, and the connection is pinned to utf8mb4 so the server reads the
-statement exactly as the splitter did. The session prevents changes to tables; file or other side effects of
-functions the query calls are outside that guarantee.
+statement exactly as the splitter did. MySQL/MariaDB and MySQL-compatible servers are supported only when
+they accept `SET NAMES utf8mb4` and report a read-only transaction (`transaction_read_only` or
+`tx_read_only`); otherwise this tool refuses. The metadata tools are unaffected. \"Read-only\" means no
+changes to tables, views and schema through the statement; functions with server-side side effects (for
+example PostgreSQL lo_export, Oracle UTL_FILE, MySQL LOAD_FILE) are outside that guarantee. Use a database
+account with read-only privileges for agent access: the IDE's read-only session is defense in depth, not a
+full sandbox.
 Returns at most `maxRows` rows (default 100, clamped to 1000), each cell cut to 4096 UTF-16 units. The query
 is cancelled after 30 seconds, with up to 5 seconds more to roll back and close. The result and errors never
 include the data source URL, host or user.",
