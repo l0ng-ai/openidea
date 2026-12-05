@@ -15,6 +15,10 @@ title = "Grouped"
 id = "branch"
 title = "Show Branch"
 
+[[contributes.commands]]
+id = "compare"
+title = "Compare Commits"
+
 [[contributes.menus]]
 menu = "git.branch.context"
 command = "branch"
