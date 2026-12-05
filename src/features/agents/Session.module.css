@@ -894,11 +894,14 @@
   border-top: 1px solid var(--border);
 }
 .markdown :global(img) {
-  max-width: calc(100% * var(--markdown-zoom-scale, 1));
+  --image-preview-height: min(360px, 50vh);
+  max-width: min(100%, var(--image-fit-width, 100%));
+  max-height: var(--image-preview-height);
+  height: auto;
+  object-fit: contain;
 }
 .markdown :global(img[data-natural-width]) {
-  width: calc(min(var(--image-width), 100%) * var(--markdown-zoom-scale, 1));
-  height: auto;
+  width: calc(var(--image-width) * var(--markdown-zoom-scale, 1));
 }
 .loadImage {
   padding: 2px 8px;
