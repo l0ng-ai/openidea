@@ -20,6 +20,8 @@ export function ImagePreview({ image, onClose }: { image: AgentImage | null; onC
     <Dialog
       open={image !== null}
       onClose={onClose}
+      dismissOnBackdrop
+      titleBarClose
       title={image?.name ?? tx("Image")}
       width="min(90vw, 1000px)"
       buttons={[
@@ -28,7 +30,6 @@ export function ImagePreview({ image, onClose }: { image: AgentImage | null; onC
           disabled: !target,
           onClick: () => target && void executeAction(copyImageAction.id, target),
         },
-        { label: tx("Close"), role: "cancel" },
       ]}
     >
       {image && (
