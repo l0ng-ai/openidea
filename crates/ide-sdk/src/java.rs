@@ -680,14 +680,15 @@ pub fn pick_jdk(jdks: &[Jdk], release: Option<u32>) -> Option<&Jdk> {
         .or(newest)
 }
 
-/// Java version a Maven / Gradle module targets: `<java.version>`,
-/// `<maven.compiler.release|source|target>` / `<release>`, Gradle toolchains
+/// Java version a Maven / Gradle module targets: the compiler plugin's `<release>`,
+/// `<maven.compiler.release|source|target>`, else `<java.version>` (which reaches the compiler
+/// through a parent such as spring-boot-starter-parent), Gradle toolchains
 /// (`JavaLanguageVersion.of(21)`) or `sourceCompatibility`.
 pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     let read = |name: &str| std::fs::read_to_string(module_dir.join(name)).ok();
     if let Some(pom) = read("pom.xml") {
         for tag in
-            ["java.version", "maven.compiler.release", "release", "maven.compiler.source", "maven.compiler.target"]
+            ["release", "maven.compiler.release", "maven.compiler.source", "maven.compiler.target", "java.version"]
         {
             if let Some(v) = xml_value(&pom, tag).and_then(|v| parse_java_version(&v)) {
                 return Some(v);
@@ -1595,6 +1596,22 @@ echo 'openjdk version 1.8'
         assert_eq!(project_java_version(dir), Some(21));
         std::fs::write(dir.join("pom.xml"), "<maven.compiler.source>1.8</maven.compiler.source>").unwrap();
         assert_eq!(project_java_version(dir), Some(8));
+        // The compiler plugin's level, then `maven.compiler.*`; `java.version` reaches the compiler
+        // only through a parent such as spring-boot-starter-parent.
+        let compiler = "<plugin><artifactId>maven-compiler-plugin</artifactId><configuration><release>21</release></configuration></plugin>";
+        for (pom, version) in [
+            (
+                format!(
+                    "<properties><java.version>17</java.version></properties><build><plugins>{compiler}</plugins></build>"
+                ),
+                21,
+            ),
+            ("<java.version>17</java.version><maven.compiler.release>21</maven.compiler.release>".to_owned(), 21),
+            ("<java.version>17</java.version><maven.compiler.source>11</maven.compiler.source>".to_owned(), 11),
+        ] {
+            std::fs::write(dir.join("pom.xml"), &pom).unwrap();
+            assert_eq!(project_java_version(dir), Some(version), "{pom}");
+        }
         std::fs::remove_file(dir.join("pom.xml")).unwrap();
         std::fs::write(
             dir.join("build.gradle.kts"),

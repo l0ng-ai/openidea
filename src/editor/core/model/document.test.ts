@@ -2,7 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChangeSet, EditorState, StateEffect } from "@codemirror/state";
 import { showTooltip, type Tooltip } from "@codemirror/view";
 import { foldedRanges, indentUnit, language as languageFacet } from "@codemirror/language";
-import { HEAVY_LIMIT, onEditorEvent, registerSaveParticipant, remoteChange, shownAgain } from "@/editor/api";
+import {
+  HEAVY_LIMIT,
+  onEditorEvent,
+  registerSaveParticipant,
+  remoteChange,
+  setLibraryRoots,
+  shownAgain,
+} from "@/editor/api";
 import { createMemoryBackend, type MemoryBackend } from "../backend";
 import { _resetLanguages } from "../cm/languages";
 import { heavyExtension } from "../cm/setup";
@@ -728,6 +735,37 @@ describe("DocumentManager + slots", () => {
         lineEnding: "crLf",
       });
     } finally {
+      manager.releaseProjectDocuments();
+      manager.stop();
+    }
+  });
+
+  it("follows a file made read-only or writable outside the IDE", async () => {
+    const { backend, manager } = setup({ "/p/a.txt": "abc", "/lib/Dep.java": "class Dep {}" });
+    let handler: Parameters<NonNullable<typeof backend.onReadOnly>>[0] = () => {};
+    backend.onReadOnly = (h) => {
+      handler = h;
+      return () => {};
+    };
+    manager.stop();
+    manager.start();
+    const removeLibraryRoots = setLibraryRoots("test", ["/lib"]);
+    const model = await manager.acquire("/p/a.txt");
+    const library = await manager.acquire("/lib/Dep.java");
+    const slot = new EditorSlot(model, "t1", host);
+    try {
+      handler({ doc: model.doc, readOnly: true });
+      expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({ readOnly: true, banner: "readOnly" });
+      expect(slot.currentState().readOnly).toBe(true);
+      handler({ doc: model.doc, readOnly: false });
+      expect(useDocMeta.getState()["/p/a.txt"]).toMatchObject({ readOnly: false, banner: null });
+      expect(slot.currentState().readOnly).toBe(false);
+      // Library sources stay read-only whatever their files allow, as when they open.
+      handler({ doc: library.doc, readOnly: false });
+      expect(library.getMeta().readOnly).toBe(true);
+    } finally {
+      slot.dispose();
+      removeLibraryRoots();
       manager.releaseProjectDocuments();
       manager.stop();
     }

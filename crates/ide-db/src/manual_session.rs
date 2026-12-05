@@ -208,7 +208,8 @@ impl ConsoleTransactions {
             auto.entry(key(console)).or_default().clone()
         };
         // Boxed: the connect inside would double the size of every statement's future.
-        Box::pin(session.execute(pool, &self.auto_capacity, statement, skip, max_rows, cancel, schema)).await
+        Box::pin(session.execute(pool, &self.auto_capacity, statement, skip, max_rows, cancel, schema, console.script))
+            .await
     }
 
     pub(super) async fn release_auto(&self, console: ConsoleId<'_>) {

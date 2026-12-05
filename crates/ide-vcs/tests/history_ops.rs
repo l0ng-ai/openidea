@@ -411,6 +411,21 @@ fn reviewed_formatting_keeps_the_index_transaction_scoped_and_preserves_worktree
 }
 
 #[test]
+fn reviewed_cherry_pick_writes_the_edited_message_in_the_commit_encoding() {
+    let (fx, picks) = mixed_cherry_pick_fixture();
+    fx.git(&["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    let (cancel, out) = quiet();
+    let repo = fx.repo();
+    assert!(repo.cherry_pick_with(&picks, false, &cancel, &out).is_err());
+    fx.write("f.txt", "resolved\n");
+    repo.stage(&[fx.path("f.txt")]).unwrap();
+    let review = repo.review_apply_commit(&cancel).unwrap().unwrap();
+    let options = Default::default();
+    repo.continue_reviewed_apply(&review.checkpoint, "Café pick", &options, Default::default(), &cancel, &out).unwrap();
+    assert_eq!(fx.git(&["log", "-1", "--encoding=UTF-8", "--format=%s", "HEAD~1"]), "Café pick");
+}
+
+#[test]
 fn reviewed_cherry_pick_keeps_the_edited_message_and_resumes_both_kinds_of_queue() {
     for mixed in [false, true] {
         let (fx, picks) = mixed_cherry_pick_fixture();

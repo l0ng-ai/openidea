@@ -227,6 +227,37 @@ async fn pages_sorts_filters_and_edits_in_a_transaction() -> IdeResult<()> {
     Ok(())
 }
 
+/// Edits made from what the grid shows: a binary cell is `0x…` hex.
+#[tokio::test]
+async fn submits_binary_keys_and_values_as_bytes() -> IdeResult<()> {
+    let (_tmp, db) = setup().await;
+    let c = CancellationToken::new();
+    for sql in [
+        "CREATE TABLE files (id BLOB PRIMARY KEY, name TEXT, data BLOB)",
+        "INSERT INTO files VALUES (x'0102', 'a', x'CAFE'), (x'0304', 'b', NULL)",
+    ] {
+        db.execute("s1", sql, 1, &c).await?;
+    }
+    let page = db.table_page("s1", "main", "files", None, &[], 0, 10, &c).await?;
+    let shown: Vec<_> = page.result.rows.iter().map(|r| r[0].clone().unwrap()).collect();
+    assert_eq!(shown, ["0x0102", "0x0304"]);
+    let cell = |column: &str, value: &str| CellValue { column: column.into(), value: Some(value.into()) };
+    let edits = [
+        DbRowEdit::Update {
+            key: vec![cell("id", "0x0102")],
+            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+        },
+        DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
+        DbRowEdit::Insert { values: vec![cell("id", "0x05"), cell("name", "0x0A"), cell("data", "0x")] },
+    ];
+    assert_eq!(db.apply_edits("s1", "main", "files", &edits).await?, 3);
+    let r = db.execute("s1", "SELECT hex(id), name, typeof(data), hex(data) FROM files ORDER BY id", 10, &c).await?;
+    let cells = |row: &[&str]| row.iter().map(|v| Some(v.to_string())).collect::<Vec<_>>();
+    // A hex-looking value of a text column stays text.
+    assert_eq!(r.rows, [cells(&["0102", "renamed", "blob", "CAFF"]), cells(&["05", "0x0A", "blob", ""])]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_connection_and_disconnect() -> IdeResult<()> {
     let (_tmp, db) = setup().await;
