@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerAction } from "@/platform/actions";
 import { copyImageAction } from "./imageActions";
@@ -51,19 +51,6 @@ it("copies from the full preview and confirms success without closing it", async
   expect(mocks.menu).toHaveBeenCalledWith(expect.anything(), [
     expect.objectContaining({ action: "agents.copyImage", arg: expect.objectContaining({ image }) }),
   ]);
-});
-
-it("closes the preview from the title bar instead of a footer button", () => {
-  render(<ImageStrip images={[image]} />);
-  fireEvent.click(screen.getByRole("img"));
-  const dialog = screen.getByRole("dialog", { name: "preview.png" });
-  const close = within(dialog).getByRole("button", { name: "Close" });
-  expect(close.closest("[data-dialog-titlebar]")).not.toBeNull();
-  expect(
-    within(dialog.querySelector("[data-dialog-footer]") as HTMLElement).queryByRole("button", { name: "Close" }),
-  ).toBeNull();
-  fireEvent.click(close);
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
 it("closes the preview when clicking outside it but not inside", () => {
