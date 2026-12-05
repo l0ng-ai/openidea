@@ -24,6 +24,9 @@ rustls.workspace = true
 rustls-platform-verifier.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFError", "CFNumber", "CFString", "CFURL"] }
 objc2-cf-network = { version = "0.3", default-features = false, features = ["std", "CFProxySupport"] }

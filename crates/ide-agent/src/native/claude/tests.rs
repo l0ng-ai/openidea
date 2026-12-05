@@ -1587,3 +1587,16 @@ async fn session_merges_skills_and_auto_memory_into_claude_settings() {
     assert!(parsed.get("claudeMdExcludes").is_none());
     assert!(parsed.get("pluginConfigs").is_none());
 }
+
+#[test]
+fn pending_file_names_are_lossless_ascii_and_bounded() {
+    assert_eq!(pending_file_name("abc-DEF_123"), "abc-DEF_123");
+    assert_eq!(pending_file_name("a/b"), "a%2Fb");
+    assert_eq!(pending_file_name(""), "%");
+    assert_ne!(pending_file_name("a/b"), pending_file_name("a_b"));
+    assert_ne!(pending_file_name("é"), pending_file_name("è"));
+    let long = "x".repeat(400);
+    let name = pending_file_name(&long);
+    assert!(name.len() <= 96, "{name}");
+    assert!(name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '%')));
+}
