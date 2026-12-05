@@ -68,7 +68,7 @@ Web 模式使用相对的资源地址，WebSocket 地址（`api/ws`）也按当�
 Web 模式**默认需要认证**：
 
 - `openidea-server --web` 默认只监听 `127.0.0.1`，除非传入 `--token <secret>` 或 `--no-auth`，否则生成一个随机访问令牌。
-- 未认证的访问者看到登录页。用户名和密码在 Settings › Tools › Web Server 中配置（默认 `user` / `user`），保存在全局 `settings.toml` 的 `[web_server]` 段，服务器启动时读取。登录成功后设置限定路径的 `HttpOnly; SameSite=Lax` 会话 Cookie，滑动窗口 30 天（在 HTTPS 代理后还带 `Secure`），使用中的浏览器不会反复要求登录。
+- 未认证的访问者看到登录页。用户名和密码在 Settings › Tools › Web Server 中配置（默认 `user` / `user`），保存在全局 `settings.toml` 的 `[webServer]` 段，服务器启动时读取。登录成功后设置限定路径的 `HttpOnly; SameSite=Lax` 会话 Cookie，有效期 30 天（在 HTTPS 代理后还带 `Secure`）。监听端口和主机地址也可在 Settings › Tools › Web Server 中设置，仅在未指定 CLI 参数和环境变量时生效。用户名和密码仅在启用认证时生效；`--no-auth` 会忽略它们。
 - 启动时带 `?token=...` 的链接仍然可用：设置同样的会话 Cookie 并跳转到不含令牌的地址。固定令牌可在设置（Settings › Tools › Web Server › Access token）中配置，或用 `--token <secret>` 指定。
 - WebSocket 升级（`/api/ws`）校验 `Origin` 与 `Host` / `X-Forwarded-Host` 同源，防止跨站 WebSocket 劫持。
 - 登录失败会限流（每分钟 5 次失败后短暂锁定）。
