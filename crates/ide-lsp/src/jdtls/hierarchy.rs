@@ -26,8 +26,9 @@ fn java_analyzer(caps: &crate::caps::ServerCaps, kind: HierarchyRefactoring) -> 
     caps.raw["experimental"][info] == true && caps.raw["experimental"][edit] == true
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct JavaRefactored {
+    #[serde(default)]
     problems: Vec<RefactoringProblem>,
     edit: Option<lsp_types::WorkspaceEdit>,
 }
@@ -135,8 +136,8 @@ impl LspManager {
 impl LspManager {
     /// The attached java-analyzer that advertises the pair for `kind`.
     async fn java_hierarchy_target(&self, doc: DocId, kind: HierarchyRefactoring) -> Option<(DocSnap, Target)> {
-        let (snap, mut targets) = self.doc_targets(doc, feature(kind), |caps| java_analyzer(caps, kind)).await.ok()?;
-        Some((snap, targets.pop()?))
+        let (snap, targets) = self.doc_targets(doc, feature(kind), |caps| java_analyzer(caps, kind)).await.ok()?;
+        Some((snap, targets.into_iter().next()?))
     }
 
     pub(crate) async fn java_hierarchy_members(
@@ -180,10 +181,11 @@ impl LspManager {
             "target": destination,
             "members": choices,
         });
-        let answer: JavaRefactored = self.call(target, method, params, Some(cancel), COMMAND_TIMEOUT).await?;
+        let answer: Option<JavaRefactored> = self.call(target, method, params, Some(cancel), COMMAND_TIMEOUT).await?;
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
+        let answer = answer.unwrap_or_default();
         let conv = self.conv(target.enc());
         Ok(HierarchyRefactored {
             problems: answer.problems,

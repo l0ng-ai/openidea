@@ -10366,3 +10366,38 @@ async fn hierarchy_uses_java_analyzer_when_advertised() {
     assert!(jdtls.requested("workspace/executeCommand").is_empty());
     h.mgr.shutdown_all().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hierarchy_falls_back_to_jdtls_without_both_capabilities() {
+    let mut ja_caps = incremental_caps();
+    ja_caps["experimental"] = json!({ "java-analyzer/pullUpInfo": true });
+    let mut jdtls_caps = incremental_caps();
+    jdtls_caps["executeCommandProvider"] = json!({
+        "commands": ["openidea.java.hierarchy.members", "openidea.java.hierarchy.refactor"],
+    });
+    let h = harness_configured("java", "java", &[("java-analyzer", ja_caps), ("jdtls", jdtls_caps)], |_| {});
+    let (doc, _) =
+        h.open("Dog.java", "package app;\npublic class Dog extends Animal {\n    int wag() { return 1; }\n}\n");
+    for name in ["java-analyzer", "jdtls"] {
+        h.wait_status(name, ServerStatus::Ready).await;
+    }
+    let (ja, jdtls) = (h.launcher.state("java-analyzer"), h.launcher.state("jdtls"));
+    jdtls.respond(
+        "workspace/executeCommand",
+        json!({
+            "className": "Dog",
+            "targets": [{
+                "id": "app.Animal", "name": "Animal", "qualifiedName": "app.Animal", "interface": false,
+            }],
+            "members": [{
+                "id": "method:wag()", "label": "wag() : int", "kind": "method", "selected": true, "abstractable": true,
+            }],
+        }),
+    );
+    let info =
+        h.mgr.hierarchy_members(doc, Pos::new(1, 13), HierarchyRefactoring::PullUp, Default::default()).await.unwrap();
+    assert_eq!(info.class_name, "Dog");
+    assert!(ja.requested("java-analyzer/pullUpInfo").is_empty());
+    assert_eq!(jdtls.requested("workspace/executeCommand").len(), 1);
+    h.mgr.shutdown_all().await;
+}
