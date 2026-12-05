@@ -25,14 +25,6 @@ use tauri::{AppHandle, Manager, State, Window};
 /// How long `plugin_list` waits for the startup load before answering with what it has.
 const INITIAL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
-/// `on-startup-finished` fires this long after the installed plugins are loaded.
-const STARTUP_FINISHED_DELAY: Duration = Duration::from_millis(1500);
-/// How often the marketplace index is read again (revocations).
-const MARKET_REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Longest wait between two [`PluginHost::flush_events`] (a linked plugin's change wakes the
-/// pump earlier); [`PluginHost::tick`] runs every [`TICKS_PER_SUPERVISION`] of them.
-const EVENT_FLUSH: Duration = Duration::from_millis(250);
-const TICKS_PER_SUPERVISION: u32 = 20;
 /// Plugin changes (install, enable, grants) reach remote servers after this quiet time.
 const REMOTE_SYNC_DELAY: Duration = Duration::from_millis(800);
 
@@ -103,61 +95,23 @@ pub fn create_host(app: &AppHandle, data_dir: &Path, project_host: &Arc<ide_host
         }
         deliver(client, event);
     };
-    let host = Arc::new(PluginHost::new(data_dir.join("plugins"), Arc::new(sink), Limits::default())?);
-    project_host.set_plugin_host(&host);
-    // Plugin languages join detection, LSP and DAP of every project (forks share the store),
-    // and the syntax of the ones without a built-in grammar comes from their plugin.
-    project_host.languages.attach_plugins(host.language_store().clone());
-    ide_language::set_external_syntax(Some(host.syntax_provider()));
-    ide_run::set_external_detection(Some(host.run_detection()));
-    // Java agents load only on this machine: `openidea-server` installs no source.
-    ide_run::java_agent::set_java_agent_source(Some(host.java_agents()));
-    host.set_workspace(Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))));
-    // The official plugins (published with each release) are listed until the user picks another index.
-    host.set_default_market_url(Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()));
-    host.set_downloads(project_host.global_settings.effective().tool_downloads);
-    #[cfg(target_os = "macos")]
-    host.set_secret_store(Arc::new(KeychainSecrets));
-    // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
-    #[cfg(not(target_os = "macos"))]
-    host.use_credential_store();
-    ide_host::plugins::set_editor_providers(Some(&host));
     let weak = Arc::downgrade(project_host);
-    host.set_project_policy(Arc::new(move |root| {
-        weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
-    }));
-    let loader = Arc::downgrade(&host);
-    std::thread::Builder::new().name("plugin-load".into()).spawn(move || {
-        let Some(host) = loader.upgrade() else { return };
-        host.load_all();
-        drop(host);
-        std::thread::sleep(STARTUP_FINISHED_DELAY);
-        let Some(host) = loader.upgrade() else { return };
-        host.startup_finished();
-        host.warm_component_cache();
-        let wake = host.event_wake();
-        drop(host);
-        // Event delivery; supervision (crash reports, idle reclaim, `on-schedule`);
-        // the daily marketplace check (revocations).
-        let mut market_due = std::time::Instant::now() + Duration::from_secs(60);
-        let mut tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-        loop {
-            wake.wait(EVENT_FLUSH);
-            let Some(host) = loader.upgrade() else { return };
-            host.flush_events();
-            if std::time::Instant::now() >= tick_due {
-                tick_due = std::time::Instant::now() + EVENT_FLUSH * TICKS_PER_SUPERVISION;
-                host.tick();
-            }
-            if std::time::Instant::now() >= market_due {
-                market_due = std::time::Instant::now() + MARKET_REFRESH;
-                if host.market_url().is_some()
-                    && let Err(e) = host.refresh_market()
-                {
-                    tracing::info!("plugin marketplace: {e}");
-                }
-            }
-        }
+    let host = ide_host::plugins::construct(ide_host::plugins::PluginHostConfig {
+        plugins_dir: data_dir.join("plugins"),
+        sink: Arc::new(sink),
+        workspace: Some(Arc::new(HostWorkspace(Arc::downgrade(project_host)))),
+        secret_store: if cfg!(target_os = "macos") { Some(Arc::new(KeychainSecrets)) } else { None },
+        // Secret Service / Windows Credential Manager elsewhere, like saved SSH and agent values.
+        use_credential_store: !cfg!(target_os = "macos"),
+        // The official plugins (published with each release) are listed until the user picks another index.
+        default_market_url: Some(ide_host::plugins::OFFICIAL_MARKET_INDEX.into()),
+        downloads: Some(project_host.global_settings.effective().tool_downloads),
+        project_policy: Some(Arc::new(move |root| {
+            weak.upgrade().is_some_and(|host| host.trust.trusted(root).unwrap_or(false))
+        })),
+        host_wiring: Some(project_host.clone()),
+        limits: Limits::default(),
+        timing: Default::default(),
     })?;
     Ok(host)
 }
