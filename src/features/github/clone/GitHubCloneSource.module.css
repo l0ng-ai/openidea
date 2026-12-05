@@ -40,7 +40,7 @@
 }
 .rowIcon {
   flex: none;
-  color: var(--fg-subtle);
+  color: var(--fg-icon);
 }
 .name {
   flex: none;

@@ -61,8 +61,10 @@ pub enum Method {
     /// (`~/Library/Application Support`: Bundler `exec`s a lone path string, and Ruby splits it).
     GemActive { gem: &'static str },
     /// `dotnet tool install --tool-path <tools>/<name>/tool <package>`, launched
-    /// through `DOTNET_ROOT` wrappers in `bin/`.
-    DotnetTool { package: &'static str },
+    /// through `DOTNET_ROOT` wrappers in `bin/`. `prerelease` installs the newest version,
+    /// prerelease or not, for packages that publish no stable one; `min_sdk` is the lowest
+    /// .NET SDK major that can install the package (0: any).
+    DotnetTool { package: &'static str, prerelease: bool, min_sdk: u32 },
     /// Platform archive download into `<tools>/<name>/`.
     Release { source: ReleaseSource, assets: &'static [AssetRule], locate: &'static [&'static str] },
 }
@@ -905,6 +907,28 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "ols",
+        display: "OLS (Odin)",
+        kind: LanguageServer,
+        commands: &["ols"],
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "DanielGavin/ols" },
+            assets: &[
+                rule(Mac, Arm64, "ols-arm64-darwin.zip"),
+                rule(Mac, X64, "ols-x86_64-darwin.zip"),
+                rule(Linux, X64, "ols-x86_64-unknown-linux-gnu.zip"),
+                rule(Linux, Arm64, "ols-arm64-unknown-linux-gnu.zip"),
+                rule(Windows, X64, "ols-x86_64-pc-windows-msvc.zip"),
+            ],
+            // The release names the program after its platform: `ols-x86_64-pc-windows-msvc.exe`.
+            locate: &["ols", "ols-*"],
+        },
+        fallback: None,
+        version: Some(("ols", &["version"])),
+        homepage: "https://github.com/DanielGavin/ols",
+        needs: &[],
+    },
+    ToolSpec {
         name: "terraform-ls",
         display: "Terraform Language Server",
         kind: LanguageServer,
@@ -1427,14 +1451,38 @@ pub static TOOLS: &[ToolSpec] = &[
         needs: &[],
     },
     ToolSpec {
+        name: "roslyn-language-server",
+        display: "Roslyn (C#)",
+        kind: LanguageServer,
+        commands: &["roslyn-language-server"],
+        // Prerelease builds only, as platform-specific tool packages: the .NET 10 SDK installs them.
+        method: Method::DotnetTool { package: "roslyn-language-server", prerelease: true, min_sdk: 10 },
+        fallback: None,
+        version: V,
+        homepage: "https://github.com/dotnet/roslyn",
+        needs: &[],
+    },
+    ToolSpec {
         name: "csharp-ls",
         display: "csharp-ls",
         kind: LanguageServer,
         commands: &["csharp-ls"],
-        method: Method::DotnetTool { package: "csharp-ls" },
+        method: Method::DotnetTool { package: "csharp-ls", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/razzmatazz/csharp-language-server",
+        needs: &[],
+    },
+    // Reformat Code for C# in projects that use it; a local `dotnet` tool wins over this one.
+    ToolSpec {
+        name: "csharpier",
+        display: "CSharpier",
+        kind: Formatter,
+        commands: &["csharpier"],
+        method: Method::DotnetTool { package: "csharpier", prerelease: false, min_sdk: 8 },
+        fallback: None,
+        version: V,
+        homepage: "https://csharpier.com",
         needs: &[],
     },
     ToolSpec {
@@ -1442,7 +1490,7 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "FsAutoComplete (F#)",
         kind: LanguageServer,
         commands: &["fsautocomplete"],
-        method: Method::DotnetTool { package: "fsautocomplete" },
+        method: Method::DotnetTool { package: "fsautocomplete", prerelease: false, min_sdk: 0 },
         fallback: None,
         version: V,
         homepage: "https://github.com/ionide/FsAutoComplete",
@@ -1455,7 +1503,7 @@ pub const PLUGIN_HOSTS: &[(&str, &str)] =
     &[("lombok", "jdtls"), ("css-modules-kit", "vtsls"), ("typescript-styled-plugin", "vtsls")];
 
 /// Command-line tools the IDE runs on one language's files, listed with that language.
-pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift")];
+pub const LANGUAGE_CLIS: &[(&str, &str)] = &[("swiftlint", "Swift"), ("csharpier", "C#")];
 
 pub fn find(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.name == name)

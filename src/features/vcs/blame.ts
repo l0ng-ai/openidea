@@ -13,7 +13,8 @@ import { notifications } from "@/workbench/contributions";
 import { closeBlamePopup, scheduleCloseBlamePopup, scheduleOpenBlamePopup } from "./BlamePopup";
 import { formatPrettyDay } from "@/platform/dateFormat";
 import { saveVcsSetting } from "./settingsUi";
-import { repoOf, useVcs } from "./store";
+import { repoOf, useVcs, vcsKindOf } from "./store";
+import { showCommitInLogLabel } from "./vcsKind";
 
 const ZERO = /^0+$/;
 
@@ -492,7 +493,15 @@ class BlameRefresher implements PluginValue {
     if (this.live) {
       this.off.push(
         useVcs.subscribe((s, p) => {
-          if (s.branch?.headCommit !== p.branch?.headCommit) {
+          // Git: a new HEAD. Other systems have no head commit (a Subversion commit or update
+          // leaves the line as it is): the file's own change coming or going (committed,
+          // updated, rolled back) is what makes its annotations stale.
+          const other = vcsKindOf(repoOf(this.source.path)) !== "git";
+          const own = (state: typeof s) => {
+            const f = state.byPath.get(this.source.path);
+            return f ? `${f.staged}/${f.unstaged}` : "";
+          };
+          if (s.branch?.headCommit !== p.branch?.headCommit || (other && own(s) !== own(p))) {
             this.schedule(100);
             void this.loadCurrentRevision();
           }
@@ -650,13 +659,14 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
           click(view, block) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
-            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", l.commit);
+            if (l && !isUncommitted(l)) void executeAction("vcs.showCommit", { id: l.commit, path });
             return true;
           },
           contextmenu(view, block, event) {
             closeBlamePopup(view);
             const l = lineAt(view, block.from);
             const origin = l?.originPath ?? path;
+            const kind = vcsKindOf(repoOf(path));
             event.preventDefault();
             showContextMenu(event as MouseEvent, [
               { label: "Close Annotations", run: () => setAnnotations(view, null, source) },
@@ -665,7 +675,10 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                     {
                       label: "Show Diff",
                       icon: "diff",
-                      run: () => void import("./annotateRevision").then((m) => m.showRevisionDiff(origin, l.commit)),
+                      run: () =>
+                        void import("./annotateRevision").then((m) =>
+                          m.showRevisionDiff(origin, l.commit, l.originLine),
+                        ),
                     },
                     {
                       label: "Copy Revision Number",
@@ -694,15 +707,20 @@ function blameExtension(lines: BlameLine[], source: BlameSource): Extension {
                         void import("./annotateRevision").then((m) => m.annotatePreviousRevision(origin, l.commit)),
                     },
                     {
-                      label: "Show Commit in Git Log",
+                      label: showCommitInLogLabel(kind),
                       icon: "commit",
-                      run: () => void executeAction("vcs.showCommit", l.commit),
+                      run: () => void executeAction("vcs.showCommit", { id: l.commit, path }),
                     },
-                    {
-                      label: "Ignore This Commit",
-                      icon: "hide",
-                      run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
-                    },
+                    // Git's blame.ignoreRevsFile: svn has no list of revisions to skip.
+                    ...(kind === "git"
+                      ? [
+                          {
+                            label: "Ignore This Commit",
+                            icon: "hide",
+                            run: () => void ignoreCommit(path, l.commit, () => view.plugin(refresher)?.schedule(0)),
+                          },
+                        ]
+                      : []),
                   ]
                 : []),
               optionsMenu(),

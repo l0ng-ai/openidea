@@ -359,14 +359,19 @@ async fn post_one(
         .await
         .map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;
     tokio::spawn(conn);
-    let request = Request::post(format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy())))
+    let mut builder = Request::post(format!("/mcp?project={}", crate::encode_query(&project.to_string_lossy())))
         .header(header::HOST, at.to_string())
         .header(header::AUTHORIZATION, format!("Bearer {}", info.token))
         .header("mcp-session-id", scope)
         .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .body(Full::new(Bytes::from(message.to_string())))
-        .map_err(|e| e.to_string())?;
+        .header(header::ACCEPT, "application/json, text/event-stream");
+    if let Ok(nonce) = std::env::var(crate::SESSION_NONCE_ENV)
+        && !nonce.trim().is_empty()
+        && let Ok(val) = header::HeaderValue::from_str(nonce.trim())
+    {
+        builder = builder.header(crate::SESSION_NONCE_HEADER, val);
+    }
+    let request = builder.body(Full::new(Bytes::from(message.to_string()))).map_err(|e| e.to_string())?;
     let response = sender.send_request(request).await.map_err(|e| format!("cannot reach OpenIDEA: {e}"))?;
     let status = response.status();
     let streamed = response

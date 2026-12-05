@@ -659,15 +659,42 @@ describe("reformat dialog", () => {
       title: "Reformat File",
       hasSelection: false,
       canOptimizeImports: true,
-      initial: { selectionOnly: false, optimizeImports: false },
+      canRearrange: false,
+      initial: { selectionOnly: false, optimizeImports: false, rearrange: false },
       onRun,
     });
     render(<LspPopups />);
     const scope = within(screen.getByRole("group", { name: "Scope" }));
     expect(scope.getByRole("radio", { name: "Selected text" })).toBeDisabled();
     expect(scope.getByRole("radio", { name: "Whole file" })).toBeChecked();
-    expect(within(screen.getByRole("group", { name: "Options" })).getByRole("checkbox")).not.toBeChecked();
+    const options = within(screen.getByRole("group", { name: "Options" }));
+    expect(options.getByRole("checkbox", { name: "Optimize imports" })).not.toBeChecked();
+    expect(options.getByRole("checkbox", { name: "Rearrange entries" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Run" }));
-    expect(onRun).toHaveBeenCalledWith({ selectionOnly: false, optimizeImports: false });
+    expect(onRun).toHaveBeenCalledWith({ selectionOnly: false, optimizeImports: false, rearrange: false });
+  });
+
+  it("rearranges entries of a whole file only", () => {
+    const onRun = vi.fn();
+    openPopup({
+      kind: "reformat",
+      title: "Reformat File",
+      hasSelection: true,
+      canOptimizeImports: true,
+      canRearrange: true,
+      initial: { selectionOnly: true, optimizeImports: false, rearrange: true },
+      onRun,
+    });
+    render(<LspPopups />);
+    const rearrange = within(screen.getByRole("group", { name: "Options" })).getByRole("checkbox", {
+      name: "Rearrange entries",
+    });
+    // Members move as a whole: not with Selected text.
+    expect(rearrange).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "Whole file" }));
+    expect(rearrange).toBeEnabled();
+    expect(rearrange).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    expect(onRun).toHaveBeenCalledWith({ selectionOnly: false, optimizeImports: false, rearrange: true });
   });
 });

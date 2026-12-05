@@ -9,7 +9,18 @@ import {
 } from "@/workbench/contributions";
 import { useTasks } from "@/workbench/tasks";
 import { MemoryToolsBackend, sampleTools, setToolsBackend } from "../backend";
-import { cancelInstall, installTool, refreshTools, uninstallTool, useTools } from "../store";
+import {
+  cancelInstall,
+  installTool,
+  loadToolUpdates,
+  publishToolUpdates,
+  refreshTools,
+  syncToolsAcrossWindows,
+  uninstallTool,
+  UPDATES_EVERY_MS,
+  useTools,
+} from "../store";
+import { useToolUpdates } from "@/workbench/contributions";
 import { filterLanguages, groupByLanguage, LanguageServersPage } from "../LanguageServersPage";
 import { installMissingServerPrompts, installServerWarningPrompts, missingKey, promptInstall } from "../missing";
 import { resetTestForm, stagedFor, TestSettingsForm } from "./settingsForm";
@@ -40,6 +51,70 @@ beforeEach(() => {
 });
 
 afterEach(() => setToolsBackend(null));
+
+describe("tool updates (#7365)", () => {
+  afterEach(() => localStorage.removeItem("openidea.tools.updates.v1"));
+
+  it("looks once a day, shows the last lookup meanwhile, and publishes it to the workbench", async () => {
+    let stop = publishToolUpdates();
+    backend.available = [{ name: "rust-analyzer", current: "1.0", latest: "1.1" }];
+    const updates = vi.spyOn(backend, "updates");
+    await loadToolUpdates(1_000);
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(useToolUpdates.getState().latest).toEqual({ "rust-analyzer": "1.1" });
+
+    // Another window starting within the day: the stored result, no lookup.
+    stop();
+    useTools.setState({ updates: {} });
+    useToolUpdates.setState({ latest: {} });
+    stop = publishToolUpdates();
+    const at = JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).at as number;
+    await loadToolUpdates(at + UPDATES_EVERY_MS - 1);
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(useToolUpdates.getState().latest).toEqual({ "rust-analyzer": "1.1" });
+
+    // Installing the update drops it, from the stored copy too.
+    await refreshTools();
+    await installTool("rust-analyzer");
+    expect(useToolUpdates.getState().latest).toEqual({});
+    expect(JSON.parse(localStorage.getItem("openidea.tools.updates.v1")!).updates).toEqual([]);
+
+    await loadToolUpdates(at + UPDATES_EVERY_MS);
+    expect(updates).toHaveBeenCalledTimes(2);
+    stop();
+  });
+});
+
+describe("tools across windows (#7742)", () => {
+  afterEach(() => {
+    localStorage.removeItem("openidea.tools.updates.v1");
+    localStorage.removeItem("openidea.tools.changed.v1");
+  });
+
+  it("reads the tools and updates again after another window installed one", async () => {
+    const stop = syncToolsAcrossWindows();
+    useTools.setState({ updates: { gopls: { name: "gopls", current: "1.0", latest: "1.1" } } });
+    const list = vi.spyOn(backend, "list");
+    // The other window stored its updates without gopls and announced the install.
+    localStorage.setItem("openidea.tools.updates.v1", JSON.stringify({ at: 1, updates: [] }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "openidea.tools.updates.v1" }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "openidea.tools.changed.v1" }));
+    expect(useTools.getState().updates).toEqual({});
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    stop();
+  });
+
+  it("tells the other windows when a tool is installed or uninstalled", async () => {
+    await refreshTools();
+    const set = vi.spyOn(Storage.prototype, "setItem");
+    await installTool("gopls");
+    expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
+    set.mockClear();
+    await uninstallTool("gopls");
+    expect(set).toHaveBeenCalledWith("openidea.tools.changed.v1", expect.any(String));
+    set.mockRestore();
+  });
+});
 
 describe("tools store", () => {
   it("installs, streams progress, restarts servers and notifies", async () => {

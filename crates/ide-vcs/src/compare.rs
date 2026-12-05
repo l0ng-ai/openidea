@@ -167,6 +167,14 @@ impl Repos {
                     let own = self.at_root(&absolute).or_else(|| self.for_path(&absolute));
                     own.is_some_and(|r| r.root() == repo.root()) && paths.iter().any(|p| absolute.starts_with(p))
                 };
+                let untracked: Vec<String> = run(&["ls-files", "--others", "--exclude-standard", "-z"])?
+                    .stdout_str()
+                    .split('\0')
+                    .filter(|p| !p.is_empty() && contains(p))
+                    .map(str::to_owned)
+                    .collect();
+                let local: std::collections::HashSet<&str> = untracked.iter().map(String::as_str).collect();
+                let mut reappeared = std::collections::BTreeSet::new();
                 for mut file in ops::parse_name_status(&names.stdout_str()) {
                     if cancel.is_cancelled() {
                         return Err(IdeError::cancelled());
@@ -185,6 +193,16 @@ impl Repos {
                             file.old_path = None;
                             file.kind = ChangeKind::Added;
                         }
+                    }
+                    if file.kind == ChangeKind::Renamed
+                        && let Some(old) = file.old_path.take_if(|old| local.contains(old.as_str()))
+                    {
+                        file.kind = ChangeKind::Added;
+                        reappeared.insert(old);
+                    }
+                    if file.kind == ChangeKind::Deleted && local.contains(file.path.as_str()) {
+                        reappeared.insert(file.path);
+                        continue;
                     }
                     let count = |path: &str| stats.get(path).copied().unwrap_or_default();
                     let (added, removed) = match &file.old_path {
@@ -226,8 +244,35 @@ impl Repos {
                         }
                     }
                 }
-                let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-                for path in untracked.stdout_str().split('\0').filter(|p| !p.is_empty() && contains(p)) {
+                // A path of the revision that is back as an untracked file is one change, not a
+                // deletion plus an untracked file: modified when its content differs, else unchanged.
+                if !reappeared.is_empty() {
+                    let gix = repo.gix()?;
+                    for path in &reappeared {
+                        if cancel.is_cancelled() {
+                            return Err(IdeError::cancelled());
+                        }
+                        let old = crate::repo::blob_at(&gix, path, &resolved)?.unwrap_or_default();
+                        let new = std::fs::read(repo.root().join(path));
+                        if new.as_ref().is_ok_and(|new| *new == old) {
+                            continue;
+                        }
+                        let (added, removed) = match new {
+                            Ok(new) if old.len().max(new.len()) <= 10 * 1024 * 1024 => {
+                                crate::diff::line_counts(&old, &new)
+                            }
+                            _ => (0, 0),
+                        };
+                        files.push(WorkingTreeChange {
+                            path: path.clone(),
+                            kind: ChangeKind::Modified,
+                            old_path: None,
+                            added,
+                            removed,
+                        });
+                    }
+                }
+                for path in untracked.iter().filter(|p| !reappeared.contains(*p)) {
                     if cancel.is_cancelled() {
                         return Err(IdeError::cancelled());
                     }
@@ -246,7 +291,7 @@ impl Repos {
                         0
                     };
                     files.push(WorkingTreeChange {
-                        path: path.to_owned(),
+                        path: path.clone(),
                         kind: ChangeKind::Untracked,
                         old_path: None,
                         added,
@@ -346,6 +391,35 @@ mod tests {
         assert_eq!(
             into.repositories[0].files.iter().find(|f| f.path == "other/moved.txt").unwrap().kind,
             ChangeKind::Added
+        );
+    }
+
+    #[test]
+    fn revision_files_back_as_untracked_files_are_one_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = normalized(temp.path());
+        init(&root, "main");
+        write(&root, "src/same.txt", "same\n");
+        write(&root, "src/edited.txt", "one\ntwo\n");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-qm", "release files"]);
+        git(&root, &["branch", "release"]);
+        git(&root, &["rm", "-q", "src/same.txt", "src/edited.txt"]);
+        git(&root, &["mv", "src/move.txt", "src/moved.txt"]);
+        git(&root, &["commit", "-qm", "drop them"]);
+        write(&root, "src/same.txt", "same\n");
+        write(&root, "src/edited.txt", "one\nthree\nfour\n");
+        write(&root, "src/move.txt", "move\n");
+        let repos = Repos::discover(&root, &|_| false).unwrap();
+        let result = repos.compare_paths(&[root.join("src")], "release", None, &CancellationToken::new()).unwrap();
+        let files: Vec<_> = result.repositories[0]
+            .files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind, f.old_path.as_deref(), f.added, f.removed))
+            .collect();
+        assert_eq!(
+            files,
+            [("src/edited.txt", ChangeKind::Modified, None, 2, 1), ("src/moved.txt", ChangeKind::Added, None, 1, 0)]
         );
     }
 
@@ -692,9 +766,11 @@ mod tests {
     fn verifier_script(root: &Path) -> (PathBuf, String) {
         let marker = root.join("executed-marker");
         let script = root.join(".git/verifier.sh");
+        // Read the payload before exiting: git does not ignore SIGPIPE while it writes to
+        // `ssh-keygen -Y check-novalidate`, so a verifier that exits first can kill git.
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho x > '{}'\nexit 1\n", marker.to_str().unwrap().replace('\\', "/")),
+            format!("#!/bin/sh\necho x > '{}'\ncat >/dev/null\nexit 1\n", marker.to_str().unwrap().replace('\\', "/")),
         )
         .unwrap();
         #[cfg(unix)]

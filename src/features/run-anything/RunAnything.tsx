@@ -82,7 +82,8 @@ function RunAnythingPopup({ root }: { root: string }) {
   const run = (row: Row | undefined) => {
     if (!row || row.kind !== "item") return;
     close();
-    if (row.group !== "recent") pushHistory(root, row.item.completion ?? row.item.label);
+    if (row.group !== "recent" && row.item.addToHistory !== false)
+      pushHistory(root, row.item.completion ?? row.item.label);
     void row.item.run();
   };
   const runLine = () => {

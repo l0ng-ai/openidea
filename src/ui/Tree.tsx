@@ -39,7 +39,7 @@ import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
 import { useTreeDirectoryContext } from "./treeDirectoryContext";
-import { useRowHeight } from "./density";
+import { useCompactMode, useRowHeight } from "./density";
 import { useIconRowHeight } from "./iconAppearance";
 
 export type { TreeReorder } from "./treeReorder";
@@ -72,7 +72,7 @@ export interface TreeOccurrence {
 
 export interface TreeHandle {
   focus(): void;
-  /** Selects `key` (must be visible, i.e. ancestors expanded) and scrolls to it; false when no row has `key`. */
+  /** Selects `key` (must be visible, i.e. ancestors expanded) and centers it unless it is in view; false when no row has `key`. */
   reveal(key: string): boolean;
   /** Scrolls the row with `key` into view without changing the selection. */
   scrollIntoView(key: string): void;
@@ -109,6 +109,7 @@ export interface TreeProps<T> {
   isExpandable: (node: T) => boolean;
   /** Called when an expandable node with unloaded children is expanded. */
   loadChildren?: (node: T) => void | Promise<void>;
+  showLoadingRow?: (node: T) => boolean;
   /** Custom row content (after the chevron). Defaults to icon + highlighted label + `getDetail`. */
   renderNode?: (node: T, state: TreeRowState) => ReactNode;
   getIcon?: (node: T, expanded: boolean) => IconName | (string & {}) | undefined;
@@ -116,6 +117,8 @@ export interface TreeProps<T> {
   getDetail?: (node: T) => ReactNode;
   /** Native tooltip and accessible description for a row. */
   getTooltip?: (node: T) => string | undefined;
+  /** Accessible label for a row when custom row content includes inline action buttons. */
+  getAriaLabel?: (node: T) => string | undefined;
   /** Label colour, e.g. VCS status. */
   getColor?: (node: T) => string | undefined;
   /** Filesystem directory for actions on the focused selection; groups return null. */
@@ -161,6 +164,8 @@ export interface TreeProps<T> {
   /** CSS colour the row background is tinted with (File Colors). */
   rowTint?: (node: T) => string | undefined;
   "aria-label"?: string;
+  /** The window's or dialog's initial focus (`[data-autofocus]`). */
+  autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
@@ -180,18 +185,23 @@ export interface TreeProps<T> {
 function useContentWidth<T>(
   scroller: RefObject<HTMLDivElement | null>,
   rows: readonly Row<T>[],
-  enabled: boolean,
+  props: TreeProps<T>,
+  query: string,
+  selected: ReadonlySet<string>,
 ): number {
+  const enabled = !!props.horizontalScroll;
   const [width, setWidth] = useState(0);
   const latestRows = useRef(rows);
-  const schedule = useRef<(() => void) | null>(null);
+  const schedule = useRef<((remeasure?: boolean) => void) | null>(null);
   useEffect(() => {
     if (!enabled) return;
     const element = scroller.current;
     if (!element) return;
     const cache = new Map<string, number>();
-    const observed = new Set<HTMLElement>();
+    let observed = new Set<Element>();
+    const resized = new Set<Element>();
     let measuredRows: readonly Row<T>[] | null = null;
+    let remeasure = true;
     let maximum = 0;
     let frame = 0;
     const measure = () => {
@@ -201,6 +211,9 @@ function useContentWidth<T>(
       if (element.clientWidth === 0) return;
       const rows = latestRows.current;
       const mounted = [...element.querySelectorAll<HTMLElement>("[data-row]")];
+      const measuring = remeasure ? mounted : mounted.filter((row) => !observed.has(row) || resized.has(row));
+      remeasure = false;
+      resized.clear();
       let recompute = false;
       if (measuredRows !== rows) {
         const keys = new Set(rows.map((row) => row.key));
@@ -214,10 +227,10 @@ function useContentWidth<T>(
       }
       // Measure max-content, not the viewport's min-width floor. Batch writes and
       // restore before paint so selection backgrounds still fill the viewport.
-      const minimums = mounted.map((row) => row.style.minWidth);
-      for (const row of mounted) row.style.minWidth = "0";
-      const widths = mounted.map((row) => row.offsetWidth);
-      mounted.forEach((row, index) => {
+      const minimums = measuring.map((row) => row.style.minWidth);
+      for (const row of measuring) row.style.minWidth = "0";
+      const widths = measuring.map((row) => row.offsetWidth);
+      measuring.forEach((row, index) => {
         row.style.minWidth = minimums[index]!;
         const key = rows[Number(row.dataset.row)]?.key;
         if (key === undefined) return;
@@ -235,18 +248,24 @@ function useContentWidth<T>(
       // Reconcile and measure together: never publish an intermediate shrink.
       setWidth(maximum);
       // Rows resize without a render when fonts or zoom change.
-      const current = new Set(mounted);
+      const current = new Set<Element>(mounted);
       for (const row of observed) if (!current.has(row)) observer.unobserve(row);
       for (const row of mounted) if (!observed.has(row)) observer.observe(row);
-      observed.clear();
-      for (const row of mounted) observed.add(row);
+      observed = current;
     };
     // Measuring forces layout: coalesce renders and resizes into one pass per
     // frame instead of measuring inside every commit.
-    const request = () => {
+    const request = (all = false) => {
+      remeasure ||= all;
       frame ||= requestAnimationFrame(measure);
     };
-    const observer = new ResizeObserver(request);
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        if (target === element) remeasure = true;
+        else resized.add(target);
+      }
+      request();
+    });
     observer.observe(element);
     schedule.current = request;
     request();
@@ -256,9 +275,13 @@ function useContentWidth<T>(
       observer.disconnect();
     };
   }, [enabled, scroller]);
-  // Rows or the virtual window may have changed; keep `rows` in step with the DOM.
+  // Content changes can alter intrinsic width without changing the displayed width.
   useLayoutEffect(() => {
     latestRows.current = rows;
+    schedule.current?.(true);
+  }, [rows, props, query, selected]);
+  // The virtual window can change independently of the tree's contents.
+  useLayoutEffect(() => {
     schedule.current?.();
   });
   // Offscreen widths are estimates after label/font/indent changes; mounting
@@ -291,6 +314,7 @@ export function Tree<T>(props: TreeProps<T>) {
     getChildren,
     isExpandable,
     loadChildren,
+    showLoadingRow,
     renderNode,
     getIcon,
     getDetail,
@@ -305,7 +329,8 @@ export function Tree<T>(props: TreeProps<T>) {
     speedSearchAbove = false,
     speedSearchField = false,
     rowHeight: fixedRowHeight,
-    indent = 20,
+    // Tree.leftChildIndent 7 + rightChildIndent 11.
+    indent = 18,
     className,
     rowClassName,
     rowTint,
@@ -343,7 +368,7 @@ export function Tree<T>(props: TreeProps<T>) {
         if (isOpen) {
           const children = getChildren(node);
           if (children) walk(children, depth + 1, index, key);
-          else
+          else if (showLoadingRow?.(node) ?? true)
             rows.push({
               node,
               key: `${key}\u0000loading`,
@@ -359,7 +384,7 @@ export function Tree<T>(props: TreeProps<T>) {
     };
     walk(roots, 0, -1, null);
     return rows;
-  }, [roots, expanded, getKey, isExpandable, getChildren]);
+  }, [roots, expanded, getKey, isExpandable, getChildren, showLoadingRow]);
 
   const matchMap = useMemo(() => {
     const m = new Map<string, number[]>();
@@ -384,7 +409,7 @@ export function Tree<T>(props: TreeProps<T>) {
 
   const byKey = useMemo(() => new Map(allRows.map((r) => [r.key, r])), [allRows]);
   const emptyState = !rows.length && !!empty && !query;
-  const contentWidth = useContentWidth(scrollRef, rows, !!props.horizontalScroll);
+  const contentWidth = useContentWidth(scrollRef, rows, props, query, selected);
   const horizontalOverlay = !!props.horizontalScroll && !!props.overlayHorizontalScrollbar;
   const reordering = useTreeReorder(scrollRef, rows, emptyState ? undefined : props.reorder);
   // aria-posinset / aria-setsize among visible siblings (rows are virtualised).
@@ -396,10 +421,14 @@ export function Tree<T>(props: TreeProps<T>) {
   const defaultRowHeight = useRowHeight();
   const rowHeight = fixedRowHeight ?? themedRowHeight ?? defaultRowHeight;
   const getItemKey = useCallback((i: number) => rows[i]!.key, [rows]);
+  // Tree.border top/bottom 4 (2 in compact); padding the virtual list keeps scrollToIndex exact.
+  const padY = useCompactMode() ? 2 : 4;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeight,
+    paddingStart: padY,
+    paddingEnd: padY,
     overscan: 12,
     getItemKey,
     observeElementRect: observeVisibleViewport,
@@ -540,6 +569,17 @@ export function Tree<T>(props: TreeProps<T>) {
         if (i === undefined) return false;
         setAnchor(key);
         commitSelection(new Set([key]), key);
+        // Centering a row in view would move the rows under the pointer between the clicks of a double-click.
+        const viewport = scrollRef.current;
+        const row = virtualizer.getVirtualItems().find((item) => item.index === i);
+        // At a fractional display scale the row can stick out by less than a pixel after it was scrolled into view.
+        if (
+          viewport &&
+          row &&
+          row.start >= viewport.scrollTop - 1 &&
+          row.end <= viewport.scrollTop + viewport.clientHeight + 1
+        )
+          return true;
         virtualizer.scrollToIndex(i, { align: "center" });
         return true;
       },
@@ -831,6 +871,7 @@ export function Tree<T>(props: TreeProps<T>) {
         ref={scrollRef}
         role="tree"
         aria-label={given(props["aria-label"])}
+        data-autofocus={props.autoFocus ? "" : undefined}
         aria-multiselectable={multiSelect || undefined}
         aria-activedescendant={
           leadRow && !leadRow.loading && virtualizer.getVirtualItems().some((v) => v.index === leadIndex)
@@ -869,7 +910,7 @@ export function Tree<T>(props: TreeProps<T>) {
             // on the root; reading it here applies the setting to every tree at once,
             // instantly, and keeps chevrons and level alignment consistent with it.
             const pad = (extra = 0) => {
-              const offset = `calc(${4 + extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
+              const offset = `calc(${extra}px + ${row.depth} * var(--tree-indent, ${indent}px))`;
               return props.maxRowInset ? `min(${offset}, ${props.maxRowInset})` : offset;
             };
             const style = { transform: `translateY(${v.start}px)`, height: v.size, paddingLeft: pad() };
@@ -911,6 +952,7 @@ export function Tree<T>(props: TreeProps<T>) {
                 data-row={v.index}
                 data-tree-key={row.key}
                 role="treeitem"
+                aria-label={props.getAriaLabel?.(row.node)}
                 aria-level={row.depth + 1}
                 aria-posinset={positions[v.index]![0]}
                 aria-setsize={positions[v.index]![1]}

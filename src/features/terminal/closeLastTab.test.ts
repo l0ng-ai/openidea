@@ -58,6 +58,21 @@ describe("shell exit closes the last tab", () => {
   });
 });
 
+describe("a program whose tab is kept", () => {
+  it("leaves its tab when it ends, so its output can be read", () => {
+    const tab = newTab("/repo", "artisan about", { program: "php", args: ["artisan", "about"], keepOpen: true });
+    shellExit(tab.session);
+    expect(useTerminals.getState().tabs.map((t) => t.id)).toEqual([tab.id]);
+    expect(hide).not.toHaveBeenCalled();
+  });
+
+  it("closes like any other tab without the flag", () => {
+    const tab = newTab("/repo", "sh", { program: "docker", args: ["exec", "-it", "c", "sh"] });
+    shellExit(tab.session);
+    expect(useTerminals.getState().tabs).toHaveLength(0);
+  });
+});
+
 describe("shell exit with sessions left", () => {
   /** Puts the caret in `key`'s terminal, as typing into it would. */
   function typeInto(key: string) {

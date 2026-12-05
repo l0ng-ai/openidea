@@ -106,8 +106,9 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     permissions:
       contents: read
-    # A Windows build that misses the Rust cache spends ~50 minutes compiling before the tests run.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 75 || 60 }}
+    # A Windows build that misses the Rust cache spends ~50 minutes compiling before the tests run;
+    # on macOS clippy plus the test build alone take ~45 minutes.
+    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && 60 || 75 }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,8 +151,18 @@ jobs:
       - name: Linux deps
         if: runner.os == 'Linux'
         run: |
-          pkgs=(libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf)
+          pkgs=(libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf subversion sqlite3)
           dpkg -s "${pkgs[@]}" >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y "${pkgs[@]}"; }
+      # The Subversion tests run the real svn, svnadmin and svnserve (and sqlite3, to write a
+      # working copy's database); with CI set they fail instead of skipping when these are
+      # missing. Linux gets them with the deps above; macOS has sqlite3. Windows runners skip them.
+      - name: Subversion (macOS)
+        if: runner.os == 'macOS'
+        run: command -v svnadmin >/dev/null || brew install subversion
+      - name: Subversion version
+        if: runner.os != 'Windows'
+        shell: bash
+        run: svn --version --quiet && svnadmin --version --quiet && svnserve --version --quiet && sqlite3 --version
       # tauri-build checks that frontendDist exists.
       - run: pnpm install --frozen-lockfile && mkdir -p dist
         shell: bash
@@ -360,6 +371,12 @@ jobs:
           node-version: 22
           cache: ${{ runner.environment != 'self-hosted' && 'pnpm' || '' }}
           package-manager-cache: ${{ runner.environment != 'self-hosted' }}
+      # src/features/dotnet/edit.test.ts and *.cli.test.ts run the real `dotnet` CLI; with CI set they fail, not skip, when it is missing.
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint

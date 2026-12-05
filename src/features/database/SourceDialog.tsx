@@ -44,7 +44,7 @@ import {
   sshTunnelReady,
 } from "./model";
 import { closeDialog, loadDatabases, loadSchemas, saveSource, useDatabase } from "./store";
-import { DUCKDB_JDBC_PREFIX, VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf } from "./vendors";
+import { DUCKDB_JDBC_PREFIX, VENDORS, blankSnowflake, sourceUrl, vendorById, vendorOf, vendorPreset } from "./vendors";
 import { JdbcDriverProfiles, jdbcProfileOption, useJdbcDrivers } from "./JdbcDriverProfiles";
 import styles from "./Database.module.css";
 import { isImeKey } from "@/platform/ime";
@@ -293,6 +293,11 @@ function blank(): DataSource {
   };
 }
 
+function initialSource(initial: DataSource | null, preset: Partial<DataSource> | undefined): DataSource {
+  const defaults = initial || preset ? {} : vendorPreset(vendorById("postgres")!);
+  return { ...blank(), ...defaults, ...preset, ...initial };
+}
+
 async function pickFile(title: string): Promise<string | null> {
   return choosePath({ directory: false, title });
 }
@@ -504,7 +509,7 @@ export function SourceDialog({
   const tx = useTx();
   const txTemplate = useTxTemplate();
   const [{ source: s, password, reviewedTunnel }, setDraft] = useState(() => ({
-    source: { ...blank(), ...preset, ...initial },
+    source: initialSource(initial, preset),
     // `undefined`: unchanged (editing keeps the stored password).
     password: presetPassword ?? undefined,
     reviewedTunnel: false,
@@ -638,12 +643,13 @@ export function SourceDialog({
   const externalTunnel = lakeMode ? null : s.externalTunnel;
   const setExternalTunnel = (patch: Partial<DbExternalTunnel>) =>
     setS((x) => (x.externalTunnel ? { ...x, externalTunnel: { ...x.externalTunnel, ...patch } } : x));
-  const externalAvailable = postgres && isTauri() && !remote && !s.pluginOwner;
   /** Drivers that can list every database on the host (tree level + Schemas tab). */
   const serverDatabases = postgres || s.driver === "sqlServer" || s.driver === "snowflake";
   const clickhouse = s.driver === "clickhouse";
   const oracle = s.driver === "oracle";
   const snowflake = s.driver === "snowflake";
+  // Same drivers an SSH tunnel carries: a helper such as `kubectl port-forward` forwards a TCP port.
+  const externalAvailable = !sqlite && !snowflake && !jdbc && isTauri() && !remote && !s.pluginOwner;
   const sf: DbSnowflake = { ...blankSnowflake(), ...s.snowflake };
   const urlOnly = !sqlite && !jdbc && !!s.urlOnly;
   const parsedUrl = urlOnly ? parseSourceUrl(s.url ?? "") : null;
@@ -677,7 +683,7 @@ export function SourceDialog({
   };
   const externalError = externalTunnel
     ? !externalAvailable
-      ? tx("External TCP tunnels require a local desktop window and a user-managed PostgreSQL source.")
+      ? tx("External TCP tunnels require a local desktop window and a user-managed network database source.")
       : urlOnly
         ? tx("External TCP tunnels use the host and port from the default connection type.")
         : s.ssl === "verifyFull"
@@ -871,11 +877,18 @@ export function SourceDialog({
       const x = previous;
       const old = vendorOf(x);
       const port = x.port == null || x.port === old.port ? v.port : x.port;
+      const database =
+        !initial && v.id === "postgres" && !x.database
+          ? "postgres"
+          : !initial && vendor.id === "postgres" && x.database === "postgres" && v.id !== "postgres"
+            ? ""
+            : x.database;
       return {
         ...x,
         driver: v.driver,
         vendor: v.id === v.driver ? "" : v.id,
         port,
+        database,
         ...(v.driver !== "postgres" && x.externalTunnel ? { externalTunnel: null } : {}),
         ssl: v.ssl ?? (v.driver === "clickhouse" ? "disable" : x.ssl),
         ...(v.driver === "sqlite" && x.driver !== "jdbc" ? { options: { ...x.options, keepAliveSecs: null } } : {}),
@@ -885,7 +898,7 @@ export function SourceDialog({
         ...(v.driver === "clickhouse"
           ? {
               user: x.user || "default",
-              database: x.database || "default",
+              database: database || "default",
               options: { ...blankOptions(), ...x.options, transaction: "auto" as const },
             }
           : {}),
@@ -1985,7 +1998,7 @@ export function SourceDialog({
                 <span className={styles.formHint}>
                   <T>
                     {
-                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the PostgreSQL destination."
+                      "Use one field per argument. Include {localPort} for the loopback port. {host} and {port} use the database destination."
                     }
                   </T>
                 </span>
@@ -2334,7 +2347,7 @@ export function SourceDialog({
         >
           {busy && !shownTest
             ? busyKind === "external"
-              ? tx("Testing external TCP tunnel and PostgreSQL connection…")
+              ? tx("Testing external TCP tunnel and database connection…")
               : busyKind === "creatingLake"
                 ? tx("Creating DuckLake…")
                 : tx("Connecting…")

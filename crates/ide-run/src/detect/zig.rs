@@ -41,7 +41,11 @@ pub(super) fn detect(dir: &Path, out: &mut Vec<RunConfig>) {
         };
         let mut c = config(format!("zig:exe:{}", exe.name), exe.name.clone(), "zig-application", &binary, &[])
             .debug("codelldb");
-        c.extras.before_launch.push(BeforeLaunchTask { kind: "run".into(), target: BUILD_ID.into() });
+        c.extras.before_launch.push(BeforeLaunchTask {
+            kind: "run".into(),
+            target: BUILD_ID.into(),
+            ..Default::default()
+        });
         if let Some(source) = exe.source {
             c.extras.params.insert("source".into(), source);
         }

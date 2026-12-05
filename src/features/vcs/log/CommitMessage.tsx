@@ -2,6 +2,7 @@ import type { Commit, LogDetails } from "@/bindings";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { Dialog, Icon, selectableText } from "@/ui";
+import { notifications } from "@/workbench/contributions";
 import clsx from "clsx";
 import { CommitMessageContent } from "../CommitMessageContent";
 import styles from "../GitLog.module.css";
@@ -10,7 +11,7 @@ import { useCommitDetails } from "../logDetails";
 import { refLabels, type RefLabel } from "../logOptions";
 import { goToRef } from "../logStore";
 import { commitRepo } from "../multiRoot";
-import { currentRepo } from "../store";
+import { currentRepo, useVcsKind } from "../store";
 import { openDialog } from "../dialogs";
 
 const REF_KIND_CLASS = {
@@ -66,17 +67,32 @@ function CommitReferences({ refs }: { refs: string[] }) {
   );
 }
 
-/** A commit's message and metadata; `compact` (one of several selected): without the body. */
-export function CommitMessage({ commit, compact = false }: { commit: Commit; compact?: boolean }) {
+const goToLinked = (rev: string, repo: string | null) => void goToRef(rev, repo);
+
+/**
+ * A commit's message and metadata; `compact` (one of several selected): without the body.
+ * `goToLink` follows its hash and branch links.
+ */
+export function CommitMessage({
+  commit,
+  compact = false,
+  goToLink = goToLinked,
+}: {
+  commit: Commit;
+  compact?: boolean;
+  goToLink?: (rev: string, repo: string | null) => void;
+}) {
   const { details, error } = useCommitDetails(commit, !compact);
   const repo = commitRepo(commit) ?? currentRepo();
+  const git = useVcsKind(repo) === "git";
+  const goTo = (rev: string) => goToLink(rev, repo);
   return (
     <div className={clsx(compact && styles.commitEntry)}>
       <CommitMessageContent
         commit={commit}
         message={details?.message || commit.message}
         compact={compact}
-        renderText={(text) => <CommitMessageText text={text} repo={repo} />}
+        renderText={(text) => <CommitMessageText text={text} goTo={goTo} />}
         revision={
           <button
             type="button"
@@ -104,7 +120,7 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
           {commit.parents.map((id, i) => (
             <span key={id}>
               {i > 0 ? ", " : ""}
-              <button type="button" className={styles.linkButton} onClick={() => void goToRef(id, repo)}>
+              <button type="button" className={styles.linkButton} onClick={() => goTo(id)}>
                 {id.slice(0, 8)}
               </button>
             </span>
@@ -112,7 +128,8 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
         </div>
       )}
       {commit.refs.length > 0 && <CommitReferences refs={commit.refs} />}
-      {details && (
+      {/* Branches containing a commit and its signature are Git's. */}
+      {details && git && (
         <>
           <div className={styles.meta}>
             {tx("Containing branches")}:{" "}
@@ -120,7 +137,7 @@ export function CommitMessage({ commit, compact = false }: { commit: Commit; com
               ? details.containingBranches.map((branch, i) => (
                   <span key={branch}>
                     {i > 0 ? ", " : ""}
-                    <button type="button" className={styles.linkButton} onClick={() => void goToRef(branch, repo)}>
+                    <button type="button" className={styles.linkButton} onClick={() => goTo(branch)}>
                       {branch}
                     </button>
                   </span>
@@ -148,6 +165,17 @@ export function openCommitMessages(commits: readonly Commit[]) {
 }
 
 function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[]; onClose: () => void }) {
+  // Like IDEA's popup: close first, then go to the commit. Selecting it can unmount the
+  // control the dialog gave focus back to: the log takes focus unless the user moved it.
+  const goToLink = (rev: string, repo: string | null) => {
+    onClose();
+    void goToRef(rev, repo).then((found) => {
+      if (!found)
+        notifications().notify({ group: "vcs", level: "warning", title: `'${rev}' was not found in the log` });
+      else if (!document.activeElement || document.activeElement === document.body)
+        document.querySelector<HTMLElement>("[data-vcs-log-commits][data-active]")?.focus({ preventScroll: true });
+    });
+  };
   return (
     <Dialog
       open
@@ -161,7 +189,7 @@ function CommitMessageDialog({ commits, onClose }: { commits: readonly Commit[];
       <div className={clsx(styles.messageDialog, selectableText)}>
         {commits.map((commit) => (
           <div key={`${commitRepo(commit) ?? ""}:${commit.id}`} className={styles.messageDialogEntry}>
-            <CommitMessage commit={commit} />
+            <CommitMessage commit={commit} goToLink={goToLink} />
           </div>
         ))}
       </div>
@@ -208,11 +236,11 @@ export function CommitSignature({ commit }: { commit: Commit }) {
   );
 }
 
-function CommitMessageText({ text, repo }: { text: string; repo: string | null | undefined }) {
+function CommitMessageText({ text, goTo }: { text: string; goTo: (rev: string) => void }) {
   return text.split(/\b([a-fA-F0-9]{7,64})\b/g).map((part, i) =>
     i % 2 ? (
       // oxlint-disable-next-line react/no-array-index-key -- hashes can repeat; position is the identity
-      <button type="button" className={styles.linkButton} key={i} onClick={() => void goToRef(part, repo)}>
+      <button type="button" className={styles.linkButton} key={i} onClick={() => goTo(part)}>
         {part}
       </button>
     ) : (

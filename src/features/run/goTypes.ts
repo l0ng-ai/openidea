@@ -27,7 +27,7 @@ const fields: RunConfigTypeContribution["fields"] = [
   { key: "pattern", label: "Pattern", mono: true, visible: (p) => p.goKind === "test" },
   { key: "toolArgs", label: "Go tool arguments", mono: true },
   { key: "useTags", label: "Use all custom build tags", control: "checkbox" },
-  { key: "programArgs", label: "Program arguments", mono: true },
+  { key: "programArgs", label: "Program arguments", control: "arguments", mono: true },
   {
     key: "module",
     label: "Module",

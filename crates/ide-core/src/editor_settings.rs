@@ -86,6 +86,8 @@ pub struct EditorAppearanceSettings {
     pub indent_guides: bool,
     /// Colour indent guides by depth (`--syn-rainbow-*`), while `indent_guides` is on.
     pub rainbow_indent_guides: bool,
+    /// Also tint each indent level's whitespace in its rainbow colour, while `rainbow_indent_guides` is on.
+    pub rainbow_indent_guides_fill: bool,
     /// Right margin and visual guides from Code Style.
     pub hard_wrap_guides: bool,
     pub intention_bulb: bool,
@@ -114,6 +116,7 @@ impl Default for EditorAppearanceSettings {
             whitespace_trailing: true,
             indent_guides: true,
             rainbow_indent_guides: false,
+            rainbow_indent_guides_fill: false,
             hard_wrap_guides: true,
             intention_bulb: true,
             render_doc_comments: false,
@@ -401,6 +404,8 @@ impl Default for CodeEditingSettings {
 #[serde(default, rename_all = "camelCase")]
 pub struct InlayHintsSettings {
     pub types: bool,
+    /// Inferred variable and field types from the JavaScript and TypeScript servers (on, as in WebStorm).
+    pub js_ts_types: bool,
     pub parameters: bool,
     /// Hints of other kinds (chaining, closing labels…).
     pub other: bool,
@@ -436,6 +441,7 @@ impl Default for InlayHintsSettings {
     fn default() -> Self {
         Self {
             types: true,
+            js_ts_types: true,
             parameters: true,
             other: true,
             closing_labels: true,
@@ -707,6 +713,19 @@ mod folding_tests {
             let settings: FoldingSettings = serde_json::from_value(json).unwrap();
             assert_eq!(serde_json::to_value(settings).unwrap()["outlineVisibility"], mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod inlay_hints_tests {
+    use super::InlayHintsSettings;
+
+    #[test]
+    fn existing_settings_enable_js_ts_type_hints_by_default() {
+        let settings: InlayHintsSettings = serde_json::from_str(r#"{"parameters":false}"#).unwrap();
+        assert!(settings.types);
+        assert!(settings.js_ts_types);
+        assert!(!settings.parameters);
     }
 }
 

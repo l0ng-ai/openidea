@@ -12,6 +12,7 @@ pub mod db;
 pub mod debug;
 pub mod dependencies;
 pub mod deploy;
+pub mod devcontainer;
 pub mod doc;
 pub mod docker;
 pub mod env;
@@ -45,6 +46,7 @@ pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod svn;
 pub mod syntax;
 pub mod term;
 pub mod thread_dump;
@@ -128,11 +130,13 @@ ide_command::domains!(
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,
     sdk: crate::ops::sdk,
+    sdk_container_php: crate::ops::sdk::container_php,
     sdk_container_python: crate::ops::sdk::container_python,
     search: crate::ops::search,
     search_commands: crate::ops::search::commands,
     spell: crate::ops::spell,
     ssh: crate::ops::ssh,
+    svn: crate::ops::svn,
     stream_trace: crate::ops::stream_trace,
     syntax: crate::ops::syntax,
     term: crate::ops::term,

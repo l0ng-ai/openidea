@@ -59,6 +59,18 @@ export function filterRecentFiles(
   return out;
 }
 
+/** Names that more than one listed file has; IDEA shows the directory only to tell those apart. */
+export function sharedFileNames(items: readonly RecentFileItem[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const item of items) {
+    if (item.editor) continue;
+    if (seen.has(item.name)) shared.add(item.name);
+    else seen.add(item.name);
+  }
+  return shared;
+}
+
 /** IDEA preselects the previous file so ⌘E ↵ toggles between the last two. */
 export function initialFileIndex(items: readonly RecentFileItem[], activePath: string | null, query: string): number {
   if (!items.length) return -1;

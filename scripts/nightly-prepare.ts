@@ -23,6 +23,13 @@ import {
 /** The nightly channel's updater manifest: the rolling `nightly` release (nightly.yml). */
 export const NIGHTLY_ENDPOINT = "https://github.com/l0ng-ai/openidea/releases/download/nightly/latest.json";
 
+/**
+ * Bundle targets built for a nightly: every target except RPM, whose package version rejects
+ * the `-` in SemVer prerelease strings (`0.1.57-nightly.20261201`) and whose Tauri config has
+ * no separate version field.
+ */
+export const NIGHTLY_TARGETS = ["app", "dmg", "appimage", "deb", "msi", "nsis"];
+
 function bump(version: string): string {
   const [major, minor, patch] = version.split(".").map(Number);
   return `${major}.${minor}.${patch! + 1}`;
@@ -49,15 +56,16 @@ export function msiVersion(current: string, released: boolean, build: number): s
   return `${major}.${minor}.${last}.${build}`;
 }
 
-/** tauri.conf.json for a nightly: its version, the nightly updater manifest and the MSI version. */
+/** tauri.conf.json for a nightly: its version, the nightly updater manifest, the MSI version and targets without RPM. */
 export function setNightlyConfig(json: string, version: string, msi: string): string {
   const config = JSON.parse(setJsonVersion(json, version)) as {
     plugins?: { updater?: { endpoints?: string[] } };
-    bundle?: { windows?: { wix?: { version?: string } } };
+    bundle?: { targets?: string | string[]; windows?: { wix?: { version?: string } } };
   };
   if (!config.plugins?.updater) throw new Error("tauri.conf.json: no plugins.updater");
   config.plugins.updater.endpoints = [NIGHTLY_ENDPOINT];
   config.bundle ??= {};
+  config.bundle.targets = NIGHTLY_TARGETS;
   config.bundle.windows ??= {};
   config.bundle.windows.wix = { ...config.bundle.windows.wix, version: msi };
   return `${JSON.stringify(config, null, 2)}\n`;

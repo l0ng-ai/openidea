@@ -193,6 +193,25 @@ pub fn snapshot(ep: &DockerEndpoint) -> DockerSnapshot {
     snap
 }
 
+/// The containers (running or not) that carry every label in `labels`, each `key=value` (or
+/// just `key`): `docker ps --all --filter label=…`.
+pub fn containers(ep: &DockerEndpoint, labels: &[String]) -> IdeResult<Vec<DockerContainer>> {
+    if docker_executable().is_none()
+        && let Some(listed) = engine::containers(ep, QUICK)
+    {
+        let has = |c: &DockerContainer, label: &String| match label.split_once('=') {
+            Some((key, value)) => c.labels.get(key).is_some_and(|v| v == value),
+            None => c.labels.contains_key(label),
+        };
+        return listed.map(|all| all.into_iter().filter(|c| labels.iter().all(|l| has(c, l))).collect());
+    }
+    let filters: Vec<String> = labels.iter().flat_map(|l| ["--filter".to_owned(), format!("label={l}")]).collect();
+    let mut args: Vec<&str> = vec!["ps", "--all", "--no-trunc"];
+    args.extend(filters.iter().map(String::as_str));
+    args.extend(["--format", PS_FORMAT]);
+    run(ep, &args, QUICK).map(|text| parse_containers(&text))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum ContainerOp {
@@ -322,6 +341,110 @@ pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContain
     let id = check_id(id)?;
     let out = run(ep, &["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}", id], QUICK)?;
     parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
+}
+
+fn unix_now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Resolves `ep` to a direct Docker Engine API socket/TCP address when reachable
+/// without TLS or named pipes, including `Default`/`Context` daemons such as
+/// Docker Desktop (`desktop-linux`), OrbStack, or Colima.
+fn resolve_engine_address(ep: &DockerEndpoint) -> Option<engine::Address> {
+    if std::env::var_os("OPENIDEA_DOCKER").is_some() {
+        return None;
+    }
+    match ep {
+        DockerEndpoint::Socket { .. } | DockerEndpoint::Tcp { .. } => engine::address(ep),
+        DockerEndpoint::Default => {
+            if docker_executable().is_none() {
+                return engine::address(ep);
+            }
+            let url = default_daemon_url(
+                ide_core::process::host_var_os("DOCKER_CONTEXT").as_deref().and_then(|v| v.to_str()),
+                ide_core::process::host_var_os("DOCKER_HOST").as_deref().and_then(|v| v.to_str()),
+                |name| context_host(&DockerEndpoint::Default, name),
+            )
+            .ok()?;
+            engine::address_from_url(&url).or_else(|| engine::address(ep))
+        }
+        DockerEndpoint::Context { name } => {
+            let url = context_host(&DockerEndpoint::Default, Some(name.trim())).ok()?;
+            engine::address_from_url(&url)
+        }
+        DockerEndpoint::Ssh { .. } => None,
+    }
+}
+
+/// Streams live resource samples for running container `id` until it stops or `cancel` fires.
+/// Prefers the direct Engine HTTP API (`GET /containers/{id}/stats?stream=true`) for exact
+/// byte counters with zero CLI process overhead; falls back to streaming `docker stats`.
+pub fn stream_container_stats(
+    ep: &DockerEndpoint,
+    id: &str,
+    cancel: &CancellationToken,
+    on_sample: &dyn Fn(DockerContainerStatsSample),
+) -> IdeResult<()> {
+    let id = check_id(id)?;
+    if let Some(addr) = resolve_engine_address(ep) {
+        let emitted = std::cell::Cell::new(false);
+        let res = engine::container_stats_stream(&addr, id, QUICK, cancel, &|sample| {
+            emitted.set(true);
+            on_sample(sample);
+        });
+        match res {
+            Ok(()) => return Ok(()),
+            // If cancelled, or samples already streamed, or CLI is absent, propagate directly.
+            Err(e) if cancel.is_cancelled() || emitted.get() || docker_executable().is_none() => return Err(e),
+            Err(e) => {
+                tracing::debug!("direct Docker stats stream unavailable, falling back to CLI: {}", e.message);
+            }
+        }
+    }
+    let args = ["stats", "--no-trunc", "--format", "{{json .}}", id];
+    let (ok, stderr) = process::stream(command(ep, &args)?, cancel, &mut |stream, line| {
+        if stream == Stream::Stdout
+            && let Some(sample) = parse_cli_stats_sample(&line, unix_now_ms())
+        {
+            on_sample(sample);
+        }
+    })?;
+    if ok { Ok(()) } else { Err(failure(&args, &stderr.join("\n"), "")) }
+}
+
+/// CPU and memory capacity of the Docker daemon / VM (`docker info`).
+pub fn host_resources(ep: &DockerEndpoint) -> IdeResult<DockerHostResources> {
+    if docker_executable().is_none()
+        && let Some(res) = engine::info(ep, QUICK)
+    {
+        return res;
+    }
+    let out = run(ep, &["info", "--format", INFO_FORMAT], QUICK)?;
+    parse_info(&out).ok_or_else(|| IdeError::internal("docker info did not return JSON"))
+}
+
+/// Resource limits (`HostConfig`), OOM state (`State`) and labels of container `id`.
+pub fn container_resource_inspect(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContainerResourceInspect> {
+    let id = check_id(id)?;
+    let out = inspect(ep, DockerObject::Container, id)?;
+    parse_container_resource_inspect(&out).ok_or_else(|| IdeError::internal("docker inspect did not return JSON"))
+}
+
+/// Finds the dev container matching local `folder` (and optional `config_path`).
+pub fn find_devcontainer(
+    ep: &DockerEndpoint,
+    folder: &Path,
+    config_path: Option<&Path>,
+) -> IdeResult<Option<DockerContainer>> {
+    let containers = if docker_executable().is_none()
+        && let Some(list) = engine::containers(ep, QUICK)
+    {
+        list?
+    } else {
+        let out = run(ep, &["ps", "--all", "--no-trunc", "--format", PS_FORMAT], QUICK)?;
+        parse_containers(&out)
+    };
+    Ok(find_devcontainer_in(&containers, folder, config_path))
 }
 
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).

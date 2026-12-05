@@ -1,0 +1,290 @@
+import { describe, expect, it } from "vitest";
+import { TestResults, nodeStatus } from "./results";
+import { createTestParser, frameworkFor, parseAll, withTestReporting } from "./index";
+import { cppTestDeclarations, cppTestFilter, type CppFramework } from "./cpp";
+import type { TestEvent } from "./types";
+
+// Output captured from GoogleTest 1.15, Catch2 3.7 and doctest 2.4 test executables, and CTest 3.28.
+const GTEST = `Running main() from /tmp/cpptests/build/_deps/googletest-src/googletest/src/gtest_main.cc
+[==========] Running 6 tests from 3 test suites.
+[----------] Global test environment set-up.
+[----------] 3 tests from Math
+[ RUN      ] Math.Adds
+[       OK ] Math.Adds (0 ms)
+[ RUN      ] Math.Fails
+/tmp/cpptests/gt.cpp:3: Failure
+Expected equality of these values:
+  1 + 1
+    Which is: 2
+  3
+custom message
+
+[  FAILED  ] Math.Fails (0 ms)
+[ RUN      ] Math.Skips
+/tmp/cpptests/gt.cpp:4: Skipped
+not now
+
+[  SKIPPED ] Math.Skips (0 ms)
+[----------] 3 tests from Math (0 ms total)
+
+[----------] 1 test from Fix
+[ RUN      ] Fix.Works
+[       OK ] Fix.Works (12 ms)
+[----------] 1 test from Fix (0 ms total)
+
+[----------] 2 tests from Nums/P
+[ RUN      ] Nums/P.Even/0
+[       OK ] Nums/P.Even/0 (0 ms)
+[ RUN      ] Nums/P.Even/1
+/tmp/cpptests/gt.cpp:8: Failure
+Expected equality of these values:
+  GetParam() % 2
+    Which is: 1
+  0
+
+[  FAILED  ] Nums/P.Even/1, where GetParam() = 3 (0 ms)
+[----------] 2 tests from Nums/P (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 6 tests from 3 test suites ran. (0 ms total)
+[  PASSED  ] 3 tests.
+[  SKIPPED ] 1 test, listed below:
+[  SKIPPED ] Math.Skips
+[  FAILED  ] 2 tests, listed below:
+[  FAILED  ] Math.Fails
+[  FAILED  ] Nums/P.Even/1, where GetParam() = 3
+
+ 2 FAILED TESTS`;
+
+const CATCH2 = `##teamcity[testSuiteStarted name='c2']
+##teamcity[testStarted name='adds numbers']
+##teamcity[testFinished name='adds numbers' duration='0']
+##teamcity[testStarted name='fails here']
+##teamcity[testFailed name='fails here' message='/tmp/cpptests/c2.cpp:4|n...............................................................................|n|n/tmp/cpptests/c2.cpp:4|nexpression failed|n  CHECK( a == 2 )|nwith expansion:|n  1 == 2|n']
+##teamcity[testFinished name='fails here' duration='0']
+##teamcity[testStarted name='with sections']
+##teamcity[testFailed name='with sections' message='-------------------------------------------------------------------------------|nsecond|n-------------------------------------------------------------------------------|n/tmp/cpptests/c2.cpp:5|n...............................................................................|n|n/tmp/cpptests/c2.cpp:7|nexpression failed|n  REQUIRE( false )|nwith expansion:|n  false|n']
+##teamcity[testStdOut name='with sections' out='hello|n']
+##teamcity[testFinished name='with sections' duration='0']
+##teamcity[testStarted name='skipped']
+##teamcity[testIgnored name='skipped' message='/tmp/cpptests/c2.cpp:9|n...............................................................................|n|n/tmp/cpptests/c2.cpp:9|nexplicit skip with message:|n  "later"']
+##teamcity[testFinished name='skipped' duration='0']
+##teamcity[testSuiteFinished name='c2']`;
+
+const DOCTEST = `[doctest] doctest version is "2.4.11"
+[doctest] run with "--help" for options
+===============================================================================
+/tmp/cpptests/dt.cpp:3:
+TEST CASE:  dt adds
+
+0.000006 s: dt adds
+===============================================================================
+/tmp/cpptests/dt.cpp:4:
+TEST CASE:  dt fails
+
+/tmp/cpptests/dt.cpp:4: ERROR: CHECK( 1 + 1 == 3 ) is NOT correct!
+  values: CHECK( 2 == 3 )
+
+0.000074 s: dt fails
+===============================================================================
+/tmp/cpptests/dt.cpp:5:
+TEST SUITE: suite
+TEST CASE:  inner
+
+0.000003 s: inner
+===============================================================================
+/tmp/cpptests/dt.cpp:6:
+TEST CASE:  dt sub
+  b
+
+/tmp/cpptests/dt.cpp:6: ERROR: CHECK( false ) is NOT correct!
+  values: CHECK( false )
+
+===============================================================================
+/tmp/cpptests/dt.cpp:6:
+TEST CASE:  dt sub
+
+DEEPEST SUBCASE STACK REACHED (DIFFERENT FROM THE CURRENT ONE):
+  b
+
+0.000025 s: dt sub
+===============================================================================
+[doctest] test cases: 4 | 2 passed | 2 failed | 1 skipped
+[doctest] assertions: 5 | 3 passed | 2 failed |
+[doctest] Status: FAILURE!`;
+
+const CTEST = `Test project /tmp/cpptests/build
+    Start 1: gt
+1/3 Test #1: gt ...............................***Failed    0.00 sec
+[  FAILED  ] Math.Fails
+    Start 2: c2
+2/3 Test #2: c2 ...............................   Passed    0.25 sec
+    Start 3: dt disabled
+3/3 Test #3: dt disabled ......................***Not Run (Disabled)   0.00 sec
+
+67% tests passed, 1 tests failed out of 3
+
+Total Test time (real) =   0.01 sec`;
+
+const run = (testRunner: CppFramework, text: string) => {
+  const parser = createTestParser({ kind: "cmake-application", command: "/b/t", args: [], testRunner });
+  const events = parseAll(parser, text);
+  const results = new TestResults();
+  results.apply(events);
+  return { events, results };
+};
+
+const statuses = (results: TestResults) => {
+  const out: Record<string, string> = {};
+  const visit = (n: (typeof results.roots)[number]) => {
+    if (!n.children.length) out[n.path.join(" > ")] = nodeStatus(n) ?? "none";
+    n.children.forEach(visit);
+  };
+  results.roots.forEach(visit);
+  return out;
+};
+
+const locations = (events: TestEvent[]) =>
+  events.flatMap((e) =>
+    e.type === "location" ? [`${e.path.join(" > ")} @ ${e.location.path}:${e.location.line}`] : [],
+  );
+
+describe("C++ test output", () => {
+  it("reads GoogleTest's console, leaving out the summary", () => {
+    const { events, results } = run("gtest", GTEST);
+    expect(statuses(results)).toEqual({
+      "Math > Adds": "passed",
+      "Math > Fails": "failed",
+      "Math > Skips": "skipped",
+      "Fix > Works": "passed",
+      "Nums/P > Even/0": "passed",
+      "Nums/P > Even/1": "failed",
+    });
+    expect(locations(events)).toEqual([
+      "Math > Fails @ /tmp/cpptests/gt.cpp:3",
+      "Math > Skips @ /tmp/cpptests/gt.cpp:4",
+      "Nums/P > Even/1 @ /tmp/cpptests/gt.cpp:8",
+    ]);
+    const output = events.filter((e) => e.type === "output" && e.path.join(".") === "Math.Fails");
+    expect(output.map((e) => (e.type === "output" ? e.line : ""))).toContain("custom message");
+    expect(events).toContainEqual({ type: "result", path: ["Fix", "Works"], status: "passed", durationMs: 12 });
+  });
+
+  it("fails a GoogleTest test the executable crashed in", () => {
+    const { results } = run("gtest", "[ RUN      ] A.Crash\nSegmentation fault");
+    expect(statuses(results)).toEqual({ "A > Crash": "failed" });
+  });
+
+  it("reads Catch2's TeamCity reporter, at the failed assertion", () => {
+    const { events, results } = run("catch2", CATCH2);
+    expect(statuses(results)).toEqual({
+      "c2 > adds numbers": "passed",
+      "c2 > fails here": "failed",
+      "c2 > with sections": "failed",
+      "c2 > skipped": "skipped",
+    });
+    expect(locations(events)).toEqual([
+      "c2 > fails here @ /tmp/cpptests/c2.cpp:4",
+      "c2 > with sections @ /tmp/cpptests/c2.cpp:7",
+      "c2 > skipped @ /tmp/cpptests/c2.cpp:9",
+    ]);
+  });
+
+  it("reads doctest's console with durations, a subcase failure failing its test case", () => {
+    const { events, results } = run("doctest", DOCTEST);
+    expect(statuses(results)).toEqual({
+      "dt adds": "passed",
+      "dt fails": "failed",
+      "suite > inner": "passed",
+      "dt sub": "failed",
+    });
+    expect(locations(events)).toEqual([
+      "dt adds @ /tmp/cpptests/dt.cpp:3",
+      "dt fails @ /tmp/cpptests/dt.cpp:4",
+      "dt fails @ /tmp/cpptests/dt.cpp:4",
+      "suite > inner @ /tmp/cpptests/dt.cpp:5",
+      "dt sub @ /tmp/cpptests/dt.cpp:6",
+      "dt sub @ /tmp/cpptests/dt.cpp:6",
+    ]);
+    expect(events).toContainEqual({ type: "result", path: ["dt fails"], status: "failed", durationMs: 0.074 });
+  });
+
+  it("reports doctest's tests at the end when durations are off", () => {
+    const text = DOCTEST.split("\n")
+      .filter((l) => !/^\d+(\.\d+)? s: /.test(l))
+      .join("\n");
+    expect(statuses(run("doctest", text).results)).toEqual({
+      "dt adds": "passed",
+      "dt fails": "failed",
+      "suite > inner": "passed",
+      "dt sub": "failed",
+    });
+  });
+
+  it("reads CTest's progress lines, with a failed test's output", () => {
+    const { events, results } = run("ctest", CTEST);
+    expect(statuses(results)).toEqual({ gt: "failed", c2: "passed", "dt disabled": "skipped" });
+    expect(events).toContainEqual({ type: "output", path: ["gt"], line: "[  FAILED  ] Math.Fails" });
+    expect(events).toContainEqual({ type: "result", path: ["c2"], status: "passed", durationMs: 250 });
+  });
+});
+
+describe("C++ test launches", () => {
+  const config = (testRunner: string, args: string[] = []) => ({
+    kind: "cmake-application",
+    command: "/b/t",
+    args,
+    testRunner,
+  });
+
+  it("takes the framework CMake detection recorded", () => {
+    for (const f of ["gtest", "catch2", "doctest", "ctest"]) expect(frameworkFor(config(f))).toBe(f);
+    expect(frameworkFor({ kind: "cmake-application", command: "/b/app", args: [] })).toBe("auto");
+  });
+
+  it("asks Catch2 for its TeamCity reporter and doctest for durations, unless chosen", () => {
+    expect(withTestReporting(config("catch2")).args).toEqual(["--reporter", "teamcity"]);
+    expect(withTestReporting(config("catch2", ["-r", "junit"])).args).toEqual(["-r", "junit"]);
+    expect(withTestReporting(config("doctest", ["-tc=x"])).args).toEqual(["-tc=x", "--duration=true"]);
+    expect(withTestReporting(config("doctest", ["--duration=false"])).args).toEqual(["--duration=false"]);
+    expect(withTestReporting(config("gtest")).args).toEqual([]);
+  });
+
+  it("finds test declarations and filters a run to one of them", () => {
+    const src = [
+      "#include <gtest/gtest.h>",
+      "TEST(Math, Adds) {}",
+      "TEST_F(Fix, Works) {",
+      "TEST_P(P, Even) {}",
+      "TYPED_TEST(Typed, Sorts) {}",
+      'TEST_CASE("adds, numbers [fast]", "[math]") {}',
+      'SCENARIO("vectors grow") {}',
+      'TEST_CASE_METHOD(Fixture, "uses fixture") {}',
+      "// TEST(Not, Code) is still matched by line, like other languages' gutters",
+    ].join("\n");
+    const decls = cppTestDeclarations(src);
+    expect(decls.map((d) => `${d.line}:${d.path.join(".")}`)).toEqual([
+      "1:Math.Adds",
+      "2:Fix.Works",
+      "3:P.Even",
+      "4:Typed.Sorts",
+      "5:adds, numbers [fast]",
+      "6:Scenario: vectors grow",
+      "7:uses fixture",
+    ]);
+    const filter = (f: CppFramework, line: number) =>
+      cppTestFilter(
+        f,
+        decls.find((d) => d.line === line)!,
+      );
+    expect(filter("gtest", 1)).toEqual(["--gtest_filter=Math.Adds"]);
+    expect(filter("gtest", 3)).toEqual(["--gtest_filter=*P.Even/*"]);
+    expect(filter("gtest", 4)).toEqual(["--gtest_filter=Typed/*.Sorts"]);
+    expect(filter("catch2", 5)).toEqual(["adds\\, numbers \\[fast\\]"]);
+    expect(filter("doctest", 5)).toEqual(["--test-case=adds\\, numbers [fast]"]);
+    const more = cppTestDeclarations('TYPED_TEST_P(Stack, Push) {}\nTEMPLATE_TEST_CASE("vec", "[t]", int, float) {}');
+    // Instances: `My/Stack/0.Push`, `vec - int`.
+    expect(cppTestFilter("gtest", more[0]!)).toEqual(["--gtest_filter=*/Stack/*.Push"]);
+    expect(cppTestFilter("catch2", more[1]!)).toEqual(["vec - *"]);
+  });
+});

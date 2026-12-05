@@ -10,6 +10,7 @@
 import { executeAction, type Action } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import { call, commands, isCancelled, isTauri } from "@/platform/ipc";
+import { ipcPath } from "@/platform/paths";
 import { isWebMode } from "@/platform/webBridge";
 import {
   basename,
@@ -22,7 +23,7 @@ import {
   useProject,
 } from "@/platform/project";
 import { confirmProjectTrust } from "@/platform/projectTrust";
-import { ask } from "@/workbench/messages";
+import { ask, confirm } from "@/workbench/messages";
 import { connectRemote, isRemoteWindow, parseRemoteLocation } from "@/platform/remote";
 import { holdSplash } from "@/platform/splash";
 import { editorService, maybeEditorService, notifications } from "@/workbench/contributions";
@@ -31,6 +32,7 @@ import { openTabColorPicker } from "@/workbench/TabColorPicker";
 import { cycleWindowTab, useWindowGroup } from "@/platform/windowGroups";
 import { editorSwitching } from "@/editor/api";
 import { showWorkspaceDialog } from "./WorkspaceDialog";
+import { sharedWindowActions } from "./sharedWindowActions";
 
 export const LAUNCH_EVENT = "openidea://launch";
 
@@ -151,9 +153,9 @@ export async function openPaths(
  * show its Welcome screen under the question. A WSL folder opens as a remote project, whose
  * window asks about the distribution's folder itself.
  */
-async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = []) {
+async function openProjectWindow(path: string, newWindow: boolean, files: readonly string[] = [], inTab = false) {
   if (newWindow && !(await commands.wslResolve(path).catch(() => null))) await confirmProjectTrust(path, "local");
-  return call(commands.windowOpenProject(path, newWindow, [...files]));
+  return call(commands.windowOpenProject(path, newWindow, [...files], inTab));
 }
 
 /**
@@ -211,7 +213,7 @@ export async function openProjectWithPolicy(
   }
   try {
     // A window that already has the project is focused instead.
-    const outcome = await call(commands.windowOpenProject(path, false, [...files]));
+    const outcome = await call(commands.windowOpenProject(path, false, [...files], false));
     if (outcome.kind === "current" && (await openHere(path))) await openInEditor(files);
   } catch {
     if (await openHere(path)) await openInEditor(files);
@@ -247,14 +249,52 @@ async function attachProject(path: string, files: readonly string[] = []): Promi
   }
 }
 
+/**
+ * Folders dropped from the OS on the Project view's blank area: asks once, then
+ * attaches each like File › Attach Project…. Ignored unless every path is a folder.
+ * The primary project and folders already attached are skipped with a notice.
+ */
+async function attachDroppedFolders(paths: readonly string[]): Promise<void> {
+  if (!paths.length) return;
+  const kinds = await Promise.all(paths.map((p) => call(commands.fsEntryKind(p)).catch(() => null)));
+  if (kinds.some((k) => k !== "dir")) return;
+  const project = useProject.getState().project;
+  if (!project) return;
+  const members = project.workspace?.projects ?? [];
+  const attach: string[] = [];
+  for (const path of paths.map(ipcPath)) {
+    if (path === project.root) skipped(path, "app.window.attachSkippedPrimary");
+    else if (members.includes(path)) skipped(path, "app.window.attachSkippedMember");
+    else if (!attach.includes(path)) attach.push(path);
+  }
+  if (!attach.length) return;
+  const ok = await confirm({
+    title: t("app.window.attachDropTitle"),
+    message:
+      attach.length === 1
+        ? t("app.window.attachDropBody", { name: basename(attach[0]!) })
+        : t("app.window.attachDropBodyMany", { count: attach.length, names: attach.map(basename).join("\n") }),
+    ok: t("app.window.askAttach"),
+  });
+  if (!ok) return;
+  for (const path of attach)
+    // oxlint-disable-next-line no-await-in-loop -- one at a time: each may ask about trust and rewrites the workspace file
+    await attachProject(path);
+}
+
+function skipped(path: string, key: string) {
+  notifications().notify({
+    level: "info",
+    title: t("app.window.attachSkippedTitle"),
+    body: t(key, { name: basename(path) }),
+    key: `app.attach:${path}`,
+  });
+}
+
 /** Opens `path` as a new project tab of this window: a window of its own, joined into this window's group. */
 async function openProjectTab(path: string, files: readonly string[]): Promise<void> {
   try {
-    // `new_window` always answers with the window holding the project, focused or just created;
-    // either way that window becomes this window's tab.
-    const outcome = await openProjectWindow(path, true, files);
-    if (outcome.kind === "current") return;
-    await call(commands.windowGroupJoin(outcome.label));
+    await openProjectWindow(path, true, files, true);
   } catch (e) {
     openFailed(path, e);
   }
@@ -321,14 +361,7 @@ async function consumePendingLaunch(): Promise<void> {
     } else if (files.length) await openFilesHere(files, positions);
     else if (launch.remote) {
       const { target, path } = launch.remote;
-      await connectRemote(target, path).catch((e) =>
-        notifications().notify({
-          level: "error",
-          title: t("app.window.openFailed", { name: basename(path) }),
-          body: errorText(e),
-          key: `app.open:${path}`,
-        }),
-      );
+      await connectRemote(target, path).catch((e) => openFailed(path, e));
     }
     if (launch.diff && !launch.diffBeforeFiles) await openCliDiff(launch.diff);
   } finally {
@@ -412,6 +445,17 @@ export function windowActions(): Action[] {
       when: "projectLocal",
       run: async ({ arg }) => {
         if (typeof arg === "string" && !desktopOnly()) await attachProject(arg);
+      },
+    },
+    {
+      // Folders dropped on the Project view's blank area (an array of paths).
+      id: "project.attachDroppedFolders",
+      title: t("app.action.attachProject"),
+      category: t("app.category.file"),
+      hidden: true,
+      when: "projectLocal",
+      run: async ({ arg }) => {
+        if (Array.isArray(arg) && !desktopOnly()) await attachDroppedFolders(arg.filter((p) => typeof p === "string"));
       },
     },
     {
@@ -661,30 +705,7 @@ export function windowActions(): Action[] {
         );
       },
     },
-    {
-      id: "window.next",
-      title: t("app.action.nextWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(true) : undefined),
-    },
-    {
-      id: "window.previous",
-      title: t("app.action.previousWindow"),
-      category: t("app.category.window"),
-      run: () => (isTauri() ? commands.windowCycle(false) : undefined),
-    },
-    {
-      id: "window.toggleFullScreen",
-      title: t("app.action.toggleFullScreen"),
-      category: t("app.category.view"),
-      icon: "maximize",
-      keywords: ["full screen", "fullscreen"],
-      run: async () => {
-        if (isTauri()) await commands.windowToggleFullscreen();
-        else if (document.fullscreenElement) await document.exitFullscreen();
-        else await document.documentElement.requestFullscreen?.();
-      },
-    },
+    ...sharedWindowActions(),
   ];
 }
 

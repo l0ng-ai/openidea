@@ -20,6 +20,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { Checkbox, Dialog, Icon, lockDragCursor, Popup, SelectListbox, showContextMenu, T, type MenuItem } from "@/ui";
 import { parseDelimited, toCsv, toOneRow, toTsv, type Cell } from "./model";
+import { literalKind, sqlLiteral } from "./sqlLiteral";
 import { initialJsonText, isJsonColumn, isJsonValue } from "./jsonValue";
 import { JsonValueWindow } from "./JsonValueEditor";
 import styles from "./Database.module.css";
@@ -75,6 +76,8 @@ export interface GridProps {
   loadFull?: (cells: ReadonlyArray<{ row: number; col: number }>) => Promise<Cell[] | null>;
   /** The format plain ⌘C copies in (the toolbar's extractor; TSV by default). */
   copyFormat?: CopyFormat;
+  /** Plain ⌘C's replacement for the selected cells (SQL extractors need the rows and columns). */
+  copySelectedCells?: (rows: number[], cols: number[]) => void | Promise<void>;
   rowState?: (row: number) => "deleted" | "inserted" | null;
   isModified?: (row: number, col: number) => boolean;
   editable?: boolean;
@@ -106,6 +109,8 @@ export interface GridProps {
   onFind?: () => void;
   /** Go to Column: a new object selects that column's cell in the current row, scrolls to it and focuses the grid. */
   revealColumn?: { col: number } | null;
+  /** A new object selects that cell, scrolls to it and focuses the grid (a navigation into the text behind it). */
+  revealCell?: { row: number; col: number } | null;
   /** Horizontal scroll offset to restore on mount, when a caller keeps view state across mounts. */
   initialScrollLeft?: number;
   /** Reports horizontal scroll changes to a caller that keeps view state across mounts. */
@@ -295,6 +300,24 @@ export function Grid(props: GridProps) {
     // Runs once per request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealColumn]);
+  const { revealCell } = props;
+  // Focused once the cell is selected: focusing with no selection yet selects the first cell.
+  const focusRevealed = useRef(false);
+  useEffect(() => {
+    if (!revealCell || revealCell.row >= rowCount) return;
+    const { row, col } = revealCell;
+    setSel({ r0: row, c0: col, r1: row, c1: col });
+    focusRevealed.current = true;
+    virtualizer.scrollToIndex(row, { align: "center" });
+    scrollColumnIntoView(col);
+    // Runs once per request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealCell]);
+  useEffect(() => {
+    if (!focusRevealed.current || !sel) return;
+    focusRevealed.current = false;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, [sel]);
   const totalWidth = useMemo(() => numberWidth + widths.reduce((a, b) => a + b, 0), [numberWidth, widths]);
   const template = `${numberWidth}px ${widths.map((w) => `${w}px`).join(" ")}`;
   // Retried as columns are measured, until the content is wide enough to reach the offset.
@@ -319,6 +342,11 @@ export function Grid(props: GridProps) {
     const block = Array.from({ length: n.bottom - n.top + 1 }, (_, i) => n.top + i);
     if (!sel.rows?.length) return block;
     return [...new Set([...sel.rows, ...block])].sort((a, b) => a - b);
+  };
+  const selectedCols = (): number[] => {
+    if (!sel) return [];
+    const n = norm(sel);
+    return Array.from({ length: n.right - n.left + 1 }, (_, i) => n.left + i);
   };
   /** The selected cells, row by row: the block's columns of every selected row (as the Aggregates panel). */
   const selectedCells = (): Cell[] => {
@@ -352,7 +380,9 @@ export function Grid(props: GridProps) {
     const head = header ? cols.map((c) => columns[c]!.name) : null;
     const text =
       format === "onerow"
-        ? toOneRow(rows, (c) => !!numeric[cols[c]!])
+        ? toOneRow(rows, (v, c) =>
+            sqlLiteral(v, props.driver, literalKind(props.driver, columns[cols[c]!]!.type, !!numeric[cols[c]!])),
+          )
         : format === "tsv"
           ? toTsv(head, rows)
           : toCsv(head, rows);
@@ -520,7 +550,8 @@ export function Grid(props: GridProps) {
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === "c") {
       e.preventDefault();
-      copy(copyFormat, false);
+      if (props.copySelectedCells && sel) void props.copySelectedCells(selectedRows(), selectedCols());
+      else copy(copyFormat, false);
       return;
     }
     if (mod && e.key.toLowerCase() === "f" && props.onFind) {

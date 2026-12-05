@@ -78,9 +78,27 @@ const TYPE_KIND_CLASS: Record<string, string> = {
   typeParameter: "cm-sem-js-type-parameter",
 };
 
+/**
+ * Whether the file is an ES module (it has an `import` or `export` statement). tsserver attaches
+ * `local` only to bindings declared inside a function or block, so a top-level `const` or
+ * `function` differs by file kind: a global in a script, an exported variable in a module.
+ * Kept per tree: the parse is reused across token calls, and an edit re-parses only a new tree.
+ */
+const moduleFiles = new WeakMap<Tree, boolean>();
+
+function isModule(tree: Tree): boolean {
+  const cached = moduleFiles.get(tree);
+  if (cached !== undefined) return cached;
+  let found = false;
+  for (let node = tree.topNode.firstChild; node && !found; node = node.nextSibling)
+    found = node.name === "ImportDeclaration" || node.name === "ExportDeclaration";
+  moduleFiles.set(tree, found);
+  return found;
+}
+
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
-  tokenClasses({ type, modifiers, classes, marksLocals }) {
+  tokenClasses({ type, modifiers, classes, marksLocals, tree }) {
     // WebStorm's Instance / Static member function: a method's declaration and its calls (a
     // library's own keep the Predefined style).
     if ((type === "method" || type === "member") && !modifiers.includes("defaultLibrary"))
@@ -89,6 +107,9 @@ const javascriptSemantics: LanguageSemantics = {
     if (!modifiers.includes("defaultLibrary") && Object.hasOwn(TYPE_KIND_CLASS, type))
       classes.push(TYPE_KIND_CLASS[type]!);
     if (!marksLocals || modifiers.includes("local") || modifiers.includes("defaultLibrary")) return;
+    // A module's top-level bindings are exported variables (`JS.EXPORTED.VARIABLE`), which
+    // WebStorm colours as variables; only a script's top-level bindings are globals (#7047).
+    if (tree && isModule(tree)) return;
     if (type === "variable" && !classes.includes("cm-sem-constant")) classes.push("cm-sem-global");
     else if (type === "function") classes.push("cm-sem-global-function");
   },

@@ -44,6 +44,17 @@ export const PROJECT_TYPES = {
 
 export type ProjectType = keyof typeof PROJECT_TYPES;
 const definitions = Object.entries(PROJECT_TYPES) as [ProjectType, ProjectTypeDefinition][];
+
+/**
+ * File-type logos must not replace a project-root folder. They are drawn as a
+ * small corner badge instead. Dedicated project glyphs (Maven, Gradle, Flutter,
+ * Vite) still stand in for the folder.
+ */
+export function projectTypeFolderBadge(type: ProjectType): IconName | undefined {
+  const { icon } = PROJECT_TYPES[type];
+  return icon.startsWith("file-") ? icon : undefined;
+}
+
 const matches = (name: string, marker: Marker) => (typeof marker === "string" ? name === marker : marker.test(name));
 
 export function isProjectMarker(name: string): boolean {

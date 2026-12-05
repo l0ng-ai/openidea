@@ -2,10 +2,10 @@
 resolver = "3"
 members = ["crates/*", "src-tauri"]
 # Plugins and the guest SDK build for wasm32-wasip2 in their own workspaces.
-exclude = ["sdk", "plugins"]
+exclude = ["sdk", "plugins", "vendor"]
 
 [workspace.package]
-version = "0.1.56"
+version = "0.1.57"
 edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
@@ -24,6 +24,7 @@ ide-jsonrpc = { path = "crates/ide-jsonrpc" }
 ide-lsp = { path = "crates/ide-lsp" }
 ide-dap = { path = "crates/ide-dap" }
 ide-vcs = { path = "crates/ide-vcs" }
+ide-svn = { path = "crates/ide-svn" }
 ide-github = { path = "crates/ide-github" }
 ide-terminal = { path = "crates/ide-terminal" }
 ide-run = { path = "crates/ide-run" }
@@ -90,6 +91,7 @@ trash = "5"
 blake3 = "1"
 dunce = "1"
 dirs = "6"
+jiff = "0.2"
 memmap2 = "0.9"
 zip = { version = "9.2.3", default-features = false, features = ["deflate"] }
 flate2 = "1"
@@ -99,6 +101,7 @@ tar = "0.4"
 grep-searcher = "0.1"
 grep-regex = "0.1"
 regex-syntax = "0.8"
+regex = "1"
 grep-matcher = "0.1"
 nucleo-matcher = "0.3"
 redb = "4"
@@ -158,3 +161,8 @@ opt-level = 3
 panic = "unwind"
 # Keep the symbol table: crash reports and logged backtraces name functions.
 strip = "debuginfo"
+
+# tauri-plugin-mcp-bridge 0.13.2 (debug-only E2E bridge) pins `tauri ~2.12`; this copy only widens
+# that requirement to 2.13. Drop it once a release supporting tauri 2.13 is published.
+[patch.crates-io]
+tauri-plugin-mcp-bridge = { path = "vendor/tauri-plugin-mcp-bridge" }

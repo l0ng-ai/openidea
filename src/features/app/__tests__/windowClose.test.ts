@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/react";
+import { createElement } from "react";
+import { Dialog } from "@/ui/Dialog";
 import * as ipc from "@/platform/ipc";
+import * as keymap from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import * as services from "@/workbench/contributions";
@@ -66,6 +70,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A window that closes stays frozen until it is destroyed.
+  document.body.removeAttribute("inert");
   uninstall?.();
   uninstall = undefined;
   native.close = undefined;
@@ -75,10 +81,10 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function close(general: Record<string, boolean>, lightEdit = false) {
+async function close(general: Record<string, unknown>, lightEdit = false, welcome = false) {
   useProject.setState({
-    project: lightEdit ? null : { root: "/project", name: "project" },
-    lightEdit,
+    project: welcome || lightEdit ? null : { root: "/project", name: "project" },
+    lightEdit: !welcome && lightEdit,
     settings: { general },
   } as never);
   uninstall = installCloseGuard(deps);
@@ -120,6 +126,72 @@ describe("native window close", () => {
     expect(prevented).not.toHaveBeenCalled();
     expect(ipc.commands.closeProject).not.toHaveBeenCalled();
     expect(forget).not.toHaveBeenCalled();
+  });
+
+  it("keeps a tab returning to Welcome from covering a peer's close dialog", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    let releasePeer!: (proceed: boolean) => void;
+    vi.mocked(ipc.commands.windowBeginPrompt).mockReturnValue(new Promise((resolve) => (releasePeer = resolve)));
+
+    const closing = close({});
+    await vi.waitFor(() => expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce());
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+
+    releasePeer(true);
+    expect(await closing).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledBefore(vi.mocked(ipc.commands.windowGroupCancelClose));
+  });
+
+  it("keeps the agent task's tab visible through confirmation and the transition to Welcome", async () => {
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 1,
+      hasDocumentWindows: false,
+      batch: true,
+    });
+    deps.runningAgentTasks = async () => [{ id: "t1", title: "Refactor auth" }];
+    let answer!: (result: { button: string; checked: boolean }) => void;
+    deps.ask = vi.fn(() => new Promise<{ button: string; checked: boolean }>((resolve) => (answer = resolve)));
+
+    const closing = close({});
+    await vi.waitFor(() => expect(deps.ask).toHaveBeenCalledOnce());
+    expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledBefore(vi.mocked(deps.ask));
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).not.toHaveBeenCalled();
+    expect(ipc.commands.windowEndPrompt).not.toHaveBeenCalled();
+
+    answer({ button: "pause", checked: false });
+    expect(await closing).toHaveBeenCalledOnce();
+    expect(ipc.commands.windowBeginPrompt).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).toHaveBeenCalledOnce();
+  });
+
+  it("closes the Welcome window without the exit prompt when confirm exit is on", async () => {
+    const prevented = await close({ confirmExit: true }, false, true);
+    expect(prevented).not.toHaveBeenCalled();
+    expect(deps.ask).not.toHaveBeenCalled();
+    expect(ipc.commands.windowReadyToClose).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the exit when the last project window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true });
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
+    expect(ipc.commands.closeProject).not.toHaveBeenCalled();
+  });
+
+  it("still asks to confirm the exit when a LightEdit window closes instead of showing Welcome", async () => {
+    deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+    const prevented = await close({ confirmExit: true, closeWithoutWelcome: true }, true);
+    expect(prevented).toHaveBeenCalledOnce();
+    expect(deps.ask).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])("keeps tabs after cancelling unsaved changes (close window=%s)", async (closeWindow) => {
@@ -200,11 +272,138 @@ describe("native window close", () => {
     expect(ipc.commands.remoteStopBackend).not.toHaveBeenCalled();
     expect(flushSession).toHaveBeenCalledOnce();
   });
+
+  it("remembers the remote backend choice when Don't ask again is checked, and applies it without asking", async () => {
+    enableRemote({
+      target: { kind: "ssh", config: "devbox" },
+      root: "/project",
+      host: "devbox",
+      os: "linux",
+      commands: [],
+    });
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+      quitting: false,
+      windows: 2,
+      hasDocumentWindows: false,
+      batch: false,
+    });
+    const remember = vi.fn(async () => {});
+    deps.rememberRemoteClose = remember;
+    deps.ask = vi.fn(async () => ({ button: "stop", checked: true }));
+    await close({});
+    expect(deps.ask).toHaveBeenCalledWith(expect.objectContaining({ checkbox: "Don't ask again" }));
+    expect(remember).toHaveBeenCalledWith("stop");
+    expect(ipc.commands.remoteStopBackend).toHaveBeenCalledOnce();
+
+    for (const [choice, stops] of [
+      ["stop", 1],
+      ["keep", 0],
+    ] as const) {
+      uninstall?.();
+      vi.mocked(ipc.commands.remoteStopBackend).mockClear();
+      deps.ask = vi.fn(async () => ({ button: "cancel", checked: false }));
+      // oxlint-disable-next-line no-await-in-loop -- each close installs and fires its own guard
+      const prevented = await close({ closeRemoteWindow: choice });
+      expect(prevented).not.toHaveBeenCalled();
+      expect(deps.ask).not.toHaveBeenCalled();
+      expect(ipc.commands.remoteStopBackend).toHaveBeenCalledTimes(stops);
+    }
+  });
 });
 
 // A quit can start outside the window (Dock, logout, another window): its prompts are drawn
 // inside the window, so it has to come forward before asking.
 describe("quitting from outside the window", () => {
+  // A window that passed its checks waits at the barrier while a peer asks; an edit made then
+  // would close without being asked about, so the page takes no input until the batch decides.
+  // jsdom does not implement inert, so these check the attribute; WebKit/Chromium block input with it.
+  describe("waiting at the close barrier", () => {
+    const resumeKeys = vi.fn();
+    const frozen = () =>
+      document.body.hasAttribute("inert") &&
+      vi.mocked(keymap.suspendKeyboardDispatch).mock.calls.length === 1 &&
+      resumeKeys.mock.calls.length === 0;
+    let frozenWhileWaiting: boolean | undefined;
+    beforeEach(() => {
+      frozenWhileWaiting = undefined;
+      vi.spyOn(keymap, "suspendKeyboardDispatch").mockReturnValue(resumeKeys);
+      vi.mocked(ipc.commands.windowCloseContext).mockResolvedValue({
+        quitting: true,
+        windows: 2,
+        hasDocumentWindows: false,
+        batch: true,
+      });
+    });
+    function waitAt(result: () => Promise<boolean>) {
+      vi.mocked(ipc.commands.windowReadyToClose).mockImplementationOnce(async () => {
+        frozenWhileWaiting = frozen();
+        return result();
+      });
+    }
+
+    it("freezes the page and leaves it frozen as the window closes", async () => {
+      waitAt(async () => true);
+      const prevented = await close({});
+      expect(frozenWhileWaiting).toBe(true);
+      expect(prevented).not.toHaveBeenCalled();
+      expect(document.body.hasAttribute("inert")).toBe(true);
+      expect(resumeKeys).not.toHaveBeenCalled();
+    });
+
+    it("unfreezes and refocuses when a peer cancels the batch", async () => {
+      const input = document.createElement("textarea");
+      document.body.append(input);
+      input.focus();
+      waitAt(async () => {
+        expect(document.activeElement).not.toBe(input);
+        return false;
+      });
+      const prevented = await close({});
+      expect(frozenWhileWaiting).toBe(true);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(document.body.hasAttribute("inert")).toBe(false);
+      expect(resumeKeys).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(input);
+      expect(ipc.commands.appCancelQuit).not.toHaveBeenCalled();
+      input.remove();
+    });
+
+    it("unfreezes when waiting fails", async () => {
+      waitAt(async () => {
+        throw new Error("ipc down");
+      });
+      const prevented = await close({});
+      expect(frozenWhileWaiting).toBe(true);
+      expect(prevented).toHaveBeenCalledOnce();
+      expect(document.body.hasAttribute("inert")).toBe(false);
+      expect(resumeKeys).toHaveBeenCalledOnce();
+      expect(ipc.commands.appCancelQuit).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a dialog left open from acting on Enter while the window waits", async () => {
+      const onDelete = vi.fn();
+      const dialog = render(
+        createElement(Dialog, {
+          open: true,
+          onClose: () => {},
+          title: "Delete",
+          buttons: [{ label: "Delete", role: "default", onClick: onDelete }],
+          children: "Delete the selected files?",
+        }),
+      );
+      waitAt(async () => {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+        return false;
+      });
+      await close({});
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      dialog.unmount();
+      expect(frozenWhileWaiting).toBe(true);
+      // Only the Enter pressed after the batch was cancelled reaches the dialog.
+      expect(onDelete).toHaveBeenCalledOnce();
+    });
+  });
+
   function recordingDeps(button: string) {
     const asked: PromptRequest[] = [];
     const d: CloseDeps = {
@@ -246,6 +445,49 @@ describe("quitting from outside the window", () => {
     await quitApp(d);
     expect(native.order).toEqual([]);
     expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+  });
+
+  it("quits without asking when only the Welcome screen is open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("exit");
+    await quitApp(d);
+    expect(asked).toEqual([]);
+    expect(native.order).toEqual([]);
+    expect(ipc.commands.appQuit).toHaveBeenCalledOnce();
+  });
+
+  it("still asks to confirm the quit from the Welcome screen while project windows are open", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: false,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    vi.mocked(ipc.commands.windowCloseContext).mockResolvedValueOnce({
+      quitting: false,
+      windows: 2,
+      hasDocumentWindows: false,
+      batch: false,
+    });
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
+  });
+
+  it("still asks to confirm the quit from a LightEdit window", async () => {
+    useProject.setState({
+      project: null,
+      lightEdit: true,
+      settings: { general: { confirmExit: true } },
+    } as never);
+    const { d, asked } = recordingDeps("cancel");
+    await quitApp(d);
+    expect(asked).toHaveLength(1);
+    expect(ipc.commands.appQuit).not.toHaveBeenCalled();
   });
 
   it("leaves a window with nothing to ask where it is while the app quits", async () => {

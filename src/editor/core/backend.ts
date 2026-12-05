@@ -175,6 +175,7 @@ const EXT_LANG: Record<string, string> = {
   go: "go",
   json: "json",
   md: "markdown",
+  mdx: "mdx",
   adoc: "asciidoc",
   asciidoc: "asciidoc",
   rst: "restructuredtext",
@@ -303,6 +304,15 @@ const MEM_LANGUAGES: LanguageInfo[] = [
     lineComment: null,
     blockComment: ["<!--", "-->"],
     indent: null,
+  },
+  {
+    id: "mdx",
+    name: "MDX",
+    extensions: ["mdx"],
+    uiMode: "Markdown",
+    lineComment: null,
+    blockComment: ["{/*", "*/}"],
+    indent: { tabSize: 2, insertSpaces: true },
   },
   {
     id: "yaml",
@@ -602,6 +612,7 @@ export function createMemoryBackend(files: Record<string, string> = {}): MemoryB
         throw new IpcError({ kind: "invalidInput", message: "only a file document can be copied to a new path" });
       if (byPath.get(path) === doc) return false;
       if (byPath.has(path)) throw new IpcError({ kind: "invalidInput", message: `${path} is already open` });
+      if (store.has(path)) throw new IpcError({ kind: "alreadyExists", message: `${path} already exists` });
       store.set(path, d.text);
       savedBoms.set(path, d.hasBom);
       return true;

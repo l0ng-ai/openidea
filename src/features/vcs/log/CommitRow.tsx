@@ -12,6 +12,7 @@ import { repoName, useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
 import { GraphCell } from "./GraphCell";
 import { RowResizeHandle } from "./RowResizeHandle";
+import { authorLabel } from "../model";
 import { commitMenu } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
 import { REPOSITORY_WIDTH, columnPrev } from "./useColumnResize";
@@ -217,12 +218,13 @@ function CommitRowView({
             key={cid}
             className={clsx(
               styles.columnCell,
-              styles.muted,
+              // Dimmed with the subject: merge commits and commits outside the cherry-pick selection.
+              (merge || outsideUnpicked) && styles.muted,
               column.id === "author" && mine && styles.mine,
               column.id === "hash" && styles.hash,
             )}
             style={{ width }}
-            title={column.id === "author" ? `${c.author} <${c.email}>` : undefined}
+            title={column.id === "author" ? authorLabel(c.author, c.email) : undefined}
           >
             {column.render(c)}
             <RowResizeHandle

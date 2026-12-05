@@ -511,3 +511,41 @@ async fn attach_and_detach_preserve_the_primary_project_session() {
     assert!(!reopened.is_trusted());
     host.close_project("main");
 }
+
+/// Issue #7433: a member whose folder is gone (its checkout moved up a level) can be removed,
+/// and the folder it moved to can be attached, under the same name, before or after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_whose_folder_is_gone_can_be_removed_and_its_new_folder_attached() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(temp.path()).unwrap();
+    let primary = base.join("primary");
+    let moved_to = base.join("sapp");
+    let gone = moved_to.join("sapp");
+    std::fs::create_dir_all(&primary).unwrap();
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::write(gone.join("pom.xml"), "<project/>").unwrap();
+    let host = Host::new(common::host_config(&base));
+    for root in [&primary, &gone, &moved_to] {
+        host.trust.decide(root, true, false).unwrap();
+    }
+    let project = host.open_project("main", &primary).unwrap();
+    ops::project::attach_workspace(&host, "main", &gone).unwrap();
+    // The checkout moves up a level: `sapp/sapp` is gone, its files are in `sapp`.
+    std::fs::rename(gone.join("pom.xml"), moved_to.join("pom.xml")).unwrap();
+    std::fs::remove_dir(&gone).unwrap();
+
+    // The folder it moved to, named the same, is attached while the old entry is still there.
+    ops::project::attach_workspace(&host, "main", &moved_to).unwrap();
+    let members = Workspace::load(&primary).unwrap().unwrap().projects;
+    assert_eq!(members, [primary.clone(), gone.clone(), moved_to.clone()]);
+    assert!(ops::project::info(&project).workspace.is_some());
+
+    // Remove from Workspace of the gone member.
+    ops::project::save_workspace(&host, "main", "primary", vec![primary.clone(), moved_to.clone()]).unwrap();
+    assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary.clone(), moved_to.clone()]);
+
+    // Removed first, then attached again.
+    ops::project::save_workspace(&host, "main", "primary", vec![primary.clone()]).unwrap();
+    ops::project::attach_workspace(&host, "main", &moved_to).unwrap();
+    assert_eq!(Workspace::load(&primary).unwrap().unwrap().projects, [primary, moved_to]);
+}

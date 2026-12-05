@@ -4,9 +4,11 @@ import {
   ATTRIBUTES,
   CLEAR_COLOR,
   SCHEMES,
+  inheritChain,
   _setSchemeSource,
   overrideDeclarations,
   resolvedAttribute,
+  resolvedSchemeTokens,
   schemeAfterThemeChange,
   schemeCss,
   schemeTokens,
@@ -61,6 +63,21 @@ describe("color schemes", () => {
     for (const scheme of ["dark", "light"]) {
       expect(resolvedAttribute(scheme, "staticSymbol").italic).toBe(true);
       expect(resolvedAttribute(scheme, "php.staticField").italic).toBe(true);
+    }
+  });
+
+  it("resolves Java's Class Fields through the static and instance field defaults (#7643)", () => {
+    const attr = (id: string) => ATTRIBUTES.find((a) => a.id === id)!;
+    expect(inheritChain(attr("java.staticFinalField"))).toEqual(["java-constant", "static-property", "property"]);
+    expect(inheritChain(attr("java.instanceFinalField"))).toEqual(["java-instance-final-field", "property"]);
+    for (const scheme of ["dark", "light"]) {
+      const field = resolvedAttribute(scheme, "field").foreground;
+      expect(field).toBeTruthy();
+      for (const id of ["java.staticFinalField", "java.staticField", "staticField"]) {
+        expect(resolvedAttribute(scheme, id)).toMatchObject({ foreground: field, italic: true });
+      }
+      expect(resolvedAttribute(scheme, "java.instanceFinalField")).toMatchObject({ foreground: field });
+      expect(resolvedAttribute(scheme, "java.instanceFinalField").italic).not.toBe(true);
     }
   });
 
@@ -392,6 +409,21 @@ describe("color schemes", () => {
       italic: false,
       effect: "wave",
     });
+  });
+
+  it("resolves a followed plugin theme's tokens under the user's overrides", () => {
+    // A plugin theme with italic comments: the attribute shows italic, so clearing it saves an override.
+    const theme = { "--syn-comment": "#5c6370", "--syn-comment-style": "italic", "--syn-doc-comment": "#98c379" };
+    expect(resolvedAttribute("dark", "lineComment", {}, false, theme)).toMatchObject({
+      foreground: "#5c6370",
+      italic: true,
+    });
+    expect(resolvedAttribute("dark", "go.lineComment", {}, false, theme)).toMatchObject({ italic: true });
+    expect(resolvedAttribute("dark", "docComment", {}, false, theme).foreground).toBe("#98c379");
+    const tokens = resolvedSchemeTokens("dark", {}, false, { lineComment: { italic: false } }, theme);
+    expect(tokens.get("--syn-comment")).toBe("#5c6370");
+    expect(tokens.get("--syn-comment-style")).toBe("normal");
+    expect(tokens.get("--syn-comment-italic")).toBe("normal");
   });
 
   it("resolves package references from the editor foreground and emits their overrides", () => {

@@ -1,6 +1,8 @@
 import type { Commit } from "@/bindings";
+import { getContext } from "@/platform/context";
 import { ContextMenuHost, hideContextMenu } from "@/ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({ commits: [] as Commit[], details: vi.fn(), diff: vi.fn(), invalidate: vi.fn() }));
@@ -103,6 +105,23 @@ afterEach(async () => {
 });
 
 describe("log controls", () => {
+  it("leaves the Commits list with one Tab, past the graph controls", async () => {
+    api.commits = Array.from({ length: 25 }, (_, i) => c(`c${i}`, i < 24 ? [`c${i + 1}`] : []));
+    render(
+      <>
+        <LogView />
+        <button type="button">After</button>
+      </>,
+    );
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    await waitFor(() =>
+      expect(within(list).getAllByRole("button", { name: /branch|fragment/ }).length).toBeGreaterThan(0),
+    );
+    list.focus();
+    await userEvent.tab();
+    expect(list.contains(document.activeElement)).toBe(false);
+  });
+
   it("keeps a pending text edit with its original view when focus changes before the debounce", async () => {
     const other = openLogTab("log", "Other");
     selectGitTab("log");
@@ -137,6 +156,15 @@ describe("log controls", () => {
     fireEvent.click(within(tip).getByRole("button", { name: "Collapse or expand this branch" }));
     await waitFor(() => expect(within(list).getAllByRole("option")).toHaveLength(3));
     expect(useLogOptions.getState().collapseLinear).toBe(true);
+  });
+
+  it("gives the commit keys back when the focused list is removed", async () => {
+    const { unmount } = render(<LogView />);
+    const list = await screen.findByRole("listbox", { name: "Commits" });
+    act(() => list.focus());
+    expect(getContext().vcsLogCommitsFocus).toBe(true);
+    unmount();
+    expect(getContext().vcsLogCommitsFocus).toBe(false);
   });
 
   it("keeps the selected middle commit visible under collapse and supports speed search", async () => {

@@ -343,6 +343,53 @@
   font-size: var(--fs-small);
 }
 
+.limitsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0 12px 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-popup);
+  font-size: var(--fs-tiny);
+}
+
+.limitsMeta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  min-width: 0;
+  color: var(--fg-secondary);
+}
+
+.limitsTitle {
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+
+.limitsActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.oomAlert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0 12px 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border-popup));
+  color: var(--danger);
+  font-size: var(--fs-small);
+}
+
 .actions {
   display: flex;
   align-items: center;

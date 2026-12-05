@@ -850,7 +850,7 @@
   user-select: none;
 }
 :global(.cm-openidea-db-gutter) {
-  width: 16px;
+  width: calc(var(--openidea-gutter-icon-size, 14px) + 2px);
 }
 :global(.cm-openidea-db-gutter .cm-gutterElement) {
   display: flex;
@@ -974,7 +974,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  height: clamp(320px, 68vh, 560px);
+  height: 100%;
+  min-height: 0;
   padding: var(--space-4);
 }
 .modifyMain {

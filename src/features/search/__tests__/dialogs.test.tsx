@@ -63,7 +63,7 @@ vi.mock("../find/windowStore", async (orig) => ({
 const contributions = await import("@/workbench/contributions");
 const { commands, emitLocalIdeEvent } = await import("@/platform/ipc");
 const { ContextMenuHost } = await import("@/ui");
-const { RecentPopupsOverlay } = await import("../recent/RecentPopups");
+const { RecentPopupsOverlay, RECENT_FILES_SIZE_KEY } = await import("../recent/RecentPopups");
 const { cycleSwitcher, showRecentPopup, hideRecentPopup, useRecentPopup } = await import("../recent/store");
 const { openLocation } = await import("../common/open");
 const { usePlatform } = await import("@/platform/platformInfo");
@@ -86,6 +86,8 @@ beforeEach(() => {
   textSearch.mockClear();
   useFindPopup.setState({ caseSensitive: false, wholeWord: false, isRegex: false });
   localStorage.removeItem(TEXT_SEARCH_OPTIONS_KEY);
+  localStorage.removeItem(RECENT_FILES_SIZE_KEY);
+  localStorage.removeItem("openidea.search.everywhereSize.v1");
   vi.mocked(openLocation).mockClear();
 });
 
@@ -616,6 +618,7 @@ describe("Search Everywhere multi-selection", () => {
         container: null,
         path: `/p/${name}.ts`,
         relPath: `${name}.ts`,
+        definition: true,
         score: 1,
         indices: [0],
         range: { start: { line, col: 2 }, end: { line, col: 5 } },
@@ -850,6 +853,57 @@ describe("Recent Files database consoles", () => {
   });
 });
 
+describe("Recent Files window chrome", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("drags and resizes, and keeps the path only in the footer", async () => {
+    const path = "/p/src/Orders.java";
+    vi.spyOn(commands, "recentFiles").mockResolvedValue({ status: "ok", data: [path] });
+    render(<RecentPopupsOverlay />);
+    act(() => showRecentPopup("files"));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Recent Files" });
+    const header = dialog.querySelector<HTMLElement>("[data-dialog-drag]")!;
+    fireEvent.pointerDown(header, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 60, clientY: 40 });
+    fireEvent.pointerUp(window);
+    expect(dialog.style.translate).not.toBe("");
+
+    fireEvent.pointerDown(screen.getByRole("separator", { name: "Resize" }), {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 500, clientY: 300 });
+    fireEvent.pointerUp(window);
+    expect([dialog.style.width, dialog.style.height]).toEqual(["560px", "300px"]);
+
+    expect(within(dialog).getByText("Orders.java")).toBeInTheDocument();
+    expect(within(dialog).queryByText("src")).toBeNull();
+    expect(dialog.querySelector("footer")!).toHaveTextContent(path);
+
+    act(() => hideRecentPopup());
+    act(() => showRecentPopup("files"));
+    await tick();
+    const reopened = screen.getByRole("dialog", { name: "Recent Files" });
+    expect([reopened.style.width, reopened.style.height]).toEqual(["560px", "300px"]);
+  });
+
+  it("shows the directory only beside files that share a name", async () => {
+    vi.spyOn(commands, "recentFiles").mockResolvedValue({
+      status: "ok",
+      data: ["/p/src/a/index.ts", "/p/src/b/index.ts", "/p/src/Orders.java"],
+    });
+    render(<RecentPopupsOverlay />);
+    act(() => showRecentPopup("files"));
+    await tick();
+
+    const rows = within(screen.getByRole("listbox", { name: "Recent files" })).getAllByRole("option");
+    expect(rows.map((r) => r.textContent)).toEqual(["index.ts/p/src/a", "index.ts/p/src/b", "Orders.java"]);
+  });
+});
+
 describe("Switcher", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -974,4 +1028,47 @@ it("restarts a custom query restored before its debounce expires", async () => {
   await act(async () => resolve({ items: [], hasMore: false }));
   expect(screen.getByText("Fresh route")).toBeVisible();
   act(remove);
+});
+
+describe("Search Everywhere resize", () => {
+  it("is resizable, persists its size globally, and keeps that size when empty", async () => {
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("all"));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(dialog).not.toHaveAttribute("data-resized");
+    expect(within(dialog).getByRole("separator", { name: "Resize" })).toBeInTheDocument();
+
+    fireEvent.pointerDown(within(dialog).getByRole("separator", { name: "Resize" }), {
+      button: 0,
+      clientX: 0,
+      clientY: 0,
+    });
+    fireEvent.pointerMove(window, { buttons: 1, clientX: 820, clientY: 520 });
+    fireEvent.pointerUp(window);
+
+    expect(dialog).toHaveAttribute("data-resized");
+    expect([dialog.style.width, dialog.style.height]).toEqual(["820px", "520px"]);
+    expect(JSON.parse(localStorage.getItem("openidea.search.everywhereSize.v1")!)).toEqual({ w: 820, h: 520 });
+
+    act(() => hideSearchEverywhere());
+    act(() => showSearchEverywhere("classes", { query: "" }));
+    await tick();
+
+    const reopened = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(reopened).toHaveAttribute("data-resized");
+    expect([reopened.style.width, reopened.style.height]).toEqual(["820px", "520px"]);
+  });
+
+  it("clamps stored sizes to the minimum dimensions", async () => {
+    localStorage.setItem("openidea.search.everywhereSize.v1", JSON.stringify({ w: 200, h: 100 }));
+    render(<SearchEverywhereOverlay />);
+    act(() => showSearchEverywhere("classes", { query: "" }));
+    await tick();
+
+    const dialog = screen.getByRole("dialog", { name: "Search Everywhere" });
+    expect(dialog).toHaveAttribute("data-resized");
+    expect([dialog.style.width, dialog.style.height]).toEqual(["480px", "240px"]);
+  });
 });

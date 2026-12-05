@@ -46,8 +46,13 @@ export function permissionOption(option: AgentPermissionOption, command: boolean
 }
 
 export function permissionResult(entry: PermissionEntry) {
-  const option = entry.options.find((o) => o.name === entry.chosen);
   if (entry.chosen === "Cancelled") return { label: tx("Cancelled"), allowed: false };
+  if (entry.chosen === "Skipped") return { label: tx("Skipped"), allowed: false };
+  if (asksInCard(entry)) {
+    const declined = entry.options.some((o) => o.name === entry.chosen && o.kind.startsWith("reject"));
+    return declined ? { label: tx("Declined"), allowed: false } : { label: entry.chosen, allowed: true };
+  }
+  const option = entry.options.find((o) => o.name === entry.chosen);
   const allowed = option?.kind.startsWith("allow") ?? false;
   const labels: Record<string, string> = {
     allow_once: tx("Allowed once"),

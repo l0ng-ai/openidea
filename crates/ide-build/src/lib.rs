@@ -103,9 +103,19 @@ pub fn load_linked_with_jdk(
         let mut m = maven::load_with_linked_jdk(root, repo, &profiles, maven_jdk_version, &settings.linked_projects);
         maven::UnlinkedProjects::from_model(&m, settings).filter(&mut m);
         // The user settings' profiles can be chosen too (`-P` applies to them as well).
-        for p in maven::user_settings_file(root, settings).map(|f| maven::settings_profiles(&f)).unwrap_or_default() {
-            if !m.profiles.iter().any(|x| x.id == p.id) {
-                m.profiles.push(p);
+        if let Some(settings_file) = maven::user_settings_file(root, settings) {
+            for p in maven::settings_profiles(&settings_file) {
+                if let Some(existing) = m.profiles.iter_mut().find(|x| x.id == p.id) {
+                    existing.active_by_default |= p.active_by_default;
+                } else {
+                    m.profiles.push(p);
+                }
+            }
+            let active_in_settings = maven::settings_active_profiles(&settings_file);
+            for existing in &mut m.profiles {
+                if active_in_settings.iter().any(|id| id == &existing.id) {
+                    existing.active_by_default = true;
+                }
             }
         }
         sync::apply_maven_cache(root, cache_dir, &mut m);
@@ -356,6 +366,49 @@ mod tests {
         assert_eq!(maven::load_linked(root, &settings).projects[0].modules, ["extra/pom.xml"]);
         save_maven_profiles(&cache, &["!extra".into()]).unwrap();
         assert!(modules(&settings).is_empty());
+    }
+
+    #[test]
+    fn settings_xml_active_profiles_mark_pom_profiles_active_by_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("child")).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            r#"<project><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version><packaging>pom</packaging>
+            <modules><module>child</module></modules>
+            <profiles>
+              <profile><id>test3</id></profile>
+              <profile><id>dev</id><activation><activeByDefault>TRUE</activeByDefault></activation></profile>
+            </profiles></project>"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("child/pom.xml"),
+            r#"<project><parent><groupId>demo</groupId><artifactId>root</artifactId><version>1.0</version></parent>
+            <artifactId>child</artifactId>
+            <profiles><profile><id>child-default</id><activation><activeByDefault>true</activeByDefault></activation></profile></profiles></project>"#,
+        )
+        .unwrap();
+        let settings_xml = root.join("settings.xml");
+        std::fs::write(
+            &settings_xml,
+            r#"<settings><activeProfiles><activeProfile>test3</activeProfile></activeProfiles></settings>"#,
+        )
+        .unwrap();
+        let cache = root.join("cache");
+        let settings = ide_core::settings::MavenSettings {
+            user_settings: settings_xml.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let model = load_linked(root, &cache, None, &settings, &Default::default()).maven.unwrap();
+        let flags: Vec<(&str, bool)> = model.profiles.iter().map(|p| (p.id.as_str(), p.active_by_default)).collect();
+        assert!(
+            flags.contains(&("test3", true)),
+            "activeProfile from settings.xml marks POM profile active: {flags:?}"
+        );
+        assert!(flags.contains(&("dev", true)), "case-insensitive activeByDefault: {flags:?}");
+        assert!(flags.contains(&("child-default", true)), "child module activeByDefault: {flags:?}");
     }
 
     #[test]

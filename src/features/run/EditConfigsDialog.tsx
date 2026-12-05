@@ -1,6 +1,6 @@
 /** Sidebar rows: type groups, their folders (first), then loose configurations; collapsed nodes hide their children. */
 import { useRunTargets } from "@/platform/pluginRunTargets";
-import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 import clsx from "clsx";
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri, type RunConfig, type RunImportSource } from "@/platform/ipc";
@@ -29,7 +29,7 @@ import {
 import { importConfigs, importLabel } from "./importConfigs";
 import { targetName } from "./remote";
 import { saveEditedConfigs, selectConfig, useRun } from "./store";
-import { blankTemplate, COMPOUND, missingParams, newConfigOfType, templateId, typeFor } from "./types";
+import { blankTemplate, COMPOUND, missingParams, newConfigOfType, templateId, typeFor, typeForConfig } from "./types";
 import { cacheRunTemplates } from "./runTemplates";
 import styles from "./Run.module.css";
 import { tx } from "@/platform/i18n";
@@ -132,6 +132,23 @@ function EditConfigsDialog() {
   // "Modify Run Configuration…": the would-be configuration is saved on OK even when unedited.
   const [dirty, setDirty] = useState(() => useRun.getState().editDirty);
   const [removedDetectedIds, setRemovedDetectedIds] = useState<string[]>([]);
+  const [formErrorsById, setFormErrorsById] = useState<Record<string, ConfigErrors>>({});
+  const setFormErrors = useCallback((id: string, next: ConfigErrors) => {
+    setFormErrorsById((prev) => {
+      const existing = prev[id];
+      const keys = Object.keys(next);
+      if (keys.length === 0) {
+        if (!existing) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      }
+      if (existing && Object.keys(existing).length === keys.length && keys.every((k) => existing[k] === next[k])) {
+        return prev;
+      }
+      return { ...prev, [id]: next };
+    });
+  }, []);
   const [saving, setSaving] = useState(false);
   const runTargets = useRunTargets();
   const [adding, setAdding] = useState<{ x: number; y: number } | null>(null);
@@ -204,14 +221,39 @@ function EditConfigsDialog() {
     const out: Record<string, ConfigErrors> = {};
     for (const c of draft) {
       if (c.detected) continue;
-      const e: ConfigErrors = { ...validateConfig(c, draft), ...missingParams(c) };
-      if (Object.keys(missingParams(c)).length) delete e.command;
+      const type = typeForConfig(c, types);
+      const paramErrs = missingParams(c, type);
+      const formErrs = formErrorsById[c.id] ?? {};
+      const e: ConfigErrors = { ...validateConfig(c, draft), ...paramErrs, ...formErrs };
+      if (Object.keys(paramErrs).length || Object.keys(formErrs).length) delete e.command;
       if (hasErrors(e)) out[c.id] = e;
     }
     return out;
-  }, [draft]);
-  const invalid = Object.keys(errorsById).length > 0;
+  }, [draft, formErrorsById, types]);
+  // Only configurations added or changed here keep the dialog from saving: one that was already
+  // invalid when it opened (an older temporary, a project file) doesn't block the others.
+  // What the form on screen reports about itself (a plugin's `setErrors`) blocks too.
+  const [opened] = useState(() => new Map(initialConfigs.map((c) => [c.id, JSON.stringify(c)])));
+  const [savedUnedited] = useState(() => (useRun.getState().editDirty ? target : null));
+  const shownId = mode === "configs" && selection?.type === "config" ? selection.id : null;
+  const blocking = useMemo(
+    () =>
+      draft
+        .filter(
+          (c) =>
+            errorsById[c.id] &&
+            (c.id === savedUnedited ||
+              (c.id === shownId && formErrorsById[c.id]) ||
+              opened.get(c.id) !== JSON.stringify(c)),
+        )
+        .map((c) => c.id),
+    [draft, errorsById, formErrorsById, opened, savedUnedited, shownId],
+  );
+  const invalid = blocking.length > 0;
   const errors = (current && errorsById[current.id]) ?? {};
+  const cannotLaunch = invalid || (!!current && !!errorsById[current.id]);
+  const currentType = current ? typeForConfig(current, types) : undefined;
+  const currentTemplateType = currentTemplate ? typeFor(currentTemplate.kind) : undefined;
 
   const replace = (next: RunConfig) => {
     setDraft((d) => upsertConfig(d, next));
@@ -260,6 +302,7 @@ function EditConfigsDialog() {
     const index = draft.findIndex((c) => c.id === current.id);
     const next = removeConfig(draft, current.id);
     setDraft(next);
+    setFormErrors(current.id, {});
     const neighbour = next[Math.min(index, next.length - 1)];
     setSelection(neighbour ? { type: "config", id: neighbour.id } : null);
     setDirty(true);
@@ -300,7 +343,7 @@ function EditConfigsDialog() {
 
   const save = async (andClose: boolean): Promise<boolean> => {
     if (invalid) {
-      const firstBad = Object.keys(errorsById)[0];
+      const firstBad = blocking[0];
       if (firstBad) {
         setMode("configs");
         setSelection({ type: "config", id: firstBad });
@@ -391,14 +434,14 @@ function EditConfigsDialog() {
         <span className={styles.footerRun}>
           <Button
             icon="run"
-            disabled={!current || saving || invalid || mode !== "configs"}
+            disabled={!current || saving || cannotLaunch || mode !== "configs"}
             onClick={() => void launch(false)}
           >
             <T>Run</T>
           </Button>
           <Button
             icon="debug"
-            disabled={!current || saving || invalid || mode !== "configs"}
+            disabled={!current || saving || cannotLaunch || mode !== "configs"}
             onClick={() => void launch(true)}
           >
             <T>Debug</T>
@@ -670,7 +713,9 @@ function EditConfigsDialog() {
             <div
               className={clsx(
                 styles.editForm,
-                mode === "configs" && current?.kind === "tomcat" && styles.editFormTomcat,
+                ((mode === "configs" && (current?.kind === "tomcat" || currentType?.customFormLayout === "full")) ||
+                  (mode === "templates" && currentTemplateType?.customFormLayout === "full")) &&
+                  styles.editFormTomcat,
               )}
             >
               {mode === "templates" ? (
@@ -683,7 +728,7 @@ function EditConfigsDialog() {
                       key={`template:${currentTemplate.kind}`}
                       config={currentTemplate}
                       all={draft}
-                      type={typeFor(currentTemplate.kind)}
+                      type={currentTemplateType}
                       errors={{}}
                       template
                       modifyRequest={modifyRequest}
@@ -700,10 +745,11 @@ function EditConfigsDialog() {
                   key={current.id}
                   config={current}
                   all={draft}
-                  type={typeFor(current.kind)}
+                  type={currentType}
                   errors={errors}
                   modifyRequest={modifyRequest}
                   onChange={replace}
+                  onFormErrors={(errs) => setFormErrors(current.id, errs)}
                 />
               ) : selection?.type === "folder" ? (
                 <FolderName

@@ -178,6 +178,11 @@ pub const FLUTTER_BUILD_MENU: &str = "build.flutter";
 pub const DYNAMIC_XCODE_BUILD: &str = "xcodeBuild";
 /// Id (and `menu.` label key) of the Build › Xcode submenu.
 pub const XCODE_BUILD_MENU: &str = "build.xcode";
+/// Build › CMake: Reload CMake Project, Reset Cache and Reload, CMake Settings, filled only when
+/// the project has CMake configurations. A submenu after Build › Xcode when it has items.
+pub const DYNAMIC_CMAKE_BUILD: &str = "cmakeBuild";
+/// Id (and `menu.` label key) of the Build › CMake submenu.
+pub const CMAKE_BUILD_MENU: &str = "build.cmake";
 
 /// The submenu (id, English label) a dynamic slot is shown as when it has items, followed by a
 /// separator; `None`: its items are listed in place.
@@ -185,6 +190,7 @@ pub fn dynamic_submenu(slot: &str) -> Option<(&'static str, &'static str)> {
     match slot {
         DYNAMIC_FLUTTER_BUILD => Some((FLUTTER_BUILD_MENU, "Flutter")),
         DYNAMIC_XCODE_BUILD => Some((XCODE_BUILD_MENU, "Xcode")),
+        DYNAMIC_CMAKE_BUILD => Some((CMAKE_BUILD_MENU, "CMake")),
         _ => None,
     }
 }
@@ -264,7 +270,22 @@ pub fn spec(os: Os) -> Vec<Entry> {
         act("file.save", "Save All"),
         act("templates.saveFileAsTemplate", "Save File as Template…"),
         act("file.reloadAllFromDisk", "Reload All from Disk"),
-        sub("fileProperties", "File Properties", vec![act("file.toggleReadOnly", "Make File Read-only / Writable")]),
+        sub(
+            "fileProperties",
+            "File Properties",
+            vec![
+                sub(
+                    "lineSeparators",
+                    "Line Separators",
+                    vec![
+                        act("file.lineSeparators.crLf", "CRLF - Windows (\\r\\n)"),
+                        act("file.lineSeparators.lf", "LF - Unix and macOS (\\n)"),
+                        act("file.lineSeparators.cr", "CR - Classic Mac OS (\\r)"),
+                    ],
+                ),
+                act("file.toggleReadOnly", "Make File Read-only / Writable"),
+            ],
+        ),
         SEP,
         act("file.projectStructure", "Project Structure…"),
         SEP,
@@ -640,6 +661,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         vec![
             Entry::Dynamic(DYNAMIC_FLUTTER_BUILD),
             Entry::Dynamic(DYNAMIC_XCODE_BUILD),
+            Entry::Dynamic(DYNAMIC_CMAKE_BUILD),
             act("build.buildProject", "Build Project"),
             act("build.buildModule", "Build Module"),
             act("build.compileFile", "Recompile"),
@@ -735,6 +757,27 @@ pub fn spec(os: Os) -> Vec<Entry> {
                     act("vcs.syncSubmodules", "Sync Submodule URLs"),
                 ],
             ),
+            // What only a Subversion working copy has; disabled for a Git repository.
+            sub(
+                "subversion",
+                "Subversion",
+                vec![
+                    act("svn.merge", "Merge From…"),
+                    act("svn.updateOptions", "Update Directory…"),
+                    act("svn.browseRepository", "Browse Repository…"),
+                    act("svn.export", "Export…"),
+                    act("svn.switchUrl", "Switch to URL…"),
+                    act("svn.compareWithBranch", "Compare with Branch…"),
+                    act("svn.configureBranches", "Configure Branches…"),
+                    SEP,
+                    act("svn.cleanup", "Cleanup"),
+                    act("svn.lock", "Lock…"),
+                    act("svn.unlock", "Unlock"),
+                    act("svn.relocate", "Relocate…"),
+                    act("svn.properties", "Properties…"),
+                    act("svn.copyUrl", "Copy URL"),
+                ],
+            ),
             SEP,
             act("vcs.showLog", "Show Git Log"),
             sub(
@@ -822,6 +865,8 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("deployment.downloadFromDefault", "Download from Default Server"),
                 act("deployment.downloadFrom", "Download from…"),
                 act("deployment.syncWith", "Sync with Deployed…"),
+                act("deployment.compareWithDefault", "Compare with Deployed Version"),
+                act("deployment.compareWith", "Compare with Deployed Version on…"),
                 act("deployment.deleteFromServer", "Delete from Server"),
                 SEP,
                 act("deployment.toggleAutoUpload", "Automatic Upload"),
@@ -903,6 +948,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 act("editor.moveToOppositeGroup", "Move to Opposite Group"),
                 act("editor.openInOppositeGroup", "Open in Opposite Group"),
                 act("editor.changeSplitOrientation", "Change Splitter Orientation"),
+                act("editor.maximizeInSplit", "Maximize Editor / Normalize Splits"),
                 act("editor.unsplitAll", "Unsplit All"),
                 act("editor.nextSplitter", "Go to Next Splitter"),
                 act("editor.prevSplitter", "Go to Previous Splitter"),

@@ -2,9 +2,16 @@
 import { choosePath } from "@/platform/choosePath";
 import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
-import { notifications } from "@/workbench/contributions";
+import {
+  databaseColumnMenuItems,
+  databaseSchemaMenuItems,
+  databaseSourceMenuItems,
+  databaseTableMenuItems,
+  notifications,
+} from "@/workbench/contributions";
 import { fileSourceName, parseSourceUrl } from "./model";
-import { VENDORS, vendorById, vendorPreset } from "./vendors";
+import { VENDORS, vendorById, vendorOf, vendorPreset, type DbVendor } from "./vendors";
+import { MAX_RECENT_VENDORS, readRecentVendors } from "./recentVendors";
 import { nodeTarget, objectOf, tableOf, type DbNode } from "./nodes";
 import { SCRIPT_LABELS, canDrop, canModifyTable, canRename, type ScriptKind } from "./objects";
 import {
@@ -41,17 +48,38 @@ async function sourceFromFile() {
   openSourceDialog(null, { ...preset, file, name: fileSourceName(file) });
 }
 
-/** New ▸ Data Source ▸ — built-in and JDBC presets, A–Z. */
+const vendorItem = (v: (typeof VENDORS)[number]): MenuItem => ({
+  label: v.label,
+  icon: v.icon,
+  run: () => openSourceDialog(null, vendorPreset(v)),
+});
+
+/** Explicit history first; existing sources seed it after an upgrade or on first use. */
+function recentVendors(): DbVendor[] {
+  const seen = new Set<string>();
+  const recent: DbVendor[] = [];
+  const add = (vendor: DbVendor) => {
+    if (seen.has(vendor.id) || recent.length >= MAX_RECENT_VENDORS) return;
+    seen.add(vendor.id);
+    recent.push(vendor);
+  };
+  for (const vendor of readRecentVendors()) add(vendor);
+  for (const source of [...useDatabase.getState().sources].reverse()) add(vendorOf(source));
+  return recent;
+}
+
+/** New ▸ Data Source ▸ — recently added types first, then built-in and JDBC presets, A–Z. */
 function dataSourceItems(): MenuItem[] {
+  const recent = recentVendors();
+  const recentIds = new Set(recent.map((v) => v.id));
   return [
     {
       label: "Data Source",
-      icon: "database",
-      submenu: VENDORS.map((v) => ({
-        label: v.label,
-        icon: v.icon,
-        run: () => openSourceDialog(null, vendorPreset(v)),
-      })),
+      icon: "toolwindow-database",
+      submenu: [
+        ...(recent.length ? [{ kind: "header" as const, label: "Recent" }, ...recent.map(vendorItem), sep] : []),
+        ...VENDORS.filter((v) => !recentIds.has(v.id)).map(vendorItem),
+      ],
     },
     { label: "Data Source from File…", icon: "folder", run: () => void sourceFromFile() },
     { label: "Data Source from URL…", icon: "external-link", run: () => openDialog({ kind: "sourceUrl" }) },
@@ -172,6 +200,77 @@ function batchSourceMenu(sources: Extract<DbNode, { kind: "source" }>[]): MenuIt
 
 /** Context menu of a tree node (`null`: the empty area). */
 export function nodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
+  const builtin = builtinNodeMenu(n, selection);
+  if (!n) return builtin;
+  const selected = selection.some((node) => node.key === n.key) ? selection : [n];
+  let plugins: MenuItem[] = [];
+  if (n.kind === "source") {
+    const sources = selected.filter(
+      (node): node is Extract<DbNode, { kind: "source" }> => node.kind === "source" && !!node.source.id,
+    );
+    if (sources.length === selected.length) {
+      plugins = databaseSourceMenuItems(
+        sources.map((node) => ({
+          sourceId: node.source.id!,
+          name: node.source.name ?? "",
+          driver: node.source.driver ?? "",
+          readOnly: !!node.source.readOnly,
+        })),
+      );
+    }
+  } else if (n.kind === "schema" || n.kind === "database") {
+    const schemas = selected.filter(
+      (node): node is Extract<DbNode, { kind: "schema" | "database" }> =>
+        node.kind === "schema" || node.kind === "database",
+    );
+    if (schemas.length === selected.length) {
+      plugins = databaseSchemaMenuItems(
+        schemas.map((node) => ({
+          sourceId: node.id,
+          catalog: node.catalog ?? null,
+          schema: node.kind === "schema" ? node.schema : node.name,
+          kind: node.kind,
+          driver: sourceById(node.id)?.driver ?? "",
+        })),
+      );
+    }
+  } else if (n.kind === "table") {
+    // Mixed selections cannot be represented as a table command; do not silently drop nodes.
+    const tableNodes = selected.filter((node): node is Extract<DbNode, { kind: "table" }> => node.kind === "table");
+    if (tableNodes.length === selected.length) {
+      const tables = tableNodes.map((node) => ({
+        sourceId: node.id,
+        catalog: node.catalog ?? null,
+        schema: node.schema,
+        table: node.table.name,
+        kind: node.table.kind,
+        driver: sourceById(node.id)?.driver ?? "",
+      }));
+      plugins = databaseTableMenuItems(tables);
+    }
+  } else if (n.kind === "column") {
+    const columnNodes = selected.filter((node): node is Extract<DbNode, { kind: "column" }> => node.kind === "column");
+    if (columnNodes.length === selected.length) {
+      plugins = databaseColumnMenuItems(
+        columnNodes.map((node) => ({
+          sourceId: node.id,
+          catalog: node.catalog ?? null,
+          schema: node.schema,
+          table: node.table,
+          column: node.column.name,
+          typeName: node.column.dataType,
+          nullable: node.column.nullable,
+          primaryKey: node.column.primaryKey,
+          foreignKey: node.foreignKey,
+          driver: sourceById(node.id)?.driver ?? "",
+        })),
+      );
+    }
+  }
+  return plugins.length ? [...builtin, sep, ...plugins] : builtin;
+}
+
+function builtinNodeMenu(n: DbNode | null, selection: readonly DbNode[] = []): MenuItem[] {
   if (!n) return [{ label: "New", icon: "plus", submenu: newMenu() }];
   if (n.kind === "workspace")
     return [

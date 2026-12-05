@@ -1,7 +1,7 @@
 //! Eclipse projects without Maven or Gradle: `.classpath` names the source folders (tests
 //! by their `test` attribute), the output folder and the library jars; a Dynamic Web
 //! Project's `.settings/org.eclipse.wst.common.component` names the web content folder.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What `.classpath` declares, with project-relative `/`-separated paths.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -11,6 +11,8 @@ pub struct EclipseClasspath {
     pub output: Option<String>,
     /// Library jars or class folders (`kind="lib"`), project-relative or absolute.
     pub libraries: Vec<String>,
+    /// Eclipse workspace project references (`kind="src" path="/Other"`), by project name.
+    pub projects: Vec<String>,
 }
 
 /// The value of `name="…"` in a tag's text.
@@ -77,8 +79,14 @@ pub fn parse_classpath(text: &str) -> EclipseClasspath {
         let (Some(kind), Some(path)) = (attribute(tag, "kind"), attribute(tag, "path")) else { continue };
         let path = clean(&path);
         match kind.as_str() {
-            // `/OtherProject` is a project reference, not a folder of this one.
-            "src" if !path.starts_with('/') && !path.is_empty() => {
+            // `/OtherProject` is a reference to another project of the Eclipse workspace.
+            "src" if path.starts_with('/') => {
+                let name = path.trim_start_matches('/');
+                if !name.is_empty() {
+                    out.projects.push(name.to_owned());
+                }
+            }
+            "src" if !path.is_empty() => {
                 let test = elements(body, "attribute").iter().any(|(a, _)| {
                     attribute(a, "name").as_deref() == Some("test") && attribute(a, "value").as_deref() == Some("true")
                 });
@@ -90,6 +98,16 @@ pub fn parse_classpath(text: &str) -> EclipseClasspath {
         }
     }
     out
+}
+
+/// The folder of the Eclipse workspace project `name`, referenced as `/name` from `dir`: an
+/// Eclipse workspace keeps its projects as sibling folders, so look in `dir`'s ancestors up
+/// to `boundary`.
+pub fn referenced_project(dir: &Path, name: &str, boundary: &Path) -> Option<PathBuf> {
+    dir.ancestors().take_while(|ancestor| ancestor.starts_with(boundary)).find_map(|ancestor| {
+        let project = ancestor.join(name);
+        (project.join(".project").is_file()).then_some(project)
+    })
 }
 
 /// The project's `.classpath`, unless a Maven or Gradle build owns its model.
@@ -146,6 +164,7 @@ mod tests {
         assert_eq!(cp.sources, [("src".to_owned(), false), ("test".to_owned(), true)]);
         assert_eq!(cp.output.as_deref(), Some("build/classes"));
         assert_eq!(cp.libraries, ["WebContent/WEB-INF/lib/commons-lang.jar", "lib/mail.jar"]);
+        assert_eq!(cp.projects, ["OtherProject"]);
     }
 
     #[test]

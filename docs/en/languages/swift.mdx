@@ -18,6 +18,24 @@ The IDE does not install Swift tools. Install a toolchain, which brings `swift`,
 
 When `sourcekit-lsp` is not found, opening a Swift file shows an install hint instead of an **Install** button. On macOS, `/usr/bin/sourcekit-lsp` runs the copy from the Xcode chosen with `xcode-select` (or `DEVELOPER_DIR`, see [Several Xcode versions](#several-xcode-versions)). To use another binary, set **Executable** for sourcekit-lsp in **Settings › Languages & Frameworks › Language Servers**.
 
+## New projects
+
+**File › New Project** creates Swift projects in two ways:
+
+- **Swift** runs `swift package init` and makes a SwiftPM package: an executable, a library or a command-line tool.
+- **Xcode Project** writes an Xcode project without any generator tool (no XcodeGen or Tuist). It works like Xcode's template chooser: pick a platform tab (**Multiplatform**, **iOS** or **macOS**), then a template from the **Application** or **Framework & Library** section (**Filter** narrows them; double-click a template, or select it and click **Continue**). The next page asks for the project's options:
+
+  | Option                      | What it sets                                                                                                                  |
+  | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+  | **Product Name**            | The project, target and scheme name. Letters, digits, spaces, hyphens and underscores.                                        |
+  | **Team**                    | `DEVELOPMENT_TEAM`, a 10-character Team ID. Empty signs to run locally, which is enough for the simulator and the Mac.        |
+  | **Organization Identifier** | The bundle identifier's prefix, such as `com.example`. The IDE offers the one you used last.                                  |
+  | **Bundle Identifier**       | Read-only: the organization identifier and the product name, with characters a bundle identifier cannot have replaced by `-`. |
+  | **Interface**, **Language** | SwiftUI and Swift.                                                                                                            |
+  | **Testing System**          | **Swift Testing** or **XCTest** for a unit-test target (apps also get an XCTest UI-test target), or **None**.                 |
+
+  The templates are **App** (a SwiftUI app: `<Name>App.swift`, `ContentView.swift` and `Assets.xcassets` with AppIcon and AccentColor; a Multiplatform app is one target for iOS and macOS) and **Framework** (a Swift framework). The project needs Xcode 16 or newer: its folders are synchronized folders, so files you add later in the IDE belong to their target without editing `project.pbxproj` (see [New files in Xcode projects](#new-files-in-xcode-projects)). It has a shared scheme named after the product, so the new project opens with its scheme and a simulator chosen, ready for **Run** and the tests (see [Xcode schemes](#xcode-schemes)).
+
 ## Language server
 
 sourcekit-lsp finds the workspace root by looking up from the file for one of these files: `Package.swift`, `buildServer.json`, `compile_commands.json` or `.sourcekit-lsp`. The outermost folder within the project that has one becomes the root; without any, the project folder is the root.
@@ -49,7 +67,7 @@ sourcekit-lsp cannot read `.xcodeproj` or `.xcworkspace` files. Without a build 
   xcode-build-server config -workspace App.xcworkspace -scheme App
   ```
 
-  Use `-project App.xcodeproj` instead of `-workspace` for a project without a workspace. xcode-build-server takes the compile flags from Xcode's build logs, so build the scheme once in Xcode or with `xcodebuild` first, and build again after adding files or changing build settings.
+  Use `-project App.xcodeproj` instead of `-workspace` for a project without a workspace. xcode-build-server takes the compile flags from Xcode's build logs, so build the scheme once in Xcode or with `xcodebuild` first, and build again after adding files or changing build settings. When the project has no build log yet, the IDE builds what Run builds once in the background, at low priority (**Building … for code insight** in the status bar, with Cancel), and restarts sourcekit-lsp when it ends; Run then builds on top of it. It skips this while Xcode is using the build folder. Turn it off with **Settings › Build, Execution, Deployment › Compiler › Build Xcode projects in the background for code insight**.
 
 - **[sourcekit-xcode-bsp](https://github.com/slime-studio/sourcekit-xcode-bsp)**: needs Xcode 26 or newer. Install it with `brew install slime-studio/tap/sourcekit-xcode-bsp` and run `sourcekit-xcode-bsp init` in the project root; it finds the `.xcworkspace` or `.xcodeproj` itself and targets the iOS Simulator by default (the `platform` field in `buildServer.json`). It is an early release (0.1.x).
 
@@ -109,7 +127,7 @@ A `.swift` file can be run with **Run Context Configuration** (`⌃⇧R` / `Ctrl
 
 ### SwiftPM packages
 
-Each executable product in `Package.swift` gets a **swift run <product>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
+Each executable product in `Package.swift` gets a **swift run \<product\>** run configuration. Its before launch task runs `swift build --product <product>`, then **Run** starts `swift run --skip-build <product>` in the package folder. Tests under `Tests/` get gutter icons that run `swift test --filter`.
 
 ### Xcode schemes
 
@@ -119,6 +137,8 @@ Each scheme of a `.xcodeproj` or `.xcworkspace` in the project root gets an **Xc
 - **macOS apps** are built with `-destination 'platform=macOS'`, and the app's executable (`<App>.app/Contents/MacOS/<App>`) runs directly: its output shows in the Run console, and **Stop** quits it. No simulator is booted.
 - **Apps that support both** run on the simulator. Set **Simulator** to `macos` to run them on the Mac instead.
 
+As in Xcode, the Run console shows the app's output, not the build's. The `xcodebuild` output goes to a build log that the console links after the build (`Build log: …`); a failed build also prints its error lines there. Errors and warnings reach **Problems** either way. The simulator's `Class … is implemented in both` warnings and `simctl`'s `<bundle id>: <pid>` line are left out.
+
 ### Coverage of Xcode tests
 
 **Run › Run with Coverage** on an Xcode test configuration runs `xcodebuild test -enableCodeCoverage YES` and reads the result bundle with `xcrun xccov`. The [Coverage](/en/guide/coverage) tool window and the editor gutter show the app and framework sources of the project; files that only test targets (`.xctest` bundles) compile and files outside the project, such as the SDK and DerivedData, are left out. Covered lines with a region that never ran (an `if` whose `else` was skipped) are marked partial.
@@ -127,7 +147,7 @@ Each scheme of a `.xcodeproj` or `.xcworkspace` in the project root gets an **Xc
 
 Debugging uses lldb-dap. On macOS the IDE finds Xcode's copy through `xcrun -f lldb-dap`; elsewhere it comes with the Swift toolchain on `PATH`.
 
-Start a **swift run <product>** configuration with **Debug** (`⌃D` / `Shift+F9`). The before launch task builds the product as for **Run**, the IDE asks `swift build --show-bin-path` where it was written (with the configuration's build options, such as `-c release`), and lldb-dap launches it with the configuration's arguments, environment and working folder. Program output goes to the **Debug** console. Debugging `swift test` runs is not supported yet.
+Start a **swift run \<product\>** configuration with **Debug** (`⌃D` / `Shift+F9`). The before launch task builds the product as for **Run**, the IDE asks `swift build --show-bin-path` where it was written (with the configuration's build options, such as `-c release`), and lldb-dap launches it with the configuration's arguments, environment and working folder. Program output goes to the **Debug** console. Debugging `swift test` runs is not supported yet.
 
 To debug another Swift executable, add a **Program** configuration with **Executable** set to its path and **Debug adapter** set to **lldb-dap (C, C++, Swift)**. **Attach to Process…** also attaches to a running Swift program with lldb-dap when CodeLLDB is not installed. See [Debugging](/en/guide/debugging) for breakpoints, stepping and the variables view.
 

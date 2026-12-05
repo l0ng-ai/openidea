@@ -293,6 +293,11 @@ impl Suspension {
 /// symlinked path (`/tmp/game` while the editor has `/private/tmp/game`).
 const RESOLVES_PATHS: &[&str] = &["godot"];
 
+/// LLDB answers a breakpoint it can't bind yet with no reason: the code may simply not be loaded.
+const NATIVE_ADAPTERS: &[&str] = &["lldb-dap", "codelldb"];
+/// One literal: the UI looks it up in the text catalogs to translate it.
+pub(crate) const UNBOUND_NATIVE: &str = "No loaded code at this line yet. If it stays unbound after its module loads, the debug info may record this file under another path (through a symlink, or /tmp for /private/tmp): set a source map from that path to this one";
+
 impl Session {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -514,6 +519,9 @@ impl Session {
                 ids.insert(id, (path.to_path_buf(), i));
             }
             states[i] = state_from(r, breakpoints[i].line);
+            if !states[i].verified && states[i].message.is_none() && NATIVE_ADAPTERS.contains(&self.adapter.as_str()) {
+                states[i].message = Some(UNBOUND_NATIVE.to_owned());
+            }
         }
         Ok(states)
     }
@@ -1134,21 +1142,27 @@ pub(crate) fn run_in_terminal(s: &Arc<Session>, args: &Value) -> Result<Value, S
     // CodeLLDB's launcher clears the terminal first; the console keeps the session's earlier output.
     cmd.args(rest.iter().filter(|a| *a != "--clear-screen"));
     let cwd = args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()).map_or(s.spec.cwd.as_path(), Path::new);
-    for (k, v) in ide_core::process::host_env_fixes_in(cwd) {
-        match v {
-            Some(v) => cmd.env(k, v),
-            None => cmd.env_remove(k),
-        }
+    // See #6806: do not inherit portable-pty's registry-built Windows env block.
+    cmd.env_clear();
+    for (k, v) in ide_core::process::spawnable_host_vars_in(cwd) {
+        cmd.env(k, v);
     }
     for (k, v) in ide_core::process::shell_env_in(cwd) {
-        cmd.env(k, v);
+        if ide_core::process::is_spawnable_env_pair(&k, &v) {
+            cmd.env(k, v);
+        }
     }
     cmd.env("TERM", "xterm-256color");
     cmd.cwd(cwd);
     if let Some(env) = args.get("env").and_then(Value::as_object) {
         for (k, v) in env {
             match v.as_str() {
-                Some(v) => cmd.env(k, v),
+                Some(v)
+                    if ide_core::process::is_spawnable_env_pair(std::ffi::OsStr::new(k), std::ffi::OsStr::new(v)) =>
+                {
+                    cmd.env(k, v)
+                }
+                Some(_) => {}
                 None => cmd.env_remove(k),
             };
         }

@@ -39,6 +39,12 @@ describe("typedImeCommit", () => {
     expect(typedImeCommit("nihao", "ni hao")).toBe("nihao");
     expect(typedImeCommit("に ほ", "に ほ")).toBe("に ほ");
   });
+
+  it("keeps a Space the input method commits on its own", () => {
+    // macOS Korean 2-Set commits a Space typed after Hangul as a one-character composition.
+    expect(typedImeCommit(" ", " ")).toBe(" ");
+    expect(typedImeCommit("  ", "  ")).toBe("  ");
+  });
 });
 
 describe("editor IME commit", () => {
@@ -51,6 +57,17 @@ describe("editor IME commit", () => {
     vi.runAllTimers();
     expect(view.state.doc.toString()).toBe("x nihao");
     expect(view.state.selection.main.head).toBe(7);
+  });
+
+  it("keeps a Space committed as a composition (macOS Korean IME)", () => {
+    vi.useFakeTimers();
+    const view = editor("안 ", [2]);
+    composition(view, "compositionstart", "");
+    composition(view, "compositionupdate", " ");
+    composition(view, "compositionend", " ");
+    vi.runAllTimers();
+    expect(view.state.doc.toString()).toBe("안 ");
+    expect(view.state.selection.main.head).toBe(2);
   });
 
   it("leaves a candidate commit alone", () => {

@@ -13,7 +13,10 @@ pub(crate) fn apply_ssh_settings(state: &AppState) {
 #[tauri::command]
 #[specta::specta]
 pub fn ssh_askpass_answer(state: State<'_, AppState>, id: u64, answer: Option<String>, remember: bool) {
-    if let Some(server) = &state.askpass {
+    // svn's prompts (`ide_host::svn`) share the askpass dialog.
+    if !ide_host::svn::answer_prompt(id, answer.clone())
+        && let Some(server) = &state.askpass
+    {
         server.answer(id, answer, remember);
     }
     state.sink.emit(IdeEvent::AskpassDone { id });

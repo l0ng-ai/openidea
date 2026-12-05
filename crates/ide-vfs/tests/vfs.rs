@@ -232,6 +232,38 @@ fn file_operations() {
 }
 
 #[test]
+fn same_file_ignores_how_a_path_is_spelled() {
+    let (_t, r) = root();
+    write(&r.join("dir/a.txt"), "same");
+    write(&r.join("other/a.txt"), "same");
+    let a = r.join("dir/a.txt");
+    assert!(same_file(&a, &a).unwrap());
+    assert!(same_file(&a, &r.join("other/../dir/a.txt")).unwrap());
+    assert!(same_file(&r.join("dir"), &PathBuf::from(format!("{}/", r.join("dir").display()))).unwrap());
+    assert!(!same_file(&a, &r.join("other/a.txt")).unwrap(), "equal content is not the same file");
+    assert!(!same_file(&a, &r.join("dir")).unwrap());
+    assert_eq!(same_file(&a, &r.join("missing.txt")).unwrap_err().kind, ErrorKind::NotFound);
+    assert_eq!(same_file(&r.join("missing.txt"), &a).unwrap_err().kind, ErrorKind::NotFound);
+
+    // Whether another case is the same file depends on the disk, not on the system.
+    let upper = r.join("dir/A.TXT");
+    if upper.exists() {
+        assert!(same_file(&a, &upper).unwrap());
+    } else {
+        write(&upper, "same");
+        assert!(!same_file(&a, &upper).unwrap());
+    }
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(r.join("dir"), r.join("linked")).unwrap();
+        std::os::unix::fs::symlink(&a, r.join("link.txt")).unwrap();
+        assert!(same_file(&a, &r.join("linked/a.txt")).unwrap());
+        assert!(same_file(&a, &r.join("link.txt")).unwrap());
+    }
+}
+
+#[test]
 fn walk_honours_ignores() {
     let (_t, r) = root();
     write(&r.join(".gitignore"), "*.log\ngen/\n");
@@ -371,6 +403,28 @@ fn watcher_read_dir_sees_a_repository_made_after_it_started() {
     assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
 }
 
+/// Same as above, but the first listing happens after `git init` and before the
+/// ignore files exist. That caches a nested stack that never recorded the
+/// filesystem root as a key — the case `reload_ignore_rules` hits when the
+/// watcher has already seen the new `.git`.
+#[test]
+fn watcher_read_dir_sees_ignore_files_written_after_a_post_init_listing() {
+    let (_t, r) = root();
+    write(&r.join("shared.ignore-me"), "x");
+    write(&r.join("private.ignore-me"), "x");
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    assert_eq!(watcher.repo_root(), None);
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    assert!(watcher.read_dir(&r, &[]).unwrap().iter().all(|e| !e.ignored));
+    write(&r.join(".gitignore"), "/shared.ignore-me\n");
+    write(&r.join(".git/info/exclude"), "/private.ignore-me\n");
+    watcher.reload_ignore_rules();
+    let ignored: BTreeSet<String> =
+        watcher.read_dir(&r, &[]).unwrap().into_iter().filter(|e| e.ignored).map(|e| e.name).collect();
+    assert_eq!(ignored, BTreeSet::from(["private.ignore-me".to_string(), "shared.ignore-me".to_string()]));
+}
+
 #[test]
 fn watcher_reports_changes() {
     let (_t, r) = root();
@@ -467,6 +521,33 @@ fn worktree_and_nested_repository_local_excludes_are_reflected_in_listings() {
     std::fs::write(nested.join(".git/info/exclude"), "/private\n").unwrap();
     let entries = ide_vfs::read_dir(&nested, &[]).unwrap();
     assert!(entries.iter().find(|e| e.name == "private").unwrap().ignored);
+}
+
+#[test]
+fn watcher_read_dir_anchors_excludes_at_root_outside_git_repo() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("repo.worktrees/task-1")).unwrap();
+    fs::create_dir_all(r.join("repo.worktrees/keep")).unwrap();
+    let watcher =
+        Watcher::start(&r, vec!["/repo.worktrees/task-1".into()], Arc::new(ide_core::NullSink), Box::new(|_| {}))
+            .unwrap();
+    let entries = watcher.read_dir(&r.join("repo.worktrees"), &["/repo.worktrees/task-1".into()]).unwrap();
+    assert!(entries.iter().find(|e| e.name == "task-1").unwrap().excluded);
+    assert!(!entries.iter().find(|e| e.name == "keep").unwrap().excluded);
+}
+
+#[test]
+fn per_directory_set_excludes_unwatches_newly_excluded_dirs() {
+    let (_t, r) = root();
+    fs::create_dir_all(r.join("src")).unwrap();
+    fs::create_dir_all(r.join("wt/sub")).unwrap();
+    let watcher =
+        Watcher::start_with(&r, vec![], Arc::new(ide_core::NullSink), Box::new(|_| {}), WatchMode::PerDirectory)
+            .unwrap();
+    assert!(watcher.watch_count() >= 4, "expected root, src, wt, wt/sub watched: {}", watcher.watch_count());
+    let before = watcher.watch_count();
+    watcher.set_excludes(&["/wt".into()]);
+    assert!(watcher.watch_count() < before, "newly excluded subtree should be unwatched");
 }
 
 #[test]
@@ -665,4 +746,73 @@ fn a_fallback_without_ascii_only_decodes_non_utf8_text() {
     let loaded = load_text_with_fallback(&latin, decode_only).unwrap();
     assert_eq!((loaded.text.as_str(), loaded.encoding.as_str()), ("greeting=Ol\u{e1}\n", "windows-1252"));
     assert_eq!(detect_encoding(b"greeting=Ol\xe1\n", decode_only), encoding_rs::WINDOWS_1252);
+}
+
+/// Issue #7419: pnpm links `node_modules` entries with directory junctions (absolute targets).
+#[cfg(windows)]
+#[test]
+fn windows_junctions_list_like_folders() {
+    fn junction(link: &Path, target: &Path) {
+        // `mklink` reads `/` as a switch.
+        let win = |p: &Path| p.to_string_lossy().replace('/', "\\");
+        let out =
+            std::process::Command::new("cmd").args(["/C", "mklink", "/J", &win(link), &win(target)]).output().unwrap();
+        assert!(out.status.success(), "mklink /J {}: {}", link.display(), String::from_utf8_lossy(&out.stderr));
+    }
+    // The UI sends `/`-separated paths.
+    let ui = |p: &Path| PathBuf::from(p.to_string_lossy().replace('\\', "/"));
+    let names = |entries: &[FileEntry]| entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+
+    let (_t, r) = root();
+    let (_o, outside) = root();
+    write(&r.join(".git/HEAD"), "ref: refs/heads/main\n");
+    write(&r.join(".gitignore"), "node_modules\n");
+    let store = r.join("node_modules/.pnpm/@angular+cdk@17.3.10_rxjs@7.8.1/node_modules/@angular/cdk");
+    write(&store.join("package.json"), "{}");
+    write(&store.join("a11y/index.d.ts"), "x");
+    write(&r.join("packages/pkg/index.ts"), "x");
+    write(&outside.join("shared/readme.md"), "x");
+    fs::create_dir_all(r.join("node_modules/@angular")).unwrap();
+    fs::create_dir_all(r.join("node_modules/@scope")).unwrap();
+    junction(&r.join("node_modules/@angular/cdk"), &store);
+    junction(&r.join("node_modules/@scope/pkg"), &r.join("packages/pkg"));
+    junction(&r.join("node_modules/outside"), &outside.join("shared"));
+    junction(&r.join("node_modules/cycle"), &r.join("node_modules"));
+    fs::create_dir(r.join("gone")).unwrap();
+    junction(&r.join("node_modules/dangling"), &r.join("gone"));
+    fs::remove_dir(r.join("gone")).unwrap();
+    // A real directory symlink needs Developer Mode or elevation: covered when the runner allows it.
+    let symlinked = std::os::windows::fs::symlink_dir(r.join("packages/pkg"), r.join("node_modules/sym")).is_ok();
+
+    let sink: SharedSink = Arc::new(|_| {});
+    let watcher = Watcher::start(&r, vec![], sink, Box::new(|_| {})).unwrap();
+    let list = |dir: &Path| {
+        let plain = read_dir(&ui(dir), &[]).unwrap_or_else(|e| panic!("read_dir {}: {e}", dir.display()));
+        let shared = watcher.read_dir(&ui(dir), &[]).unwrap_or_else(|e| panic!("watcher {}: {e}", dir.display()));
+        assert_eq!(names(&plain), names(&shared));
+        shared
+    };
+
+    let modules = list(&r.join("node_modules"));
+    let get = |name: &str| modules.iter().find(|e| e.name == name).unwrap_or_else(|| panic!("{name}: {modules:?}"));
+    for link in ["cycle", "outside"] {
+        let e = get(link);
+        assert_eq!((e.kind, e.target_kind, e.size), (EntryKind::Symlink, Some(EntryKind::Dir), 0), "{link}");
+    }
+
+    let cdk = list(&r.join("node_modules/@angular")).into_iter().find(|e| e.name == "cdk").unwrap();
+    assert_eq!((cdk.kind, cdk.target_kind, cdk.size), (EntryKind::Symlink, Some(EntryKind::Dir), 0));
+    assert_eq!(names(&list(&r.join("node_modules/@angular/cdk"))), ["a11y", "package.json"]);
+    assert_eq!(names(&list(&r.join("node_modules/@angular/cdk/a11y"))), ["index.d.ts"]);
+    assert_eq!(names(&list(&r.join("node_modules/@scope/pkg"))), ["index.ts"]);
+    assert_eq!(names(&list(&r.join("node_modules/outside"))), ["readme.md"]);
+    assert!(names(&list(&r.join("node_modules/cycle/cycle/@angular"))).contains(&"cdk".to_string()));
+    assert!(read_dir(&r.join("node_modules/dangling"), &[]).is_err());
+    if symlinked {
+        assert_eq!(names(&list(&r.join("node_modules/sym"))), ["index.ts"]);
+    }
+    // Dangling: not a folder for the UI (it treats a size-0 link as one).
+    let dangling = get("dangling");
+    assert_eq!((dangling.kind, dangling.target_kind), (EntryKind::Symlink, None));
+    assert_ne!(dangling.size, 0, "a dangling junction must not look like a folder");
 }

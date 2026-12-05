@@ -4,7 +4,7 @@ import { tx } from "@/platform/i18n";
 import type { MenuItem } from "@/ui";
 import { confirm, showError, confirmChecked } from "@/workbench/messages";
 import { promptInput } from "@/workbench/inputDialogs";
-import { isBusy, isInterrupted, isWaitingForNetwork } from "./model";
+import { canForkTask, isBusy, isInterrupted, isWaitingForNetwork } from "./model";
 import { groupNameError, type OrganizeGroup } from "./organize";
 import {
   archiveTask,
@@ -32,14 +32,52 @@ import {
   useAgents,
 } from "./store";
 import { focusedTaskListSelection } from "./taskListFocus";
+import {
+  defaultAutomationsBackend,
+  openAutomationDialog,
+  openAutomations,
+  refreshAutomations,
+  useAutomations,
+} from "./automationsModel";
 
 /** The Agents tool window's options menu: where conversations open, a new list group, importing sessions. */
 export function useAgentsHeaderMenu(): MenuItem[] {
   const location = useAgents((s) => s.sessionLocation);
+  const runFilter = useAutomations((s) => s.automatedRunFilter);
   return [
     // A radio pair: check marks only, no action icons beside them.
     { kind: "action", action: "agents.useToolWindow", icon: "", checked: location === "toolWindow" },
     { kind: "action", action: "agents.useEditor", icon: "", checked: location === "editor" },
+    { kind: "separator" },
+    { kind: "action", action: "agents.automations", label: "Automations…", icon: "clock" },
+    {
+      kind: "item",
+      id: "automated-runs-filter",
+      label: "Automated Runs",
+      submenu: [
+        {
+          kind: "action",
+          action: "agents.automatedRunsAttention",
+          label: "Latest & Active",
+          icon: "",
+          checked: runFilter === "attention",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsAll",
+          label: "Show All",
+          icon: "",
+          checked: runFilter === "all",
+        },
+        {
+          kind: "action",
+          action: "agents.automatedRunsHidden",
+          label: "Hide All",
+          icon: "",
+          checked: runFilter === "hidden",
+        },
+      ],
+    },
     { kind: "separator" },
     { kind: "action", action: "agents.newTaskGroup", label: "New Group…", icon: "plus" },
     { kind: "action", action: "agents.importSessions", icon: "download" },
@@ -47,7 +85,6 @@ export function useAgentsHeaderMenu(): MenuItem[] {
 }
 
 export const canArchive = (task: AgentTask) => !isBusy(task.status) && task.status !== "archived";
-const canFork = (task: AgentTask) => canArchive(task) && !!task.capabilities?.fork;
 
 function resolveTasks(arg: unknown): AgentTask[] {
   if (arg == null) arg = focusedTaskListSelection();
@@ -234,6 +271,20 @@ export function groupMenu(group: OrganizeGroup): MenuItem[] {
   ];
 }
 
+/** The `Automations` status group header's context menu. */
+export function automationsGroupMenu(): MenuItem[] {
+  return [
+    { kind: "item", id: "automations:open", label: "Open Automations", icon: "clock", run: () => openAutomations() },
+    {
+      kind: "item",
+      id: "automations:new",
+      label: "New Automation",
+      icon: "plus",
+      run: () => openAutomationDialog(),
+    },
+  ];
+}
+
 export const taskActions: Action[] = [
   {
     id: "agents.importSessions",
@@ -333,7 +384,7 @@ export const taskActions: Action[] = [
     hidden: true,
     run: ({ arg }) => {
       const task = resolveTasks([arg])[0];
-      if (task && canFork(task))
+      if (task && canForkTask(task))
         return forkTask(task.id, null).catch((e: unknown) => showError(tx("Couldn't fork the task"), String(e)));
     },
   },
@@ -490,6 +541,10 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
   const interrupted = tasks.filter(isInterrupted);
   const archivable = tasks.filter(canArchive).length;
   const archivableBelow = multiple ? [] : below.filter(canArchive);
+  const parentAutomation =
+    !multiple && task.automation
+      ? useAutomations.getState().snapshot.automations.find((a) => a.id === task.automation!.automationId)
+      : undefined;
   return [
     ...(interrupted.length
       ? ([
@@ -510,6 +565,29 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
           { kind: "separator" },
         ] satisfies MenuItem[])
       : []),
+    ...(parentAutomation
+      ? ([
+          {
+            kind: "item",
+            id: "automation:open",
+            label: "Open Automation",
+            icon: "clock",
+            run: () => openAutomations({ automationId: parentAutomation.id }),
+          },
+          {
+            kind: "item",
+            id: "automation:toggle",
+            label: parentAutomation.enabled ? "Pause Schedule" : "Resume Schedule",
+            icon: parentAutomation.enabled ? "pause" : "resume",
+            run: () =>
+              void defaultAutomationsBackend
+                .setEnabled(parentAutomation.id, !parentAutomation.enabled)
+                .then(() => refreshAutomations())
+                .catch((e: unknown) => showError(tx("Couldn't update automation"), String(e))),
+          },
+          { kind: "separator" },
+        ] satisfies MenuItem[])
+      : []),
     ...pinMenu(tasks),
     ...(!multiple
       ? ([
@@ -526,7 +604,7 @@ export function taskMenu(tasks: AgentTask[], below: AgentTask[] = []): MenuItem[
             label: "Fork",
             icon: "branch",
             arg: task.id,
-            disabled: !canFork(task),
+            disabled: !canForkTask(task),
           },
         ] satisfies MenuItem[])
       : []),

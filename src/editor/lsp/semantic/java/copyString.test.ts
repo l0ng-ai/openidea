@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { ensureSyntaxTree } from "@codemirror/language";
+import { java } from "@codemirror/lang-java";
+import { copiedString, textBlockValue, unescape } from "./copyString";
+
+/** `doc` with the caret at `|`. */
+function at(doc: string) {
+  const pos = doc.indexOf("|");
+  const state = EditorState.create({ doc: doc.slice(0, pos) + doc.slice(pos + 1), extensions: java() });
+  ensureSyntaxTree(state, state.doc.length, 5000);
+  return copiedString(state, pos);
+}
+
+describe("Copy string concatenation text to the clipboard", () => {
+  it("puts ? for each operand that isn't a literal", () => {
+    expect(at(`class X { void p(String s, String t) { System.out.println("s: " + s + " t|: " + t); } }`)).toEqual({
+      concatenation: true,
+      text: "s: ? t: ?",
+    });
+  });
+
+  it("is offered with the caret on any part of the expression", () => {
+    expect(at(`class X { String f(int n) { return "not " + n| + " yet"; } }`)?.text).toBe("not ? yet");
+    expect(at(`class X { String f(int n) { return "a" +| n; } }`)?.text).toBe("a?");
+  });
+
+  it("keeps the lines of a concatenation split over lines", () => {
+    const code = [
+      "class X {",
+      "  String html(String body) {",
+      '    return "<html>\\n" +',
+      '           "  <body>\\n" +',
+      "           bo|dy +",
+      '           "  </body>\\n" +',
+      '           "</html>\\n";',
+      "  }",
+      "}",
+    ].join("\n");
+    expect(at(code)?.text).toBe("<html>\n  <body>\n?\n  </body>\n</html>\n");
+    const sql = ['class X { String q = "select a" +|', '  " from t" +', '  " where id = " + 1; }'].join("\n");
+    expect(at(sql)?.text).toBe("select a\n from t\n where id = 1");
+  });
+
+  it("takes the values of character, number and parenthesized literals", () => {
+    expect(at(`class X { String s = "a" + 'b' + 12 + ("c") + true + 0x1F|; }`)?.text).toBe("ab12ctrue?");
+  });
+
+  it("copies a lone string literal's value", () => {
+    expect(at(`class X { String s = "a\\tb|\\u0041\\""; }`)).toEqual({ concatenation: false, text: 'a\tbA"' });
+  });
+
+  it("is not offered outside strings or for other operators", () => {
+    expect(at(`class X { int n = 1 +| 2; }`)).toBeNull();
+    expect(at(`class X { boolean b = "a" == s|; }`)).toBeNull();
+    expect(at(`class X { int n| = 1; }`)).toBeNull();
+  });
+});
+
+describe("Java string values", () => {
+  it("strips a text block's incidental indentation", () => {
+    expect(textBlockValue('"""\n    <html>\n      <body/>   \n    </html>\n    """')).toBe(
+      "<html>\n  <body/>\n</html>\n",
+    );
+    expect(textBlockValue('"""\n    a\n  b"""')).toBe("  a\nb");
+    expect(textBlockValue('"""\n  one \\\n  two\\s\n  """')).toBe("one two \n");
+  });
+
+  it("interprets escapes", () => {
+    expect(unescape("\\101\\0\\u00e9\\\\\\'")).toBe("A\0é\\'");
+  });
+});

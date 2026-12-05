@@ -35,7 +35,7 @@ import {
   toolWindowService,
   useDebugRunSessions,
 } from "@/workbench/contributions";
-import { startedPort } from "@/platform/serverPort";
+import { startedServer, type StartedServer } from "@/platform/serverPort";
 import { breakpointsOf, consumeTemporary, flushBreakpoints, refreshStates, resetStatuses } from "./breakpoints/store";
 import { interpolateLog, logParts, suspends } from "./breakpoints/model";
 import { syncSpecial, useSpecialBreakpoints } from "./breakpoints/special";
@@ -523,6 +523,7 @@ export function publishContext() {
           status: paused ? ("paused" as const) : session.status,
           processId: session.process,
           httpPort: sessionHttpPort(session.id),
+          httpPath: sessionHttpPath(session.id),
           rerun: session.runConfig || session.launch ? () => void rerunSession(session.id) : null,
           rerunInPlace:
             session.runConfig || session.launch ? () => void rerunSession(session.id, { show: false }) : null,
@@ -586,26 +587,37 @@ export function publishContext() {
 
 /**
  * The HTTP port the session's application announced on its console ("Tomcat started on
- * port 8080"), the same embedded web server line the Run console is parsed for. Kept per
- * session, so the Services node keeps the port after the line scrolls out of the buffer.
+ * port 8080 with context path '/api'"), the same embedded web server line the Run console
+ * is parsed for. Kept per session, so the Services node keeps it after the line scrolls out
+ * of the buffer.
  */
-const announcedPorts = new Map<DebugSessionId, number>();
+const announcedServers = new Map<DebugSessionId, StartedServer>();
 
-export function sessionHttpPort(id: DebugSessionId): number | undefined {
-  let port: number | undefined;
+function sessionServer(id: DebugSessionId): StartedServer | undefined {
+  let found: StartedServer | undefined;
   for (const line of useDebug.getState().console[id] ?? []) {
-    const found = startedPort(line.text);
-    if (found !== null) port = found;
+    const started = startedServer(line.text);
+    if (started !== null) found = started;
   }
-  if (port !== undefined) announcedPorts.set(id, port);
-  else port = announcedPorts.get(id);
-  return port;
+  if (found) announcedServers.set(id, found);
+  else found = announcedServers.get(id);
+  return found;
 }
 
-/** Republishes Services metadata only when a console announced a port it had not shown yet. */
+export function sessionHttpPort(id: DebugSessionId): number | undefined {
+  return sessionServer(id)?.port;
+}
+
+/** The servlet context path the same line reported, "" when it reported none. */
+export function sessionHttpPath(id: DebugSessionId): string {
+  return sessionServer(id)?.path ?? "";
+}
+
+/** Republishes Services metadata only when a console announced an address it had not shown yet. */
 function republishForPorts() {
   const published = useDebugRunSessions.getState().serviceSessions;
-  if (published.some((d) => d.httpPort !== sessionHttpPort(d.id))) publishContext();
+  if (published.some((d) => d.httpPort !== sessionHttpPort(d.id) || (d.httpPath ?? "") !== sessionHttpPath(d.id)))
+    publishContext();
 }
 
 /** Sessions attached to a process Run started: their Console follows its output. */
@@ -984,6 +996,8 @@ export async function startSession(
     show?: boolean;
     /** Starts the backend session instead of `debugStart` (a notebook kernel's debugger). */
     start?: () => Promise<DebugSessionId>;
+    /** What "Install and Debug" repeats instead of this session alone (a debugger whose program starts once it listens). */
+    retry?: () => void;
   } = {},
 ): Promise<DebugSessionId | null> {
   if (!isTauri()) {
@@ -1095,7 +1109,12 @@ export async function startSession(
         actions: [
           {
             label: missing.action ?? "Install and Debug",
-            run: () => void executeAction("tools.install", missing.tool).then(() => startSession(launch, options)),
+            run: () =>
+              void executeAction("tools.install", missing.tool).then(() => {
+                if (missing.manual) return;
+                if (options.retry) options.retry();
+                else void startSession(launch, options);
+              }),
           },
         ],
       });
@@ -1110,6 +1129,11 @@ export async function startSession(
     });
     return null;
   }
+}
+
+/** Names the run a session debugs, once that run has started: Stop then ends it too. */
+export function linkProcess(id: DebugSessionId, process: RunId) {
+  patch(id, { process });
 }
 
 /** Stops an associated Run process through its owner, which records the user's stop intent. */
@@ -1232,7 +1256,11 @@ export async function rerunSession(id: DebugSessionId, options: { show?: boolean
     // A session debugged in place from Services reruns there too.
     const show = options.show ?? (root.inPlace ? false : undefined);
     if (root.runConfig)
-      await executeAction("run.debugConfig", show === false ? { config: root.runConfig, show: false } : root.runConfig);
+      await executeAction("run.debugConfig", {
+        config: root.runConfig,
+        saved: true,
+        ...(show === false ? { show: false } : {}),
+      });
     else await startSession(launch!, { show });
   } finally {
     rerunOf = null;
@@ -1296,9 +1324,12 @@ function markTerminated(id: DebugSessionId) {
   patch(id, { status: "terminated", endedAt: Date.now(), frames: [], selectedFrame: null, stoppedThread: null });
   const st = useDebug.getState();
   if (st.active === id && !rerunning.has(id)) {
-    // Prefer another live session (e.g. the parent of a finished child).
-    const other = sessionsInTabOrder(st.sessions).find(isLive);
-    if (other) useDebug.setState({ active: other.id });
+    // A finished child hands selection back to its live parent. A stopped root
+    // session keeps its own tab selected (IDEA leaves it there as finished)
+    // instead of jumping to the first live tab.
+    const parentId = st.sessions[id]?.parent;
+    const parent = parentId != null ? st.sessions[parentId] : undefined;
+    if (parent && isLive(parent)) useDebug.setState({ active: parent.id });
   }
   if (!Object.values(useDebug.getState().sessions).some(isLive)) {
     resetStatuses();
@@ -1337,6 +1368,8 @@ export function selectFrame(id: DebugSessionId, frameId: number, reveal = true) 
   if (reveal && useDebug.getState().active === id && frame?.path) {
     void maybeEditorService()?.openFile(frame.path, {
       selection: { line: frame.line, col: frame.column },
+      // Stepping keeps the code still while the execution line is on screen; another frame is centred.
+      scroll: frame === topFrame(s?.frames ?? []) ? "visible" : "center",
       focus: false,
     });
   }
@@ -1460,13 +1493,17 @@ export async function showExecutionPoint(id: DebugSessionId) {
   const top = cur?.frames.find((f) => f.path && f.presentationHint !== "label");
   if (!cur || !top) return;
   selectFrame(id, top.id, false);
-  await revealFrame(top, true);
+  await revealFrame(top, true, "visible");
 }
 
 /** Opens a frame's source at its line (Jump to Source, F4). */
-export async function revealFrame(frame: StackFrame, focus: boolean) {
+export async function revealFrame(frame: StackFrame, focus: boolean, scroll: "center" | "visible" = "center") {
   if (!frame.path) return;
-  await maybeEditorService()?.openFile(frame.path, { selection: { line: frame.line, col: frame.column }, focus });
+  await maybeEditorService()?.openFile(frame.path, {
+    selection: { line: frame.line, col: frame.column },
+    scroll,
+    focus,
+  });
 }
 
 export function updateExecutionPoint() {
@@ -1784,7 +1821,7 @@ export function resetSessions() {
   pendingOutput.length = 0;
   cancelOutputFlush();
   ansiStreams.clear();
-  announcedPorts.clear();
+  announcedServers.clear();
   serverPages.clear();
   pendingDropped.clear();
   useDebug.setState({ sessions: {}, active: null, console: {}, consoleDropped: {}, stopSeq: 0, variablesEpoch: 0 });

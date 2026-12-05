@@ -20,7 +20,7 @@
 pub use ide_host::menu::*;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, MenuItemKind, NativeIcon, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Runtime};
 
@@ -50,8 +50,10 @@ fn render_dynamic(item: &DynamicItem, config: &MenuConfig) -> RenderedItem {
 #[derive(Default)]
 pub struct MenuState {
     pub config: Mutex<MenuConfig>,
-    /// Action ids the focused window reports as disabled (no context / not registered).
+    /// Action ids the focused window cannot run now, derived from `disabled_by_window` and menu routing.
     pub disabled: Mutex<HashSet<String>>,
+    /// Action ids each window reports as disabled (no context / not registered), cached per window.
+    pub disabled_by_window: Mutex<HashMap<String, HashSet<String>>>,
     /// Visible menu last installed. Accelerators of actions that are not on the menu
     /// are not part of this, so they must not redraw the macOS menu bar.
     rendered: Mutex<Option<Vec<RenderedMenu>>>,
@@ -1403,6 +1405,7 @@ mod tests {
                     DYNAMIC_STATUS_BAR_WIDGETS,
                     DYNAMIC_FLUTTER_BUILD,
                     DYNAMIC_XCODE_BUILD,
+                    DYNAMIC_CMAKE_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,
                     DYNAMIC_LAYOUTS
                 ],
@@ -1498,6 +1501,7 @@ mod tests {
                 "vcs.newWorktree",
                 "vcs.worktrees",
                 "gitSubmodules",
+                "subversion",
                 "|",
                 "vcs.showLog",
                 "gitPatch",
