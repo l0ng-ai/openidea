@@ -94,11 +94,14 @@ describe("Tab expansion", () => {
     // used to fall through to a literal tab character instead of expanding.
     const v = await editor("typescript", "function f() {\n  for", undefined, [completionExtension(), tabKeymap]);
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    const end = v.state.doc.length;
-    v.dispatch({ changes: { from: end, insert: "i" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
-    await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
-    expect(tab(v)).toBe(true);
-    now.mockRestore();
+    try {
+      const end = v.state.doc.length;
+      v.dispatch({ changes: { from: end, insert: "i" }, selection: { anchor: end + 1 }, userEvent: "input.type" });
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      expect(tab(v)).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
     expect(completionStatus(v.state)).toBeNull();
     expect(v.state.doc.toString()).toContain("for (let i = 0; i < ");
     const field = v.state.selection.main.from;
@@ -109,10 +112,13 @@ describe("Tab expansion", () => {
   it("leaves a lookup opened with Insert Live Template to Tab inside the interaction delay", async () => {
     const v = await editor("typescript", "items.for", undefined, [completionExtension(), tabKeymap]);
     const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    insertLiveTemplate(v);
-    await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
-    tab(v);
-    now.mockRestore();
+    try {
+      insertLiveTemplate(v);
+      await vi.waitFor(() => expect(currentCompletions(v.state).length).toBeGreaterThan(0));
+      tab(v);
+    } finally {
+      now.mockRestore();
+    }
     expect(v.state.doc.toString()).toMatch(/^items\.for/);
   });
 
