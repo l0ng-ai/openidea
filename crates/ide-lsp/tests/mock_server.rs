@@ -511,6 +511,53 @@ async fn java_sources_changed_on_disk_send_the_open_files_to_jdtls_again() {
     h.mgr.shutdown_all().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn generated_maven_sources_reach_a_java_server_that_does_not_import_them() {
+    let h = harness_for("java", "java", &[("java-analyzer", incremental_caps())], &[]);
+    std::fs::write(h.root.join("pom.xml"), "<project/>").unwrap();
+    let api = h.root.join("target/generated-sources/openapi/src/main/java/api");
+    std::fs::create_dir_all(&api).unwrap();
+    let owners = api.join("OwnersApi.java");
+    std::fs::write(&owners, "package api; public interface OwnersApi {}").unwrap();
+    let (_, main) = h.open("Main.java", "import api.OwnersApi; class Main { OwnersApi owners; }");
+    h.wait_status("java-analyzer", ServerStatus::Ready).await;
+    let s = h.launcher.state("java-analyzer");
+    let resent = || {
+        s.notified("textDocument/didChange")
+            .iter()
+            .filter(|v| v["textDocument"]["uri"] == uri_of(&main) && v["contentChanges"][0]["text"].is_string())
+            .count()
+    };
+    let changes = || -> Vec<(String, u64)> {
+        s.notified("workspace/didChangeWatchedFiles")
+            .iter()
+            .flat_map(|v| v["changes"].as_array().cloned().unwrap_or_default())
+            .map(|c| (c["uri"].as_str().unwrap_or_default().to_owned(), c["type"].as_u64().unwrap_or_default()))
+            .collect()
+    };
+    let owners_uri = uri_of(&owners);
+
+    // A Maven build or reload generated the sources while the server ran.
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes() == vec![(owners_uri.clone(), 1)]).await;
+    // The open file that refers to them is checked again.
+    eventually(|| resent() == 1).await;
+    // Nothing new: nothing sent.
+    h.mgr.notify_generated_sources(&h.root).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(changes().len(), 1);
+    // Regenerated, then cleaned.
+    let file = std::fs::File::options().write(true).open(&owners).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
+    drop(file);
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 2))).await;
+    std::fs::remove_file(&owners).unwrap();
+    h.mgr.notify_generated_sources(&h.root).await;
+    eventually(|| changes().last() == Some(&(owners_uri.clone(), 3))).await;
+    h.mgr.shutdown_all().await;
+}
+
 // ------------------------------------------------------------------ tests
 
 #[tokio::test(flavor = "multi_thread")]
