@@ -96,6 +96,7 @@ it.each([
   try {
     expect(terminal.options.windowsPty).toEqual(expected);
     expect(terminal.options.reflowCursorLine).toBe(reflowCursorLine);
+    expect(terminal.options.scrollbar).toEqual({ width: 10 });
   } finally {
     term.dispose();
   }
