@@ -10,6 +10,7 @@ import clsx from "clsx";
 import guestBundleCode from "virtual:mdx-guest-bundle";
 import { tx } from "@/platform/i18n";
 import { isTauri, onIdeEvent } from "@/platform/ipc";
+import { dispatchForwardedKey } from "@/platform/keymap";
 import { isOpenable, openExternalUrl } from "@/platform/openUrl";
 import { dirname, useProject } from "@/platform/project";
 import {
@@ -308,6 +309,12 @@ export function MdxLivePreview({
         reqId?: unknown;
         src?: unknown;
         source?: unknown;
+        key?: unknown;
+        code?: unknown;
+        metaKey?: unknown;
+        ctrlKey?: unknown;
+        altKey?: unknown;
+        shiftKey?: unknown;
         error?: MdxPreviewError;
       } | null;
       if (!d || d.tag !== MDX_FRAME_TAG) return;
@@ -381,6 +388,21 @@ export function MdxLivePreview({
             ),
           () => postToGuest({ op: "mediaResolved", reqId, bytes: null, mime: null }, activePort),
         );
+      } else if (d.op === "keydown" && typeof d.key === "string" && typeof d.code === "string") {
+        if (frameRef.current) {
+          dispatchForwardedKey(
+            frameRef.current,
+            {
+              key: d.key,
+              code: d.code,
+              metaKey: d.metaKey === true,
+              ctrlKey: d.ctrlKey === true,
+              altKey: d.altKey === true,
+              shiftKey: d.shiftKey === true,
+            },
+            false,
+          );
+        }
       } else if (d.op === "renderMermaid" && typeof d.reqId === "number" && typeof d.source === "string") {
         const reqId = d.reqId;
         void renderMermaidSvg(d.source).then(
