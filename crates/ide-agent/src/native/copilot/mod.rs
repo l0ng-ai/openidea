@@ -37,12 +37,13 @@ const DISCOVER_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(5) } else
 const EARLY_CANCEL: Duration = Duration::from_secs(2);
 const EXIT_GRACE: Duration = Duration::from_millis(100);
 
-/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`).
+/// Copilot's configuration directory (`COPILOT_HOME`, otherwise `<home>/.copilot`); an empty value counts as
+/// unset, and a leading `~` is the user's home.
 pub(crate) fn config_dir(env: &[(String, String)], home: Option<&Path>) -> Option<PathBuf> {
     env.iter()
-        .find(|(key, _)| key == "COPILOT_HOME")
-        .map(|(_, value)| PathBuf::from(value))
-        .or_else(|| std::env::var_os("COPILOT_HOME").map(PathBuf::from))
+        .find(|(key, value)| key == "COPILOT_HOME" && !value.is_empty())
+        .map(|(_, value)| PathBuf::from(crate::provider::expand_home(value)))
+        .or_else(|| std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()).map(PathBuf::from))
         .or_else(|| home.map(|home| home.join(".copilot")))
 }
 
