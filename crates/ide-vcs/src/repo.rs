@@ -260,6 +260,40 @@ impl Repo {
         Ok(self.index_spelling(self.given_rel_path(path)?))
     }
 
+    /// Where HEAD has the file at `rel` when it lacks `rel`: the source of a staged rename, as
+    /// status reports it in `renamed_from`. Only a path that the index has and HEAD lacks pays for
+    /// comparing HEAD's tree with the index; a failure there counts as no rename.
+    pub(crate) fn committed_path(&self, rel: &str) -> Option<String> {
+        let lookup = || -> IdeResult<Option<String>> {
+            let repo = self.gix()?;
+            let index = repo.index_or_empty().map_err(gx)?;
+            if rel.is_empty() || index.entry_by_path(rel.as_bytes().as_bstr()).is_none() {
+                return Ok(None);
+            }
+            let Some(tree) = tree_of(&repo, "HEAD")? else { return Ok(None) };
+            if tree.lookup_entry_by_path(Path::new(rel)).map_err(gx)?.is_some() {
+                return Ok(None);
+            }
+            let mut source = None;
+            repo.tree_index_status(&tree.id, &index, None, crate::status::staged_renames(), |change, _, _| {
+                use gix::diff::index::ChangeRef;
+                if let ChangeRef::Rewrite { source_location, location, copy: false, .. } = change
+                    && location.as_ref() == rel.as_bytes()
+                {
+                    source = Some(to_string(source_location.as_ref()));
+                    return Ok(std::ops::ControlFlow::Break(()));
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .map_err(gx)?;
+            Ok(source)
+        };
+        lookup().unwrap_or_else(|e| {
+            tracing::debug!("no committed name for {rel}: {}", e.message);
+            None
+        })
+    }
+
     /// The blob of `path` at `rev`. A revision may spell a file differently from the index (a
     /// case-only rename staged or made since it): the spelling given wins when the revision has
     /// it, the index's spelling is the fallback.
@@ -677,6 +711,22 @@ pub(crate) fn is_ignored(repo: &gix::Repository, rel: &str) -> IdeResult<bool> {
 
 pub(crate) fn to_string(b: &BStr) -> String {
     b.to_str_lossy().into_owned()
+}
+
+/// The encoding `commit`'s `encoding` header names (`i18n.commitEncoding` when it was made), when
+/// it is one other than UTF-8 that the IDE can decode.
+pub(crate) fn commit_encoding(commit: &gix::Commit<'_>) -> Option<&'static encoding_rs::Encoding> {
+    let label = commit.decode().ok()?.encoding?;
+    encoding_rs::Encoding::for_label(label.trim()).filter(|encoding| *encoding != encoding_rs::UTF_8)
+}
+
+/// Text of a commit (its message or a name in it) decoded from `encoding`, as `git log
+/// --encoding=UTF-8` shows it.
+pub(crate) fn commit_text(text: &BStr, encoding: Option<&'static encoding_rs::Encoding>) -> String {
+    match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling(text).0.into_owned(),
+        None => to_string(text),
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -666,6 +666,54 @@ fn blame_against_another_revision() {
     assert!(repo.blame(&fx.path("b.txt"), Some(text), Some("no-such-ref"), encoding_rs::UTF_8).is_err());
 }
 
+/// A staged rename (`git mv`) leaves the file's history under the name HEAD has, which status
+/// reports as `renamed_from`: Annotate, the gutter and file history read it from there.
+#[test]
+fn a_staged_rename_keeps_the_history_of_its_committed_name() {
+    let fx = Fixture::new();
+    fx.write("old.txt", "one\ntwo\nthree\n");
+    let first = fx.commit_all("first");
+    fx.write("old.txt", "one\ntwo\nthree\nfour\n");
+    let second = fx.commit_all("second");
+    fx.git(&["mv", "old.txt", "new.txt"]);
+    let edited = "one\nTWO\nthree\nfour\n";
+    fx.write("new.txt", edited);
+    fx.write("added.txt", "one\ntwo\n");
+    fx.git(&["add", "added.txt"]);
+    let repo = fx.repo();
+    let (new, utf8) = (fx.path("new.txt"), encoding_rs::UTF_8);
+    assert_eq!(status_of(&repo.status().unwrap(), "new.txt").renamed_from.as_deref(), Some("old.txt"));
+
+    let blamed: Vec<_> =
+        repo.blame(&new, None, None, utf8).unwrap().into_iter().map(|l| (l.commit, l.origin_path)).collect();
+    let old = Some(ide_core::IpcPath(fx.path("old.txt")));
+    let uncommitted = ("0".repeat(40), None);
+    assert_eq!(
+        blamed,
+        [(first.clone(), old.clone()), uncommitted, (first.clone(), old.clone()), (second.clone(), old)]
+    );
+
+    let hunks = repo.line_hunks(&new, edited, false, utf8).unwrap();
+    let hunks: Vec<_> = hunks.iter().map(|h| (h.kind, h.start, h.lines, h.old_text.as_str())).collect();
+    assert_eq!(hunks, [(HunkKind::Modified, 1, 1, "two\n")]);
+    let staging = repo.staging_line_hunks(&new, Some(&fx.path("old.txt")), edited, 1 << 20, |_, _| utf8.into());
+    assert_eq!(staging.unwrap().map(|s| s.hunks.len()), Some(1), "the staging-area gutter is given the old name");
+
+    let history = |follow| {
+        let query = LogQuery { path: Some(new.clone().into()), follow, limit: 10, ..Default::default() };
+        repo.log(&query).unwrap().into_iter().map(|c| (c.id, c.history_path)).collect::<Vec<_>>()
+    };
+    let old = Some("old.txt".to_owned());
+    assert_eq!(history(true), [(second.clone(), old.clone()), (first.clone(), old)]);
+    assert_eq!(history(false).first().map(|c| &c.0), Some(&second), "Annotate's current revision");
+
+    // A staged addition has no committed name.
+    let added = fx.path("added.txt");
+    let hunks = repo.line_hunks(&added, "one\ntwo\n", false, utf8).unwrap();
+    assert_eq!(hunks.iter().map(|h| (h.kind, h.start, h.lines)).collect::<Vec<_>>(), [(HunkKind::Added, 0, 2)]);
+    assert!(repo.blame(&added, None, None, utf8).unwrap().iter().all(|l| l.author == "Not Committed Yet"));
+}
+
 #[test]
 fn log_filters_pagination_and_refs() {
     let fx = Fixture::new();

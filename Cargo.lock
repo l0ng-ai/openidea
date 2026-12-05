@@ -4690,6 +4690,7 @@ dependencies = [
  "ide-sdk",
  "ide-text",
  "ide-vfs",
+ "ide-workspace",
  "ignore",
  "lsp-types",
  "parking_lot 0.12.5",

@@ -10615,6 +10615,8 @@ export type GradleProject = {
 	 *  `:buildSrc`); null for the opened build.
 	 */
 	build?: string | null,
+	/**  The project's `Test` tasks, or null before Gradle reports the project. */
+	testTasks?: GradleTestTask[] | null,
 };
 
 /**  IDEA's "Build and run using" for Gradle builds; IDEA defaults to Gradle. */
@@ -10644,6 +10646,14 @@ export type GradleTask = {
 	/**  Lower-case group (`build`, `build setup`, `other`). */
 	group: string,
 	description: string | null,
+};
+
+/**  A `Test` task and the source folders of the source sets whose test classes it runs. */
+export type GradleTestTask = {
+	/**  Name in its project (`test`, `integrationTest`). */
+	name: string,
+	/**  Project-relative. */
+	sourceFolders: string[],
 };
 
 export type GtkFilter = {
@@ -13066,6 +13076,11 @@ export type MavenProfile = {
 	/**  Owning project folder when displayed in a workspace. */
 	projectRoot?: string | null,
 	id: string,
+	/**
+	 *  On unless the Maven tool window turns it off: `activeByDefault` while no other profile of
+	 *  its POM is on, its `<activation>` holds, or `.mvn/maven.config`, Settings or `settings.xml`
+	 *  turn it on. Unticking such a profile passes `-P !id`.
+	 */
 	activeByDefault: boolean,
 };
 

@@ -98,6 +98,35 @@ fn push_text(buf: &mut Option<String>, text: &str) {
     }
 }
 
+/// The method a JUnit test name stands for, as the Run window's test tree names it (`jvmMethodName`): a JUnit
+/// display name may carry the parameter types after the method (`shouldX()`, `parse (empty input)()`) and an
+/// invocation's indexes (`add(int, int)[1]`). The parentheses of a Kotlin or Spock name such as
+/// `parse (empty input)` are part of it.
+fn method_name(name: &str) -> &str {
+    let mut end = name.len();
+    while let Some(open) = name[..end].strip_suffix(']').and_then(|rest| rest.rfind('[')) {
+        let index = &name[open + 1..end - 1];
+        if index.is_empty() || !index.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        end = open;
+    }
+    let Some((method, types)) = name[..end].strip_suffix(')').and_then(|rest| rest.rsplit_once('(')) else {
+        return name;
+    };
+    let is_type = |t: &str| {
+        let t = t.strip_suffix("...").unwrap_or(t).trim_end_matches("[]");
+        !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'.'))
+    };
+    let types_only = types.is_empty()
+        || types
+            .split(',')
+            .enumerate()
+            .all(|(i, t)| is_type(if i == 0 { t } else { t.strip_prefix(char::is_whitespace).unwrap_or(t) }));
+    let after_method = method.chars().next_back().is_some_and(|c| !c.is_whitespace() && c != '(');
+    if types_only && after_method { method } else { name }
+}
+
 /// Test cases of one report file.
 pub fn parse_report(xml: &str) -> Vec<TestCaseReport> {
     let mut out = Vec::new();
@@ -154,13 +183,11 @@ pub fn parse_report(xml: &str) -> Vec<TestCaseReport> {
                 out.extend(current.take());
                 let class_name = attr(&a, "classname").unwrap_or_default().to_owned();
                 let test = attr(&a, "name").unwrap_or_default();
-                // JUnit 5 display names may carry the signature: `shouldX()`, `add(int, int)[1]`.
-                let base = test.split('(').next().unwrap_or(test).trim().to_owned();
                 let duration_ms =
                     attr(&a, "time").and_then(|t| t.replace(',', "").parse::<f64>().ok()).map(|s| s * 1000.0);
                 let case = TestCaseReport {
                     class_name,
-                    name: if base.is_empty() { test.to_owned() } else { base },
+                    name: method_name(test).to_owned(),
                     status: TestCaseStatus::Passed,
                     duration_ms,
                     message: None,
@@ -367,6 +394,36 @@ mod tests {
         assert_eq!(cases[0].output.as_deref(), Some("trace AB"));
         assert_eq!(cases[1].status, TestCaseStatus::Passed, "passed on rerun");
         assert!(parse_report("not xml").is_empty());
+    }
+
+    #[test]
+    fn keeps_the_parentheses_of_a_test_name() {
+        // Gradle's report of Kotlin tests named in backticks, Surefire's and Spock features keep
+        // them; a JUnit signature (and an invocation's index) goes, a JUnit 4 parameter set stays.
+        let xml = r#"<testsuite>
+<testcase name="parse (empty input)()" classname="a.ParserTest" time="0.012"><failure message="no">trace</failure></testcase>
+<testcase name="parse (valid input)()" classname="a.ParserTest" time="0"/>
+<testcase name="parse (empty input)" classname="a.SurefireTest" time="0"/>
+<testcase name="adds 2 and 2 (unrolled)" classname="a.ParserSpec" time="0"/>
+<testcase name="check(String, int[])" classname="a.B" time="0"/>
+<testcase name="check(String)[2]" classname="a.B" time="0"/>
+<testcase name="check(x y)" classname="a.B" time="0"/>
+<testcase name="adds[1 plus 2]" classname="a.B" time="0"/>
+</testsuite>"#;
+        let names: Vec<_> = parse_report(xml).into_iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "parse (empty input)",
+                "parse (valid input)",
+                "parse (empty input)",
+                "adds 2 and 2 (unrolled)",
+                "check",
+                "check",
+                "check(x y)",
+                "adds[1 plus 2]"
+            ]
+        );
     }
 
     #[test]
