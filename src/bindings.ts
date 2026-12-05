@@ -1270,6 +1270,10 @@ export const commands = {
 	 *  language server runs: the question waits in that process, a remote project's server included.
 	 */
 	lspMessageRequestAnswer: (id: number, choice: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("lsp_message_request_answer", { id, choice })),
+	/**  Checks the chosen move and computes its edit (java-analyzer's `move`). */
+	lspMoveEdit: (request: RequestId, doc: DocId, pos: Pos, destination: MoveChoice) => typedError<ServerRefactored, IdeError>(__TAURI_INVOKE("lsp_move_edit", { request, doc, pos, destination })),
+	/**  What can move at `pos` and where it can go (java-analyzer's `moveInfo`). */
+	lspMoveInfo: (request: RequestId, doc: DocId, pos: Pos) => typedError<MoveInfo, IdeError>(__TAURI_INVOKE("lsp_move_info", { request, doc, pos })),
 	/**
 	 *  The files tsserver suggests for vtsls' Move to File code action `command`. Cancel with
 	 *  `cancel_request(request)`.
@@ -13830,6 +13834,38 @@ export type ModuleStructureSettings = {
 	dependencies?: ModuleDependency[],
 };
 
+/**  A Move destination choice, as the dialog sends it back. */
+export type MoveChoice = {
+	kind: string,
+	id: string,
+};
+
+/**  One destination Move can go to. */
+export type MoveDestination = {
+	/**  `package`, `class`, `newFile`, `field` or `parameter`. */
+	kind: string,
+	/**  Server-owned identity, passed back unchanged. */
+	id: string,
+	name: string,
+	qualifiedName?: string,
+	detail?: string,
+	current?: boolean,
+	/**  For field/parameter destinations: the type of the field or parameter. */
+	targetType?: string,
+	isField?: boolean,
+};
+
+/**  The element at a position and where Move can take it. */
+export type MoveInfo = {
+	kind: MoveKind,
+	/**  The element being moved, as the server renders it. */
+	label: string,
+	destinations: MoveDestination[],
+};
+
+/**  The kind of element Move (F6) would move, as java-analyzer reports it. */
+export type MoveKind = "type" | "staticMember" | "instanceMethod";
+
 /**
  *  A named set of files: `file:src//*.ts && !file:*.test.ts` (project-relative path patterns
  *  joined with `||`, `&&`, `!` and parentheses).
@@ -15844,6 +15880,8 @@ export type RedirectHop = {
 export type RefactoringProblem = {
 	severity: ProblemSeverity,
 	message: string,
+	/**  Where the problem was found, when the server can say. */
+	location?: Location | null,
 };
 
 export type ReferenceAccess = "read" | "write" | "readWrite" | "unknown";
