@@ -2033,9 +2033,9 @@ fn cached_outline_matches_syntax_outline_for_web_documents() {
     let id = DocId::next();
     let src = "<template><div/></template>\n<script lang=\"ts\">\nconst app = 1;\n</script>\n";
     cache.open(id, &lang("vue"), 0);
-    assert_eq!(cache.outline(id, &lang("vue"), 0, src), syntax().outline(&lang("vue"), src));
+    assert_eq!(cache.outline(id, &lang("vue"), 0, src).as_ref(), &syntax().outline(&lang("vue"), src));
     cache.open(id, &lang("html"), 0);
-    assert_eq!(cache.outline(id, &lang("html"), 0, src), syntax().outline(&lang("html"), src));
+    assert_eq!(cache.outline(id, &lang("html"), 0, src).as_ref(), &syntax().outline(&lang("html"), src));
 }
 
 #[test]
@@ -2137,7 +2137,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     let cache = SyntaxCache::new(Arc::new(Syntax::new()));
     cache.open(id, &language, 0);
     let items = cache.outline(id, &language, 0, src);
-    assert_eq!(items, syntax().outline(&language, src));
+    assert_eq!(items.as_ref(), &syntax().outline(&language, src));
     assert_eq!(items[0].name, "中文😀");
     assert_eq!(items[0].selection_range, Range::new(Pos::new(1, 1), Pos::new(1, 5)));
     assert_eq!(items[0].children[0].name, "子章节");
@@ -2146,7 +2146,7 @@ fn outline_restructuredtext_unicode_crlf_and_cached_edits() {
     assert_eq!(items[0].children[1].name, "Other");
     let edited = src.replace("子章节", "新章节😀");
     let updated = cache.outline(id, &language, 1, &edited);
-    assert_eq!(updated, syntax().outline(&language, &edited));
+    assert_eq!(updated.as_ref(), &syntax().outline(&language, &edited));
     assert_eq!(updated[0].children[0].selection_range.end, Pos::new(4, 5));
     assert_ne!(items, updated);
 }
