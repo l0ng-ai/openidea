@@ -186,11 +186,7 @@ impl SyntaxCache {
         stats
     }
 
-    /// A cache hit hands back the memoized `Arc`, not a copy: callers that only
-    /// read the outline (the common case — merging LSP visibility, comparing
-    /// versions, serializing to the client) pay no per-call clone of its
-    /// `String`s. A caller that needs to own and mutate it can
-    /// `Arc::unwrap_or_clone` at that one call site.
+    /// The memoized outline, shared: a cache hit clones none of its `String`s.
     pub fn outline(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Arc<Vec<OutlineItem>> {
         self.memoized(
             doc,
@@ -216,7 +212,7 @@ impl SyntaxCache {
         )
     }
 
-    /// Same sharing as [`Self::outline`]: a cache hit returns the memoized `Arc`.
+    /// The memoized folding ranges, shared like [`Self::outline`].
     pub fn folding(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> Arc<Vec<FoldRange>> {
         self.memoized(
             doc,
@@ -236,10 +232,6 @@ impl SyntaxCache {
 
     /// Highlighting from the grammar's own query; empty without one.
     pub fn highlights(&self, doc: DocId, lang: &LanguageId, version: u32, text: &str) -> SyntaxHighlights {
-        // `highlights` owns its `Vec<u32>` (`SyntaxHighlights::new` takes it by
-        // value), so unlike `outline`/`folding` there is no reader this could
-        // stay shared for. `unwrap_or_clone` still skips the clone on a memo
-        // miss, where the `Arc` returned here is the only owner.
         SyntaxHighlights::new(Arc::unwrap_or_clone(self.memoized(
             doc,
             lang,
@@ -255,13 +247,8 @@ impl SyntaxCache {
     }
 
     /// `compute()` once per document version; `None` (no grammar / query) is not memoized.
-    ///
-    /// Returns the `Arc` that the memo itself holds, both on a hit and right
-    /// after a store, instead of dereferencing and cloning it. Before this,
-    /// every cache hit deep-cloned the whole result (recursively, for a tree
-    /// like [`OutlineItem`]) just to hand back data the memo already owned —
-    /// the `Arc` wrapper bought nothing. A caller that must own the result
-    /// converts once, at its own boundary, with `Arc::unwrap_or_clone`.
+    /// Returns the `Arc` the memo holds; a caller that must own the result uses
+    /// `Arc::unwrap_or_clone`.
     fn memoized<T: Clone>(
         &self,
         doc: DocId,
