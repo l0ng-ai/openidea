@@ -46,20 +46,18 @@ export function DeviceChooser({ config }: { config: RunConfig | undefined }) {
     groups.set(group, items);
   }
   const items: MenuItem[] = [...groups].flatMap(([group, list]) => [
-    { kind: "header" as const, label: group },
+    { kind: "header" as const, label: group, verbatim: true },
     ...list,
   ]);
   if (error) items.push({ label: error, verbatim: true, disabled: true });
   else if (devices && !devices.length) items.push({ label: "No devices found", disabled: true });
-  items.push(
-    { kind: "separator" },
-    {
-      label: loading ? "Refreshing…" : "Refresh Devices",
-      icon: "refresh",
-      disabled: loading,
-      run: () => void refreshDevices(provider),
-    },
-  );
+  if (items.length > 0) items.push({ kind: "separator" });
+  items.push({
+    label: loading ? "Refreshing…" : "Refresh Devices",
+    icon: "refresh",
+    disabled: loading,
+    run: () => void refreshDevices(provider),
+  });
 
   return (
     <>

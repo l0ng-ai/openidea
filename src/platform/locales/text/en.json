@@ -5731,5 +5731,11 @@
   "This build of {display} has expired and stops working soon. Update it to the latest release?": "This build of {display} has expired and stops working soon. Update it to the latest release?",
   "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.": "This build of {display} has expired and stops working soon. Install the latest release for the IDE? It is used instead of {path}.",
   "Query language server symbol definitions, types, references and outlines in trusted projects": "Query language server symbol definitions, types, references and outlines in trusted projects",
-  "Read stdout and stderr output from Run and Debug consoles in trusted projects": "Read stdout and stderr output from Run and Debug consoles in trusted projects"
+  "Read stdout and stderr output from Run and Debug consoles in trusted projects": "Read stdout and stderr output from Run and Debug consoles in trusted projects",
+  "No devices found": "No devices found",
+  "Refresh Devices": "Refresh Devices",
+  "Run Device": "Run Device",
+  "Select Device": "Select Device",
+  "Cannot prepare the device for '{name}'": "Cannot prepare the device for '{name}'",
+  "Preparing {name}…\n": "Preparing {name}…\n"
 }

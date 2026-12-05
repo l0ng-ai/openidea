@@ -247,7 +247,8 @@ impl DeviceRunner<'_> {
     pub fn list(&self, plugin: &str, provider: &str, cwd: Option<&Path>) -> IdeResult<Vec<Device>> {
         let (dir, d) = self.find(plugin, provider)?;
         let program = self.program(plugin, d.command.trim())?;
-        let out = run(&dir, &d.name, &program, &d.args, cwd, LIST_TIMEOUT)?;
+        let args = resolve_args(&dir, &d.args, None);
+        let out = run(&d.name, &program, &args, cwd, LIST_TIMEOUT)?;
         serde_json::from_slice(&out)
             .map_err(|e| IdeError::unavailable(format!("{}: expected a JSON array of devices ({e})", d.name)))
     }
@@ -258,72 +259,105 @@ impl DeviceRunner<'_> {
         let (dir, d) = self.find(plugin, provider)?;
         let Some((program, args)) = d.prepare.split_first() else { return Ok(device.to_owned()) };
         let program = self.program(plugin, program.trim())?;
-        let args: Vec<String> = args.iter().map(|a| a.replace("${device.id}", device)).collect();
-        let out = run(&dir, &d.name, &program, &args, cwd, PREPARE_TIMEOUT)?;
+        let args = resolve_args(&dir, args, Some(device));
+        let out = run(&d.name, &program, &args, cwd, PREPARE_TIMEOUT)?;
         let out = String::from_utf8_lossy(&out);
         Ok(out.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or(device).to_owned())
     }
 }
 
-/// Runs `program` with `args` (`./x` relative to the package directory) and
-/// returns its standard output; an error with its standard error when it fails
-/// or outlives `timeout`. What it starts in the background must not keep its output open.
+/// Resolves `./x` manifest paths relative to `package` first, and expands `${device.id}`
+/// only on non-path arguments so a device id starting with `./` is never rewritten into
+/// a package path.
+fn resolve_args(package: &Path, args: &[String], device: Option<&str>) -> Vec<std::ffi::OsString> {
+    args.iter()
+        .map(|arg| match arg.strip_prefix("./") {
+            Some(rel) => package.join(rel).into_os_string(),
+            None => match device {
+                Some(id) => arg.replace("${device.id}", id).into(),
+                None => arg.into(),
+            },
+        })
+        .collect()
+}
+
+/// Runs `program` with `args` and returns its standard output; an error with its standard
+/// error when it fails or outlives `timeout`.
 fn run(
-    package: &Path,
     name: &str,
     program: &Path,
-    args: &[String],
+    args: &[std::ffi::OsString],
     cwd: Option<&Path>,
     timeout: Duration,
 ) -> IdeResult<Vec<u8>> {
-    let resolve = |arg: &str| match arg.strip_prefix("./") {
-        Some(rel) => package.join(rel).into_os_string(),
-        None => arg.into(),
-    };
+    use std::sync::mpsc;
     let failed = |e: &dyn std::fmt::Display| IdeError::unavailable(format!("{name}: {e}"));
     let mut cmd = Command::new(program);
-    cmd.args(args.iter().map(|a| resolve(a))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
     }
+    ide_core::process::prepare(&mut cmd);
+    ide_core::process::own_group(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| failed(&e))?;
-    let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = child.stderr.take().expect("piped");
-    let out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut buf);
-        buf
-    });
-    let err = std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = (&mut stderr).take(64 << 10).read_to_string(&mut buf);
-        buf
-    });
+    let (tx, rx) = mpsc::channel::<(bool, Option<Vec<u8>>)>();
+    let pipes: [(bool, u64, Option<Box<dyn Read + Send>>); 2] = [
+        (true, MAX_OUTPUT, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+        (false, 64 << 10, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+    ];
+    for (is_out, limit, pipe) in pipes {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            if let Some(pipe) = pipe {
+                let mut pipe = pipe.take(limit);
+                while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                    if tx.send((is_out, Some(buf[..n].to_vec()))).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send((is_out, None));
+        });
+    }
+    drop(tx);
+    let (mut out, mut err, mut open) = (Vec::new(), Vec::new(), 2);
     let deadline = Instant::now() + timeout;
+    let mut drain_until = None;
     let status = loop {
-        if let Some(status) = child.try_wait().map_err(|e| failed(&e))? {
+        if drain_until.is_none()
+            && let Some(status) = child.try_wait().map_err(|e| failed(&e))?
+        {
+            drain_until = Some((status, Instant::now() + Duration::from_secs(2)));
+        }
+        if let Some((status, until)) = drain_until
+            && (open == 0 || Instant::now() >= until)
+        {
             break status;
         }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+        if drain_until.is_none() && Instant::now() >= deadline {
+            ide_core::process::kill_tree(&mut child);
             return Err(failed(&format!("no answer within {} s", timeout.as_secs())));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok((is_out, Some(chunk))) => if is_out { &mut out } else { &mut err }.extend(chunk),
+            Ok((_, None)) => open -= 1,
+            Err(_) => {}
+        }
     };
-    let out = out.join().unwrap_or_default();
-    let err = err.join().unwrap_or_default();
     if !status.success() {
+        let err = String::from_utf8_lossy(&err);
         let reason = err.trim();
         return Err(failed(&if reason.is_empty() { status.to_string() } else { reason.to_owned() }));
     }
     Ok(out)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn decl(command: &str, args: &[&str], prepare: &[&str]) -> Decl {
         Decl {
             id: "sims".into(),
@@ -338,6 +372,7 @@ mod tests {
     }
 
     /// A store with `d` from plugin `p` in `dir`, and `granted` programs pinned.
+    #[cfg(unix)]
     fn fixture(dir: &Path, d: Decl, granted: &[&str]) -> (Arc<Devices>, Pins, Disposable) {
         let store: Arc<Devices> = Arc::default();
         let added = store.add("p".into(), dir.to_path_buf(), d);
@@ -349,6 +384,7 @@ mod tests {
         (store, pins, added)
     }
 
+    #[cfg(unix)]
     #[test]
     fn lists_what_the_program_prints() {
         let dir = tempfile::tempdir().unwrap();
@@ -366,6 +402,7 @@ mod tests {
         assert!(devices[0].running && !devices[1].running);
     }
 
+    #[cfg(unix)]
     #[test]
     fn ungranted_providers_are_hidden_and_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -376,6 +413,7 @@ mod tests {
         assert!(err.message.contains("allow process:/bin/sh"), "{}", err.message);
     }
 
+    #[cfg(unix)]
     #[test]
     fn failures_carry_the_reason() {
         let dir = tempfile::tempdir().unwrap();
@@ -388,6 +426,7 @@ mod tests {
         assert!(err.message.contains("JSON array"), "{}", err.message);
     }
 
+    #[cfg(unix)]
     #[test]
     fn prepare_answers_the_id_to_run_with() {
         let dir = tempfile::tempdir().unwrap();
@@ -436,5 +475,20 @@ mod tests {
             toml("id = \"x\"\nname = \"X\"\ncommand = \"/bin/sh\"\nargs = [\"./../x\"]\nappliesTo = \"x\"\n"),
         );
         assert!(escape.is_err());
+    }
+
+    #[test]
+    fn resolve_args_does_not_rewrite_device_id_as_package_path() {
+        let pkg = Path::new("/plugins/mobile");
+        let args = vec!["./boot.sh".into(), "${device.id}".into(), "--id=${device.id}".into()];
+        let resolved = resolve_args(pkg, &args, Some("./../escape"));
+        assert_eq!(
+            resolved,
+            vec![
+                pkg.join("boot.sh").into_os_string(),
+                std::ffi::OsString::from("./../escape"),
+                std::ffi::OsString::from("--id=./../escape"),
+            ]
+        );
     }
 }

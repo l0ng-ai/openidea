@@ -52,22 +52,29 @@ function storeSelection(root: string, selected: Record<string, Device>) {
 
 /** Re-reads the providers of the live plugins (and this project's stored choices). */
 export async function loadDeviceProviders(): Promise<void> {
-  const root = projectRoot();
+  const startRoot = projectRoot();
   let providers: DeviceProvider[] = [];
   try {
     providers = await call(commands.pluginDeviceProviders());
   } catch {
     /* no plugin host (browser, tests) */
   }
-  useDevices.setState({ providers, selected: root ? storedSelection(root) : {} });
+  if (projectRoot() !== startRoot) return;
+  useDevices.setState({ providers, selected: startRoot ? storedSelection(startRoot) : {} });
 }
+
+const refreshSeq = new Map<string, number>();
 
 /** Lists the devices of `provider` now; keeps the previous list on failure. */
 export async function refreshDevices(provider: DeviceProvider): Promise<void> {
   const key = providerKey(provider);
+  const startRoot = projectRoot();
+  const seq = (refreshSeq.get(key) ?? 0) + 1;
+  refreshSeq.set(key, seq);
   useDevices.setState((s) => ({ loading: { ...s.loading, [key]: true } }));
   try {
     const devices = await call(commands.pluginDevices(provider.pluginId, provider.id));
+    if (refreshSeq.get(key) !== seq || projectRoot() !== startRoot) return;
     useDevices.setState((s) => {
       const { [key]: _gone, ...errors } = s.errors;
       return { devices: { ...s.devices, [key]: devices }, errors };
@@ -81,10 +88,13 @@ export async function refreshDevices(provider: DeviceProvider): Promise<void> {
       if (running) selectDevice(provider, running);
     }
   } catch (e) {
+    if (refreshSeq.get(key) !== seq || projectRoot() !== startRoot) return;
     const message = e instanceof Error ? e.message : String(e);
     useDevices.setState((s) => ({ errors: { ...s.errors, [key]: message } }));
   } finally {
-    useDevices.setState((s) => ({ loading: { ...s.loading, [key]: false } }));
+    if (refreshSeq.get(key) === seq) {
+      useDevices.setState((s) => ({ loading: { ...s.loading, [key]: false } }));
+    }
   }
 }
 
