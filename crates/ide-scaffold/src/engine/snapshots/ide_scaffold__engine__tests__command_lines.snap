@@ -28,6 +28,9 @@ electron:
   - npx --yes create-electron-app@latest init my-app --skip-git --package-manager npm --template vite --typescript
 elixir:
   - mix new . --app my_app
+elysia:
+  - bun create --no-install --no-git elysia my-app
+  - bun install
 expo:
   - npx --yes create-expo-app@latest my-app --template blank-typescript --no-install --yes
   - npm install
@@ -49,6 +52,8 @@ go:
   - go mod init example.com/my-app
 haskell:
   - cabal init --non-interactive --exe --package-name=my-app --tests
+hono:
+  - npx --yes create-hono@latest my-app --template nodejs --pm npm --install
 kotlin:
   - gradle wrapper --no-daemon -q
 ktor:
