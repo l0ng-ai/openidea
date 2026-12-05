@@ -26,6 +26,7 @@ import { useAgents } from "./store";
 import { TaskStatusMark } from "./TaskStatusMark";
 import { mirrorTasks, planProgressById, useCrossTasksSubscription } from "./crossTasks";
 import { jumpToTask } from "./taskSwitcher/jump";
+import { useAgentSettings } from "./agentSettings";
 import styles from "./Agents.module.css";
 
 /**
@@ -60,9 +61,11 @@ export function AllProjectsSection() {
   const tasks = useAgents((s) => s.tasks);
   const unread = useAgents((s) => s.unread);
   const tabs = useWindowGroup((s) => s.tabs);
+  const panel = useAgentSettings().panel;
   const [focusedIndex, setFocusedIndex] = useState(-1);
-  // The mirror stays live (channel + snapshot sweep) only while the panel is shown.
-  const mirrorVersion = useCrossTasksSubscription(shown);
+  // The mirror stays live (channel + snapshot sweep) only while the panel is shown; when
+  // the panel counts only this project, the cross-project stream is not needed at all.
+  const mirrorVersion = useCrossTasksSubscription(shown && panel.scope === "all");
 
   const windowRoots = useMemo(
     () => new Map(tabs.filter((tab) => tab.root).map((tab) => [tab.root as string, tab.label] as const)),
@@ -83,10 +86,17 @@ export function AllProjectsSection() {
     // `mirrorVersion` re-renders on the live channel's notifications.
   }, [tasks, root, windowRoots, unread, mirrorVersion]);
 
+  // scope=current: only this window's project keeps its rows; the hidden-when-empty rule
+  // then collapses the whole section, as it already does for a project without tasks.
+  const visible = useMemo(
+    () => (panel.scope === "all" ? rows : rows.filter((r) => (r.task.projectRoot ?? r.task.cwd) === root)),
+    [rows, panel.scope, root],
+  );
+
   // This window's project first, then the others alphabetically; only projects with tasks.
   const groups = useMemo(() => {
     const byRoot = new Map<string, SwitcherTask[]>();
-    for (const row of rows) {
+    for (const row of visible) {
       const rowRoot = row.task.projectRoot ?? row.task.cwd ?? "";
       const list = byRoot.get(rowRoot);
       if (list) list.push(row);
@@ -100,19 +110,19 @@ export function AllProjectsSection() {
     }));
     entries.sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name));
     return entries;
-  }, [rows, root]);
+  }, [visible, root]);
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setFocusedIndex((i) => {
-        if (rows.length === 0) return -1;
+        if (visible.length === 0) return -1;
         if (i < 0) return 0;
-        return (i + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+        return (i + (e.key === "ArrowDown" ? 1 : -1) + visible.length) % visible.length;
       });
     } else if (e.key === "Enter" || e.key === " ") {
-      const row = rows[focusedIndex];
+      const row = visible[focusedIndex];
       if (row) {
         e.preventDefault();
         jumpToTask(row);
@@ -122,7 +132,7 @@ export function AllProjectsSection() {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  const hasRows = rows.length > 0;
+  const hasRows = visible.length > 0;
   // When the section disappears (all tasks gone or hidden), focus would drop to <body>;
   // restore the element focused before the rows instead.
   useEffect(() => {
@@ -139,13 +149,13 @@ export function AllProjectsSection() {
     if (prev && !containerRef.current?.contains(prev)) restoreFocusRef.current = prev;
   };
 
-  if (rows.length === 0) return null;
+  if (visible.length === 0) return null;
 
   return (
     <div ref={containerRef} className={styles.allProjects} onKeyDown={onKeyDown} onFocus={onFocus}>
       <div className={styles.allProjectsHeader}>
         <T>All projects</T>
-        <span className={styles.count}>{rows.length}</span>
+        <span className={styles.count}>{visible.length}</span>
       </div>
       <ul className={styles.allProjectsList} aria-label={tx("All projects")}>
         {groups.flatMap((group) => [
@@ -156,8 +166,8 @@ export function AllProjectsSection() {
             <li key={row.task.id}>
               <PanelRow
                 row={row}
-                focused={row === rows[focusedIndex]}
-                onFocus={() => setFocusedIndex(rows.indexOf(row))}
+                focused={row === visible[focusedIndex]}
+                onFocus={() => setFocusedIndex(visible.indexOf(row))}
               />
             </li>
           )),

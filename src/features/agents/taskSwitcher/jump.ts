@@ -1,12 +1,20 @@
 /**
- * Jumping to an agent task from wherever it is (the switcher overlay and the Agents tool
- * window share this): its conversation opens as a tab here, its window comes forward, or
- * its worktree opens as a window bound to the task. One implementation, two callers.
+ * Jumping to an agent task from wherever it is (the switcher overlay, the Agents tool
+ * window and the status bar share this): its conversation opens as a tab here, its
+ * window comes forward, its worktree opens as a window bound to the task, or this
+ * window switches to the task's project. One implementation, three callers.
  */
 import { executeAction } from "@/platform/actions";
 import { call, commands, isTauri } from "@/platform/ipc";
+import { openProject } from "@/platform/project";
+import { tx } from "@/platform/i18n";
 import { isWebMode } from "@/platform/webBridge";
 import { useWindowGroup } from "@/platform/windowGroups";
+import { notifications, toolWindowService } from "@/workbench/contributions";
+import { useAgents } from "../store";
+import { TOOL_WINDOW } from "../model";
+import { resolveAgentSettings } from "../agentSettings";
+import { useProject } from "@/platform/project";
 import type { SwitcherTask } from "./taskSwitcherModel";
 
 /** Raises the window-group tab or project window whose label `label` names. */
@@ -26,13 +34,41 @@ export async function focusProjectWindow(label: string): Promise<void> {
   await window.setFocus();
 }
 
-/** Goes to `row`'s task: opens it here, focuses its window, or opens its worktree as one. */
+/** Switches this window to the task's project, then opens the task's conversation here. */
+async function switchToTaskProject(row: SwitcherTask): Promise<void> {
+  const root = row.task.projectRoot ?? row.task.cwd;
+  if (!root) return;
+  try {
+    await openProject(root);
+  } catch (e) {
+    notifications().notify({
+      level: "error",
+      title: tx("Could not open the project"),
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
+  }
+  toolWindowService().show(TOOL_WINDOW, true);
+  // The agents store repopulates after the project switch; wait for the task to land in
+  // it before opening the chat (bounded, so a task pruned meanwhile never hangs this).
+  const taskKnown = async (left: number): Promise<boolean> =>
+    useAgents.getState().tasks.has(row.task.id) ||
+    (left > 0 && (await new Promise((r) => setTimeout(r, 100)).then(() => taskKnown(left - 1))));
+  if (await taskKnown(50)) void executeAction("agents.openTask", row.task.id);
+}
+
+/** Goes to `row`'s task: opens it here, focuses its window, opens its worktree as one, or switches this window's project. */
 export function jumpToTask(row: SwitcherTask): void {
   if (row.local) {
     void executeAction("agents.openTask", row.task.id);
     return;
   }
-  // Another window's task: focus that window, or offer opening the worktree as one.
+  const { navigation } = resolveAgentSettings(useProject.getState().settings?.agents);
+  // Another window's task: this window becomes its project, when asked to.
+  if (navigation.click === "project" && row.remote) {
+    void switchToTaskProject(row).catch(console.warn);
+    return;
+  }
   const target = row.windowLabel;
   if (target && isTauri() && !isWebMode()) {
     void focusProjectWindow(target).catch(console.warn);

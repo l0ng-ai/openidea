@@ -64,6 +64,12 @@ export const DEFAULT_AGENT_SETTINGS: ResolvedAgentSettings = {
     topMenu: "left-before-project",
     panel: "left",
   },
+  navigation: {
+    click: "window",
+  },
+  panel: {
+    scope: "all",
+  },
 };
 
 function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgentSettings {
@@ -82,6 +88,14 @@ function resolveAgentSettings(s: AgentSettings | null | undefined): ResolvedAgen
     placement: {
       ...AGENT_SETTINGS_DEFAULTS.placement,
       ...Object.fromEntries(Object.entries(s?.placement ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    navigation: {
+      ...AGENT_SETTINGS_DEFAULTS.navigation,
+      ...Object.fromEntries(Object.entries(s?.navigation ?? {}).filter(([, v]) => v !== undefined && v !== null)),
+    },
+    panel: {
+      ...AGENT_SETTINGS_DEFAULTS.panel,
+      ...Object.fromEntries(Object.entries(s?.panel ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     },
   };
 }
