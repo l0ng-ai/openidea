@@ -12746,12 +12746,12 @@
   "1 File Updated": "1 个文件已更新",
   "{files} Files Updated": "{files} 个文件已更新",
   "1 item": "1 项",
-  "no items": "无项目",
+  "no items": "0 项",
   "<no author>": "<无作者>",
   "<no comment>": "<无注释>",
   "Before update": "更新前",
   "After update": "更新后",
-  "Change working copy '{root}' format to:": "将工作副本“{root}”的格式更改为:",
+  "Change working copy '{root}' format to:": "将工作副本“{root}”的格式更改为：",
   "Convert Working Copy Format": "转换工作副本格式",
   "Update Project ({count})": "更新项目 ({count})",
   "Updated from server ({count})": "已从服务器更新 ({count})",
@@ -12793,5 +12793,7 @@
   "Subversion console": "Subversion 控制台",
   "Version control console": "版本控制控制台",
   "Subversion commands run by the IDE appear here.": "IDE 运行的 Subversion 命令会显示在这里。",
-  "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。"
+  "Version control commands run by the IDE appear here.": "IDE 运行的版本控制命令会显示在这里。",
+  "A newer format cannot be changed back, and older Subversion clients cannot read the working copy.": "较新的格式无法改回，旧版 Subversion 客户端将无法读取该工作副本。",
+  "Other files ({count})": "其他文件 ({count})"
 }
