@@ -2507,6 +2507,11 @@ export const commands = {
 	svnIgnorePattern: (path: string, pattern: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_ignore_pattern", { path, pattern })),
 	/**  Lists incoming remote updates for a Subversion working copy (`svn status -u --xml`). */
 	svnIncoming: (request: RequestId, repo: string | null) => typedError<SvnIncomingChange[], IdeError>(__TAURI_INVOKE("svn_incoming", { request, repo })),
+	/**
+	 *  Incoming: for each Subversion working copy, the revisions committed to its URL after its
+	 *  BASE revision, from BASE+1 to HEAD, as IntelliJ's Incoming tab lists them.
+	 */
+	svnIncomingRevisions: (request: RequestId) => typedError<SvnIncomingRevisions, IdeError>(__TAURI_INVOKE("svn_incoming_revisions", { request })),
 	/**  Repository URL of `path` inside a Subversion working copy. */
 	svnItemUrl: (path: string) => typedError<string, IdeError>(__TAURI_INVOKE("svn_item_url", { path })),
 	/**  Lists direct child entries of a remote repository URL (`svn list --xml`). */
@@ -2536,6 +2541,11 @@ export const commands = {
 	svnRepositoryInfo: (repo: string | null) => typedError<SvnRepositoryInfo, IdeError>(__TAURI_INVOKE("svn_repository_info", { repo })),
 	/**  Subversion Log › Reverse Merge Revision (`svn merge -c -REV`). */
 	svnRevertRevision: (repo: string | null, request: RequestId, revision: number, onOutput: Channel<string>) => typedError<SvnMergeResult, IdeError>(__TAURI_INVOKE("svn_revert_revision", { repo, request, revision, onOutput })),
+	/**
+	 *  Update Info › Group by Changelist: the revisions `from` to `to` of the working copy at `repo`,
+	 *  newest first, with their files.
+	 */
+	svnRevisionsBetween: (request: RequestId, repo: string, from: number, to: number) => typedError<SvnIncomingRevision[], IdeError>(__TAURI_INVOKE("svn_revisions_between", { request, repo, from, to })),
 	/**  Sets property `name` of `path`, or deletes it when `value` is `None`. */
 	svnSetProperty: (path: string, name: string, value: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("svn_set_property", { path, name, value })),
 	/**  Sets or deletes property `name` of `path`, optionally recursively (`-R`). */
@@ -2549,6 +2559,11 @@ export const commands = {
 	svnUnlock: (paths: string[], force: boolean) => typedError<null, IdeError>(__TAURI_INVOKE("svn_unlock", { paths, force })),
 	/**  VCS › Subversion › Update Directory… with explicit revision, depth, set-depth, and ignore-externals. */
 	svnUpdateOptions: (repo: string | null, request: RequestId, paths: string[], options: SvnUpdateOptions, onOutput: Channel<string>) => typedError<SvnUpdateResult, IdeError>(__TAURI_INVOKE("svn_update_options", { repo, request, paths, options, onOutput })),
+	/**
+	 *  Working Copies Information › Format › Change: `svn upgrade` of the working copy at `repo`
+	 *  to the format `version` (`1.8`, `1.15`).
+	 */
+	svnUpgrade: (request: RequestId, repo: string, version: string) => typedError<null, IdeError>(__TAURI_INVOKE("svn_upgrade", { request, repo, version })),
 	/**
 	 *  Settings › Subversion › Test. Auto-detection runs anywhere; a path of the user's or the
 	 *  project's choosing runs only in a trusted project (as Git's Test does).
@@ -17909,6 +17924,36 @@ export type SvnIncomingChange = {
 	lockedBy: string | null,
 };
 
+export type SvnIncomingPath = {
+	/**  `A`, `D`, `M` or `R`. */
+	action: string,
+	/**  Repository path: `/trunk/a.txt`. */
+	path: string,
+	/**  The file in the working copy, for a path under the working copy's URL. */
+	local: string | null,
+	kind: string,
+};
+
+/**  A revision committed after a working copy's BASE: a row of the Incoming tab. */
+export type SvnIncomingRevision = {
+	/**  The working copy it is incoming to. */
+	root: string,
+	revision: number,
+	author: string,
+	timeMs: number | null,
+	message: string,
+	paths: SvnIncomingPath[],
+};
+
+/**
+ *  The Incoming tab's revisions of every Subversion working copy, and the working copies that
+ *  could not be read.
+ */
+export type SvnIncomingRevisions = {
+	revisions: SvnIncomingRevision[],
+	errors: SvnWorkingCopyError[],
+};
+
 /**  Options sent from the Subversion Merge From… dialog. */
 export type SvnMergeOptions = {
 	sourceUrl: string,
@@ -18018,6 +18063,11 @@ export type SvnVersion = {
 	error: string | null,
 };
 
+export type SvnWorkingCopyError = {
+	root: string,
+	message: string,
+};
+
 /**  Working copy metadata returned by `svn_working_copy_info`. */
 export type SvnWorkingCopyInfo = {
 	root: string,
@@ -18031,6 +18081,14 @@ export type SvnWorkingCopyInfo = {
 	depth: string,
 	format: string | null,
 	isSwitched: boolean,
+	/**  `root` is the root of its working copy (IntelliJ's "Working copy root"). */
+	isWcRoot: boolean,
+	/**  A working copy of its own inside another one: an `svn:externals` definition. */
+	isExternal: boolean,
+	/**  Why the working copy could not be read; the other fields are then empty. */
+	error: string | null,
+	/**  The formats the configured svn can convert it to (Format › Change), oldest first. */
+	formats: string[],
 };
 
 export type SwiftSettings = {
@@ -18835,6 +18893,11 @@ export type UpdateProgress =
 export type UpdateReport = {
 	/**  Files and folders added, deleted, changed or merged. */
 	updatedFiles: number,
+	/**  Each file or folder the update touched (Update Info's tree). */
+	items?: UpdatedItemReport[],
+	/**  The working copy's revision before and after the update. */
+	fromRevision?: string | null,
+	toRevision?: string | null,
 };
 
 export type UpdateSource = "github" | "cnb";
@@ -18843,6 +18906,15 @@ export type UpdateStatus = {
 	/**  Unix milliseconds of the last successful check in this process. */
 	lastChecked: number | null,
 	checking: boolean,
+};
+
+/**
+ *  One file or folder of an [`UpdateReport`]: `action` is svn's four status columns as it
+ *  prints them (`U   `, ` U  `, `C   `, `   C`), or `restored` / `skipped`.
+ */
+export type UpdatedItemReport = {
+	path: string,
+	action: string,
 };
 
 export type UpstreamTracking = {

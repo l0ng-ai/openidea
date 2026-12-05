@@ -1615,3 +1615,100 @@ async fn update_output_of_two_working_copies() {
         assert!(lines.last().is_some_and(|l| l.starts_with("Updated to revision ")), "{name}: {lines:?}");
     }
 }
+
+/// Update Info (issue #7433): an update's report keeps what svn did to each file, as IntelliJ's
+/// Update Info tree groups it (updated, created, deleted, merged, merged with conflicts), and the
+/// revisions before and after.
+#[tokio::test]
+async fn update_report_keeps_each_files_action() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    for name in ["a.txt", "gone.txt", "merge.txt", "conflict.txt"] {
+        std::fs::write(seed.join(name), "one\ntwo\nthree\n").unwrap();
+    }
+    fx.svn(&seed, &["add", "-q", "a.txt", "gone.txt", "merge.txt", "conflict.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let root = fx.checkout("project");
+    // Local edits: one that merges, one that conflicts.
+    std::fs::write(root.join("merge.txt"), "ONE\ntwo\nthree\n").unwrap();
+    std::fs::write(root.join("conflict.txt"), "one\nmine\nthree\n").unwrap();
+    std::fs::write(seed.join("a.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(seed.join("new.txt"), "new\n").unwrap();
+    std::fs::write(seed.join("merge.txt"), "one\ntwo\nTHREE\n").unwrap();
+    std::fs::write(seed.join("conflict.txt"), "one\ntheirs\nthree\n").unwrap();
+    fx.svn(&seed, &["add", "-q", "new.txt"]);
+    fx.svn(&seed, &["rm", "-q", "gone.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "two"]);
+
+    let (host, _project) = open(&fx.base, &root).await;
+    let channel = ide_host::ops::Channel::new(|_: String| {});
+    let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
+    let report = vcs::vcs_remote(&host, "main", None, ide_core::RequestId::next(), op, channel, None).await.unwrap();
+    let Some(vcs::RemoteOpReport::Update(report)) = report else { panic!("no update report") };
+    let mut items: Vec<(String, String)> = report
+        .items
+        .iter()
+        .map(|i| (i.path.strip_prefix(&root).unwrap().display().to_string(), i.action.clone()))
+        .collect();
+    items.sort();
+    assert_eq!(
+        items,
+        [
+            ("a.txt".to_owned(), "U   ".to_owned()),
+            ("conflict.txt".to_owned(), "C   ".to_owned()),
+            ("gone.txt".to_owned(), "D   ".to_owned()),
+            ("merge.txt".to_owned(), "G   ".to_owned()),
+            ("new.txt".to_owned(), "A   ".to_owned()),
+        ]
+    );
+    assert_eq!(report.updated_files, 5);
+    assert_eq!((report.from_revision.as_deref(), report.to_revision.as_deref()), (Some("2"), Some("3")));
+}
+
+/// Incoming (issue #7433): every working copy's revisions from BASE+1 to HEAD, newest first,
+/// with their files where they are in that working copy; an updated copy has none left.
+#[tokio::test]
+async fn incoming_revisions_of_two_working_copies() {
+    let Some(fx) = fixture() else { return };
+    let seed = fx.checkout("seed");
+    std::fs::write(seed.join("a.txt"), "one\n").unwrap();
+    fx.svn(&seed, &["add", "-q", "a.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "seed"]);
+    let project_root = fx.base.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    let trunk = format!("{}/trunk", fx.url);
+    for name in ["boot", "antd"] {
+        fx.svn(&fx.base, &["checkout", "-q", &trunk, project_root.join(name).to_str().unwrap()]);
+    }
+    std::fs::write(seed.join("a.txt"), "two\n").unwrap();
+    fx.svn(&seed, &["commit", "-q", "-m", "change a"]);
+    std::fs::write(seed.join("b.txt"), "new\n").unwrap();
+    fx.svn(&seed, &["add", "-q", "b.txt"]);
+    fx.svn(&seed, &["commit", "-q", "-m", "add b"]);
+
+    let host = Host::new(common::host_config(&fx.base)).with_subversion(false);
+    host.trust.decide(&project_root, true, false).unwrap();
+    let project = host.open_project("main", &project_root).unwrap();
+    until("both working copies", || project.backends().len() == 2).await;
+    let incoming = || svn::svn_incoming_revisions(&host, "main", ide_core::RequestId::next());
+    let found = incoming().await.unwrap();
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    for name in ["boot", "antd"] {
+        let root = project_root.join(name);
+        let mine: Vec<_> = found.revisions.iter().filter(|r| r.root == root.display().to_string()).collect();
+        assert_eq!(
+            mine.iter().map(|r| (r.revision, r.message.as_str())).collect::<Vec<_>>(),
+            [(4, "add b"), (3, "change a")]
+        );
+        let b = &mine[0].paths[0];
+        assert_eq!((b.action.as_str(), b.path.as_str()), ("A", "/trunk/b.txt"));
+        assert_eq!(b.local.as_deref(), Some(root.join("b.txt").display().to_string().as_str()));
+    }
+
+    // Updated, boot has nothing incoming; antd still has both revisions.
+    fx.svn(&project_root.join("boot"), &["update", "-q"]);
+    let after = incoming().await.unwrap();
+    let roots: Vec<_> = after.revisions.iter().map(|r| (r.root.clone(), r.revision)).collect();
+    let antd = project_root.join("antd").display().to_string();
+    assert_eq!(roots, [(antd.clone(), 4), (antd, 3)]);
+}

@@ -18,8 +18,9 @@ pub use cli::{
 };
 pub use ops::{
     BranchCompareEntry, BranchEntry, BranchLayout, CleanupOptions, Depth, EligibleRevision, EligibleRevisionsPage,
-    IncomingChange, MergeOptions, MergeResult, PropertyDiff, RemoteEntry, ResolveAccept, UpdateOptions, UpdateResult,
-    WorkingCopyInfo, cat_url, export_url, list_url, remote_copy, remote_delete, remote_log, remote_mkdir,
+    IncomingChange, IncomingPath, IncomingRevision, MergeOptions, MergeResult, PropertyDiff, RemoteEntry,
+    ResolveAccept, UpdateOptions, UpdateResult, WorkingCopyInfo, cat_url, export_url, list_url, remote_copy,
+    remote_delete, remote_log, remote_mkdir,
 };
 pub use workspace::{Layout, Repository, WorkingCopy};
 pub use xml::{Lock, StatusEntry};

@@ -44,10 +44,15 @@ impl Backend for Fake {
     fn head_label(&self) -> Option<String> {
         Some(self.head.lock().clone())
     }
-    fn update(&self, _: &[PathBuf], _: &CancellationToken, output: &dyn Fn(String)) -> IdeResult<usize> {
+    fn update(
+        &self,
+        _: &[PathBuf],
+        _: &CancellationToken,
+        output: &dyn Fn(String),
+    ) -> IdeResult<ide_vcs::UpdateSummary> {
         std::fs::write(self.root.join("a.txt"), "updated\n")?;
         output("Updated to revision 8.".into());
-        Ok(1)
+        Ok(ide_vcs::UpdateSummary { changed: 1, ..Default::default() })
     }
     fn branches(&self) -> IdeResult<Vec<Branch>> {
         let head = self.head.lock().clone();
@@ -347,7 +352,7 @@ async fn a_working_copy_answers_the_shared_vcs_commands() {
     let channel = ide_host::ops::Channel::new(move |line: String| lines.lock().push(line));
     let op = vcs::RemoteOp::UpdateProjectBranch { rebase: false };
     let report = vcs::vcs_remote(&host, "main", None, ide_core::RequestId::next(), op, channel, None).await.unwrap();
-    assert!(matches!(report, Some(vcs::RemoteOpReport::Update(vcs::UpdateReport { updated_files: 1 }))));
+    assert!(matches!(report, Some(vcs::RemoteOpReport::Update(vcs::UpdateReport { updated_files: 1, .. }))));
     assert_eq!(*output.lock(), ["Updated to revision 8."]);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "updated\n");
     let labels: Vec<String> = project.history.list(&file).unwrap().into_iter().map(|e| e.label).collect();
