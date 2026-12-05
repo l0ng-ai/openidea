@@ -148,7 +148,8 @@ async fn ssh_session_in_a_directory_starts_the_login_shell_there() {
     )
     .await
     .unwrap();
-    let out = read_until(&output, "\n");
+    // The server answers the PTY request ("pty 80x24") first, in its own packet on Linux.
+    let out = read_until(&output, "-l\n");
     assert!(out.contains(r#"ran: cd -- ~/'my app'\''s'; exec "${SHELL:-/bin/sh}" -l"#), "{out:?}");
     host.shutdown().await;
 }
