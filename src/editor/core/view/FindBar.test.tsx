@@ -5,7 +5,7 @@ import { history, undo } from "@codemirror/commands";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { executeAction, registerAction } from "@/platform/actions";
-import { installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { installKeyboardDispatcher, isMacHost, useKeymap } from "@/platform/keymap";
 import { getContext } from "@/platform/context";
 import { provideFindResults } from "@/workbench/contributions";
 import { registerEditorActions } from "../actions";
@@ -33,7 +33,7 @@ afterEach(() => {
   useKeymap.setState({ preset: "intellij-macos", overrides: {} });
 });
 
-function setup(focusEditorOnNavigate = false) {
+function setup() {
   const view = new EditorView({
     parent: document.body,
     state: EditorState.create({
@@ -63,14 +63,7 @@ function setup(focusEditorOnNavigate = false) {
   };
   disposers.push(() => view.destroy(), registerEditorActions(), installKeyboardDispatcher());
   const bar = (replace: boolean) => (
-    <FindPanel
-      target={target}
-      version={0}
-      replace={replace}
-      seq={0}
-      focusEditorOnNavigate={focusEditorOnNavigate}
-      onClose={() => {}}
-    />
+    <FindPanel target={target} version={0} replace={replace} seq={0} onClose={() => {}} />
   );
   const panel = render(bar(false));
   disposers.push(panel.unmount);
@@ -87,60 +80,39 @@ describe("Find bar navigation", () => {
   it.each([
     ["Next Occurrence", [4, 7]],
     ["Previous Occurrence", [8, 11]],
-  ])("focuses the editor after clicking %s without clearing the match", async (name, range) => {
+  ])("keeps focus where it was when clicking %s", async (name, range) => {
     const user = userEvent.setup();
-    const { field, view } = setup(true);
-    vi.spyOn(view.dom, "offsetParent", "get").mockReturnValue(document.body);
+    const { field, view } = setup();
     setSearch(field, "foo");
     expect(field).toHaveFocus();
 
     await user.click(screen.getByRole("button", { name }));
-
-    expect(view.contentDOM).toHaveFocus();
+    expect(field).toHaveFocus();
     expect([view.state.selection.main.from, view.state.selection.main.to]).toEqual(range);
-    expect(field).toHaveValue("foo");
+
+    view.focus();
+    await user.click(screen.getByRole("button", { name }));
+    expect(view.contentDOM).toHaveFocus();
   });
 
-  it("pastes over the selected match and can continue searching without changing the query", async () => {
+  it("hands focus to the editor on Ctrl/Cmd+Enter so a paste replaces the match", async () => {
     const user = userEvent.setup();
-    const { field, view } = setup(true);
-    vi.spyOn(view.dom, "offsetParent", "get").mockReturnValue(document.body);
+    const { field, view } = setup();
     setSearch(field, "foo");
-    const next = screen.getByRole("button", { name: "Next Occurrence" });
+    await user.keyboard("{Enter}");
+    expect(field).toHaveFocus();
 
-    await user.click(next);
+    await user.keyboard(isMacHost() ? "{Meta>}{Enter}{/Meta}" : "{Control>}{Enter}{/Control}");
+    expect(view.contentDOM).toHaveFocus();
     await user.paste("first");
     expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
-    await user.click(next);
+    await user.click(screen.getByRole("button", { name: "Next Occurrence" }));
     await user.paste("second");
     expect(view.state.doc.toString()).toBe("foo\nfirst\nsecond");
     expect(field).toHaveValue("foo");
 
     expect(undo(view)).toBe(true);
     expect(view.state.doc.toString()).toBe("foo\nfirst\nfoo");
-  });
-
-  it("keeps focus in the search field when Enter navigates", async () => {
-    const user = userEvent.setup();
-    const { field, view } = setup(true);
-    setSearch(field, "foo");
-
-    await user.keyboard("{Enter}");
-
-    expect(field).toHaveFocus();
-    expect(view.state.selection.main.from).toBe(4);
-  });
-
-  it("does not hand focus to a hidden editor", async () => {
-    const user = userEvent.setup();
-    const { field, view } = setup(true);
-    setSearch(field, "foo");
-    const next = screen.getByRole("button", { name: "Next Occurrence" });
-
-    await user.click(next);
-
-    expect(next).toHaveFocus();
-    expect(view.state.selection.main.from).toBe(4);
   });
 });
 

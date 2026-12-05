@@ -366,7 +366,6 @@ export function FindBar({ paneId }: { paneId: string }) {
       replace={bar.replace}
       seq={bar.seq}
       onReplaceShown={(replace) => setReplaceShown(tabId, replace)}
-      focusEditorOnNavigate
       onClose={() => {
         useFindBars.setState({ [tabId]: undefined });
         const view = target.view();
@@ -395,21 +394,11 @@ export interface FindPanelProps {
   seq: number;
   /** Show / Hide Replace; without it the bar only finds. */
   onReplaceShown?: (replace: boolean) => void;
-  /** Hand off focus to the visible text editor after using a match navigation button. */
-  focusEditorOnNavigate?: boolean;
   /** Closes the bar (the owner unmounts it) and focuses the editor. */
   onClose(): void;
 }
 
-export function FindPanel({
-  target,
-  version,
-  replace,
-  seq,
-  onReplaceShown,
-  focusEditorOnNavigate,
-  onClose,
-}: FindPanelProps) {
+export function FindPanel({ target, version, replace, seq, onReplaceShown, onClose }: FindPanelProps) {
   const id = target.id;
   const lastOptions = useFindOptions();
   const opts = useFindSessions((s) => s[id]) ?? lastOptions;
@@ -537,13 +526,6 @@ export function FindPanel({
     if (view) cmd(view);
     recount(target);
   };
-  const navigateFromButton = (cmd: (v: EditorView) => boolean) => {
-    run((view) => {
-      const found = cmd(view);
-      if (found && focusEditorOnNavigate && view.dom.offsetParent !== null) view.focus();
-      return found;
-    });
-  };
   const doReplace = () => {
     rememberQuery(id, true);
     run((v) => replaceNext(v, opts.preserveCase));
@@ -566,6 +548,14 @@ export function FindPanel({
     } else if (e.key === "ArrowDown" && e.altKey && !e.metaKey && !e.ctrlKey) {
       e.preventDefault();
       setHistoryMenu(field);
+    } else if (field === "find" && e.key === "Enter" && hasPrimaryModifier(e) && !e.shiftKey && !e.altKey) {
+      // Ctrl/Cmd+Enter hands focus to the editor with the current match still selected.
+      e.preventDefault();
+      if (!input.value) close();
+      else {
+        rememberQuery(id, false);
+        target.view()?.focus();
+      }
     } else if (e.key === "Enter" || e.key === "F3" || (!multiLine && (e.key === "ArrowDown" || e.key === "ArrowUp"))) {
       e.preventDefault();
       const back = e.key === "ArrowUp" || (e.shiftKey && e.key !== "ArrowDown");
@@ -745,14 +735,16 @@ export function FindPanel({
             title="Previous Occurrence"
             shortcut={formatBinding("Shift+Enter")}
             size="small"
-            onClick={() => navigateFromButton(findPrevious)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(findPrevious)}
           />
           <IconButton
             icon="arrow-down"
             title="Next Occurrence"
             shortcut={formatBinding("Enter")}
             size="small"
-            onClick={() => navigateFromButton(findNext)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => run(findNext)}
           />
           <IconButton
             ref={filterRef}
