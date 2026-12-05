@@ -366,7 +366,7 @@ export function Composer(props: ComposerProps) {
   /** Replaces `from`–`to` with `insert` and puts the caret at `caret` (after the insert by default). */
   const replace = useCallback((from: number, to: number, insert: string, caret = from + insert.length) => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || view.state.readOnly) return;
     view.dispatch({
       changes: { from, to, insert },
       selection: { anchor: caret },
@@ -849,7 +849,8 @@ export function Composer(props: ComposerProps) {
       const view = viewRef.current;
       const at = completion;
       setCompletion(null);
-      if (!view) return;
+      if (!view || view.state.readOnly) return;
+      const expectedToken = view.state.doc.sliceString(at.from, at.to);
       const cached = useAgents.getState().entries.get(item.task.id);
       const loadEntries =
         cached !== undefined
@@ -858,7 +859,9 @@ export function Composer(props: ComposerProps) {
             ? call(commands.agentEntries(item.task.id, null)).catch(() => [])
             : Promise.resolve([]);
       void loadEntries.then((entries) => {
-        if (!view.dom.isConnected) return;
+        if (!view.dom.isConnected || view.state.readOnly) return;
+        const doc = view.state.doc;
+        if (at.from > doc.length || at.to > doc.length || doc.sliceString(at.from, at.to) !== expectedToken) return;
         insertBlock(view, at.from, at.to, "text", summarizeSessionReference(item.task, entries));
       });
       return;
@@ -1305,17 +1308,22 @@ export function Composer(props: ComposerProps) {
   // Menu actions have no native paste event, so use the same transformations explicitly.
   const onContextMenu = (e: MouseEvent, view: EditorView): boolean => {
     const hasSelection = !view.state.selection.main.empty;
+    const readOnly = view.state.readOnly;
     showContextMenu(e, [
       ...(hasSelection
         ? [
-            {
-              label: "Cut",
-              icon: "cut",
-              run: () => {
-                view.focus();
-                document.execCommand("cut");
-              },
-            },
+            ...(!readOnly
+              ? [
+                  {
+                    label: "Cut",
+                    icon: "cut",
+                    run: () => {
+                      view.focus();
+                      document.execCommand("cut");
+                    },
+                  },
+                ]
+              : []),
             {
               label: "Copy",
               icon: "copy",
@@ -1326,53 +1334,65 @@ export function Composer(props: ComposerProps) {
             },
           ]
         : []),
-      {
-        label: "Paste",
-        icon: "paste",
-        run: () =>
-          void (async () => {
-            try {
-              const plain = await readClipboardText();
-              if (!view.dom.isConnected) return;
-              if (plain) {
-                if (
-                  !pasteCopied(plain, view) &&
-                  !pasteLink(plain, view) &&
-                  !pastePath(plain, view) &&
-                  !pasteLong(plain, view)
-                ) {
-                  view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
-                }
-                view.focus();
-              } else if (isTauri()) {
-                await pasteClipboardImage();
-              } else {
-                view.focus();
-                document.execCommand("paste");
-              }
-            } catch (error) {
-              notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
-            }
-          })(),
-      },
-      {
-        label: "Paste as Plain Text",
-        icon: "paste",
-        run: () =>
-          void (async () => {
-            try {
-              const plain = await readClipboardText();
-              if (!view.dom.isConnected) return;
-              if (plain) {
-                view.dispatch(view.state.replaceSelection(plain), { userEvent: "input.paste", scrollIntoView: true });
-                view.focus();
-              }
-            } catch (error) {
-              notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
-            }
-          })(),
-      },
-      ...(!props.hideStash && (view.state.doc.toString().trim() || attached.length > 0)
+      ...(!readOnly
+        ? [
+            {
+              label: "Paste",
+              icon: "paste",
+              run: () =>
+                void (async () => {
+                  try {
+                    const plain = await readClipboardText();
+                    if (!view.dom.isConnected || view.state.readOnly) return;
+                    if (plain) {
+                      if (
+                        !pasteCopied(plain, view) &&
+                        !pasteLink(plain, view) &&
+                        !pastePath(plain, view) &&
+                        !pasteLong(plain, view)
+                      ) {
+                        view.dispatch(view.state.replaceSelection(plain), {
+                          userEvent: "input.paste",
+                          scrollIntoView: true,
+                        });
+                      }
+                      view.focus();
+                    } else if (isTauri()) {
+                      await pasteClipboardImage();
+                    } else {
+                      view.focus();
+                      document.execCommand("paste");
+                    }
+                  } catch (error) {
+                    notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
+                  }
+                })(),
+            },
+            {
+              label: "Paste as Plain Text",
+              icon: "paste",
+              run: () =>
+                void (async () => {
+                  try {
+                    const plain = await readClipboardText();
+                    if (!view.dom.isConnected || view.state.readOnly) return;
+                    if (plain) {
+                      view.dispatch(view.state.replaceSelection(plain), {
+                        userEvent: "input.paste",
+                        scrollIntoView: true,
+                      });
+                      view.focus();
+                    }
+                  } catch (error) {
+                    notifications().notify({ level: "error", title: tx("Cannot paste"), body: String(error) });
+                  }
+                })(),
+            },
+          ]
+        : []),
+      ...(!readOnly &&
+      !props.hideStash &&
+      (view.state.doc.toString().trim() || attached.length > 0 || draftImages.length > 0)
         ? [
             { kind: "separator" as const },
             {
@@ -1556,6 +1576,7 @@ export function Composer(props: ComposerProps) {
       recalled.current = { index: -1, stash: "" };
       return handled();
     }
+    if (view.state.readOnly) return false;
     // Newline inside a Markdown list continues (or exits an empty) list item.
     if (e.key === "Enter" && !e.altKey && view.state.selection.main.empty) {
       const next = listContinuationAt(view.state.doc.toString(), view.state.selection.main.head);
@@ -1577,6 +1598,8 @@ export function Composer(props: ComposerProps) {
       setText(activeSuggestion, activeSuggestion.length);
       return handled();
     }
+    const isNextSuggestion = e.key === "]" || e.code === "BracketRight";
+    const isPrevSuggestion = e.key === "[" || e.code === "BracketLeft";
     if (
       activeSuggestion &&
       suggestions.length > 1 &&
@@ -1584,9 +1607,9 @@ export function Composer(props: ComposerProps) {
       e.altKey &&
       !e.metaKey &&
       !e.ctrlKey &&
-      (e.key === "]" || e.key === "[")
+      (isNextSuggestion || isPrevSuggestion)
     ) {
-      const delta = e.key === "]" ? 1 : -1;
+      const delta = isNextSuggestion ? 1 : -1;
       const nextIndex = (suggestionIndex + delta + suggestions.length) % suggestions.length;
       setSuggestionCycle({ key: suggestionsKey, index: nextIndex });
       return handled();
@@ -1716,7 +1739,13 @@ export function Composer(props: ComposerProps) {
   return (
     <div
       ref={boxRef}
-      className={clsx(styles.composer, expanded && styles.expanded, fileOver && styles.fileOver, props.className)}
+      className={clsx(
+        styles.composer,
+        expanded && styles.expanded,
+        showExpand && styles.hasExpand,
+        fileOver && styles.fileOver,
+        props.className,
+      )}
       data-completing={open ? "" : undefined}
       data-expanded={expanded ? "" : undefined}
       data-escape-owner={props.onEscape ? "" : undefined}
@@ -2050,7 +2079,7 @@ export function Composer(props: ComposerProps) {
                       id: "stash",
                       label: "Stash Draft",
                       icon: "stash",
-                      disabled: !text.trim() && attached.length === 0,
+                      disabled: !text.trim() && attached.length === 0 && draftImages.length === 0,
                       run: () => {
                         stashComposerDraft(id);
                       },
@@ -2140,25 +2169,32 @@ function StashPopup({
     >
       <div className={styles.stashHeader}>{tx("Stashed Prompts")}</div>
       <div className={styles.stashList}>
-        {stashes.map((stash) => (
-          <div key={stash.id} className={styles.stashRow}>
-            <button type="button" className={styles.stashRestore} onClick={() => onRestore(stash.id)}>
-              <span className={styles.stashPreview}>{stash.text.trim() || tx("Attached files")}</span>
-              <span className={styles.stashMeta}>
-                {age(stash.savedAtMs)}
-                {stash.files.length > 0 && ` · ${stash.files.length} ${tx("files")}`}
-              </span>
-            </button>
-            <IconButton
-              type="button"
-              icon="close"
-              size="small"
-              aria-label={tx("Delete Stash")}
-              title={tx("Delete Stash")}
-              onClick={() => onDelete(stash.id)}
-            />
-          </div>
-        ))}
+        {stashes.map((stash) => {
+          const count = stash.files.length;
+          const imageCount = stash.images?.length ?? 0;
+          const fallbackLabel =
+            count > 0 ? tx("Attached files") : imageCount === 1 ? tx("1 image") : tx`${imageCount} images`;
+          return (
+            <div key={stash.id} className={styles.stashRow}>
+              <button type="button" className={styles.stashRestore} onClick={() => onRestore(stash.id)}>
+                <span className={styles.stashPreview}>{stash.text.trim() || fallbackLabel}</span>
+                <span className={styles.stashMeta}>
+                  {age(stash.savedAtMs)}
+                  {count > 0 && ` · ${count === 1 ? tx("1 file") : tx`${count} files`}`}
+                  {imageCount > 0 && ` · ${imageCount === 1 ? tx("1 image") : tx`${imageCount} images`}`}
+                </span>
+              </button>
+              <IconButton
+                type="button"
+                icon="close"
+                size="small"
+                aria-label={tx("Delete Stash")}
+                title={tx("Delete Stash")}
+                onClick={() => onDelete(stash.id)}
+              />
+            </div>
+          );
+        })}
       </div>
     </Popup>
   );

@@ -1,7 +1,7 @@
 /** New Task page: one prompt box with the agent and its settings; where it works in a quiet line under it. */
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentProbe, Branch, Worktree } from "@/bindings";
+import type { AgentProbe, AgentTask, Branch, Worktree } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
@@ -44,6 +44,72 @@ import styles from "./Home.module.css";
 
 const NO_WORKTREES: Worktree[] = [];
 
+/** Normalizes separators, trailing slashes, and Windows drive-letter casing for worktree matching. */
+export function normalizeWorktreePath(path: string): string {
+  const slashes = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^[A-Za-z]:(?:\/|$)/.test(slashes) ? `${slashes.slice(0, 1).toLowerCase()}${slashes.slice(1)}` : slashes;
+}
+
+function matchLiveWorktree(cwd: string, liveByPath: ReadonlyMap<string, Worktree>): Worktree | undefined {
+  const normCwd = normalizeWorktreePath(cwd);
+  const exact = liveByPath.get(normCwd);
+  if (exact) return exact;
+  for (const [wtRoot, wt] of liveByPath) {
+    if (normCwd.startsWith(`${wtRoot}/`)) return wt;
+  }
+  return undefined;
+}
+
+export interface ReusableWorktree {
+  cwd: string;
+  branch: string | null;
+  title: string;
+  updatedMs: number;
+}
+
+/**
+ * Picks up to 8 live reusable worktrees for `root`.
+ * When `worktreesLoaded` is true, strictly filters against `worktrees` (matching both exact
+ * worktree roots and subdirectory project checkouts across Windows/POSIX path formats) so
+ * deleted/pruned worktrees are never offered even when zero live secondary worktrees exist.
+ */
+export function selectReusableWorktrees(
+  tasks: Iterable<AgentTask>,
+  worktrees: readonly Worktree[],
+  worktreesLoaded: boolean,
+  root: string,
+  fallbackProjectRoot: string,
+): ReusableWorktree[] {
+  const liveByPath = new Map(
+    worktrees.filter((w) => !w.main && !w.prunable).map((w) => [normalizeWorktreePath(w.path), w]),
+  );
+  const normRoot = root ? normalizeWorktreePath(root) : "";
+  const seen = new Set<string>();
+  const out: ReusableWorktree[] = [];
+  const candidates = [...tasks]
+    .filter((t) => {
+      if (t.isolation !== "worktree") return false;
+      const taskRoot = t.projectRoot ?? fallbackProjectRoot;
+      if (normRoot && taskRoot && normalizeWorktreePath(taskRoot) !== normRoot) return false;
+      return worktreesLoaded ? matchLiveWorktree(t.cwd, liveByPath) !== undefined : t.status !== "archived";
+    })
+    .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
+  for (const t of candidates) {
+    const live = matchLiveWorktree(t.cwd, liveByPath);
+    const key = live ? normalizeWorktreePath(live.path) : normalizeWorktreePath(t.cwd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      cwd: t.cwd,
+      branch: live?.branch ?? t.branch ?? null,
+      title: t.title,
+      updatedMs: t.updatedMs ?? t.createdMs ?? 0,
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export function HomeEditor({ docked = false, input }: { docked?: boolean; input?: EditorInput }) {
   const tx = useTx();
   const txTemplate = useTxTemplate();
@@ -67,13 +133,16 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     root: string;
     branches: Branch[];
     worktrees: Worktree[];
+    worktreesLoaded: boolean;
     current: string | null;
     isGit: boolean;
   } | null>(null);
   const [repoRefreshTick, setRepoRefreshTick] = useState(0);
-  const branches = repoState?.root === root ? repoState.branches : [];
-  const worktrees = repoState?.root === root ? repoState.worktrees : NO_WORKTREES;
-  const current = repoState?.root === root ? repoState.current : null;
+  const repoLoaded = repoState?.root === root;
+  const branches = repoLoaded ? repoState.branches : [];
+  const worktrees = repoLoaded ? repoState.worktrees : NO_WORKTREES;
+  const worktreesLoaded = repoLoaded && repoState.worktreesLoaded;
+  const current = repoLoaded ? repoState.current : null;
   const tasks = useAgents((s) => s.tasks);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -97,15 +166,33 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     const repo = project?.workspace ? root : null;
     const loadWorktrees =
       typeof commands.vcsWorktrees === "function"
-        ? call(commands.vcsWorktrees(repo)).catch(() => [])
-        : Promise.resolve([]);
+        ? call(commands.vcsWorktrees(repo)).then(
+            (list) => ({ list, loaded: true }),
+            () => ({ list: [] as Worktree[], loaded: false }),
+          )
+        : Promise.resolve({ list: [] as Worktree[], loaded: false });
     void Promise.all([call(commands.vcsBranchInfo(repo)), call(commands.vcsBranches(repo)), loadWorktrees])
-      .then(([info, list, wtList]) => {
+      .then(([info, list, wt]) => {
         if (!live) return;
-        setRepoState({ root, branches: list, worktrees: wtList, current: info.head, isGit: true });
+        setRepoState({
+          root,
+          branches: list,
+          worktrees: wt.list,
+          worktreesLoaded: wt.loaded,
+          current: info.head,
+          isGit: true,
+        });
       })
       .catch(() => {
-        if (live) setRepoState({ root, branches: [], worktrees: [], current: null, isGit: false });
+        if (live)
+          setRepoState({
+            root,
+            branches: [],
+            worktrees: [],
+            worktreesLoaded: false,
+            current: null,
+            isGit: false,
+          });
       });
     return () => {
       live = false;
@@ -174,38 +261,17 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
   const isGit = gitOn && (project?.workspace ? repoState?.root === root && repoState.isGit : (project?.isGit ?? false));
   const isolation = isGit ? draft.isolation : "local";
   const base = draft.base ?? current;
-  const reusableWorktrees = useMemo(() => {
-    if (!isGit) return [];
-    const norm = (p: string) => p.replace(/[\\/]+$/, "");
-    const liveByPath = new Map(worktrees.filter((w) => !w.main && !w.prunable).map((w) => [norm(w.path), w]));
-    const seen = new Set<string>();
-    const out: { cwd: string; branch: string | null; title: string; updatedMs: number }[] = [];
-    const candidates = [...tasks.values()]
-      .filter((t) => {
-        if (t.isolation !== "worktree") return false;
-        const taskRoot = t.projectRoot ?? project?.root ?? "";
-        if (root && taskRoot && norm(taskRoot) !== norm(root)) return false;
-        return liveByPath.size > 0 ? liveByPath.has(norm(t.cwd)) : t.status !== "archived";
-      })
-      .sort((a, b) => (b.updatedMs ?? b.createdMs ?? 0) - (a.updatedMs ?? a.createdMs ?? 0));
-    for (const t of candidates) {
-      const key = norm(t.cwd);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const live = liveByPath.get(key);
-      out.push({
-        cwd: t.cwd,
-        branch: live?.branch ?? t.branch ?? null,
-        title: t.title,
-        updatedMs: t.updatedMs ?? t.createdMs ?? 0,
-      });
-      if (out.length >= 8) break;
-    }
-    return out;
-  }, [isGit, tasks, worktrees, root, project?.root]);
+  const reusableWorktrees = useMemo(
+    () =>
+      isGit && repoLoaded
+        ? selectReusableWorktrees(tasks.values(), worktrees, worktreesLoaded, root, project?.root ?? "")
+        : [],
+    [isGit, repoLoaded, tasks, worktrees, worktreesLoaded, root, project?.root],
+  );
   const selectedWorktree =
     isolation === "worktree" && draft.worktreePath
-      ? (reusableWorktrees.find((w) => w.cwd === draft.worktreePath) ?? null)
+      ? (reusableWorktrees.find((w) => normalizeWorktreePath(w.cwd) === normalizeWorktreePath(draft.worktreePath!)) ??
+        null)
       : null;
   const isolationValue = selectedWorktree ? `wt:${selectedWorktree.cwd}` : isolation;
   const canStart =
@@ -225,7 +291,7 @@ export function HomeEditor({ docked = false, input }: { docked?: boolean; input?
     if (!canStart) return;
     setStarting(true);
     setError(null);
-    startTask(isolation, project?.workspace ? root : null)
+    startTask(isolation, project?.workspace ? root : null, selectedWorktree?.cwd ?? null)
       .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
       .finally(() => setStarting(false));
   };

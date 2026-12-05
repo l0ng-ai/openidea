@@ -46,6 +46,7 @@ import { age, interruptionBannerText, isBusy, isInterrupted, isWaitingForNetwork
 import { asksInCard, type PermissionEntry } from "../permission";
 import {
   cancelQueuedEdit,
+  clearQueuedEdit,
   dismissInterruptedTask,
   stopTask,
   editQueued,
@@ -107,12 +108,20 @@ function useStopPhase(taskId: string, canStop: boolean) {
   return [stopPhase, setStopPhase] as const;
 }
 
-/** Tracks whether the alternate-send modifier (⌘/Ctrl, or Shift when ⌘↵ sends) is currently held. */
+/** Tracks whether the alternate-send modifier (⌘/Ctrl in Enter mode, or ⌘⇧/Ctrl+Shift in Mod+Enter mode) is held. */
 function useAlternateModifier(active: boolean, sendWith: SendKey): boolean {
   const [held, setHeld] = useState(false);
+  const [prevActive, setPrevActive] = useState(active);
+  if (prevActive !== active) {
+    setPrevActive(active);
+    if (!active && held) setHeld(false);
+  }
   useEffect(() => {
     if (!active) return;
-    const matches = (e: KeyboardEvent) => (sendWith === "enter" ? (isMacHost() ? e.metaKey : e.ctrlKey) : e.shiftKey);
+    const matches = (e: KeyboardEvent) => {
+      const mod = isMacHost() ? e.metaKey : e.ctrlKey;
+      return sendWith === "enter" ? mod : mod && e.shiftKey;
+    };
     const onKey = (e: KeyboardEvent) => setHeld(matches(e));
     const reset = () => setHeld(false);
     window.addEventListener("keydown", onKey);
@@ -461,7 +470,10 @@ export function SessionComposer({
   const defaultNow = steers;
   const effectiveNow = busy && canAlternate ? defaultNow !== altHeld : false;
   const submitLabel = !busy ? "Send" : effectiveNow ? (steers ? "Steer" : "Send now") : "Queue";
-  const altShortcut = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
+  const primaryKey = sendWith === "enter" ? "↵" : isMacHost() ? "⌘↵" : "Ctrl+↵";
+  const alternateKey = sendWith === "enter" ? (isMacHost() ? "⌘↵" : "Ctrl+↵") : isMacHost() ? "⌘⇧↵" : "Ctrl+Shift+↵";
+  // When holding the alternate modifier, the other action is triggered by releasing back to the primary shortcut.
+  const altShortcut = altHeld ? primaryKey : alternateKey;
   const submitTooltip = !busy
     ? tx("Send")
     : !canAlternate
@@ -494,6 +506,7 @@ export function SessionComposer({
       composer.images.length === 0 && !providerOwnsSlash ? parseScheduleSlashCommand(composer.text) : null;
     if (parsedSchedule) {
       if (parsedSchedule.kind === "automate") {
+        clearQueuedEdit(task.id);
         updateComposer(task.id, emptyDraft());
         openAutomationDialog({ prefillPrompt: parsedSchedule.prompt, prefillSettings: task });
         return;
@@ -510,6 +523,7 @@ export function SessionComposer({
           kind,
         })
         .then(async () => {
+          clearQueuedEdit(task.id);
           updateComposer(task.id, emptyDraft());
           await refreshAutomations();
         })
@@ -892,7 +906,7 @@ function ComposerContextMeter({ task, onOpenMemory }: { task: AgentTask; onOpenM
   if (!usage && limits.length === 0 && !cost && !turnTokens) return null;
 
   return (
-    <span className={styles.meters}>
+    <span className={styles.meters} data-composer-meters="">
       <ContextMeter
         key={task.id}
         task={task}

@@ -2555,6 +2555,7 @@ impl AgentManager {
                 s.history.conversation = Conversation::default();
                 // The fresh session reports its own usage; nothing carries over.
                 s.task.usage = None;
+                s.task.prompt_suggestions.clear();
                 s.pending_rollback = 0;
                 s.task.updated_ms = now_ms();
                 Self::finish_rewind(&mut s, 0, restamped);
@@ -2587,6 +2588,7 @@ impl AgentManager {
                 _ => None,
             };
             s.history.conversation.truncate(cut);
+            s.task.prompt_suggestions.clear();
             s.task.updated_ms = now_ms();
             Self::finish_rewind(&mut s, turns as usize, restamped);
             (first, task.turn_dir(), s.history.turns.clone())
@@ -3313,7 +3315,12 @@ impl AgentManager {
         if isolation != Isolation::Worktree || busy || !cwd.exists() {
             return Ok(false);
         }
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         if shared {
             return Ok(false);
         }
@@ -3350,33 +3357,134 @@ impl AgentManager {
     }
 
     /// Checks out (or creates and checks out) a Git branch in an idle task's working directory.
-    /// For worktree tasks, updates `task.branch` and persists/emits the updated task when HEAD moves.
+    /// Rejects archived tasks, untrusted local repos, or checkouts where this task or any sibling
+    /// sharing the same worktree/repo is busy. Holds `BusyGuard` across the checkout to prevent
+    /// concurrent turns/checkouts, and updates `task.branch` (plus `base`/`base_commit` when
+    /// switching to an existing branch) for all worktree tasks sharing the checkout.
     pub async fn checkout_branch(&self, id: &str, branch: &str, create: bool) -> IdeResult<ide_vcs::CheckoutOutcome> {
         if !git_enabled(&self.shared) {
             return Err(IdeError::invalid("Git is disabled for this project"));
         }
         let task = self.task(id)?;
-        let (isolation, cwd) = {
+        let (isolation, raw_cwd) = {
             let s = task.state.lock();
+            if s.task.status == AgentStatus::Archived {
+                return Err(IdeError::invalid("cannot switch branches on an archived task"));
+            }
             if s.busy || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
             {
                 return Err(IdeError::invalid("stop the current turn before switching branches"));
             }
             (s.task.isolation, s.task.cwd.0.clone())
         };
-        let cwd = if isolation == Isolation::Worktree { task.verify_worktree_cwd_confined()? } else { cwd };
+        let cwd = if isolation == Isolation::Worktree {
+            task.verify_worktree_cwd_confined()?
+        } else {
+            if let Some(repo) = Repo::discover(&raw_cwd)? {
+                let canon_repo = dunce::canonicalize(repo.root())?;
+                if let Some(check) = self.shared.repo_trust.read().clone()
+                    && !check(&canon_repo)
+                {
+                    return Err(IdeError::invalid(format!(
+                        "Git repository {} is not trusted: trust the repository root before switching branches",
+                        canon_repo.display()
+                    )));
+                }
+            }
+            raw_cwd
+        };
+        let local_repo_key = if isolation == Isolation::Local {
+            Repo::discover(&cwd)?.and_then(|r| dunce::canonicalize(r.root()).ok()).map(worktree::normalize_path_key)
+        } else {
+            None
+        };
+        let wt_root_key = if isolation == Isolation::Worktree {
+            Some(worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd))
+        } else {
+            None
+        };
+        // Collect all tasks sharing this checkout in deterministic BTreeMap ID order and acquire
+        // BusyGuard on every one so concurrent turns, rollbacks, or checkouts cannot race.
+        let (group, guards) = {
+            let tasks = self.tasks.read();
+            let mut group = Vec::new();
+            let mut guards = Vec::new();
+            for other in tasks.values() {
+                let matches = if other.id == id {
+                    true
+                } else {
+                    let (other_iso, other_cwd) = {
+                        let s = other.state.lock();
+                        (s.task.isolation, s.task.cwd.0.clone())
+                    };
+                    if let Some(ref target_wt) = wt_root_key {
+                        worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &other_cwd) == *target_wt
+                    } else if other_iso == Isolation::Local
+                        && let Some(ref target_repo) = local_repo_key
+                    {
+                        Repo::discover(&other_cwd)
+                            .ok()
+                            .flatten()
+                            .and_then(|r| dunce::canonicalize(r.root()).ok())
+                            .map(worktree::normalize_path_key)
+                            .as_ref()
+                            == Some(target_repo)
+                    } else {
+                        false
+                    }
+                };
+                if !matches {
+                    continue;
+                }
+                let mut s = other.state.lock();
+                if other.id == id && s.task.status == AgentStatus::Archived {
+                    return Err(IdeError::invalid("cannot switch branches on an archived task"));
+                }
+                if s.busy
+                    || matches!(s.task.status, AgentStatus::Starting | AgentStatus::Running | AgentStatus::NeedsInput)
+                {
+                    return Err(IdeError::invalid(if other.id == id {
+                        "stop the current turn before switching branches"
+                    } else {
+                        "another task sharing this checkout is currently running"
+                    }));
+                }
+                s.busy = true;
+                guards.push(BusyGuard(other.clone()));
+                group.push(other.clone());
+            }
+            (group, guards)
+        };
         let branch = branch.to_owned();
-        let (current, outcome) = vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
+        let (current, head_commit, outcome) =
+            vcs(&self.shared, move || worktree::checkout_branch(&cwd, &branch, create)).await?;
         let switched = matches!(
             outcome,
             ide_vcs::CheckoutOutcome::Done
                 | ide_vcs::CheckoutOutcome::Conflicts { .. }
                 | ide_vcs::CheckoutOutcome::RestoreFailed { .. }
         );
+        let mut updated = Vec::new();
         if switched && isolation == Isolation::Worktree {
-            task.state.lock().task.branch = Some(current);
-            task.persist();
-            task.emit_task();
+            for member in &group {
+                let mut s = member.state.lock();
+                if s.task.isolation != Isolation::Worktree {
+                    continue;
+                }
+                s.task.branch = Some(current.clone());
+                if !create {
+                    s.task.base = Some(current.clone());
+                    if let Some(ref commit) = head_commit {
+                        s.task.base_commit = Some(commit.clone());
+                    }
+                }
+                updated.push(member.clone());
+            }
+        }
+        drop(guards);
+        for member in updated {
+            member.persist();
+            member.emit_task();
         }
         Ok(outcome)
     }
@@ -3393,8 +3501,14 @@ impl AgentManager {
                 s.task.project_root.clone().map(|p| p.0).unwrap_or_else(|| self.shared.paths.project_root.clone()),
             )
         };
-        // A copy of the task (a fork) may work in the same worktree.
-        let shared = self.tasks.read().values().any(|t| t.id != id && t.state.lock().task.cwd.0 == cwd);
+        // A copy of the task (a fork) or a task reusing the worktree (even from a subdir) may
+        // work in the same physical worktree checkout root.
+        let target_root = worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &cwd);
+        let shared = self.tasks.read().values().any(|t| {
+            t.id != id
+                && worktree::shared_worktree_root(&self.shared.paths.worktrees_dir, &t.state.lock().task.cwd.0)
+                    == target_root
+        });
         self.tasks.write().remove(id);
         task.file.lock().deleted = true;
         let _ = std::fs::remove_file(self.shared.paths.store_dir.join(format!("{id}.json")));

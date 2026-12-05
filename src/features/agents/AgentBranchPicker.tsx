@@ -130,12 +130,15 @@ export function AgentBranchPicker({
     const target = create ? selected.slice(CREATE_PREFIX.length) : selected;
     if (!target || (!create && target === value) || switching) return;
 
+    const isRemote = !create && branches.some((b) => b.remote && b.name === target);
+    const localTarget = isRemote && target.includes("/") ? target.slice(target.indexOf("/") + 1) : target;
+
     setSwitching(true);
     const run = taskId
       ? call(commands.agentCheckoutBranch(taskId, target, create))
       : call(commands.vcsCheckout(repo, target, create, { mode: "smart", diverged: null }, null));
     void run
-      .then((outcome) => reportOutcome(target, outcome))
+      .then((outcome) => reportOutcome(localTarget, outcome))
       .catch((e: unknown) =>
         notifications().notify({
           level: "error",

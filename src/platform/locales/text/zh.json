@@ -12735,5 +12735,10 @@
   "Stop the current turn to switch branches": "停止当前回合后即可切换分支",
   "Worktree branch: {branch}": "工作树分支：{branch}",
   "Worktree: {cwd} (click to copy path)": "工作树：{cwd}（点击复制路径）",
-  "Copied worktree path": "已复制工作树路径"
+  "Copied worktree path": "已复制工作树路径",
+  "Sessions": "会话",
+  "Steer": "立即引导",
+  "1 file": "1 个文件",
+  "1 image": "1 张图片",
+  "{imageCount} images": "{imageCount} 张图片"
 }

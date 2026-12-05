@@ -26,14 +26,17 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { Composer } from "./Composer";
 import { ConfigPickers } from "./ConfigPickers";
+import { normalizeWorktreePath, selectReusableWorktrees } from "./HomeEditor";
 import { completionAt, emptyDraft, indentLineChange, insideFencedBlock, listContinuationAt } from "./composerModel";
 import { setCaret, textOf, typeIn } from "./composerTesting";
 import {
   composerDraft,
   deleteStashedPrompt,
+  flushComposerDrafts,
   loadSavedComposerDrafts,
   loadSavedStashes,
   restoreStashedPrompt,
+  savedDraft,
   setIdeContext,
   stashComposerDraft,
   updateComposer,
@@ -126,21 +129,41 @@ describe("composerModel markdown & code-block ergonomics", () => {
 });
 
 describe("composer draft persistence", () => {
-  it("persists text and file refs to localStorage and omits images", () => {
-    updateComposer("task-1", {
-      text: "keep this draft",
-      files: [{ path: "/p/a.ts", rel: "a.ts" }],
-      images: [{ mimeType: "image/png", data: "AAA", name: "shot.png" }],
-    });
-    const loaded = loadSavedComposerDrafts();
-    expect(loaded.get("task-1")).toEqual({
-      text: "keep this draft",
-      files: [{ path: "/p/a.ts", rel: "a.ts" }],
-      images: [],
-    });
+  it("debounces keystroke persistence, flushes on demand/clear, and omits images", () => {
+    vi.useFakeTimers();
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    try {
+      updateComposer("task-1", { text: "k" });
+      updateComposer("task-1", { text: "ke" });
+      updateComposer("task-1", {
+        text: "keep this draft",
+        files: [{ path: "/p/a.ts", rel: "a.ts" }],
+        images: [{ mimeType: "image/png", data: "AAA", name: "shot.png" }],
+      });
+      // Rapid keystrokes must not synchronously write localStorage on every update.
+      expect(setItemSpy).not.toHaveBeenCalled();
 
-    updateComposer("task-1", emptyDraft());
-    expect(loadSavedComposerDrafts().has("task-1")).toBe(false);
+      vi.advanceTimersByTime(400);
+      expect(setItemSpy).toHaveBeenCalledTimes(1);
+      const loaded = loadSavedComposerDrafts();
+      expect(loaded.get("task-1")).toEqual({
+        text: "keep this draft",
+        files: [{ path: "/p/a.ts", rel: "a.ts" }],
+        images: [],
+      });
+
+      // Clearing flushes immediately without waiting for the debounce timer.
+      updateComposer("task-1", emptyDraft());
+      expect(loadSavedComposerDrafts().has("task-1")).toBe(false);
+
+      // Explicit flush persists immediately (e.g. on pagehide).
+      updateComposer("task-2", { text: "before unload" });
+      flushComposerDrafts();
+      expect(loadSavedComposerDrafts().get("task-2")?.text).toBe("before unload");
+    } finally {
+      setItemSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -313,9 +336,17 @@ describe("ACP prompt suggestions ghost text", () => {
     expect(ghost?.textContent).toContain("1/2");
 
     const content = container.querySelector(".cm-content")!;
-    fireEvent.keyDown(content, { key: "]", altKey: true });
+    // Also matches macOS Option+] where e.key is "‘" and e.code is "BracketRight".
+    fireEvent.keyDown(content, { key: "‘", code: "BracketRight", altKey: true });
     expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Explain the diff");
     expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("2/2");
+
+    // Option+[ cycles back via e.code "BracketLeft".
+    fireEvent.keyDown(content, { key: "“", code: "BracketLeft", altKey: true });
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Run the unit tests");
+
+    fireEvent.keyDown(content, { key: "]", altKey: true });
+    expect(container.querySelector("[data-prompt-suggestion]")?.textContent).toContain("Explain the diff");
 
     fireEvent.keyDown(content, { key: "Tab" });
     expect(composerDraft(ID).text).toBe("Explain the diff");
@@ -324,16 +355,19 @@ describe("ACP prompt suggestions ghost text", () => {
 });
 
 describe("Prompt Stash", () => {
-  it("stashes, swaps on restore without losing current draft, persists, and deletes stashes", () => {
-    updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }] });
+  it("stashes, swaps on restore without losing current draft or images, persists, and deletes stashes", () => {
+    const img = { mimeType: "image/png", data: "AAA", name: "shot.png" };
+    updateComposer(ID, { text: "first draft", files: [{ path: "/p/a.ts", rel: "a.ts" }], images: [img] });
     const first = stashComposerDraft(ID);
     expect(first).not.toBeNull();
     expect(composerDraft(ID).text).toBe("");
+    expect(composerDraft(ID).images).toEqual([]);
     expect(loadSavedStashes()).toHaveLength(1);
 
     updateComposer(ID, { text: "second draft" });
     expect(restoreStashedPrompt(ID, first!.id)).toBe(true);
     expect(composerDraft(ID).text).toBe("first draft");
+    expect(composerDraft(ID).images).toEqual([img]);
     // The second draft was automatically stashed instead of overwritten.
     expect(useAgents.getState().stashes).toHaveLength(1);
     expect(useAgents.getState().stashes[0]!.text).toBe("second draft");
@@ -470,5 +504,109 @@ describe("Composer # PR and @ Session completions", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(textOf(box)).toContain("Session: Fix OAuth refresh (fix/oauth-refresh)"));
     expect(textOf(box)).toContain("Updated token skew window to 60s.");
+  });
+
+  it("skips inserting an async @session reference if the user edited the token while loading", async () => {
+    let resolveEntries!: (value: unknown) => void;
+    ipcMocks.agentEntries.mockReturnValue(
+      new Promise((resolve) => {
+        resolveEntries = resolve;
+      }),
+    );
+    const otherTask: AgentTask = {
+      id: "task-async",
+      title: "Async session",
+      provider: "codex",
+      status: "ready",
+      isolation: "local",
+      model: null,
+      cwd: "/p",
+      branch: null,
+      base: null,
+      baseCommit: null,
+      error: null,
+      createdMs: 1,
+      updatedMs: 100,
+      config: [],
+      commands: [],
+      usage: null,
+      queue: [],
+    };
+    useAgents.setState({ tasks: new Map([[otherTask.id, otherTask]]) });
+    render(
+      <Composer
+        id={ID}
+        placeholder="Reply"
+        root="/p"
+        projectRoot="/p"
+        commands={[]}
+        history={[]}
+        config={[]}
+        onSubmit={vi.fn()}
+      />,
+    );
+    const box = screen.getByRole("textbox", { name: "Message" });
+    typeIn(box, "@async");
+    await screen.findByRole("listbox", { name: "Files" });
+    fireEvent.keyDown(box, { key: "Enter" });
+
+    // User deletes and replaces text before agentEntries resolves.
+    typeIn(box, "hi");
+    await act(async () => {
+      resolveEntries({ status: "ok", data: [{ type: "agent", text: "Late answer" }] });
+    });
+    expect(textOf(box)).toBe("hi");
+  });
+});
+
+describe("reusable worktree matching and persistence", () => {
+  const wtTask = (id: string, cwd: string, projectRoot: string, status: AgentTask["status"] = "ready"): AgentTask => ({
+    id,
+    title: id,
+    provider: "codex",
+    status,
+    isolation: "worktree",
+    model: null,
+    cwd,
+    branch: `agent/${id}`,
+    base: "main",
+    baseCommit: null,
+    projectRoot,
+    error: null,
+    createdMs: 1,
+    updatedMs: 100,
+    config: [],
+    commands: [],
+    usage: null,
+    queue: [],
+  });
+
+  it("never falls back to deleted worktrees when vcsWorktrees loaded empty, and matches Windows/subdir paths", () => {
+    const winTask = wtTask("t1", "C:\\Users\\me\\wt\\feat-1\\packages\\app", "C:\\repo\\packages\\app");
+    // Loaded empty live worktrees -> must return [] instead of offering deleted worktrees.
+    expect(selectReusableWorktrees([winTask], [], true, "c:/repo/packages/app", "")).toEqual([]);
+
+    // Live worktree with forward slashes and lowercase drive matches subdir task with backslashes.
+    const live = [
+      { path: "c:/repo", branch: "main", head: "abc", main: true, detached: false, locked: false, prunable: false },
+      {
+        path: "c:/Users/me/wt/feat-1",
+        branch: "feat/live",
+        head: "def",
+        main: false,
+        detached: false,
+        locked: false,
+        prunable: false,
+      },
+    ];
+    const matched = selectReusableWorktrees([winTask], live, true, "c:/repo/packages/app", "");
+    expect(matched).toHaveLength(1);
+    expect(matched[0]!.branch).toBe("feat/live");
+    expect(normalizeWorktreePath("C:\\wt\\a\\")).toBe("c:/wt/a");
+
+    // `savedDraft` never restores stale `worktreePath` across reloads.
+    expect(
+      savedDraft({ isolation: "worktree", isolationChosen: true, worktreePath: "/stale/wt" }).worktreePath,
+    ).toBeNull();
   });
 });

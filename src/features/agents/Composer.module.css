@@ -53,6 +53,9 @@
 .expandButton:focus-visible {
   opacity: 1;
 }
+.hasExpand .field :global(.cm-content) {
+  padding-right: 34px;
+}
 .expanded .field :global(.cm-scroller) {
   max-height: min(65vh, 560px);
 }
@@ -256,9 +259,18 @@
 }
 .actions {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: var(--space-1);
+}
+.actions > button {
+  flex: none;
+}
+@container agent-composer (max-width: 420px) {
+  .actions [data-composer-meters] {
+    display: none;
+  }
 }
 /* Attach/reference buttons share the send button's 24px footprint and chrome. */
 /* Plain toolbar icons, framed only on hover like the rest of the IDE's toolbars. */

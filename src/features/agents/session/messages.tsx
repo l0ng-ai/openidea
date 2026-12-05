@@ -39,6 +39,8 @@ import { PermissionLine, QuestionForm, QuestionRecord, type QuestionAnswer } fro
 import { providerName, type RowTask, samePropsExcept, type UserEntry } from "./shared";
 import { SubagentCard, ThoughtEntry, ToolEntry } from "./toolEntries";
 
+const NO_IMAGES: AgentImage[] = [];
+
 /** When a message was sent, or when the turn behind a reply finished, and how long it took. */
 function MessageTime({
   sentMs,
@@ -373,7 +375,7 @@ function UserMessage({
   const inPlace = !archived && rollback && turn !== null;
   const canFork = turn !== null && canForkAt(task, turn, turnCount);
   const text = userMessageText(entry.text);
-  const images = entry.images ?? [];
+  const images = entry.images ?? NO_IMAGES;
   const startEditing = () => {
     const width = bubbleRef.current?.getBoundingClientRect().width ?? 0;
     setEditWidth(width > 0 ? width : null);
@@ -440,6 +442,7 @@ function UserMessage({
       </div>
       {editing && turn !== null ? (
         <MessageEditor
+          key={`edit:${task.id}:${turn}`}
           task={task}
           turn={turn}
           initial={text}
@@ -517,13 +520,14 @@ function MessageEditor({
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
   const cardRef = useRef<HTMLDivElement>(null);
+  const [initialSnapshot] = useState(() => ({
+    text: initial,
+    files: mentionFilesOf(initial, task.cwd),
+    images: initialImages,
+  }));
 
   useLayoutEffect(() => {
-    updateComposer(editKey, {
-      text: initial,
-      files: mentionFilesOf(initial, task.cwd),
-      images: initialImages,
-    });
+    updateComposer(editKey, initialSnapshot);
     const card = cardRef.current;
     // Focus without native autoFocus scroll jumps; only nudge if the expanded footer sits past the bottom edge.
     card?.querySelector<HTMLElement>(".cm-content")?.focus({ preventScroll: true });
@@ -537,7 +541,7 @@ function MessageEditor({
       }
     }
     return () => removeComposerDraft(editKey);
-  }, [editKey, initial, initialImages, task.cwd]);
+  }, [editKey, initialSnapshot]);
 
   const canSubmit = !!draft && canSend(draft);
   const send = async () => {

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentChange, AgentCommit, AgentTask, Branch } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
@@ -61,14 +61,26 @@ export function SessionStatus({
   const [checkedOut, setCheckedOut] = useState<{ taskId: string; raw: string | null; branch: string } | null>(null);
   const branch =
     checkedOut && checkedOut.taskId === task.id && checkedOut.raw === rawBranch ? checkedOut.branch : rawBranch;
-  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesState, setBranchesState] = useState<{ repo: string | null; list: Branch[] }>({
+    repo: project?.workspace ? projectRoot : null,
+    list: [],
+  });
+  const loadBranchesSeq = useRef(0);
+  const currentRepo = project?.workspace ? projectRoot : null;
+  useEffect(() => {
+    loadBranchesSeq.current += 1;
+  }, [currentRepo]);
+  const branches = branchesState.repo === currentRepo ? branchesState.list : [];
   const loadBranches = useCallback(() => {
     if (typeof commands.vcsBranches !== "function") return;
-    const repo = project?.workspace ? projectRoot : null;
+    const seq = ++loadBranchesSeq.current;
+    const repo = currentRepo;
     void call(commands.vcsBranches(repo))
-      .then((list) => setBranches(list))
+      .then((list) => {
+        if (loadBranchesSeq.current === seq) setBranchesState({ repo, list });
+      })
       .catch(() => undefined);
-  }, [project?.workspace, projectRoot]);
+  }, [currentRepo]);
   const pickedModel = task.status !== "archived" && task.config.some((o) => o.category === "model");
   const added = changes?.reduce((n, c) => n + c.added, 0) ?? 0;
   const removed = changes?.reduce((n, c) => n + c.removed, 0) ?? 0;

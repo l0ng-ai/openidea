@@ -54,6 +54,27 @@ describe("AgentBranchPicker", () => {
     expect(checkout).toHaveBeenCalledWith(null, "feat/ui", false, { mode: "smart", diverged: null }, null);
   });
 
+  it("strips the remote prefix when reporting a checked-out remote branch", async () => {
+    const checkout = vi.spyOn(commands, "vcsCheckout").mockResolvedValue({
+      status: "ok",
+      data: { kind: "done" },
+    });
+    const onCheckedOut = vi.fn();
+    render(
+      <AgentBranchPicker
+        mode="checkout"
+        branches={[branch("main", { current: true }), branch("origin/feat/remote", { remote: true })]}
+        value="main"
+        onCheckedOut={onCheckedOut}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Branch" }));
+    fireEvent.click(screen.getByRole("option", { name: "origin/feat/remote" }));
+    await waitFor(() => expect(onCheckedOut).toHaveBeenCalledWith("feat/remote"));
+    expect(checkout).toHaveBeenCalledWith(null, "origin/feat/remote", false, { mode: "smart", diverged: null }, null);
+  });
+
   it("creates and checks out a new branch typed into the search field", async () => {
     const checkout = vi.spyOn(commands, "vcsCheckout").mockResolvedValue({
       status: "ok",

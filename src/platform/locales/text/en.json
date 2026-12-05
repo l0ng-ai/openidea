@@ -5844,5 +5844,11 @@
   "Stop the current turn to switch branches": "Stop the current turn to switch branches",
   "Worktree branch: {branch}": "Worktree branch: {branch}",
   "Worktree: {cwd} (click to copy path)": "Worktree: {cwd} (click to copy path)",
-  "Copied worktree path": "Copied worktree path"
+  "Copied worktree path": "Copied worktree path",
+  "Sessions": "Sessions",
+  "Steer": "Steer",
+  "1 file": "1 file",
+  "{count} files": "{count} files",
+  "1 image": "1 image",
+  "{imageCount} images": "{imageCount} images"
 }

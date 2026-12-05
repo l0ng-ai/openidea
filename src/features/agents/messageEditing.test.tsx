@@ -545,10 +545,11 @@ describe("session composer submission", () => {
     expect(queue).toBeEnabled();
     expect(screen.getByRole("button", { name: "Stop" })).toBe(stop);
 
-    // Holding Cmd/Ctrl flips Queue to Send now live, and clicking sends immediately.
+    // Holding Cmd/Ctrl flips Queue to Send now live, and tooltip points back to ↵ to queue (not inverted).
     fireEvent.keyDown(window, { key: "Meta", metaKey: true, ctrlKey: true });
     const sendNow = screen.getByRole("button", { name: "Send now" });
     expect(sendNow).toBeEnabled();
+    expect(sendNow).toHaveAttribute("data-tooltip", "Send now (↵ to queue)");
     fireEvent.keyUp(window, { key: "Meta", metaKey: false, ctrlKey: false });
     expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
 
@@ -558,6 +559,58 @@ describe("session composer submission", () => {
     expect(screen.getByRole("button", { name: "Stopping…" })).toBeDisabled();
     expect(textOf(box)).toBe("Follow up");
     await screen.findByText("Original message");
+  });
+
+  it("preserves in-progress inline message edits when parent re-renders", async () => {
+    useAgents.setState({ entries: new Map([[task.id, entries]]) });
+    render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const editBox = screen.getAllByRole("textbox", { name: "Message" })[0]!;
+    typeIn(editBox, "Unsent in-progress edit");
+    expect(textOf(editBox)).toBe("Unsent in-progress edit");
+
+    // Trigger a parent re-render by updating task metadata and appending a new entry.
+    act(() => {
+      useAgents.setState({
+        tasks: new Map([[task.id, { ...task, updatedMs: 999 }]]),
+        entries: new Map([[task.id, [...entries, { type: "agent", text: "Streaming update" }]]]),
+      });
+    });
+    expect(textOf(editBox)).toBe("Unsent in-progress edit");
+  });
+
+  it("ignores bare Shift in modEnter mode and resets alternate modifier when task goes idle", () => {
+    useProject.setState({ settings: { agents: { sendWith: "modEnter", whileRunning: "queue" } } as never });
+    try {
+      useAgents.setState({
+        tasks: new Map([[task.id, { ...task, status: "running" }]]),
+      });
+      render(<SessionEditor input={{ kind: "agent-session", key: task.id, data: { task: task.id } }} />);
+      const box = screen.getByRole("textbox", { name: "Message" });
+      typeIn(box, "Draft");
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+
+      // Bare Shift (typing capitals/symbols) must NOT flip Queue to Send now in modEnter mode.
+      fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: false, ctrlKey: false });
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Send now" })).toBeNull();
+
+      // Mod+Shift DOES flip Queue to Send now.
+      fireEvent.keyDown(window, { key: "Shift", shiftKey: true, metaKey: true, ctrlKey: true });
+      expect(screen.getByRole("button", { name: "Send now" })).toBeEnabled();
+
+      // Transitioning to idle and back to running without a keyup must NOT keep altHeld stuck true.
+      act(() => {
+        useAgents.setState({ tasks: new Map([[task.id, { ...task, status: "ready" }]]) });
+      });
+      act(() => {
+        useAgents.setState({ tasks: new Map([[task.id, { ...task, status: "running" }]]) });
+      });
+      expect(screen.getByRole("button", { name: "Queue" })).toBeEnabled();
+    } finally {
+      useProject.setState({ settings: null });
+    }
   });
 
   it("steers when clicking the submit button if whileRunning is steer and the agent supports it", async () => {
