@@ -5850,5 +5850,6 @@
   "1 file": "1 file",
   "{count} files": "{count} files",
   "1 image": "1 image",
-  "{imageCount} images": "{imageCount} images"
+  "{imageCount} images": "{imageCount} images",
+  "{title} actions": "{title} actions"
 }
