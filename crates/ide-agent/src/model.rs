@@ -649,6 +649,10 @@ pub enum AgentEntry {
         /// One-based automatic retry number for this continuation.
         #[serde(default)]
         retry_attempt: Option<u32>,
+        /// What the turn this message started changed; recorded when it ended, `None` when
+        /// it touched no files (and in tasks saved before this was kept).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_summary: Option<AgentTurnSummary>,
     },
     Agent {
         text: String,
@@ -933,6 +937,16 @@ pub struct AgentCommit {
     /// First parent, or `None` for a root commit.
     pub parent: Option<String>,
     pub files: Vec<AgentChange>,
+}
+
+/// What one turn changed, recorded when it ends: how many files, and the lines it added
+/// and removed among them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTurnSummary {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
 }
 
 /// Which comparison a rollback of the task's changes uses.

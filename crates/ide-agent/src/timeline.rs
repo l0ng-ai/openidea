@@ -716,6 +716,7 @@ mod tests {
             steered: false,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0));
@@ -739,6 +740,7 @@ mod tests {
             steered,
             recovery: None,
             retry_attempt: None,
+            turn_summary: None,
         };
         let mut t = Timeline::default();
         t.push(user(1.0, false));
