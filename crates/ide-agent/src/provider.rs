@@ -194,6 +194,9 @@ impl ProviderSpec {
     }
 
     fn resolve_for_launch_base(mut self, cwd: &Path, strip_ambient_tokens: bool) -> Self {
+        for (_, value) in &mut self.env {
+            *value = expand_home(value);
+        }
         if let Some(program) = self.managed_cli.take() {
             self.command = program;
         } else if self.driver != Driver::Acp {
@@ -235,7 +238,7 @@ impl ProviderSpec {
             return Some(LoginLaunch {
                 program,
                 args: separate_args.iter().map(|s| (*s).to_owned()).collect(),
-                env: self.env.iter().cloned().collect(),
+                env: self.env.iter().map(|(name, value)| (name.clone(), expand_home(value))).collect(),
             });
         }
 
@@ -1201,6 +1204,21 @@ pub(crate) fn load(custom_dir: Option<&Path>, secrets: Option<&dyn EnvSecrets>) 
     specs
 }
 
+/// `value` with a leading `~` (alone or before a path separator) replaced by the user's home,
+/// as a shell does for `NAME=~/path`.
+pub(crate) fn expand_home(value: &str) -> String {
+    let rest = match value.strip_prefix('~') {
+        Some("") => "",
+        Some(rest) if rest.starts_with('/') || rest.starts_with('\\') => &rest[1..],
+        _ => return value.to_owned(),
+    };
+    match crate::home_dir() {
+        Some(home) if rest.is_empty() => home.to_string_lossy().into_owned(),
+        Some(home) => home.join(rest).to_string_lossy().into_owned(),
+        None => value.to_owned(),
+    }
+}
+
 /// Whether `command` resolves to an executable (a path, or a name on [`ide_core::tool_path::search_path`]).
 #[cfg(test)]
 pub(crate) fn installed(command: &str) -> bool {
@@ -1645,6 +1663,20 @@ mod tests {
         spec.env.push((COPILOT_GITHUB_ACCOUNT_ENV.into(), "alice-work".into()));
         let resolved = spec.resolve_for_launch(Path::new("."));
         assert!(resolved.env.iter().all(|(name, _)| name != COPILOT_GITHUB_ACCOUNT_ENV));
+    }
+
+    #[test]
+    fn a_leading_tilde_in_the_environment_is_the_home_folder() {
+        let home = crate::home_dir().unwrap();
+        let mut spec = builtin_spec("claude").unwrap();
+        for (name, value) in [("A", "~/.claude-work"), ("B", "~"), ("C", "a~/b"), ("D", "~user/x"), ("E", "/abs")] {
+            spec.env.push((name.into(), value.into()));
+        }
+        let resolved = spec.resolve_for_launch(Path::new("."));
+        let value = |name: &str| resolved.env.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(value("A"), home.join(".claude-work").to_string_lossy());
+        assert_eq!(value("B"), home.to_string_lossy());
+        assert_eq!((value("C"), value("D"), value("E")), ("a~/b".into(), "~user/x".into(), "/abs".into()));
     }
 
     #[test]

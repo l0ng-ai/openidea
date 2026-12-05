@@ -195,10 +195,11 @@ pub(crate) async fn download_update(
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> IdeResult<DownloadedUpdate> {
     let updater = updater(app, source)?.ok_or_else(|| IdeError::unavailable("updates are not configured"))?;
-    let update =
-        cancellable(token, async { updater.check().await.map_err(|error| IdeError::unavailable(error.to_string())) })
-            .await?
-            .ok_or_else(|| IdeError::not_found("no update available"))?;
+    let update = cancellable(token, async {
+        updater.check().await.map_err(|error| IdeError::unavailable(ide_http::client::describe(&error)))
+    })
+    .await?
+    .ok_or_else(|| IdeError::not_found("no update available"))?;
     let directory = app
         .path()
         .app_cache_dir()
