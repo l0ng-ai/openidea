@@ -2460,7 +2460,7 @@ export const commands = {
 	 *  Tools › Start SSH Session: a shell on configuration `id` in a terminal tab, through the
 	 *  built-in client with the configuration's saved credentials.
 	 */
-	sshOpenTerminal: (id: string, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cols, rows, onOutput })),
+	sshOpenTerminal: (id: string, cwd: string | null, cols: number, rows: number, onOutput: Channel<string>) => typedError<TerminalInfo, IdeError>(__TAURI_INVOKE("ssh_open_terminal", { id, cwd, cols, rows, onOutput })),
 	/**  Whether a password is saved under `key` (an FTP deployment server's). */
 	sshPasswordSaved: (key: string) => __TAURI_INVOKE<boolean>("ssh_password_saved", { key }),
 	/**  Remembers the password / passphrase of configuration `id` (`None` forgets it). */

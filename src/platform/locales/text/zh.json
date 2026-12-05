@@ -11017,6 +11017,7 @@
   "Cannot upload files": "无法上传文件",
   "Desktop uploads are not available in a remote development window": "远程开发窗口暂不支持从本机桌面上传文件",
   "Upload Folder…": "上传文件夹…",
+  "Start SSH Session in Directory": "在目录中启动 SSH 会话",
   "Upload Folder": "上传文件夹",
   "Mark as Read": "标记为已读",
   "Mark as Unread": "标记为未读",
