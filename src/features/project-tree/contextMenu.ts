@@ -212,6 +212,11 @@ function workspaceMemberItems(node: ProjectNode | null): MenuItem[] {
 
 /** `at`: where the menu opens, for the popups its items open (Copy Path/Reference…). */
 export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center"): MenuItem[] {
+  const contributionContext = projectViewMenuGroupContext(nodes);
+  if (nodes.some((n) => n.virtualFolder)) {
+    nodes = nodes.filter((n) => !n.virtualFolder);
+    if (!nodes.length) return menuGroupItems("projectView", contributionContext);
+  }
   if (nodes.some((n) => n.readOnly))
     return libraryMenuItems(
       nodes.filter((n) => !n.group),
@@ -370,7 +375,7 @@ export function contextMenuItems(nodes: ProjectNode[], at: MenuPoint = "center")
   );
 
   // Contributed groups (Run / Debug '…', More Run/Debug ›), each followed by a separator.
-  push(...menuGroupItems("projectView", menuGroupContext(nodes)));
+  push(...menuGroupItems("projectView", contributionContext));
 
   // Open in Right Split / Open In ›
   push(
@@ -617,11 +622,27 @@ function copyPathItem(nodes: ProjectNode[], at: MenuPoint, library: boolean): En
   };
 }
 
-/** What contributed menu groups see: the selected (non-placeholder) paths. */
+/** The filesystem targets shared by project menu groups. */
 export function menuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
-  const real = nodes.filter((n) => !n.placeholder);
+  const real = nodes.filter((n) => !n.placeholder && !n.virtualFolder);
   return {
     paths: real.map((n) => n.menuPath ?? n.path),
     dirs: real.map((n) => (n.menuPath ? false : n.dir)),
+  };
+}
+
+export function projectViewMenuGroupContext(nodes: ProjectNode[]): MenuGroupContext {
+  return {
+    ...menuGroupContext(nodes),
+    projectView: {
+      viewId: useProjectTree.getState().mode,
+      nodes: nodes
+        .filter((n) => !n.placeholder && (!n.group || n.virtualFolder))
+        .map((n) =>
+          n.virtualFolder
+            ? { id: n.virtualFolderId ?? n.key, kind: "virtualFolder" }
+            : { id: n.key, kind: n.dir ? "directory" : "file", path: n.path },
+        ),
+    },
   };
 }

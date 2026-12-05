@@ -67,6 +67,9 @@ export interface ProjectNode {
   note?: string;
   /** A node grouping other nodes, without a folder of its own ("External Libraries"). */
   group?: boolean;
+  /** A plugin-created grouping folder and its ID within its native parent. */
+  virtualFolder?: true;
+  virtualFolderId?: string;
   /** A group node: the file whose context-menu groups its menu shows (a solution's `.sln`). */
   menuPath?: string;
   /** Library sources: no new / rename / move / delete. */
@@ -82,6 +85,8 @@ export interface TreeModel {
   byKey: Map<string, ProjectNode>;
   /** Any folder / file path present in the model → key of the node showing it. */
   keyOfPath: Map<string, string>;
+  /** Parent keys whose order is supplied by a project pane provider. */
+  projectedDirectories?: ReadonlySet<string>;
 }
 
 export type Listings = ReadonlyMap<string, readonly FileEntry[]>;

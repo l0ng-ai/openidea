@@ -10,6 +10,7 @@ import { configIcon } from "./configs";
 import { CMakeProfileChooser } from "./CMakeProfileChooser";
 import { FlutterDeviceChooser } from "./FlutterDeviceChooser";
 import { IosSimulatorChooser } from "./IosSimulatorChooser";
+import { DeviceChooser } from "./DeviceChooser";
 import { useRemoteLabel } from "./remote";
 import { CURRENT_FILE, useRun, isLive } from "./store";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
@@ -96,6 +97,7 @@ export function RunWidget() {
         </span>
         <Icon name="chevron-down" size={16} className={styles.widgetChevron} />
       </BarButton>
+      <DeviceChooser config={selected} />
       <span className={styles.widgetButtons}>
         {showLoading ? (
           <>

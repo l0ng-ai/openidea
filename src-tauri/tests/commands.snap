@@ -55,7 +55,6 @@ agent_memory_list                            always             project_host bin
 agent_memory_promote                         trusted            project_host bindings async
 agent_memory_reset_provider                  always             project_host bindings async
 agent_memory_set_auto                        always             project_host bindings async
-agent_memory_set_mode                        always             project_host bindings async
 agent_plugins_add_marketplace                always             project_host bindings async
 agent_plugins_browse_marketplace             always             project_host bindings async
 agent_plugins_install                        always             project_host bindings async
@@ -475,6 +474,7 @@ lsp_inline_completion                        trusted            project_host bin
 lsp_java_move                                trusted            project_host bindings async
 lsp_java_move_destinations                   trusted            project_host bindings async
 lsp_java_source_types                        trusted            project_host bindings async
+lsp_library_source_origin                    trusted            project_host bindings async
 lsp_library_sources                          trusted            project_host bindings async
 lsp_message_request_answer                   trusted            project_host bindings sync
 lsp_move_to_file_targets                     trusted            project_host bindings async
@@ -574,6 +574,9 @@ plugin_content_tab_action                    trusted            project_host bin
 plugin_context_keys                          trusted            project_host bindings sync
 plugin_debug_attach_target                   trusted            project_host bindings async
 plugin_decoration_sets                       trusted            project_host bindings sync
+plugin_device_prepare                        trusted            project_host bindings async
+plugin_device_providers                      trusted            project_host bindings async
+plugin_devices                               trusted            project_host bindings async
 plugin_endpoints                             trusted            project_host bindings async
 plugin_event_kinds                           trusted            project_host bindings async
 plugin_finish_operation                      trusted            project_host bindings sync
@@ -601,6 +604,7 @@ plugin_post_events                           trusted            project_host bin
 plugin_prepare_debug_run                     trusted            project_host bindings async
 plugin_preview_install                       always             desktop      bindings async
 plugin_program                               outside_restricted project_host bindings async
+plugin_project_view_modify                   trusted            project_host bindings async
 plugin_read_intellij_theme                   always             desktop      bindings async
 plugin_reload                                outside_restricted desktop      bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
@@ -609,6 +613,7 @@ plugin_run_anything_run                      trusted            project_host bin
 plugin_run_anything_suggest                  trusted            project_host bindings async
 plugin_run_command                           trusted            project_host bindings async
 plugin_run_configuration_complete            trusted            project_host bindings async
+plugin_run_git_command                       trusted            project_host bindings async
 plugin_run_log_tail                          trusted            project_host bindings async
 plugin_run_targets                           trusted            project_host bindings async
 plugin_search                                trusted            project_host bindings async
@@ -750,6 +755,8 @@ sdk_container_php                            trusted            project_host bin
 sdk_container_python                         trusted            project_host bindings async
 sdk_container_python_refresh                 trusted            project_host bindings async
 sdk_detect                                   outside_restricted project_host bindings async
+sdk_dotnet_pin                               outside_restricted project_host bindings async
+sdk_dotnet_status                            outside_restricted project_host bindings async
 sdk_flutter_at                               outside_restricted project_host bindings async
 sdk_jdk_at                                   outside_restricted project_host bindings async
 sdk_locate_tools                             outside_restricted project_host bindings async

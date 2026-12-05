@@ -1937,7 +1937,7 @@ export function setDraftSkillOverrides(skillOverrides: Record<string, AgentSkill
 }
 
 export function setDraftMemoryOverrides(memoryOverrides: AgentMemoryOverrides) {
-  const isEmpty = memoryOverrides.autoMemory == null && Object.keys(memoryOverrides.entries ?? {}).length === 0;
+  const isEmpty = memoryOverrides.autoMemory == null;
   updateDraft({ memoryOverrides: isEmpty ? undefined : memoryOverrides });
 }
 
@@ -1968,7 +1968,7 @@ export async function setTaskSkillOverrides(task: string, overrides: Record<stri
 }
 
 export async function setTaskMemoryOverrides(task: string, overrides: AgentMemoryOverrides): Promise<void> {
-  const isEmpty = overrides.autoMemory == null && Object.keys(overrides.entries ?? {}).length === 0;
+  const isEmpty = overrides.autoMemory == null;
   const prev = useAgents.getState().tasks.get(task);
   if (prev) {
     useAgents.setState((s) => ({

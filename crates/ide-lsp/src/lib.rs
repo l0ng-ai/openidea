@@ -316,6 +316,9 @@ pub struct LspManager {
     /// java-debug DAP port → the module path whose jdtls serves it.
     debug_servers: Mutex<HashMap<u16, PathBuf>>,
     configuration_cache: Arc<Mutex<jdtls::configuration::ConfigurationCache>>,
+    /// Generated Java sources last reported per Maven root; see
+    /// [`LspManager::notify_generated_sources`].
+    generated_sources: Mutex<HashMap<PathBuf, HashMap<PathBuf, std::time::SystemTime>>>,
     /// `window/showMessage` texts already surfaced; servers repeat them on every restart/reconfigure.
     shown_messages: Mutex<HashSet<(String, String)>>,
     /// go.mod files whose upgrades gopls has been asked to check this session.
@@ -333,6 +336,10 @@ pub struct LspManager {
     notebooks: Mutex<HashMap<PathBuf, notebook::NotebookState>>,
     /// The HTML of open Razor documents, for Roslyn's HTML requests.
     razor: razor::State,
+    /// Source archives attached via `java-analyzer/attachSources`, replayed after a server restart.
+    attached_java_sources: Mutex<HashMap<PathBuf, PathBuf>>,
+    /// Called on a blocking worker when replayed Java source attachments rewrote stubs on disk.
+    java_sources_replayed_hook: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Fetched virtual documents kept before the cache is reset.
@@ -638,6 +645,7 @@ impl LspManager {
             java_usages_warned: AtomicBool::new(false),
             debug_servers: Mutex::new(HashMap::new()),
             configuration_cache: Arc::new(Mutex::new(Default::default())),
+            generated_sources: Mutex::new(HashMap::new()),
             shown_messages: Mutex::new(HashSet::new()),
             go_mod_checked: Mutex::new(HashSet::new()),
             go_mod_queries: Mutex::new(go_mod::Queries::default()),
@@ -647,6 +655,8 @@ impl LspManager {
             injections: injections::State::default(),
             notebooks: Mutex::new(HashMap::new()),
             razor: razor::State::default(),
+            attached_java_sources: Mutex::new(HashMap::new()),
+            java_sources_replayed_hook: RwLock::new(None),
         })
     }
 
@@ -1221,6 +1231,7 @@ impl LspManager {
         }
 
         self.refresh_external_project(&server, &run).await;
+        self.replay_java_source_attachments(&server, &run).await;
 
         // Publish readiness and (re)open attached documents atomically w.r.t. did_change.
         let mut reopened = Vec::new();
@@ -3542,6 +3553,18 @@ impl LspManager {
         removed: &[PathBuf],
         excluded_dirs: &[PathBuf],
     ) {
+        self.watched_files_changed_for(None, created, modified, removed, excluded_dirs);
+    }
+
+    /// [`Self::watched_files_changed`] for the servers in `only` (all when `None`).
+    pub(crate) fn watched_files_changed_for(
+        &self,
+        only: Option<&HashSet<ide_core::ServerId>>,
+        created: &[PathBuf],
+        modified: &[PathBuf],
+        removed: &[PathBuf],
+        excluded_dirs: &[PathBuf],
+    ) {
         use file_watch::Change;
         if !created.is_empty() || !removed.is_empty() || !excluded_dirs.is_empty() {
             self.configuration_cache.lock().invalidate_paths();
@@ -3569,6 +3592,9 @@ impl LspManager {
         let canonical: HashMap<_, _> =
             created.iter().chain(modified).filter_map(|p| dunce::canonicalize(p).ok().map(|c| (p, c))).collect();
         for s in servers {
+            if only.is_some_and(|only| !only.contains(&s.id)) {
+                continue;
+            }
             let Some(run) = s.running() else { continue };
             let open = open.get(&(s.id, run.generation)).filter(|_| run.caps.read().sync != SyncKind::None);
             // jdtls owns its annotation-processor output; javac's copy of those files is not an edit.
@@ -3610,18 +3636,35 @@ impl LspManager {
             if changes.is_empty() {
                 continue;
             }
-            // jdtls rebuilds a source file that changed on disk but keeps the diagnostics of the
-            // open files it checked before: a reference to a class another tool adds after
-            // rewriting the open file stays "cannot be resolved" until the file is reopened.
-            // Sending the open files again makes it check them against the new sources.
-            let recheck_open = jdtls && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
+            // A Java server (jdtls, java-analyzer) rebuilds a source file that changed on disk but
+            // keeps the diagnostics of the open files it checked before: a reference to a class
+            // another tool adds (a code generator's output) stays "cannot be resolved" until the
+            // file is edited or reopened. Sending the open files again makes it check them
+            // against the new sources.
+            let recheck_open = (jdtls || s.languages().iter().any(|l| l.as_str() == "java"))
+                && changes.iter().any(|(p, _)| p.extension().is_some_and(|e| e == "java"));
             let changes: Vec<Value> =
                 changes.iter().map(|(p, c)| json!({ "uri": uri::path_to_uri(p), "type": *c as u8 })).collect();
             if let Err(e) = run.peer.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes })) {
                 tracing::debug!("{}: didChangeWatchedFiles: {e}", s.name);
             } else if recheck_open {
-                self.resync_documents(&s, run.generation);
+                self.recheck_documents(&s, run.generation);
             }
+        }
+    }
+
+    /// [`Self::resync_documents`], then pulls their diagnostics from `server` again.
+    fn recheck_documents(&self, server: &Server, generation: u64) {
+        self.resync_documents(server, generation);
+        let docs: Vec<DocId> = self
+            .docs
+            .lock()
+            .iter()
+            .filter(|(_, d)| d.servers.iter().any(|a| a.server.id == server.id && a.opened_gen == Some(generation)))
+            .map(|(id, _)| *id)
+            .collect();
+        for doc in docs {
+            self.schedule_pull(doc, Some(server), pull::AFTER_EDIT);
         }
     }
 
@@ -4818,6 +4861,12 @@ impl LspManager {
 
     pub fn set_apply_edit_hook(&self, hook: Box<dyn Fn(WorkspaceEdit) -> bool + Send + Sync>) {
         *self.apply_edit_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Called on a blocking worker after remembered `java-analyzer/attachSources` bindings are
+    /// replayed on server startup, so open buffers reload any stubs rewritten on disk.
+    pub fn set_java_sources_replayed_hook(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        *self.java_sources_replayed_hook.write() = Some(Arc::from(hook));
     }
 
     /// Emits every server's current diagnostics again: a UI that (re)loaded

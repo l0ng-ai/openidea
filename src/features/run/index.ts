@@ -138,6 +138,7 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
 import { compoundTargets, selectedTarget } from "./sessionTargets";
+import { onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
 import { UNITY_CONFIG_KIND, showUnityAttach } from "./unity";
 
@@ -218,6 +219,17 @@ async function debugLaunch(config: RunConfig, chain: readonly string[], show?: b
     config = await withExpandedCwd(config);
   } catch (e) {
     return notifyCwdError(config, e);
+  }
+  try {
+    config = await onDevice(config, "debug");
+  } catch (e) {
+    notifications().notify({
+      group: "run",
+      level: "error",
+      title: tx`Cannot prepare the device for '${config.name}'`,
+      body: e instanceof Error ? e.message : String(e),
+    });
+    return;
   }
   if (!(await prepareLaunch(config, chain, show))) return;
   const originalConfig = config;

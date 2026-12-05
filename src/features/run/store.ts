@@ -5,6 +5,7 @@
  */
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { notifyCwdError, withExpandedCwd } from "./cwdMacros";
+import { chosenDevice, onDevice } from "./devices";
 import { create } from "zustand";
 import { Channel } from "@tauri-apps/api/core";
 import {
@@ -51,6 +52,7 @@ import {
   TestResults,
   withTestReporting,
   type TestEvent,
+  type TestNode,
   type TestOutputParser,
 } from "./testing";
 import { PluginTestOutput } from "./testing/plugin";
@@ -988,6 +990,8 @@ interface StartRunOptions {
   check?: { signal: AbortSignal; own: (sessionId: string) => void };
   /** The debugger of this run has started already and waits for the program: not another instance of it. */
   debuggerWaiting?: boolean;
+  /** A helper run (before launch build): not on the device chosen in the title bar. */
+  noDevice?: boolean;
 }
 
 /** Starts `config`, reusing the tab of a finished (or the given) session (see `reusableTab`). */
@@ -1252,6 +1256,14 @@ async function startRunIn(
       if (!check && launch.kind === "tomcat") useRun.setState({ activeSession: sessionId });
       if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
     }
+    // On the device chosen in the title bar: after `prepareLaunch`, which rebuilds the arguments.
+    const device = options.launch || options.noDevice ? undefined : chosenDevice(launch);
+    if (device) {
+      enqueue(sessionId, { kind: "system", text: tx`Preparing ${device.device.name}…\n` });
+      flush(sessionId);
+      launch = await onDevice(launch, "run");
+      if (runtimes.get(sessionId)?.generation !== generation) return getSession(sessionId) ?? null;
+    }
     const machine = isFlutterMachineRun(launch);
     if (machine) rt.stdout = flutterMachineOutput(sessionId, config);
     // Debug launches read the agent's output lines, `flutter run --machine` speaks JSON: never through a terminal.
@@ -1511,11 +1523,44 @@ async function jvmReports(session: RunSession): Promise<TestCaseReport[]> {
  * what the test printed before it.
  */
 export function applyTestReports(tests: TestResults, reports: readonly TestCaseReport[]) {
-  const reported = reports.filter((r) => tests.hasResult([r.className, r.name]));
-  tests.apply(testReportEvents(reports).filter((e) => !("path" in e) || !tests.hasResult(e.path)));
-  for (const r of reported) {
+  if (reports.length === 0) return;
+  const key = (className: string, name: string) => JSON.stringify([className, name]);
+  const aliases = new Map<string, string[][]>();
+  const visit = (node: TestNode) => {
+    if (node.children.length) {
+      node.children.forEach(visit);
+    } else if (node.reportName && tests.hasResult(node.path)) {
+      const k = key(node.path[0]!, node.reportName);
+      const paths = aliases.get(k) ?? [];
+      paths.push(node.path);
+      aliases.set(k, paths);
+    }
+  };
+  tests.roots.forEach(visit);
+  const reportCounts = new Map<string, number>();
+  for (const r of reports) {
+    const k = key(r.className, r.name);
+    if (aliases.has(k)) reportCounts.set(k, (reportCounts.get(k) ?? 0) + 1);
+  }
+  const reported: { report: TestCaseReport; path: string[] }[] = [];
+  const additional: TestCaseReport[] = [];
+  for (const r of reports) {
+    const k = key(r.className, r.name);
+    const paths = aliases.get(k);
+    if (paths?.length) {
+      // Each live result consumes one XML case. An ambiguous display name cannot identify
+      // which method's output to enrich, but must not add extra test results either.
+      if (paths.length === 1 && reportCounts.get(k) === 1) reported.push({ report: r, path: paths[0]! });
+      paths.pop();
+      continue;
+    }
     const path = [r.className, r.name];
-    const printed = printedLines(r);
+    if (tests.hasResult(path)) reported.push({ report: r, path });
+    else additional.push(r);
+  }
+  tests.apply(testReportEvents(additional));
+  for (const { report, path } of reported) {
+    const printed = printedLines(report);
     const shown = new Set(tests.node(path).output);
     if (printed.length && !printed.every((l) => shown.has(l))) tests.prependOutput(path, printed);
   }

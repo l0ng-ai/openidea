@@ -7,7 +7,8 @@
 //! | runtime | profiler | output |
 //! |---|---|---|
 //! | Node.js (scripts, npm scripts) | `node --cpu-prof` (via `NODE_OPTIONS`) | `.cpuprofile` JSON |
-//! | Python | cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
+//! | Python | yappi or cProfile (`python_profile.py`), or `py-spy record --format raw` | pstats, or collapsed stacks |
+//! | Python allocations (macOS/Linux) | memray (`python_profile.py`), then `memray transform csv` | CSV |
 //! | JVM applications | async-profiler agent (`JAVA_TOOL_OPTIONS`) | collapsed stacks |
 //! | native / `cargo run` (Linux) | `perf record -g`, then `perf script` | perf script text |
 //!
@@ -112,7 +113,7 @@ pub struct CallEdge {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
-    /// `node --cpu-prof`, `py-spy`, `async-profiler`, `perf`.
+    /// `node --cpu-prof`, `yappi`, `cProfile`, `py-spy`, `async-profiler`, `perf`.
     pub profiler: String,
     /// `ms` (time-weighted), `samples` (sample or live-object counts) or `bytes` (allocated).
     pub unit: String,
@@ -126,6 +127,18 @@ pub struct Profile {
     /// Exact caller → callee totals of a call-graph profile; its call tree is then rebuilt
     /// from them, so below the first level it is an estimate. Empty for sampled profiles.
     pub calls: Vec<CallEdge>,
+    /// The threads of a yappi run, busiest first; empty when the profiler does not tell them apart.
+    pub threads: Vec<ProfileThread>,
+}
+
+/// A thread of a yappi run. Its own profile is `collect`ed with the spec's `thread` set to `id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileThread {
+    pub id: u32,
+    pub name: String,
+    /// Seconds the thread ran (wall clock).
+    pub total: f64,
 }
 
 /// Where a prepared run's profile will be, and how to read it.
@@ -141,8 +154,13 @@ pub enum ProfileSpec {
     /// Relative source files of a `pstats` file resolve against `root`, then its directory.
     SnapshotFile { path: IpcPath, root: Option<IpcPath> },
     /// What `python_profile.py` wrote in `dir` for a profiled Python run: `profile.pstats`.
-    /// Relative source files resolve against `root`.
-    PythonRun { profiler: String, dir: IpcPath, root: IpcPath },
+    /// Relative source files resolve against `root`. `thread`: a yappi run's thread to show
+    /// (`Profile::threads`), else all threads merged.
+    PythonRun { profiler: String, dir: IpcPath, root: IpcPath, thread: Option<u32> },
+    /// The `memray.bin` capture `python_profile.py` wrote in `dir`, read with
+    /// `<python> -m memray transform csv`: what was allocated at the memory peak.
+    /// Relative source files resolve against `root`, where the command runs.
+    Memray { python: Vec<String>, dir: IpcPath, root: IpcPath, env: BTreeMap<String, String> },
     /// Collapsed-stack files with extension `ext` in `dir`; relative frame files resolve
     /// against `base`. `jvm_root`: map JVM class frames to sources below it. For the
     /// allocation modes the last frame of a JVM stack is the allocated type.
@@ -174,6 +192,15 @@ fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
         .unwrap_or_default();
     out.sort();
     out
+}
+
+/// The threads `python_profile.py` listed in `threads.json` (yappi runs), busiest first.
+fn threads(dir: &Path) -> Vec<ProfileThread> {
+    let Ok(text) = std::fs::read_to_string(dir.join("threads.json")) else { return Vec::new() };
+    let mut threads: Vec<ProfileThread> = serde_json::from_str(&text).unwrap_or_default();
+    threads.retain(|t| dir.join(format!("thread-{}.pstats", t.id)).is_file());
+    threads.sort_by(|a, b| b.total.total_cmp(&a.total).then(a.id.cmp(&b.id)));
+    threads
 }
 
 fn nothing_recorded(what: &str) -> IdeError {
@@ -239,19 +266,61 @@ pub fn collect(spec: &ProfileSpec) -> IdeResult<Profile> {
             }
             Ok(profile)
         }
-        ProfileSpec::PythonRun { profiler, dir, root } => {
-            let bytes = std::fs::read(Path::new(dir.as_ref()).join("profile.pstats")).map_err(|e| match e.kind() {
+        ProfileSpec::PythonRun { profiler, dir, root, thread } => {
+            let file = thread.map_or_else(|| "profile.pstats".to_owned(), |t| format!("thread-{t}.pstats"));
+            let bytes = std::fs::read(Path::new(dir.as_ref()).join(file)).map_err(|e| match e.kind() {
                 // A run that was killed (a second Stop) or left through `os._exit`.
                 std::io::ErrorKind::NotFound => nothing_recorded(&format!("{profiler} wrote no profile")),
                 _ => IdeError::invalid(format!("Cannot read the {profiler} profile: {e}")),
             })?;
             let bases: [&Path; 2] = [root.as_ref(), dir.as_ref()];
-            let profile = pstats::read(&bytes, &bases, profiler)
+            let mut profile = pstats::read(&bytes, &bases, profiler)
                 .map_err(|e| IdeError::invalid(format!("Cannot read the {profiler} profile: {e}")))?;
+            profile.threads = threads(dir.as_ref());
             if profile.methods.is_empty() {
                 return Err(nothing_recorded(&format!("{profiler} recorded no calls")));
             }
             Ok(profile)
+        }
+        ProfileSpec::Memray { python, dir, root, env } => {
+            let dir: &Path = dir.as_ref();
+            let data = dir.join("memray.bin");
+            if !data.is_file() {
+                return Err(nothing_recorded("memray wrote no data"));
+            }
+            let (program, interpreter_args) =
+                python.split_first().ok_or_else(|| IdeError::invalid("No Python interpreter."))?;
+            let csv = dir.join("memray.csv");
+            let out = ide_core::process::prepare(&mut Command::new(program))
+                .args(interpreter_args)
+                // `-m memray` would put the project folder first on `sys.path`.
+                .args(["-E", "-c"])
+                .arg(format!(
+                    "{}import runpy; runpy.run_module('memray', run_name='__main__', alter_sys=True)",
+                    plan::WITHOUT_CWD
+                ))
+                .args(["transform", "csv", "-f", "-o"])
+                .args([&csv, &data])
+                .current_dir(root)
+                .envs(env)
+                .output()
+                .map_err(|e| IdeError::unavailable(format!("cannot run {program}: {e}")))?;
+            if !out.status.success() {
+                return Err(IdeError::internal(format!(
+                    "memray transform failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&csv)?).into_owned();
+            formats::add_memray_csv(&mut b, &text, root.as_ref(), &dir.join("python_profile.py"))
+                .map_err(|e| IdeError::invalid(format!("Cannot read the memray report: {e}")))?;
+            // Both can be large and are read once; a program that allocated nothing is an empty snapshot.
+            for file in [&data, &csv] {
+                if let Err(e) = std::fs::remove_file(file) {
+                    tracing::debug!("{}: {e}", file.display());
+                }
+            }
+            Ok(b.finish("memray", "bytes", ProfileMode::Allocations))
         }
         ProfileSpec::Folded { profiler, dir, ext, base, jvm_root, mode } => {
             for f in files_with_ext(dir, ext) {

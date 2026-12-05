@@ -104,6 +104,7 @@ pub const KEYMAPS: &str = "keymaps";
 pub const STATUS_BAR: &str = "statusBar";
 pub const SETTINGS: &str = "settings";
 pub const VIEWS: &str = "views";
+pub const PROJECT_VIEW_PANES: &str = "projectViewPanes";
 pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
@@ -137,7 +138,9 @@ const DATABASE_SCHEMA_MENU: &str = "database.schema.context";
 const DATABASE_COLUMN_MENU: &str = "database.column.context";
 /// Toolbar of the Run and Debug consoles (API 1.21).
 const RUN_CONSOLE_TOOLBAR_MENU: &str = "runConsole.toolbar";
-const MENU_IDS: [&str; 18] = [
+pub(super) const GIT_BRANCHES_POPUP_MENU: &str = "git.branches.popup";
+pub(super) const GIT_BRANCH_CONTEXT_MENU: &str = "git.branch.context";
+const MENU_IDS: [&str; 20] = [
     "editor.context",
     "projectView.context",
     "editorTab.context",
@@ -156,6 +159,8 @@ const MENU_IDS: [&str; 18] = [
     DATABASE_SCHEMA_MENU,
     DATABASE_COLUMN_MENU,
     RUN_CONSOLE_TOOLBAR_MENU,
+    GIT_BRANCHES_POPUP_MENU,
+    GIT_BRANCH_CONTEXT_MENU,
 ];
 const MAX_TITLE: usize = 256;
 const MAX_SETTINGS: usize = 200;
@@ -193,6 +198,39 @@ fn json<T: Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectViewPaneDecl {
+    id: String,
+    title: String,
+    #[serde(default)]
+    weight: i32,
+}
+
+pub(super) fn project_view_pane(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
+    let pane: ProjectViewPaneDecl = decode(PROJECT_VIEW_PANES, decl)?;
+    pkg.manifest.needs_api("contributes.projectViewPanes", 21)?;
+    validate_item_id(&pane.id, "project view pane id")?;
+    if pane.id == "project" {
+        return Err("contributes.projectViewPanes: `project` is the built-in pane id".into());
+    }
+    if pkg
+        .manifest
+        .declarations(PROJECT_VIEW_PANES)
+        .iter()
+        .filter(|value| value.get("id").and_then(toml::Value::as_str) == Some(&pane.id))
+        .nth(1)
+        .is_some()
+    {
+        return Err(format!("contributes.projectViewPanes: duplicate pane id {:?}", pane.id));
+    }
+    title(PROJECT_VIEW_PANES, &pane.title)?;
+    if pkg.manifest.wasm.is_none() || !pkg.manifest.declares(&ide_extension::Capability::ProjectRead) {
+        return Err("contributes.projectViewPanes needs `wasm` and the `project.read` capability".into());
+    }
+    Ok(UiDecl::new(pane.id.clone(), pane.title.clone(), json(&pane)?))
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MenuDecl {
@@ -206,12 +244,20 @@ struct MenuDecl {
     /// submenu under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submenu: Option<String>,
+    #[serde(rename = "projectViewContext", default, skip_serializing_if = "Option::is_none")]
+    project_view_context: Option<bool>,
 }
 
 pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: MenuDecl = decode(MENUS, decl)?;
     if !MENU_IDS.contains(&d.menu.as_str()) {
         return Err(format!("contributes.menus: unknown menu {:?} (one of {})", d.menu, MENU_IDS.join(", ")));
+    }
+    if d.project_view_context.is_some() {
+        if d.menu != "projectView.context" {
+            return Err("contributes.menus: projectViewContext only applies to projectView.context".into());
+        }
+        pkg.manifest.needs_api("contributes.menus.projectViewContext", 21)?;
     }
     declared_command(pkg, MENUS, &d.command)?;
     if ["editor.title", "mainToolbar", "problems.context", "searchResults.context"].contains(&d.menu.as_str()) {
@@ -225,6 +271,12 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     }
     if d.menu == DATABASE_TABLE_MENU {
         pkg.manifest.needs_api(&format!("contributes.menus: {DATABASE_TABLE_MENU}"), 20)?;
+    }
+    if [GIT_BRANCHES_POPUP_MENU, GIT_BRANCH_CONTEXT_MENU].contains(&d.menu.as_str()) {
+        pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
+        if d.submenu.is_some() {
+            return Err(format!("contributes.menus: `submenu` is not supported by {:?}", d.menu));
+        }
     }
     if [DATABASE_SOURCE_MENU, DATABASE_SCHEMA_MENU, DATABASE_COLUMN_MENU].contains(&d.menu.as_str()) {
         pkg.manifest.needs_api(&format!("contributes.menus: {}", d.menu), 21)?;
@@ -1939,6 +1991,21 @@ pub(super) fn locales(pkg: &Package, _decl: toml::Value) -> Result<UiDecl, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn git_menus_require_api21_and_accept_conditions_on_declared_commands() {
+        for (api, valid) in [("^1.20", false), ("^1.21", true)] {
+            let source = format!(
+                "id='comparison'\nname='Comparison'\nversion='1.0.0'\nengines.openidea='{api}'\n[[contributes.commands]]\nid='compare'\ntitle='Compare'"
+            );
+            let pkg = Package::new(ide_extension::Manifest::parse(&source).unwrap(), PathBuf::from("/unused"));
+            for location in [GIT_BRANCHES_POPUP_MENU, GIT_BRANCH_CONTEXT_MENU] {
+                let decl = format!("menu='{location}'\ncommand='compare'\nwhen='projectOpen'");
+                assert_eq!(menu(&pkg, toml::from_str(&decl).unwrap()).is_ok(), valid);
+                assert!(menu(&pkg, toml::from_str(&format!("{decl}\nsubmenu='Nested'")).unwrap()).is_err());
+            }
+        }
+    }
+
     #[test]
     fn database_table_menu_requires_api20_and_a_declared_command() {
         use ide_extension::{Manifest, Package};

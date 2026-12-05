@@ -327,7 +327,7 @@ export type FolderListKey =
 export const PYTHON_TEST_RUNNERS = ["auto", "pytest", "unittest"] as const;
 export type PythonTestRunner = (typeof PYTHON_TEST_RUNNERS)[number];
 
-export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy"] as const;
+export const PYTHON_PROFILERS = ["auto", "cprofile", "py-spy", "yappi"] as const;
 export type PythonProfiler = (typeof PYTHON_PROFILERS)[number];
 
 export const DEFAULT_LANGUAGES: LanguagesValid = {

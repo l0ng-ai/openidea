@@ -1,10 +1,12 @@
 """Runs a script, module (-m) or code (-c) under a profiler for the IDE's Profile action.
 
-Usage: python python_profile.py cprofile <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
+Usage: python python_profile.py (cprofile | yappi | memray) <out dir> [--stop <pipe>] (<script> | -m <module> | -c <code>) [args...]
 
 Runs the target as `python <target>` would (it is `__main__` until the process exits, its
-exit code is kept) and writes <out>/profile.pstats when it ends, also when Stop interrupts
-it (KeyboardInterrupt).
+exit code is kept) and writes <out>/profile.pstats (cprofile, yappi) or <out>/memray.bin when
+it ends, also when Stop interrupts it (KeyboardInterrupt). yappi (wall clock, so a coroutine's
+time includes its awaits, every thread) also writes <out>/thread-<id>.pstats per thread and
+<out>/threads.json.
 `--stop`: where Stop cannot interrupt the process itself (Windows), its stop command opens
 this named pipe (a FIFO elsewhere); the profile is then saved and the run interrupted.
 """
@@ -116,22 +118,104 @@ def cprofile(out):
     return profiler.enable, save
 
 
+WATCHER = "openidea-stop-watcher"
+# A yappi run lists at most this many threads (the busiest); the merged profile has them all.
+MAX_THREADS = 64
+
+
+def yappi_profiler(out):
+    import json
+    import marshal
+
+    import yappi
+
+    yappi.set_context_name_callback(lambda: threading.current_thread().name)
+    yappi.set_clock_type("wall")
+    launcher = os.path.abspath(__file__)
+
+    def start():
+        # Every thread that starts afterwards; the watcher and this launcher's own frames are older.
+        yappi.start(builtins=True)
+
+    def key(k):
+        # A built-in has no file: yappi names its module, cProfile writes `~`.
+        file, line, name = k
+        if line or os.path.isabs(file) or file == "~" or os.sep in file:
+            return k
+        if not name.startswith("<"):
+            name = "<built-in function %s>" % name if file == "builtins" else "<built-in method %s.%s>" % (file, name)
+        return ("~", 0, name)
+
+    def write(stats, name):
+        """Saves `stats` as cProfile's pstats: yappi writes (total calls, primitive calls) where
+        cProfile has (primitive, total), and names built-ins by module."""
+        path = os.path.join(out, name)
+        stats.save(path, type="pstat")
+        with open(path, "rb") as f:
+            table = marshal.load(f)
+        fixed = {}
+        for k, (a, b, tt, ct, callers) in table.items():
+            if k[0] == launcher:
+                continue
+            callers = {key(c): v for c, v in callers.items() if c[0] != launcher}
+            fixed[key(k)] = (b, a, tt, ct, callers)
+        with open(path, "wb") as f:
+            marshal.dump(fixed, f)
+
+    def save():
+        yappi.stop()
+        write(yappi.get_func_stats(), "profile.pstats")
+        threads = [t for t in yappi.get_thread_stats() if t.name != WATCHER]
+        threads.sort(key=lambda t: -t.ttot)
+        listed = []
+        for t in threads[:MAX_THREADS]:
+            write(yappi.get_func_stats(filter={"ctx_id": t.id}), "thread-%d.pstats" % t.id)
+            listed.append({"id": t.id, "name": t.name, "total": t.ttot})
+        with open(os.path.join(out, "threads.json"), "w") as f:
+            json.dump(listed, f)
+
+    return start, save
+
+
+def finish_threads():
+    """Lets non-daemon threads (and thread pools) end first, as Python does when the main
+    thread returns, so their work is in the profile."""
+    try:
+        threading._shutdown()
+    except Exception:
+        pass
+
+
+def memray_allocations(out):
+    import memray
+
+    # Without it memray sees pymalloc's arenas, and charges small objects to whoever opened the
+    # arena, even after that code freed its own.
+    tracker = memray.Tracker(os.path.join(out, "memray.bin"), trace_python_allocators=True)
+    return tracker.__enter__, lambda: tracker.__exit__(None, None, None)
+
+
 def main():
     args = sys.argv[1:]
     profiler, out, target = args[0], args[1], args[2:]
     stop_file = None
     if target[:1] == ["--stop"]:
         stop_file, target = target[1], target[2:]
-    start, save = {"cprofile": cprofile}[profiler](out)
+    start, save = {"cprofile": cprofile, "yappi": yappi_profiler, "memray": memray_allocations}[profiler](out)
     save = Once(save)
     if stop_file:
         # The watcher blocks before profiling starts, so it stays out of the profile.
         ready = threading.Event()
-        threading.Thread(target=watch, args=(stop_waiter(stop_file), ready, save), daemon=True).start()
+        threading.Thread(target=watch, args=(stop_waiter(stop_file), ready, save), name=WATCHER, daemon=True).start()
         ready.wait()
     start()
     try:
-        run(target)
+        try:
+            run(target)
+        finally:
+            # Not after Stop: it ends a run that may be waiting for them.
+            if not isinstance(sys.exc_info()[1], KeyboardInterrupt):
+                finish_threads()
     finally:
         save()
 

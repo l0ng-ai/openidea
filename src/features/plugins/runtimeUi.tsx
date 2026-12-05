@@ -57,6 +57,7 @@ import {
   registerStatusItem,
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
+import { openRevisionComparison } from "@/workbench/gitActions";
 import { confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
 import { editorContext } from "./editorContext";
@@ -948,6 +949,21 @@ export function startRuntimeUi(): () => void {
 
 async function handleWindowRequest(e: Extract<PluginEvent, { type: "windowRequest" }>) {
   const r = e.request;
+  if (r.kind === "revisionComparison") {
+    let answer: CommandAnswer;
+    try {
+      const { project, opening } = useProject.getState();
+      if (opening || r.project !== project?.root) throw new Error(tx("Could not open comparison"));
+      openRevisionComparison(r.comparison);
+      answer = { kind: "value", value: null };
+    } catch (error) {
+      answer = { kind: "failed", value: String(error) };
+    }
+    await pluginsBackend()
+      .answerCommand(e.requestId, answer)
+      .catch((error) => console.warn("cannot answer revision comparison request", error));
+    return;
+  }
   try {
     if (r.kind === "databaseConnect") {
       if (!getAction("db.pluginConnect")) throw new Error(tx("Database service unavailable"));

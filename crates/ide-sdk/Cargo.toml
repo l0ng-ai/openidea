@@ -16,7 +16,7 @@ ide-run.workspace = true
 ide-vfs.workspace = true
 quick-xml = "0.42"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "0.10"
 specta.workspace = true
 tempfile.workspace = true

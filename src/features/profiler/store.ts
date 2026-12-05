@@ -1,7 +1,7 @@
 /** Profiler snapshots of this project window (the last few stay open as tabs). */
 import { create } from "zustand";
 import { tx } from "@/platform/i18n";
-import type { Profile } from "@/platform/ipc";
+import type { Profile, ProfileSpec } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 
 export const MAX_SNAPSHOTS = 5;
@@ -16,6 +16,10 @@ export interface Snapshot {
   notice: string | null;
   /** The `.cpuprofile` it was opened from; opening the file again replaces it. */
   path?: string;
+  /** How a run's profile is read again, to show one thread of it (yappi). */
+  spec?: ProfileSpec;
+  /** The thread shown: its id in `profile.threads`, else all threads merged. */
+  thread?: number | null;
 }
 
 export type ProfilerTab = "flame" | "tree" | "methods";
@@ -33,7 +37,13 @@ export const useProfiler = create<ProfilerState>(() => ({ snapshots: [], activeI
 let seq = 0;
 
 /** Adds a snapshot in front; the oldest beyond {@link MAX_SNAPSHOTS} close, with a notification. */
-export function addSnapshot(name: string, profile: Profile, notice: string | null = null, path?: string): Snapshot {
+export function addSnapshot(
+  name: string,
+  profile: Profile,
+  notice: string | null = null,
+  path?: string,
+  spec?: ProfileSpec,
+): Snapshot {
   const prev = useProfiler.getState().snapshots;
   const same = path === undefined ? undefined : prev.find((x) => x.path === path);
   const snapshot: Snapshot = {
@@ -43,6 +53,7 @@ export function addSnapshot(name: string, profile: Profile, notice: string | nul
     profile,
     notice,
     ...(path !== undefined && { path }),
+    ...(spec !== undefined && { spec }),
   };
   const rest = prev.filter((x) => x !== same);
   const dropped = rest.slice(MAX_SNAPSHOTS - 1);
@@ -58,6 +69,11 @@ export function addSnapshot(name: string, profile: Profile, notice: string | nul
     });
   }
   return snapshot;
+}
+
+/** Shows `profile` (another thread's) in snapshot `id`. */
+export function setSnapshotThread(id: string, profile: Profile, thread: number | null) {
+  useProfiler.setState((s) => ({ snapshots: s.snapshots.map((x) => (x.id === id ? { ...x, profile, thread } : x)) }));
 }
 
 export function activeSnapshot(s: ProfilerState = useProfiler.getState()): Snapshot | null {
