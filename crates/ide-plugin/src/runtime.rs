@@ -1031,6 +1031,8 @@ pub struct StoreData {
     pub(crate) subject: ide_extension::ledger::Subject,
     pub(crate) host: Arc<dyn HostApi>,
     pub(crate) invocation: Invocation,
+    pub(crate) format_right_margin: Option<u32>,
+    pub(crate) format_project_root: Option<PathBuf>,
     /// The running call is a command or an event.
     pub(crate) interactive: bool,
     /// The user ran it: a command, or a view action other than a web view message.
@@ -1328,6 +1330,8 @@ impl Runtime {
             subject: setup.subject,
             host: setup.host,
             invocation: Invocation::default(),
+            format_right_margin: None,
+            format_project_root: None,
             interactive: false,
             user_invoked: false,
             action_prompt_client: None,
@@ -2631,6 +2635,8 @@ impl Runtime {
         let result = f(&self.exports, &mut self.store);
         let data = self.store.data_mut();
         data.invocation = Invocation::default();
+        data.format_right_margin = None;
+        data.format_project_root = None;
         data.interactive = false;
         data.user_invoked = false;
         data.action_prompt_client = None;
@@ -3281,6 +3287,7 @@ impl Runtime {
     }
     pub fn language_format(
         &mut self,
+        project: Option<&Path>,
         doc: &ProviderDocument,
         range: Option<ide_core::Range>,
         options: crate::language_features::FormatOptions,
@@ -3293,6 +3300,8 @@ impl Runtime {
             text: doc.text.clone(),
         };
         let result = self.language_feature_call(timeout, |p, s| {
+            s.data_mut().format_right_margin = options.right_margin;
+            s.data_mut().format_project_root = project.map(Path::to_path_buf);
             p.call_format(
                 s,
                 &d,

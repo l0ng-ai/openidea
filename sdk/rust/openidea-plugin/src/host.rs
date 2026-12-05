@@ -1441,6 +1441,10 @@ mod imp {
         wit::settings::get(key)
     }
 
+    pub fn format_right_margin() -> Option<u32> {
+        wit::settings::format_right_margin()
+    }
+
     pub fn open_settings(page: Option<&str>) -> Result<(), Error> {
         wit::settings::open(page).map_err(error)
     }
@@ -2060,6 +2064,11 @@ pub fn open_location(path: &str, line: u32, column: u32) -> Result<(), Error> {
 /// user's value (project over global) or the schema's default.
 pub fn setting(key: &str) -> Option<String> {
     imp::setting(key)
+}
+
+/// Effective hard-wrap column for the active formatting call (API 1.21).
+pub fn format_right_margin() -> Option<u32> {
+    imp::format_right_margin()
 }
 
 /// Opens Settings at one of the plugin's own pages in the window the current

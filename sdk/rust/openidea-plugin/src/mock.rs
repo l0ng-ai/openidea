@@ -249,6 +249,7 @@ struct State {
     log_tabs: Vec<MockLogTab>,
     locations: Vec<(String, u32, u32)>,
     settings: BTreeMap<String, String>,
+    format_right_margin: Option<u32>,
     locale: Option<String>,
 }
 
@@ -1054,6 +1055,10 @@ impl MockHost {
     /// The value of one of the plugin's settings, as JSON (`true`, `"text"`).
     pub fn set_setting(&self, key: &str, json: &str) {
         self.state.borrow_mut().settings.insert(key.into(), json.into());
+    }
+
+    pub fn set_format_right_margin(&self, margin: Option<u32>) {
+        self.state.borrow_mut().format_right_margin = margin;
     }
 
     /// The UI language [`crate::host::locale`] reports (`en` by default).
@@ -3673,6 +3678,10 @@ pub mod current {
 
     pub fn setting(key: &str) -> Option<String> {
         with(|s| s.settings.get(key).cloned())
+    }
+
+    pub fn format_right_margin() -> Option<u32> {
+        with(|s| s.format_right_margin)
     }
 
     pub fn open_settings(page: Option<&str>) -> Result<(), Error> {

@@ -14,6 +14,7 @@ pub enum ParameterLabel {
 pub struct FormatOptions {
     pub tab_size: u32,
     pub insert_spaces: bool,
+    pub right_margin: Option<u32>,
 }
 /// Parameter data.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

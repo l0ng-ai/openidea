@@ -448,6 +448,11 @@ are always available. Calling a gated function without its capability returns
 API 1.21.0 is in development on `main`. Use `engines.openidea = "^1.21"` and the
 matching SDK. Plugins for 1.20 and earlier keep working. New in 1.21:
 
+- `host::format_right_margin()` (`settings.format-right-margin`) returns the current file's
+  hard-wrap column during formatting, or `None` outside a formatting call. EditorConfig takes
+  precedence over the language's Code Style, then General Code Style. The `format-options`
+  record is unchanged.
+
 - **Clone sources (`[[contributes.cloneSources]]`).** An entry in the Clone
   Repository dialog's source list: `id`, `label`, `icon?` (an icon name or a
   package SVG) and a required `web` page, served and messaged like a web view
