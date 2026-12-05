@@ -22,7 +22,7 @@
     inset 0 0 0 1px var(--focus-ring),
     0 0 0 1px var(--focus-ring);
 }
-/* A file or folder dragged over it from the Project view or the OS. */
+/* A file or folder dragged over it from the Project view, the Commit tool window or the OS. */
 .fileOver {
   box-shadow:
     inset 0 0 0 1px var(--focus-ring),

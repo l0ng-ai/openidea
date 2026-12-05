@@ -462,6 +462,46 @@ fn undo_commit_on_detached_head() {
     assert_eq!(fx.git(&["rev-parse", "main"]), base, "branch untouched");
 }
 
+/// With `i18n.commitEncoding` set, Git names that encoding in each commit and expects the message
+/// in it: the IDE writes messages in it and reads each commit in the encoding the commit names.
+#[test]
+fn commit_messages_follow_the_commit_encoding() {
+    for (label, text) in [("ISO-8859-1", "café"), ("Shift_JIS", "日本語"), ("windows-1251", "привет")] {
+        let fx = Fixture::new();
+        fx.git(&["config", "i18n.commitEncoding", label]);
+        let encoding = encoding_rs::Encoding::for_label(label.as_bytes()).unwrap();
+        // A commit made by Git from a message in that encoding.
+        fx.write("a.txt", "1\n");
+        fx.git(&["add", "a.txt"]);
+        std::fs::write(fx.path(".git/msg"), encoding.encode(&format!("{text} by git\n")).0).unwrap();
+        fx.git(&["commit", "-q", "-F", ".git/msg"]);
+        let by_git = fx.head();
+        let repo = fx.repo();
+        let log = repo.log(&LogQuery { limit: 1, ..Default::default() }).unwrap();
+        assert_eq!(log[0].summary, format!("{text} by git"), "{label}: Git Log row");
+        assert_eq!(repo.log_details(&by_git).unwrap().message, format!("{text} by git"), "{label}: details");
+        let blame = repo.blame(&fx.path("a.txt"), None, None, encoding_rs::UTF_8).unwrap();
+        assert_eq!(blame[0].summary, format!("{text} by git"), "{label}: Annotate");
+
+        // Commit, reword and Undo Commit in the IDE.
+        let utf8_subject = || fx.git(&["log", "-1", "--encoding=UTF-8", "--format=%s"]);
+        fx.write("a.txt", "2\n");
+        repo.stage(&[fx.path("a.txt")]).unwrap();
+        let committed = repo.commit(&format!("{text} by the IDE"), false, false).unwrap();
+        assert_eq!(utf8_subject(), format!("{text} by the IDE"), "{label}: Commit");
+        let (cancel, out) = quiet();
+        let reword = entry(&committed, RebaseAction::Reword, Some(&format!("{text} reworded")));
+        repo.interactive_rebase(Some(&by_git), &[reword], &cancel, &out).unwrap();
+        assert_eq!(utf8_subject(), format!("{text} reworded"), "{label}: rebase reword");
+        assert_eq!(repo.undo_commit(&fx.head()).unwrap(), format!("{text} reworded"), "{label}: Undo Commit");
+
+        // Text the encoding cannot hold is refused, not committed as replacement characters.
+        let error = repo.commit("emoji 😀", false, false).unwrap_err();
+        assert!(error.message.contains("i18n.commitEncoding"), "{label}: {}", error.message);
+        assert_eq!(fx.head(), by_git, "{label}: nothing committed");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Interactive rebase
 
