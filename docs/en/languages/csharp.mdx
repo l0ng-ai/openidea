@@ -148,7 +148,9 @@ Each run writes its results to its own temporary directory, so older reports in 
 
 ## Debugging
 
-Running a .NET Project configuration, or a project file from the Project view, with **Debug** builds the project, asks MSBuild for its output assembly (`TargetPath`, in the Debug configuration) and launches it under netcoredbg. If netcoredbg is missing, a notification offers to install it.
+Running a .NET Project configuration, or a project file from the Project view, with **Debug** builds the project, asks MSBuild for its output assembly (`TargetPath`, in the Debug configuration) and launches it under netcoredbg.
+
+**Debug** also works for `dotnet test` configurations, C# test gutter icons and items in the test tree: VSTest runs pause the test host with `VSTEST_HOST_DEBUG=1` (attaching netcoredbg to each test host process, including multi-target runs), while single-project Microsoft.Testing.Platform runs build the test assembly and start it with `--debug` before attaching. The test tree and console stay in the **Run** window. If netcoredbg is missing, a notification offers to install it.
 
 See [Debugging](/en/guide/debugging).
 
@@ -156,7 +158,7 @@ See [Debugging](/en/guide/debugging).
 
 - Visual Basic has no language support: its projects get run, debug and test configurations, but line breakpoints in `.vb` files need **Allow placing breakpoints in any file**. Gutter icons on individual tests are for C# only.
 - Builds always use the `Debug` configuration; there is no setting to build `Release` from the Project view.
-- Test configurations run without a debugger; there is no Debug action for .NET tests.
+- Debugging Microsoft.Testing.Platform tests requires targeting a single project file (`.csproj`, `.fsproj` or `.vbproj`), not a solution.
 - There is no Visual Basic language server.
 - csharp-ls doesn't report the current parameter while you type the last argument, so parameter info bolds the first one. Roslyn does.
 - netcoredbg has no prebuilt download for Intel Macs or Windows on ARM64, so **Install** isn't offered there. [Build it from source](https://github.com/Samsung/netcoredbg#building-from-source-code), then put `netcoredbg` on `PATH` or set its executable path in **Settings › Languages & Frameworks › Language Servers**.
